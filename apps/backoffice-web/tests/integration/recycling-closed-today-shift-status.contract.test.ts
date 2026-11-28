@@ -25,18 +25,27 @@ describe("Recycling closed-today shift state",()=>{
     expect(current).not.toContain('.from("shifts").update(');
   });
 
-  it("keeps the server-side same-day financial restriction authoritative",()=>{
-    expect(open).toContain('recycling_shift_already_closed_today');
-    expect(open).toContain('.contains("metadata",{business_shift_mode:"recycling_daily"})');
-    expect(open).toContain('if (sessionScope.deviceCode) sameDay=sameDay.eq("device_code",sessionScope.deviceCode)');
+  it("allows a new same-day shift without reopening historical records",()=>{
+    expect(open).not.toContain("recycling_shift_already_closed_today");
+    expect(open).not.toContain("let sameDay");
+    expect(open).toContain('eq("status", "open")');
+    expect(open).toContain('existingQuery.is("device_code", null)');
+    expect(open).toContain("return reuseExistingShift(existingLookup.data)");
+    expect(open).toContain("if (isUniqueViolationError(createError))");
+    expect(open).toContain("recycling_previous_day_shift_pending_close");
+    expect(open).toContain("body?.cash_count_confirmed!==true");
+    expect(open).toContain('status: "open"');
   });
 
-  it("prevents a misleading new-shift form and reloads authoritative state after conflict",()=>{
+  it("shows closed history without blocking the new shift form or bypassing cash validation",()=>{
     expect(control).toContain('setClosedToday(activeToday ? null : body?.data?.closed_today ?? null)');
-    expect(control).toContain('closedToday?"ปิดกะแล้ววันนี้":"ยังไม่เปิดกะ"');
-    expect(control).toContain('disabled={loading||busy||hasShift||closedToday!==null||lookupFailed}');
-    expect(control).toContain('modalKind==="open"&&!lookupFailed&&!closedToday');
-    expect(control).toContain('response.status===409 && body?.error?.code==="recycling_shift_already_closed_today"');
+    expect(control).toContain('closedToday?"กะก่อนหน้าปิดแล้ว":"ยังไม่เปิดกะ"');
+    expect(control).toContain('disabled={loading||busy||hasShift||lookupFailed}');
+    expect(control).toContain('modalKind==="open"&&!lookupFailed&&!hasShift');
+    expect(control).toContain("if(busy||loading||lookupFailed||shift)return;");
+    expect(control).toContain('setOpeningCash("");setFundSource("counted_cash");setFundReference("");setCashCountConfirmed(false);');
+    expect(control).not.toContain("shift||closedToday");
+    expect(control).toContain('closedToday?"เปิดกะใหม่":"เปิดกะรับซื้อ"');
     expect(control).toContain('setClosedToday({id:shift.id,opened_at:shift.opened_at,closed_at:null})');
   });
 });

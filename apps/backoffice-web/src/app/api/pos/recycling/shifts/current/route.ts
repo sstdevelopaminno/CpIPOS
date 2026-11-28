@@ -54,9 +54,8 @@ export async function GET() {
     if (row && !recyclingShiftIsToday(row.opened_at)) {
       return NextResponse.json({ data: null, error: { code: "recycling_previous_day_shift_pending_close", message: "กะเมื่อวานกำลังรอปิดและตรวจสอบยอด กรุณาติดต่อผู้จัดการ" } }, { status: 409 });
     }
-    // A closed Recycling shift today blocks opening another shift on this
-    // terminal. Return that state to the UI instead of showing a misleading
-    // "not opened" form that the shift-opening endpoint will always reject.
+    // A closed shift today is informational history only. A new shift can be
+    // explicitly opened on the same terminal after the previous one closes.
     let closedToday: { id: string; opened_at: string; closed_at: string | null } | null = null;
     if (!row) {
       const today = recyclingBusinessDayKey(new Date());
@@ -103,7 +102,7 @@ export async function GET() {
         closed_today: closedToday,
         needs_join: Boolean(row && !isJoined),
         message: row ? (isJoined ? "กะ Recycling เปิดแล้ว" : "กะเปิดแล้ว แต่ผู้ใช้งานนี้ยังไม่ได้เข้าร่วมกะ")
-          : closedToday ? "กะ Recycling วันนี้ปิดแล้ว ไม่สามารถเปิดกะซ้ำได้ กรุณาตรวจสอบประวัติกะ"
+          : closedToday ? "กะก่อนหน้าวันนี้ปิดแล้ว สามารถเปิดกะใหม่ได้โดยตรวจนับเงินทุนใหม่"
           : "ยังไม่ได้เปิดกะวันนี้ กรุณาไปที่เมนูเปิด/ปิดกะ"
       },
       error: null
