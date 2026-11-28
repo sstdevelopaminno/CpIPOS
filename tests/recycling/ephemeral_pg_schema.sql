@@ -64,6 +64,7 @@ create table public.products (
   branch_id uuid not null references public.branches(id),
   sku text not null, name text not null, category text not null,
   price numeric not null, sell_unit text not null default 'unit',
+  stock_deduction_mode text not null default 'unit_only',
   metadata jsonb not null default '{}'::jsonb,
   is_active boolean not null default true,deleted_at timestamptz,
   unique(tenant_id,branch_id,sku)

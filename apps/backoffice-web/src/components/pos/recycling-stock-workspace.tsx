@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type { RecyclingCatalogItem, RecyclingPriceBasis } from "@/lib/server/recycling-pos-service";
 import { formatRecyclingUnitPriceDisplay } from "@/lib/recycling-money-display";
 import { RecyclingPriceUnitManager,type PriceUnitRow } from "@/components/pos/recycling-price-unit-manager";
-import { type RecyclingPriceUnit, formatRecyclingUnitPrice, getRecyclingPriceBasis, parseRecyclingUnitPrice, priceUnitLabel } from "@/lib/recycling-price-units";
+import { type RecyclingPriceUnit, formatRecyclingUnitPrice, getRecyclingPriceBasis, parseRecyclingUnitPrice, priceUnitLabel, isRecyclingUnitConversionCompatible, isRecyclingPriceUnit } from "@/lib/recycling-price-units";
 import type { RecyclingStockBranch } from "@/lib/server/recycling-stock-branch-scope";
 
 const money = (v: number | null) => v === null ? "ยังไม่กำหนด"
@@ -93,9 +93,9 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
 
   function selectPriceUnit(nextUnit: RecyclingPriceUnit) {
     setEditing(current => {
-      if (!current || (current.id && (getRecyclingPriceBasis(nextUnit) !== current.price_basis || (current.price_basis === "piece" && current.price_unit !== nextUnit)))) return current;
+      if (!current || !isRecyclingPriceUnit(nextUnit) || (!unitRows.some(u=>u.active&&u.code===nextUnit) && nextUnit!==current.price_unit)) return current;
       const nextBasis = getRecyclingPriceBasis(nextUnit);
-      const sameBasis = current.price_basis === nextBasis && (nextBasis !== "piece" || current.price_unit === nextUnit);
+      const sameBasis = isRecyclingUnitConversionCompatible(current.price_unit, nextUnit);
       const buy = sameBasis ? parseRecyclingUnitPrice(current.buy_price, current.price_unit) : null;
       const sell = sameBasis ? parseRecyclingUnitPrice(current.sell_price, current.price_unit) : null;
       return {
@@ -138,7 +138,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
       setError("ไม่สามารถย้ายวัสดุข้ามสาขาด้วยการแก้ไขทะเบียนได้");
       return;
     }
-    if (!editing.id && !unitRows.some(u=>u.active&&u.code===editing.price_unit)){setError("กรุณาเลือกหน่วยราคาที่เปิดใช้งานในสาขา");return;}
+    if ((!editing.id || items.find(item=>item.id===editing.id)?.priceUnit!==editing.price_unit) && !unitRows.some(u=>u.active&&u.code===editing.price_unit)){setError("กรุณาเลือกหน่วยราคาที่เปิดใช้งานในสาขา");return;}
     if (parseRecyclingUnitPrice(editing.buy_price, editing.price_unit) === null ||
         parseRecyclingUnitPrice(editing.sell_price, editing.price_unit) === null) {
       setError("กรุณาระบุราคาที่แปลงเป็นหน่วยฐานได้ตรงสตางค์: บาท/กก. 2, บาท/ขีด 3, บาท/กรัม 5 ตำแหน่ง");
@@ -462,18 +462,18 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
                   placeholder="กลุ่มวัสดุ" className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"/>
               </label>
               <label className="block text-xs font-semibold text-slate-700">หน่วยราคามาตรฐาน
-                <select value={unitRows.some(u=>u.active&&u.code===editing.price_unit)||editing.id?editing.price_unit:""}
+                <select data-testid="recycling-material-price-unit" required value={unitRows.some(u=>u.active&&u.code===editing.price_unit)||editing.id?editing.price_unit:""}
                   onChange={event => selectPriceUnit(event.target.value as RecyclingPriceUnit)}
                   className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none">
                   <option value="" disabled>เลือกหน่วยราคา</option>
-                  {unitRows.filter(u=>u.active||Boolean(editing.id)&&u.code===editing.price_unit).map(u=><option key={u.code} value={u.code} disabled={Boolean(editing.id)&&(getRecyclingPriceBasis(u.code)!==editing.price_basis||editing.price_basis==="piece"&&editing.price_unit!==u.code)}>{priceUnitLabel(u.code)} (บาท/{u.code==="kg"?"กก.":priceUnitLabel(u.code)}){u.active?"":" · เลิกใช้"}</option>)}
+                  {unitRows.filter(u=>u.active||Boolean(editing.id)&&u.code===editing.price_unit).map(u=><option key={u.code} value={u.code}>{priceUnitLabel(u.code)} (บาท/{u.code==="kg"?"กก.":priceUnitLabel(u.code)}){u.active?"":" · เลิกใช้"}</option>)}
                   {editing.id&&!unitRows.some(u=>u.code===editing.price_unit)&&<option value={editing.price_unit}>{priceUnitLabel(editing.price_unit)}</option>}
                 </select>
                 {unitError&&<span role="alert" className="block text-rose-700">{unitError}</span>}
                 {editingBranchId&&branches.some(b=>b.id===editingBranchId&&b.canManage)&&<button type="button" onClick={()=>setUnitsOpen(true)} className="mt-2 text-blue-700">+ เพิ่ม / ลบหน่วยราคามาตรฐาน</button>}
               </label>
             </div>
-            <p className="text-xs font-medium text-slate-600">สามารถสลับหน่วย กก. / ขีด / กรัม โดยแปลงราคาอ้างอิงอย่างแม่นยำ · ยอดสต๊อกใช้กิโลกรัมเหมือนเดิม {editing.id ? "· ห้ามเปลี่ยนหน่วยนับของ SKU เดิมหลังบันทึกทะเบียน" : ""}</p>
+            <p className="text-xs font-medium text-slate-600">สามารถสลับหน่วย กก. / ขีด / กรัม โดยแปลงราคาอ้างอิงอย่างแม่นยำ · ยอดสต๊อกใช้กิโลกรัมเหมือนเดิม {editing.id ? "· เปลี่ยนหน่วยนับหรือฐานสต๊อกได้เฉพาะวัสดุที่ไม่มีประวัติและยอดสต๊อก ต้องระบุราคาใหม่" : ""}</p>
           </fieldset>
 
           <fieldset className="space-y-3 border-t border-slate-200 pt-4">
