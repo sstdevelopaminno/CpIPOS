@@ -9,7 +9,8 @@ describe("CUSTOM Recycling shift safety contracts",()=>{
   expect(open).toContain('body?.business_mode === "recycling"');
   expect(open).toContain("isAuthorizedRecyclingTenant");
   expect(open).toContain("recycling_existing_legacy_shift_requires_review");
-  expect(open).toContain("recycling_shift_already_closed_today");
+  expect(open).not.toContain("recycling_shift_already_closed_today");
+  expect(open).toContain("recycling_previous_day_shift_pending_close");
   expect(sql).toContain("business_shift_mode'='recycling_daily'");
   expect(sql).toContain("for update of s skip locked");
   expect(sql).toContain("recycling_mixed_legacy_shift_requires_reconciliation");
