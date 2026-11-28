@@ -20,12 +20,13 @@ type CatalogPayload = {
   buy_price?: unknown;
   sell_price?: unknown;
   image_url?: unknown;
+  unit_correction?: unknown;
 };
 
 export async function POST(request: Request) {
   try {
     const scope = await requirePosSession();
-    const { tenant_id: tenantId, role } = scope.session;
+    const { tenant_id: tenantId, role, user_id: actorId } = scope.session;
     if (role !== "owner" && role !== "manager") {
       return fail("recycling_catalog_forbidden", "Only owner and manager may change recycling material prices.", 403);
     }
@@ -102,11 +103,32 @@ export async function POST(request: Request) {
     };
     // The RPC locks the same product row as checkout before checking history.
     // Missing RPC must fail closed; never fall back to an unguarded update.
-    const { data, error } = id
+    const correction = body.unit_correction;
+    const c = correction && typeof correction==="object" && !Array.isArray(correction) ? correction as Record<string,unknown> : null;
+    const qtyPattern=/^\d{1,12}(?:\.\d{1,6})?$/;
+    const isQuantity=(v:unknown)=>typeof v==="string" && qtyPattern.test(v);
+    if (correction !== undefined && (!id || !c || c.confirmed!==true || c.expected_unit!==previousUnit ||
+      !isQuantity(c.expected_quantity) || !isQuantity(c.new_quantity) ||
+      !(c.expected_revision===null || typeof c.expected_revision==="string" && Number.isFinite(Date.parse(c.expected_revision))) ||
+      typeof c.reason!=="string" || c.reason.trim().length<10 || c.reason.trim().length>500 ||
+      (priceBasis==="piece" && !Number.isInteger(Number(c.new_quantity))))) {
+      return fail("recycling_unit_correction_invalid","กรุณาตรวจนับจำนวนสต๊อกใหม่ ยืนยันและระบุเหตุผล หรือรีเฟรชหากข้อมูลเดิมเปลี่ยนแล้ว",422);
+    }
+    const { data, error } = id && c
+      ? await db.rpc("recycling_correct_material_unit_guarded",{
+          p_tenant_id:tenantId,p_branch_id:branchId,p_product_id:id,p_expected_unit:c.expected_unit,
+          p_sku:sku,p_name:name,p_category:category,p_price:sellPrice,p_basis:priceBasis,p_unit:priceUnit,
+          p_buy_price:buyPrice,p_image_url:imageUrl||null,p_actor_id:actorId,p_expected_quantity:c.expected_quantity,
+          p_expected_revision:c.expected_revision,p_new_quantity:c.new_quantity,p_reason:c.reason
+        })
+      : id
       ? await db.rpc("recycling_edit_material_guarded", {p_tenant_id:tenantId,p_branch_id:branchId,p_product_id:id,p_expected_unit:previousUnit,p_sku:sku,p_name:name,p_category:category,p_price:sellPrice,p_basis:priceBasis,p_unit:priceUnit,p_buy_price:buyPrice,p_image_url:imageUrl||null})
       : await db.from("products").insert({ ...patch, tenant_id: tenantId, branch_id: branchId, is_active: true }).select("id,sku,name,category,price,sell_unit,metadata").single();
     if (error) {
-      if (error.message === "recycling_material_unit_history_locked") return fail("price_basis_locked", "วัสดุนี้มีประวัติธุรกรรมหรือยอดสต๊อกเดิม กรุณาสร้าง SKU ใหม่เมื่อเปลี่ยนหน่วยนับหรือฐานสต๊อก",409);
+      if (error.message === "recycling_material_unit_history_locked") return fail("price_basis_locked","กรุณายืนยันจำนวนสต๊อกในหน่วยใหม่และเหตุผลก่อนบันทึก SKU เดิม",409);
+      if (error.message === "recycling_unit_correction_stale_stock") return fail("recycling_unit_correction_stale_stock","ยอดสต๊อกเปลี่ยนระหว่างแก้ไข กรุณารีเฟรชและตรวจนับใหม่",409);
+      if (error.message === "recycling_unit_correction_requires_adjustment") return fail("recycling_unit_correction_requires_adjustment","การแก้หน่วยไม่ใช่การเพิ่มหรือล้างสต๊อก กรุณาตรวจสอบจำนวนและมูลค่าคงเหลือ",409);
+      if (error.message === "recycling_unit_correction_invalid" || error.message === "recycling_unit_correction_not_needed") return fail("recycling_unit_correction_invalid","ข้อมูลแก้หน่วยไม่ถูกต้อง ต้องใช้ SKU เดิมและระบุจำนวนจริง",422);
       if (error.message === "recycling_material_unit_changed") return fail("recycling_material_unit_changed","หน่วยวัสดุเปลี่ยนแล้ว กรุณารีเฟรชก่อนบันทึก",409);
       if (error.message === "recycling_unit_inactive") return fail("recycling_unit_inactive","หน่วยราคานี้ไม่เปิดใช้งานในสาขา",409);
       if (error.code === "23505") return fail("duplicate_material_sku", "This barcode/SKU is already registered for this branch.", 409);
@@ -116,6 +138,13 @@ export async function POST(request: Request) {
     if (!isSavedRecyclingPriceUnit(data, id ?? undefined, priceUnit)) {
       console.error("[recycling-catalog] mutation unit confirmation failed");
       return fail("recycling_unit_save_unverified","ไม่สามารถยืนยันหน่วยที่บันทึกได้ กรุณาตรวจสอบรายการก่อนลองใหม่",409);
+    }
+    // Correction RPC must return its transactional audit evidence and confirmed quantity.
+    if(c){
+      const evidence=data as Record<string,unknown>;
+      if(typeof evidence.unit_correction_id!=="string" || Number(evidence.quantity_base)!==Number(c.new_quantity)){
+        return fail("recycling_unit_correction_unverified","ยังยืนยันหลักฐานการแก้หน่วยไม่ได้ กรุณารีเฟรชก่อนบันทึกซ้ำ",409);
+      }
     }
     // Confirm the actual persisted row through the same scoped products read path as the catalog page.
     const {data: persisted,error: readError} = await db.from("products").select("id,sku,name,category,price,sell_unit,metadata")
@@ -152,7 +181,7 @@ export async function DELETE(request: Request) {
     }
     const body = await request.json().catch(() => null) as {
       branch_id?: unknown; id?: unknown; delete_all?: unknown;
-      expected_count?: unknown; confirmation?: unknown;
+      expected_count?: unknown; confirmation?: unknown; skip_stock?: unknown;
     } | null;
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return fail("invalid_payload", "ข้อมูลยืนยันการลบไม่ถูกต้อง", 422);
@@ -165,10 +194,12 @@ export async function DELETE(request: Request) {
     await requirePosApiFeature({ tenantId, branchId }, "stock_management");
 
     const deleteAll = body.delete_all === true;
+    const skipStock = deleteAll && body.skip_stock === true;
+    if (body.skip_stock === true && !deleteAll) return fail("invalid_payload","เลือกข้ามสต๊อกได้เฉพาะการลบเป็นชุด",422);
     const id = typeof body.id === "string" ? body.id.trim() : "";
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     if (deleteAll) {
-      if (id || body.confirmation !== "ลบทั้งหมด" ||
+      if (id || body.confirmation !== (skipStock ? "ลบเฉพาะไม่มีสต๊อก" : "ลบทั้งหมด") ||
           typeof body.expected_count !== "number" || !Number.isSafeInteger(body.expected_count) || body.expected_count <= 0) {
         return fail("recycling_delete_all_confirmation_required", "ต้องยืนยันข้อความ ลบทั้งหมด และจำนวนรายการให้ถูกต้อง", 422);
       }
@@ -197,39 +228,21 @@ export async function DELETE(request: Request) {
     }
     const ids = materials.map(item => item.id);
 
-    // Only zero-balance stock may be removed from the *active* catalog.
-    // An unavailable ledger is an error, NOT an assumed zero balance.
-    const {data:balances,error:balanceError} = await db.from("recycling_stock_balances")
-      .select("product_id,quantity_base")
-      .eq("tenant_id", tenantId).eq("branch_id", branchId)
-      .in("product_id", ids).limit(1001);
-    if (balanceError) return fail("recycling_stock_verification_failed",
-      "ไม่สามารถตรวจสอบยอดคงเหลือได้ จึงยังไม่ลบวัสดุ", 503);
-    const nonzero = (balances ?? []).filter(row =>
-      !Number.isFinite(Number(row.quantity_base)) || Number(row.quantity_base) !== 0
-    );
-    if (nonzero.length) {
-      return fail("recycling_material_has_stock",
-        "มีวัสดุที่ยังมีสต๊อกคงเหลือหรือยอดผิดปกติ กรุณาตรวจนับและปรับยอดให้ถูกต้องก่อนลบ", 409);
+    const {data:retirement,error:retireError}=await db.rpc("recycling_retire_materials_guarded",{
+      p_tenant_id:tenantId,p_branch_id:branchId,p_ids:ids,p_skip_stock:skipStock
+    });
+    if(retireError){
+      if(retireError.message==="recycling_material_has_stock") return fail("recycling_material_has_stock","วัสดุยังมีสต๊อกหรือมูลค่าคงเหลือ เลือกลบเฉพาะรายการที่ไม่มีสต๊อก หรือจัดการยอดเดิมก่อน",409);
+      if(retireError.message==="recycling_material_list_changed") return fail("recycling_material_list_changed","รายการเปลี่ยนแล้ว กรุณารีเฟรชก่อนยืนยันใหม่",409);
+      console.error("[recycling-catalog] guarded retirement failed",{code:retireError.code,message:retireError.message});
+      return fail("recycling_material_delete_failed","ไม่สามารถลบทะเบียนวัสดุได้ กรุณาลองใหม่",500);
     }
-
-    // One scoped update for the entire confirmed set: no row-by-row partial
-    // deletion. Retain SKU and historic transaction/product references.
+    const deletedIds: string[] = Array.isArray(retirement?.deleted_ids)?retirement.deleted_ids:[];
+    const retainedIds: string[] = Array.isArray(retirement?.retained_ids)?retirement.retained_ids:[];
+    if(deletedIds.length+retainedIds.length!==ids.length || new Set([...deletedIds,...retainedIds]).size!==ids.length || [...deletedIds,...retainedIds].some(value=>!ids.includes(value))){
+      return fail("recycling_material_delete_unverified","ยังยืนยันผลการลบไม่ได้ กรุณารีเฟรชรายการ",409);
+    }
     const deletedAt = new Date().toISOString();
-    const {data:deleted,error:updateError} = await db.from("products")
-      .update({is_active:false,deleted_at:deletedAt})
-      .eq("tenant_id",tenantId).eq("branch_id",branchId)
-      .eq("is_active",true).is("deleted_at",null)
-      .contains("metadata",{business_mode:"recycling"})
-      .in("id",ids).select("id");
-    if (updateError) {
-      return fail("recycling_material_delete_failed", "ไม่สามารถลบทะเบียนวัสดุได้ กรุณาลองใหม่", 500);
-    }
-    if ((deleted ?? []).length !== ids.length) {
-      return fail("recycling_material_delete_concurrent_change",
-        "รายการวัสดุเปลี่ยนระหว่างการบันทึก กรุณารีเฟรชเพื่อตรวจสอบรายการที่เหลือ", 409);
-    }
-
     const audit = await appendAuditLog({
       tenantId,branchId,actorUserId:actorId,
       actorRole:role,
@@ -238,15 +251,15 @@ export async function DELETE(request: Request) {
       targetId:deleteAll ? undefined : id,
       module:"recycling_stock",
       metadata:{business_mode:"recycling",delete_all:deleteAll,
-        count:ids.length,material_ids:ids,deleted_at:deletedAt,
-        affected_skus:materials.map(item=>item.sku)}
+        count:deletedIds.length,material_ids:deletedIds,retained_count:retainedIds.length,deleted_at:deletedAt,
+        affected_skus:materials.filter(item=>deletedIds.includes(item.id)).map(item=>item.sku)}
     });
     if (!audit.inserted) {
       console.error("[recycling-catalog] soft delete completed but audit writing failed",{
         tenantId,branchId,count:ids.length
       });
     }
-    return ok({deleted_count:ids.length,scope:"recycling",branch_id:branchId});
+    return ok({deleted_count:deletedIds.length,retained_count:retainedIds.length,scope:"recycling",branch_id:branchId});
   } catch (error) {
     if (error instanceof PosGuardError || error instanceof FeatureGateError) {
       return fail(error.code,error.message,error.status);
