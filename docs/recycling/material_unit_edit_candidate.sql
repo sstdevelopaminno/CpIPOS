@@ -20,6 +20,10 @@ begin
  v_basis := case when v_product.metadata->>'recycling_price_basis'='piece' or v_product.sell_unit='piece' then 'piece' else 'kg' end;
  v_unit := coalesce(v_product.metadata->>'recycling_price_unit',v_basis);
  if v_unit is distinct from p_expected_unit then raise exception 'recycling_material_unit_changed'; end if;
+ if p_basis is null or p_unit is null or p_price is null or p_buy_price is null or p_price<0 or p_buy_price<0
+    or p_basis not in ('kg','piece') or (p_basis='kg') is distinct from (p_unit in ('kg','khid','g'))
+    or (p_unit not in ('kg','khid','g','piece','carton','vehicle','set','unit','machine','cabinet') and not coalesce(public.recycling_is_custom_unit(p_unit),false))
+ then raise exception 'recycling_material_invalid_unit'; end if;
  if p_unit is distinct from v_unit then
    if exists(select 1 from public.recycling_price_unit_registry where tenant_id=p_tenant_id and branch_id=p_branch_id and unit_code=p_unit and not active)
       or (p_unit like 'custom:%' and not exists(select 1 from public.recycling_price_unit_registry where tenant_id=p_tenant_id and branch_id=p_branch_id and unit_code=p_unit and active))

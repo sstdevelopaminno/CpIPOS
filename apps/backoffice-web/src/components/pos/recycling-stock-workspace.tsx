@@ -93,7 +93,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
 
   function selectPriceUnit(nextUnit: RecyclingPriceUnit) {
     setEditing(current => {
-      if (!current || !isRecyclingPriceUnit(nextUnit) || !unitRows.some(u=>u.active&&u.code===nextUnit) && nextUnit!==current.price_unit) return current;
+      if (!current || !isRecyclingPriceUnit(nextUnit) || (!unitRows.some(u=>u.active&&u.code===nextUnit) && nextUnit!==current.price_unit)) return current;
       const nextBasis = getRecyclingPriceBasis(nextUnit);
       const sameBasis = isRecyclingUnitConversionCompatible(current.price_unit, nextUnit);
       const buy = sameBasis ? parseRecyclingUnitPrice(current.buy_price, current.price_unit) : null;
