@@ -6,7 +6,7 @@ import { PosGuardError, requirePosSession } from "@/lib/pos-session-guard";
 import { requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
-import { getRecyclingPriceBasis, isRecyclingPriceUnit, parseRecyclingUnitPrice } from "@/lib/recycling-price-units";
+import { getRecyclingPriceBasis, isRecyclingPriceUnit, parseRecyclingUnitPrice, isSavedRecyclingPriceUnit } from "@/lib/recycling-price-units";
 import { getRecyclingStockBranches, requireRecyclingStockBranch } from "@/lib/server/recycling-stock-branch-scope";
 
 type CatalogPayload = {
@@ -110,9 +110,23 @@ export async function POST(request: Request) {
       if (error.message === "recycling_material_unit_changed") return fail("recycling_material_unit_changed","หน่วยวัสดุเปลี่ยนแล้ว กรุณารีเฟรชก่อนบันทึก",409);
       if (error.message === "recycling_unit_inactive") return fail("recycling_unit_inactive","หน่วยราคานี้ไม่เปิดใช้งานในสาขา",409);
       if (error.code === "23505") return fail("duplicate_material_sku", "This barcode/SKU is already registered for this branch.", 409);
-      return fail("recycling_catalog_save_failed", "Unable to save material.", 500);
+      console.error("[recycling-catalog] material save failed",{code:error.code,message:error.message});
+      return fail("recycling_catalog_save_failed", "บันทึกวัสดุไม่สำเร็จ กรุณาลองใหม่", 500);
     }
-    return ok({ material: data });
+    if (!isSavedRecyclingPriceUnit(data, id ?? undefined, priceUnit)) {
+      console.error("[recycling-catalog] mutation unit confirmation failed");
+      return fail("recycling_unit_save_unverified","ไม่สามารถยืนยันหน่วยที่บันทึกได้ กรุณาตรวจสอบรายการก่อนลองใหม่",409);
+    }
+    // Confirm the actual persisted row through the same scoped products read path as the catalog page.
+    const {data: persisted,error: readError} = await db.from("products").select("id,sku,name,category,price,sell_unit,metadata")
+      .eq("id",data.id).eq("tenant_id",tenantId).eq("branch_id",branchId).eq("is_active",true).is("deleted_at",null).maybeSingle();
+    if (readError || !isSavedRecyclingPriceUnit(persisted,data.id,priceUnit)) {
+      console.error("[recycling-catalog] persisted unit confirmation failed",{code:readError?.code});
+      return fail("recycling_unit_readback_failed","ยังยืนยันหน่วยราคาใหม่จากฐานข้อมูลไม่ได้ กรุณารีเฟรชรายการก่อนลองใหม่",409);
+    }
+    const response = ok({ material: persisted });
+    response.headers.set("Cache-Control","private, no-store");
+    return response;
   } catch (error) {
     if (error instanceof PosGuardError || error instanceof FeatureGateError) {
       return fail(error.code, error.message, error.status);

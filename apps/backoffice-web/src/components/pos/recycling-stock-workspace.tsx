@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type { RecyclingCatalogItem, RecyclingPriceBasis } from "@/lib/server/recycling-pos-service";
 import { formatRecyclingUnitPriceDisplay } from "@/lib/recycling-money-display";
 import { RecyclingPriceUnitManager,type PriceUnitRow } from "@/components/pos/recycling-price-unit-manager";
-import { type RecyclingPriceUnit, formatRecyclingUnitPrice, getRecyclingPriceBasis, parseRecyclingUnitPrice, priceUnitLabel, isRecyclingUnitConversionCompatible, isRecyclingPriceUnit } from "@/lib/recycling-price-units";
+import { type RecyclingPriceUnit, formatRecyclingUnitPrice, getRecyclingPriceBasis, parseRecyclingUnitPrice, priceUnitLabel, isRecyclingUnitConversionCompatible, isRecyclingPriceUnit, isSavedRecyclingPriceUnit } from "@/lib/recycling-price-units";
 import type { RecyclingStockBranch } from "@/lib/server/recycling-stock-branch-scope";
 
 const money = (v: number | null) => v === null ? "ยังไม่กำหนด"
@@ -70,10 +70,12 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   const [deleteError,setDeleteError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const rows = useMemo(() => items.filter(item =>
+  const [verifiedEdit,setVerifiedEdit] = useState<{source:RecyclingCatalogItem[]; item:RecyclingCatalogItem}|null>(null);
+  const catalogItems = useMemo(()=>verifiedEdit?.source===items ? items.map(item=>item.id===verifiedEdit.item.id?verifiedEdit.item:item) : items,[items,verifiedEdit]);
+  const rows = useMemo(() => catalogItems.filter(item =>
     [item.name, item.sku, item.category].some(value => value.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))
-  ), [items, filter]);
-  const incomplete = items.filter(item => item.buyPrice === null || item.sellPrice === null).length;
+  ), [catalogItems, filter]);
+  const incomplete = catalogItems.filter(item => item.buyPrice === null || item.sellPrice === null).length;
 
   function edit(item?: RecyclingCatalogItem) {
     // New materials require an explicit branch choice in the dialog, even
@@ -138,7 +140,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
       setError("ไม่สามารถย้ายวัสดุข้ามสาขาด้วยการแก้ไขทะเบียนได้");
       return;
     }
-    if ((!editing.id || items.find(item=>item.id===editing.id)?.priceUnit!==editing.price_unit) && !unitRows.some(u=>u.active&&u.code===editing.price_unit)){setError("กรุณาเลือกหน่วยราคาที่เปิดใช้งานในสาขา");return;}
+    if ((!editing.id || catalogItems.find(item=>item.id===editing.id)?.priceUnit!==editing.price_unit) && !unitRows.some(u=>u.active&&u.code===editing.price_unit)){setError("กรุณาเลือกหน่วยราคาที่เปิดใช้งานในสาขา");return;}
     if (parseRecyclingUnitPrice(editing.buy_price, editing.price_unit) === null ||
         parseRecyclingUnitPrice(editing.sell_price, editing.price_unit) === null) {
       setError("กรุณาระบุราคาที่แปลงเป็นหน่วยฐานได้ตรงสตางค์: บาท/กก. 2, บาท/ขีด 3, บาท/กรัม 5 ตำแหน่ง");
@@ -148,7 +150,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
     setError("");
     try {
       const response = await fetch("/api/pos/recycling/catalog", {
-        method: "POST", credentials: "same-origin",
+        method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...editing,
@@ -158,15 +160,26 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
         })
       });
       const payload = await response.json().catch(() => null) as {
-        data?: { material?: { id?: string } };
+        data?: { material?: unknown };
         error?: { message?: string; code?: string } | null;
       } | null;
       if (!response.ok) {
         setError(payload?.error?.message ?? "บันทึกสินค้าไม่สำเร็จ โปรดลองใหม่");
         return;
       }
-      const savedId = payload?.data?.material?.id || editing.id;
-      if (!savedId) { setError("ไม่พบรหัสวัสดุที่บันทึก โปรดรีเฟรช"); return; }
+      const material = payload?.data?.material;
+      if (!isSavedRecyclingPriceUnit(material,editing.id,editing.price_unit)) {
+        setError("เซิร์ฟเวอร์ยังไม่ยืนยันหน่วยราคาที่เลือก กรุณาตรวจสอบรายการก่อนบันทึกซ้ำ");
+        return;
+      }
+      const savedId = material.id;
+      const existing = catalogItems.find(item=>item.id===savedId);
+      if (existing) {
+        setVerifiedEdit({source:items,item:{...existing,sku:editing.sku,name:editing.name,category:editing.category,
+          priceBasis:editing.price_basis,priceUnit:editing.price_unit,
+          buyPrice:parseRecyclingUnitPrice(editing.buy_price,editing.price_unit),
+          sellPrice:parseRecyclingUnitPrice(editing.sell_price,editing.price_unit),imageUrl:editing.image_url||null}});
+      }
       if (photoFile) {
         try {
           const media = await optimizeRecyclingMaterialImage(photoFile);
@@ -190,7 +203,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
         }
       }
       setEditing(null);setPhotoFile(null);
-      setNotice("บันทึกวัสดุเรียบร้อยแล้ว");
+      setNotice("บันทึกวัสดุเรียบร้อยแล้ว · หน่วยราคา "+priceUnitLabel(editing.price_unit));
       if (editingBranchId !== branchId) {
         router.push("/preview/pos/recycling/stock?branch_id=" + encodeURIComponent(editingBranchId));
       } else {
