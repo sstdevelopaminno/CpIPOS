@@ -139,6 +139,13 @@ export async function POST(request: Request) {
       console.error("[recycling-catalog] mutation unit confirmation failed");
       return fail("recycling_unit_save_unverified","ไม่สามารถยืนยันหน่วยที่บันทึกได้ กรุณาตรวจสอบรายการก่อนลองใหม่",409);
     }
+    // Correction RPC must return its transactional audit evidence and confirmed quantity.
+    if(c){
+      const evidence=data as Record<string,unknown>;
+      if(typeof evidence.unit_correction_id!=="string" || Number(evidence.quantity_base)!==Number(c.new_quantity)){
+        return fail("recycling_unit_correction_unverified","ยังยืนยันหลักฐานการแก้หน่วยไม่ได้ กรุณารีเฟรชก่อนบันทึกซ้ำ",409);
+      }
+    }
     // Confirm the actual persisted row through the same scoped products read path as the catalog page.
     const {data: persisted,error: readError} = await db.from("products").select("id,sku,name,category,price,sell_unit,metadata")
       .eq("id",data.id).eq("tenant_id",tenantId).eq("branch_id",branchId).eq("is_active",true).is("deleted_at",null).maybeSingle();
@@ -146,7 +153,7 @@ export async function POST(request: Request) {
       console.error("[recycling-catalog] persisted unit confirmation failed",{code:readError?.code});
       return fail("recycling_unit_readback_failed","ยังยืนยันหน่วยราคาใหม่จากฐานข้อมูลไม่ได้ กรุณารีเฟรชรายการก่อนลองใหม่",409);
     }
-    const response = ok({ material: persisted, ...(c ? {unit_correction:{quantity_base:Number(c.new_quantity)}} : {}) });
+    const response = ok({ material: persisted });
     response.headers.set("Cache-Control","private, no-store");
     return response;
   } catch (error) {

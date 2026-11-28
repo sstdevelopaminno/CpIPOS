@@ -198,11 +198,15 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
       const savedId = material.id;
       const existing = catalogItems.find(item=>item.id===savedId);
       if (existing) {
-        setVerifiedEdit({source:items,item:{...existing,sku:editing.sku,name:editing.name,category:editing.category,
+        const savedItem:RecyclingCatalogItem={...existing,sku:editing.sku,name:editing.name,category:editing.category,
           priceBasis:editing.price_basis,priceUnit:editing.price_unit,
           ...(needsCorrection?{quantityBase:Number(correctedQuantity),stockRevision:undefined}:{}),
           buyPrice:parseRecyclingUnitPrice(editing.buy_price,editing.price_unit),
-          sellPrice:parseRecyclingUnitPrice(editing.sell_price,editing.price_unit),imageUrl:editing.image_url||null}});
+          sellPrice:parseRecyclingUnitPrice(editing.sell_price,editing.price_unit),imageUrl:editing.image_url||null};
+        setVerifiedEdit({source:items,item:savedItem});
+        // If a subsequent optional photo upload fails, retry the same-unit edit,
+        // not the already committed correction.
+        setUnitOrigin(savedItem);setCorrectionConfirmed(false);
       }
       if (photoFile) {
         try {
