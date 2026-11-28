@@ -106,7 +106,7 @@ export async function POST(request: Request) {
       ? await db.rpc("recycling_edit_material_guarded", {p_tenant_id:tenantId,p_branch_id:branchId,p_product_id:id,p_expected_unit:previousUnit,p_sku:sku,p_name:name,p_category:category,p_price:sellPrice,p_basis:priceBasis,p_unit:priceUnit,p_buy_price:buyPrice,p_image_url:imageUrl||null})
       : await db.from("products").insert({ ...patch, tenant_id: tenantId, branch_id: branchId, is_active: true }).select("id,sku,name,category,price,sell_unit,metadata").single();
     if (error) {
-      if (error.message === "recycling_material_unit_history_locked") return fail("price_basis_locked", "วัสดุนี้มีประวัติธุรกรรมหรือยอดสต๊อกเดิม กรุณาสร้าง SKU ใหม่เมื่อเปลี่ยนหน่วยนับหรือฐานสต๊อก",409);
+      if (error.message === "recycling_material_unit_history_locked") return fail("price_basis_locked", "วัสดุนี้มีประวัติหรือสต๊อกเดิม เปลี่ยนหน่วยฐานโดยตรงไม่ได้ ให้กดสร้างวัสดุหน่วยใหม่เพื่อเก็บยอดเดิมแยกกัน",409);
       if (error.message === "recycling_material_unit_changed") return fail("recycling_material_unit_changed","หน่วยวัสดุเปลี่ยนแล้ว กรุณารีเฟรชก่อนบันทึก",409);
       if (error.message === "recycling_unit_inactive") return fail("recycling_unit_inactive","หน่วยราคานี้ไม่เปิดใช้งานในสาขา",409);
       if (error.code === "23505") return fail("duplicate_material_sku", "This barcode/SKU is already registered for this branch.", 409);
@@ -152,7 +152,7 @@ export async function DELETE(request: Request) {
     }
     const body = await request.json().catch(() => null) as {
       branch_id?: unknown; id?: unknown; delete_all?: unknown;
-      expected_count?: unknown; confirmation?: unknown;
+      expected_count?: unknown; confirmation?: unknown; skip_stock?: unknown;
     } | null;
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return fail("invalid_payload", "ข้อมูลยืนยันการลบไม่ถูกต้อง", 422);
@@ -165,10 +165,12 @@ export async function DELETE(request: Request) {
     await requirePosApiFeature({ tenantId, branchId }, "stock_management");
 
     const deleteAll = body.delete_all === true;
+    const skipStock = deleteAll && body.skip_stock === true;
+    if (body.skip_stock === true && !deleteAll) return fail("invalid_payload","เลือกข้ามสต๊อกได้เฉพาะการลบเป็นชุด",422);
     const id = typeof body.id === "string" ? body.id.trim() : "";
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     if (deleteAll) {
-      if (id || body.confirmation !== "ลบทั้งหมด" ||
+      if (id || body.confirmation !== (skipStock ? "ลบเฉพาะไม่มีสต๊อก" : "ลบทั้งหมด") ||
           typeof body.expected_count !== "number" || !Number.isSafeInteger(body.expected_count) || body.expected_count <= 0) {
         return fail("recycling_delete_all_confirmation_required", "ต้องยืนยันข้อความ ลบทั้งหมด และจำนวนรายการให้ถูกต้อง", 422);
       }
@@ -197,39 +199,21 @@ export async function DELETE(request: Request) {
     }
     const ids = materials.map(item => item.id);
 
-    // Only zero-balance stock may be removed from the *active* catalog.
-    // An unavailable ledger is an error, NOT an assumed zero balance.
-    const {data:balances,error:balanceError} = await db.from("recycling_stock_balances")
-      .select("product_id,quantity_base")
-      .eq("tenant_id", tenantId).eq("branch_id", branchId)
-      .in("product_id", ids).limit(1001);
-    if (balanceError) return fail("recycling_stock_verification_failed",
-      "ไม่สามารถตรวจสอบยอดคงเหลือได้ จึงยังไม่ลบวัสดุ", 503);
-    const nonzero = (balances ?? []).filter(row =>
-      !Number.isFinite(Number(row.quantity_base)) || Number(row.quantity_base) !== 0
-    );
-    if (nonzero.length) {
-      return fail("recycling_material_has_stock",
-        "มีวัสดุที่ยังมีสต๊อกคงเหลือหรือยอดผิดปกติ กรุณาตรวจนับและปรับยอดให้ถูกต้องก่อนลบ", 409);
+    const {data:retirement,error:retireError}=await db.rpc("recycling_retire_materials_guarded",{
+      p_tenant_id:tenantId,p_branch_id:branchId,p_ids:ids,p_skip_stock:skipStock
+    });
+    if(retireError){
+      if(retireError.message==="recycling_material_has_stock") return fail("recycling_material_has_stock","วัสดุยังมีสต๊อกหรือมูลค่าคงเหลือ เลือกลบเฉพาะรายการที่ไม่มีสต๊อก หรือจัดการยอดเดิมก่อน",409);
+      if(retireError.message==="recycling_material_list_changed") return fail("recycling_material_list_changed","รายการเปลี่ยนแล้ว กรุณารีเฟรชก่อนยืนยันใหม่",409);
+      console.error("[recycling-catalog] guarded retirement failed",{code:retireError.code,message:retireError.message});
+      return fail("recycling_material_delete_failed","ไม่สามารถลบทะเบียนวัสดุได้ กรุณาลองใหม่",500);
     }
-
-    // One scoped update for the entire confirmed set: no row-by-row partial
-    // deletion. Retain SKU and historic transaction/product references.
+    const deletedIds: string[] = Array.isArray(retirement?.deleted_ids)?retirement.deleted_ids:[];
+    const retainedIds: string[] = Array.isArray(retirement?.retained_ids)?retirement.retained_ids:[];
+    if(deletedIds.length+retainedIds.length!==ids.length || new Set([...deletedIds,...retainedIds]).size!==ids.length || [...deletedIds,...retainedIds].some(value=>!ids.includes(value))){
+      return fail("recycling_material_delete_unverified","ยังยืนยันผลการลบไม่ได้ กรุณารีเฟรชรายการ",409);
+    }
     const deletedAt = new Date().toISOString();
-    const {data:deleted,error:updateError} = await db.from("products")
-      .update({is_active:false,deleted_at:deletedAt})
-      .eq("tenant_id",tenantId).eq("branch_id",branchId)
-      .eq("is_active",true).is("deleted_at",null)
-      .contains("metadata",{business_mode:"recycling"})
-      .in("id",ids).select("id");
-    if (updateError) {
-      return fail("recycling_material_delete_failed", "ไม่สามารถลบทะเบียนวัสดุได้ กรุณาลองใหม่", 500);
-    }
-    if ((deleted ?? []).length !== ids.length) {
-      return fail("recycling_material_delete_concurrent_change",
-        "รายการวัสดุเปลี่ยนระหว่างการบันทึก กรุณารีเฟรชเพื่อตรวจสอบรายการที่เหลือ", 409);
-    }
-
     const audit = await appendAuditLog({
       tenantId,branchId,actorUserId:actorId,
       actorRole:role,
@@ -238,15 +222,15 @@ export async function DELETE(request: Request) {
       targetId:deleteAll ? undefined : id,
       module:"recycling_stock",
       metadata:{business_mode:"recycling",delete_all:deleteAll,
-        count:ids.length,material_ids:ids,deleted_at:deletedAt,
-        affected_skus:materials.map(item=>item.sku)}
+        count:deletedIds.length,material_ids:deletedIds,retained_count:retainedIds.length,deleted_at:deletedAt,
+        affected_skus:materials.filter(item=>deletedIds.includes(item.id)).map(item=>item.sku)}
     });
     if (!audit.inserted) {
       console.error("[recycling-catalog] soft delete completed but audit writing failed",{
         tenantId,branchId,count:ids.length
       });
     }
-    return ok({deleted_count:ids.length,scope:"recycling",branch_id:branchId});
+    return ok({deleted_count:deletedIds.length,retained_count:retainedIds.length,scope:"recycling",branch_id:branchId});
   } catch (error) {
     if (error instanceof PosGuardError || error instanceof FeatureGateError) {
       return fail(error.code,error.message,error.status);

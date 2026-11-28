@@ -67,6 +67,9 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   const [busy, setBusy] = useState(false);
   const [deleteTarget,setDeleteTarget] = useState<RecyclingCatalogItem|"all"|null>(null);
   const [deleteConfirmation,setDeleteConfirmation] = useState("");
+  const [skipStock,setSkipStock]=useState(false);
+  const deletePhrase=skipStock?"ลบเฉพาะไม่มีสต๊อก":"ลบทั้งหมด";
+  const [unitLocked,setUnitLocked]=useState(false);
   const [deleteError,setDeleteError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -80,7 +83,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   function edit(item?: RecyclingCatalogItem) {
     // New materials require an explicit branch choice in the dialog, even
     // when the visible listing has a default branch.
-    setPhotoFile(null);
+    setPhotoFile(null);setUnitLocked(false);
     setEditingBranchId(item ? branchId : "");
     setError("");
     setNotice("");
@@ -94,6 +97,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   }
 
   function selectPriceUnit(nextUnit: RecyclingPriceUnit) {
+    setUnitLocked(false);setError("");
     setEditing(current => {
       if (!current || !isRecyclingPriceUnit(nextUnit) || (!unitRows.some(u=>u.active&&u.code===nextUnit) && nextUnit!==current.price_unit)) return current;
       const nextBasis = getRecyclingPriceBasis(nextUnit);
@@ -164,6 +168,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
         error?: { message?: string; code?: string } | null;
       } | null;
       if (!response.ok) {
+        setUnitLocked(payload?.error?.code==="price_basis_locked");
         setError(payload?.error?.message ?? "บันทึกสินค้าไม่สำเร็จ โปรดลองใหม่");
         return;
       }
@@ -219,7 +224,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   function requestDelete(target: RecyclingCatalogItem|"all", trigger:HTMLButtonElement) {
     if (busy || !canManage) return;
     deleteTriggerRef.current=trigger;
-    setDeleteTarget(target);setDeleteConfirmation("");setDeleteError("");setNotice("");
+    setDeleteTarget(target);setSkipStock(false);setDeleteConfirmation("");setDeleteError("");setNotice("");
   }
   function cancelDelete() {
     if (busy) return;
@@ -243,8 +248,8 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   async function confirmDelete() {
     if(!deleteTarget||busy||!canManage)return;
     const isBulk=deleteTarget==="all";
-    if(isBulk&&(deleteConfirmation.trim()!=="ลบทั้งหมด"||items.length===0)){
-      setDeleteError("กรุณาพิมพ์คำว่า ลบทั้งหมด เพื่อยืนยัน");return;
+    if(isBulk&&(deleteConfirmation.trim()!==deletePhrase||items.length===0)){
+      setDeleteError("กรุณาพิมพ์คำว่า "+deletePhrase+" เพื่อยืนยัน");return;
     }
     setBusy(true);setDeleteError("");
     try{
@@ -253,19 +258,20 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
         headers:{"Content-Type":"application/json"},
         body:JSON.stringify({
           branch_id:branchId,
-          ...(isBulk?{delete_all:true,expected_count:items.length,confirmation:"ลบทั้งหมด"}
+          ...(isBulk?{delete_all:true,expected_count:items.length,confirmation:deletePhrase,skip_stock:skipStock}
             :{id:deleteTarget.id,confirmation:"ลบรายการนี้"})
         })
       });
       const result=await response.json().catch(()=>null) as {
-        data?:{deleted_count?:number}|null;error?:{message?:string}|null
+        data?:{deleted_count?:number;retained_count?:number}|null;error?:{message?:string}|null
       }|null;
       const count=result?.data?.deleted_count;
-      if(!response.ok||typeof count!=="number"||count!==(isBulk?items.length:1)){
+      const retained=result?.data?.retained_count??0;
+      if(!response.ok||typeof count!=="number"||!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(retained)||retained<0||count+retained!==(isBulk?items.length:1)||(!skipStock&&retained!==0)){
         setDeleteError(result?.error?.message??"ลบวัสดุไม่สำเร็จ กรุณารีเฟรชรายการแล้วลองใหม่");
         return;
       }
-      setNotice(isBulk?`ลบวัสดุในสาขา ${branchName} ออกจากรายการแล้ว ${count} รายการ`
+      setNotice(isBulk?`ลบวัสดุในสาขา ${branchName} ออกจากรายการแล้ว ${count} รายการ${retained?` · เก็บไว้ ${retained} รายการที่ยังมีสต๊อกหรือมูลค่า`:""}`
         :`ลบวัสดุ ${deleteTarget.name} ออกจากรายการแล้ว`);
       setDeleteTarget(null);setDeleteConfirmation("");
       router.refresh();window.requestAnimationFrame(()=>addButtonRef.current?.focus());
@@ -407,14 +413,15 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
         </div>
         <p className="mt-4 rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-700">
           ระบบจะซ่อนวัสดุจากการใช้งาน แต่ยังคงประวัติซื้อขายและเอกสารย้อนหลัง
-          วัสดุที่มีสต๊อกคงเหลือจะไม่อนุญาตให้ลบ
+          วัสดุที่มีสต๊อกหรือมูลค่าคงเหลือจะยังไม่ถูกลบ
         </p>
+        {deleteTarget==="all" && <label className="mt-3 flex items-center gap-2 text-sm font-semibold text-slate-800"><input type="checkbox" checked={skipStock} disabled={busy} onChange={event=>{setSkipStock(event.target.checked);setDeleteConfirmation("");setDeleteError("");}}/> ลบเฉพาะรายการที่ไม่มีสต๊อกและมูลค่าคงเหลือ</label>}
         {deleteTarget==="all" && <label htmlFor="recycling-delete-all-phrase"
           className="mt-4 block text-sm font-semibold text-slate-800">
-          พิมพ์ <strong>ลบทั้งหมด</strong> เพื่อยืนยัน
+          พิมพ์ <strong>{deletePhrase}</strong> เพื่อยืนยัน
           <input id="recycling-delete-all-phrase" autoFocus type="text" autoComplete="off"
             value={deleteConfirmation} onChange={event=>setDeleteConfirmation(event.target.value)}
-            disabled={busy} placeholder="ลบทั้งหมด"
+            disabled={busy} placeholder={deletePhrase}
             className="mt-2 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm outline-none focus:border-rose-500 disabled:opacity-50"/>
         </label>}
         {deleteError && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">{deleteError}</p>}
@@ -424,9 +431,9 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
             ยกเลิก
           </button>
           <button type="button" onClick={()=>void confirmDelete()}
-            disabled={busy || (deleteTarget==="all"&&deleteConfirmation.trim()!=="ลบทั้งหมด")}
+            disabled={busy || (deleteTarget==="all"&&deleteConfirmation.trim()!==deletePhrase)}
             className="min-h-11 rounded-lg bg-rose-700 px-4 text-sm font-extrabold text-white hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50">
-            {busy?"กำลังลบ...":deleteTarget==="all"?`ยืนยันลบ ${items.length} รายการ`:"ยืนยันลบรายการ"}
+            {busy?"กำลังลบ...":deleteTarget==="all"?(skipStock?"ยืนยันลบเฉพาะที่ไม่มีสต๊อก":`ยืนยันลบ ${items.length} รายการ`):"ยืนยันลบรายการ"}
           </button>
         </div>
       </section>
@@ -487,6 +494,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
               </label>
             </div>
             <p className="text-xs font-medium text-slate-600">สามารถสลับหน่วย กก. / ขีด / กรัม โดยแปลงราคาอ้างอิงอย่างแม่นยำ · ยอดสต๊อกใช้กิโลกรัมเหมือนเดิม {editing.id ? "· เปลี่ยนหน่วยนับหรือฐานสต๊อกได้เฉพาะวัสดุที่ไม่มีประวัติและยอดสต๊อก ต้องระบุราคาใหม่" : ""}</p>
+            {editing.id && !isRecyclingUnitConversionCompatible(catalogItems.find(item=>item.id===editing.id)?.priceUnit??editing.price_unit,editing.price_unit) && <p role="status" className="rounded-lg bg-amber-50 p-2 text-sm text-amber-900">หน่วยใหม่ต่างจากหน่วยเดิม กรุณากรอกราคารับซื้อและขายใหม่ หากมีสต๊อกหรือประวัติ ระบบจะรักษาหน่วยเดิมไว้</p>}
           </fieldset>
 
           <fieldset className="space-y-3 border-t border-slate-200 pt-4">
@@ -540,6 +548,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
             </div>
           </fieldset>
         </div>
+        {unitLocked && editing.id && <button type="button" disabled={busy} onClick={()=>{setEditing(current=>current?{...current,id:undefined,sku:""}:current);setUnitLocked(false);setError("กรอกรหัส SKU ใหม่และตรวจสอบราคาเพื่อสร้างวัสดุแยก โดยไม่เปลี่ยนวัสดุหรือสต๊อกเดิม");}} className="mx-5 mb-2 rounded-lg border border-blue-300 p-2 text-sm font-bold text-blue-800">สร้างวัสดุหน่วยใหม่ (ใช้ SKU ใหม่)</button>}
         {error && <p role="alert" className="mx-5 mb-2 shrink-0 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">{error}</p>}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3">
           <p className="max-w-xs text-xs text-slate-500">สาขาที่เลือก: {branches.find(b => b.id === editingBranchId)?.name ?? "ยังไม่เลือก"} · การเพิ่มวัสดุไม่ใช่การเพิ่มยอดสต๊อก</p>
