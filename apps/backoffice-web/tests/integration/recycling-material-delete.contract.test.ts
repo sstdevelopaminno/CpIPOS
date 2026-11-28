@@ -54,7 +54,7 @@ describe("CUSTOM Recycling material removal - single and all items",()=>{
     expect(api).toContain("p_skip_stock:skipStock");
     expect(api).toContain("recycling_material_has_stock");
     expect(api).toContain("retained_count:retainedIds.length");
-    expect(ui).toContain("สร้างวัสดุหน่วยใหม่ (ใช้ SKU ใหม่)");
+    expect(ui).toContain('data-testid="recycling-unit-correction"');
     expect(ui).toContain("setUnitLocked(payload?.error?.code");
     expect(api).toContain("recycling_material_bulk_limit");
     expect(api).toContain("appendAuditLog({");

@@ -20,12 +20,13 @@ type CatalogPayload = {
   buy_price?: unknown;
   sell_price?: unknown;
   image_url?: unknown;
+  unit_correction?: unknown;
 };
 
 export async function POST(request: Request) {
   try {
     const scope = await requirePosSession();
-    const { tenant_id: tenantId, role } = scope.session;
+    const { tenant_id: tenantId, role, user_id: actorId } = scope.session;
     if (role !== "owner" && role !== "manager") {
       return fail("recycling_catalog_forbidden", "Only owner and manager may change recycling material prices.", 403);
     }
@@ -102,11 +103,32 @@ export async function POST(request: Request) {
     };
     // The RPC locks the same product row as checkout before checking history.
     // Missing RPC must fail closed; never fall back to an unguarded update.
-    const { data, error } = id
+    const correction = body.unit_correction;
+    const c = correction && typeof correction==="object" && !Array.isArray(correction) ? correction as Record<string,unknown> : null;
+    const qtyPattern=/^\d{1,12}(?:\.\d{1,6})?$/;
+    const isQuantity=(v:unknown)=>typeof v==="string" && qtyPattern.test(v);
+    if (correction !== undefined && (!id || !c || c.confirmed!==true || c.expected_unit!==previousUnit ||
+      !isQuantity(c.expected_quantity) || !isQuantity(c.new_quantity) ||
+      !(c.expected_revision===null || typeof c.expected_revision==="string" && Number.isFinite(Date.parse(c.expected_revision))) ||
+      typeof c.reason!=="string" || c.reason.trim().length<10 || c.reason.trim().length>500 ||
+      (priceBasis==="piece" && !Number.isInteger(Number(c.new_quantity))))) {
+      return fail("recycling_unit_correction_invalid","กรุณาตรวจนับจำนวนสต๊อกใหม่ ยืนยันและระบุเหตุผล หรือรีเฟรชหากข้อมูลเดิมเปลี่ยนแล้ว",422);
+    }
+    const { data, error } = id && c
+      ? await db.rpc("recycling_correct_material_unit_guarded",{
+          p_tenant_id:tenantId,p_branch_id:branchId,p_product_id:id,p_expected_unit:c.expected_unit,
+          p_sku:sku,p_name:name,p_category:category,p_price:sellPrice,p_basis:priceBasis,p_unit:priceUnit,
+          p_buy_price:buyPrice,p_image_url:imageUrl||null,p_actor_id:actorId,p_expected_quantity:c.expected_quantity,
+          p_expected_revision:c.expected_revision,p_new_quantity:c.new_quantity,p_reason:c.reason
+        })
+      : id
       ? await db.rpc("recycling_edit_material_guarded", {p_tenant_id:tenantId,p_branch_id:branchId,p_product_id:id,p_expected_unit:previousUnit,p_sku:sku,p_name:name,p_category:category,p_price:sellPrice,p_basis:priceBasis,p_unit:priceUnit,p_buy_price:buyPrice,p_image_url:imageUrl||null})
       : await db.from("products").insert({ ...patch, tenant_id: tenantId, branch_id: branchId, is_active: true }).select("id,sku,name,category,price,sell_unit,metadata").single();
     if (error) {
-      if (error.message === "recycling_material_unit_history_locked") return fail("price_basis_locked", "วัสดุนี้มีประวัติหรือสต๊อกเดิม เปลี่ยนหน่วยฐานโดยตรงไม่ได้ ให้กดสร้างวัสดุหน่วยใหม่เพื่อเก็บยอดเดิมแยกกัน",409);
+      if (error.message === "recycling_material_unit_history_locked") return fail("price_basis_locked","กรุณายืนยันจำนวนสต๊อกในหน่วยใหม่และเหตุผลก่อนบันทึก SKU เดิม",409);
+      if (error.message === "recycling_unit_correction_stale_stock") return fail("recycling_unit_correction_stale_stock","ยอดสต๊อกเปลี่ยนระหว่างแก้ไข กรุณารีเฟรชและตรวจนับใหม่",409);
+      if (error.message === "recycling_unit_correction_requires_adjustment") return fail("recycling_unit_correction_requires_adjustment","การแก้หน่วยไม่ใช่การเพิ่มหรือล้างสต๊อก กรุณาตรวจสอบจำนวนและมูลค่าคงเหลือ",409);
+      if (error.message === "recycling_unit_correction_invalid" || error.message === "recycling_unit_correction_not_needed") return fail("recycling_unit_correction_invalid","ข้อมูลแก้หน่วยไม่ถูกต้อง ต้องใช้ SKU เดิมและระบุจำนวนจริง",422);
       if (error.message === "recycling_material_unit_changed") return fail("recycling_material_unit_changed","หน่วยวัสดุเปลี่ยนแล้ว กรุณารีเฟรชก่อนบันทึก",409);
       if (error.message === "recycling_unit_inactive") return fail("recycling_unit_inactive","หน่วยราคานี้ไม่เปิดใช้งานในสาขา",409);
       if (error.code === "23505") return fail("duplicate_material_sku", "This barcode/SKU is already registered for this branch.", 409);
@@ -124,7 +146,7 @@ export async function POST(request: Request) {
       console.error("[recycling-catalog] persisted unit confirmation failed",{code:readError?.code});
       return fail("recycling_unit_readback_failed","ยังยืนยันหน่วยราคาใหม่จากฐานข้อมูลไม่ได้ กรุณารีเฟรชรายการก่อนลองใหม่",409);
     }
-    const response = ok({ material: persisted });
+    const response = ok({ material: persisted, ...(c ? {unit_correction:{quantity_base:Number(c.new_quantity)}} : {}) });
     response.headers.set("Cache-Control","private, no-store");
     return response;
   } catch (error) {

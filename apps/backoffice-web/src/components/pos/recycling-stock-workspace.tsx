@@ -70,6 +70,11 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   const [skipStock,setSkipStock]=useState(false);
   const deletePhrase=skipStock?"ลบเฉพาะไม่มีสต๊อก":"ลบทั้งหมด";
   const [unitLocked,setUnitLocked]=useState(false);
+  const [unitOrigin,setUnitOrigin]=useState<RecyclingCatalogItem|null>(null);
+  const [correctedQuantity,setCorrectedQuantity]=useState("");
+  const [correctionReason,setCorrectionReason]=useState("");
+  const [correctionConfirmed,setCorrectionConfirmed]=useState(false);
+  const needsCorrection=Boolean(editing?.id && unitOrigin && !isRecyclingUnitConversionCompatible(unitOrigin.priceUnit,editing.price_unit));
   const [deleteError,setDeleteError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -83,7 +88,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   function edit(item?: RecyclingCatalogItem) {
     // New materials require an explicit branch choice in the dialog, even
     // when the visible listing has a default branch.
-    setPhotoFile(null);setUnitLocked(false);
+    setPhotoFile(null);setUnitLocked(false);setUnitOrigin(item??null);setCorrectedQuantity("");setCorrectionReason("");setCorrectionConfirmed(false);
     setEditingBranchId(item ? branchId : "");
     setError("");
     setNotice("");
@@ -97,7 +102,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   }
 
   function selectPriceUnit(nextUnit: RecyclingPriceUnit) {
-    setUnitLocked(false);setError("");
+    setUnitLocked(false);setError("");setCorrectedQuantity("");setCorrectionConfirmed(false);
     setEditing(current => {
       if (!current || !isRecyclingPriceUnit(nextUnit) || (!unitRows.some(u=>u.active&&u.code===nextUnit) && nextUnit!==current.price_unit)) return current;
       const nextBasis = getRecyclingPriceBasis(nextUnit);
@@ -150,6 +155,14 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
       setError("กรุณาระบุราคาที่แปลงเป็นหน่วยฐานได้ตรงสตางค์: บาท/กก. 2, บาท/ขีด 3, บาท/กรัม 5 ตำแหน่ง");
       return;
     }
+    if (needsCorrection && (!unitOrigin || unitOrigin.quantityBase===null || unitOrigin.stockRevision===undefined ||
+      !/^\d{1,12}(?:\.\d{1,6})?$/.test(correctedQuantity) || !correctionConfirmed ||
+      correctionReason.trim().length<10 || correctionReason.trim().length>500 ||
+      (editing.price_basis==="piece"&&!Number.isInteger(Number(correctedQuantity))) ||
+      (unitOrigin.quantityBase===0)!==(Number(correctedQuantity)===0) || editing.sku!==unitOrigin.sku)) {
+      setError("กรุณาใช้ SKU เดิม ตรวจนับจำนวนในหน่วยใหม่ ระบุเหตุผลอย่างน้อย 10 ตัวอักษรและยืนยัน หากยอดเดิมไม่พร้อมให้รีเฟรช");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -160,7 +173,12 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
           ...editing,
           branch_id: editingBranchId,
           buy_price: editing.buy_price,
-          sell_price: editing.sell_price
+          sell_price: editing.sell_price,
+          ...(needsCorrection&&unitOrigin?{unit_correction:{
+            expected_unit:unitOrigin.priceUnit,expected_quantity:String(unitOrigin.quantityBase),
+            expected_revision:unitOrigin.stockRevision,new_quantity:correctedQuantity,
+            reason:correctionReason.trim(),confirmed:correctionConfirmed
+          }}:{})
         })
       });
       const payload = await response.json().catch(() => null) as {
@@ -182,6 +200,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
       if (existing) {
         setVerifiedEdit({source:items,item:{...existing,sku:editing.sku,name:editing.name,category:editing.category,
           priceBasis:editing.price_basis,priceUnit:editing.price_unit,
+          ...(needsCorrection?{quantityBase:Number(correctedQuantity),stockRevision:undefined}:{}),
           buyPrice:parseRecyclingUnitPrice(editing.buy_price,editing.price_unit),
           sellPrice:parseRecyclingUnitPrice(editing.sell_price,editing.price_unit),imageUrl:editing.image_url||null}});
       }
@@ -493,8 +512,19 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
                 {editingBranchId&&branches.some(b=>b.id===editingBranchId&&b.canManage)&&<button type="button" onClick={()=>setUnitsOpen(true)} className="mt-2 text-blue-700">+ เพิ่ม / ลบหน่วยราคามาตรฐาน</button>}
               </label>
             </div>
-            <p className="text-xs font-medium text-slate-600">สามารถสลับหน่วย กก. / ขีด / กรัม โดยแปลงราคาอ้างอิงอย่างแม่นยำ · ยอดสต๊อกใช้กิโลกรัมเหมือนเดิม {editing.id ? "· เปลี่ยนหน่วยนับหรือฐานสต๊อกได้เฉพาะวัสดุที่ไม่มีประวัติและยอดสต๊อก ต้องระบุราคาใหม่" : ""}</p>
-            {editing.id && !isRecyclingUnitConversionCompatible(catalogItems.find(item=>item.id===editing.id)?.priceUnit??editing.price_unit,editing.price_unit) && <p role="status" className="rounded-lg bg-amber-50 p-2 text-sm text-amber-900">หน่วยใหม่ต่างจากหน่วยเดิม กรุณากรอกราคารับซื้อและขายใหม่ หากมีสต๊อกหรือประวัติ ระบบจะรักษาหน่วยเดิมไว้</p>}
+            <p className="text-xs font-medium text-slate-600">สามารถสลับหน่วย กก. / ขีด / กรัม โดยแปลงราคาอ้างอิงอย่างแม่นยำ · ยอดสต๊อกใช้กิโลกรัมเหมือนเดิม {editing.id ? "· เปลี่ยนหน่วยนับหรือฐานสต๊อกของ SKU เดิมได้เมื่อยืนยันจำนวนจริงและราคาใหม่" : ""}</p>
+            {needsCorrection && unitOrigin && <section data-testid="recycling-unit-correction" className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-slate-900">
+              <p className="font-bold">แก้ไขหน่วยของ SKU เดิม · {unitOrigin.sku}</p>
+              <p>ยอดเดิม: {unitOrigin.quantityBase===null?"ยังตรวจสอบไม่ได้":unitOrigin.quantityBase} {unitOrigin.priceBasis==="kg"?"กก.":priceUnitLabel(unitOrigin.priceUnit)} → หน่วยสต๊อกใหม่: {editing.price_basis==="kg"?"กก.":priceUnitLabel(editing.price_unit)}</p>
+              <label className="block font-semibold">จำนวนสต๊อกที่ตรวจนับจริงในหน่วยใหม่
+                <input required inputMode="decimal" type="number" min="0" max="999999999999.999999" step={editing.price_basis==="piece"?1:0.000001} value={correctedQuantity} onChange={e=>{setCorrectedQuantity(e.target.value);setCorrectionConfirmed(false);}} className="mt-1 block h-10 w-full rounded border border-amber-300 bg-white px-2"/>
+              </label>
+              <label className="block font-semibold">เหตุผลในการแก้ไขหน่วย
+                <input required minLength={10} maxLength={500} value={correctionReason} onChange={e=>{setCorrectionReason(e.target.value);setCorrectionConfirmed(false);}} placeholder="เช่น บันทึกหน่วยวัสดุผิดจากการรับซื้อ" className="mt-1 block h-10 w-full rounded border border-amber-300 bg-white px-2"/>
+              </label>
+              <p className="text-xs">มูลค่าต้นทุนและบิลเดิมไม่เปลี่ยน การยกเลิกบิลก่อนการแก้หน่วยต้องให้ฝ่ายบัญชีตรวจสอบ ระบบจะไม่ย้อนยอดจากหน่วยเก่าโดยอัตโนมัติ</p>
+              <label className="flex items-start gap-2"><input required type="checkbox" checked={correctionConfirmed} onChange={e=>setCorrectionConfirmed(e.target.checked)}/> ยืนยันจำนวนจริงในหน่วยใหม่และเข้าใจว่าประวัติบิลเดิมจะคงอยู่</label>
+            </section>}
           </fieldset>
 
           <fieldset className="space-y-3 border-t border-slate-200 pt-4">
@@ -548,7 +578,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
             </div>
           </fieldset>
         </div>
-        {unitLocked && editing.id && <button type="button" disabled={busy} onClick={()=>{setEditing(current=>current?{...current,id:undefined,sku:""}:current);setUnitLocked(false);setError("กรอกรหัส SKU ใหม่และตรวจสอบราคาเพื่อสร้างวัสดุแยก โดยไม่เปลี่ยนวัสดุหรือสต๊อกเดิม");}} className="mx-5 mb-2 rounded-lg border border-blue-300 p-2 text-sm font-bold text-blue-800">สร้างวัสดุหน่วยใหม่ (ใช้ SKU ใหม่)</button>}
+        {unitLocked && editing.id && <p className="mx-5 mb-2 text-xs font-bold text-amber-800">กรุณายืนยันการแก้หน่วยในแบบฟอร์ม หรือรีเฟรชเพื่อโหลดสต๊อกล่าสุด</p>}
         {error && <p role="alert" className="mx-5 mb-2 shrink-0 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">{error}</p>}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3">
           <p className="max-w-xs text-xs text-slate-500">สาขาที่เลือก: {branches.find(b => b.id === editingBranchId)?.name ?? "ยังไม่เลือก"} · การเพิ่มวัสดุไม่ใช่การเพิ่มยอดสต๊อก</p>
