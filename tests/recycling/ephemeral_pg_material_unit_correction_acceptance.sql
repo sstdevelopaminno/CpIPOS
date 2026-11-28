@@ -1,4 +1,4 @@
--- Disposable database: real posting, unit correction, guarded reversal.
+-- Disposable database: exercise the production VAT-aware posting RPC, unit correction and guarded reversal.
 begin;
 do $uat$
 declare
@@ -13,7 +13,7 @@ begin
  insert into public.products(id,tenant_id,branch_id,sku,name,category,price,sell_unit,metadata)
  values(p,t,b,'UAT-CORRECT-UNIT','Synthetic carton','UAT',18,'kg','{"business_mode":"recycling","recycling_price_basis":"kg","recycling_price_unit":"kg","recycling_buy_price":15}');
  insert into public.shifts(id,tenant_id,branch_id,opening_cash,status) values(sh,t,b,200,'open');
- r:=public.recycling_post_transaction(t,b,sh,cashier,'d3000000-0000-4000-8000-000000000003','buy','credit','Synthetic supplier',
+ r:=public.recycling_post_transaction_vat(t,b,sh,cashier,'d3000000-0000-4000-8000-000000000003','buy','credit','Synthetic supplier',
  jsonb_build_array(jsonb_build_object('product_id',p,'quantity',3,'unit','kg','expected_price',15)));
  old_tx:=(r->>'id')::uuid;
  select updated_at into rev from public.recycling_stock_balances where product_id=p;
@@ -34,7 +34,7 @@ begin
  perform public.recycling_void_unposted_transaction(t,b,old_tx,actor,'d3000000-0000-4000-8000-000000000004','Attempt old unit reversal',true,false);
  raise exception 'OLD_VOID_ACCEPTED';
  exception when others then if sqlerrm<>'recycling_void_material_has_later_movement' then raise; end if; end;
- r:=public.recycling_post_transaction(t,b,sh,cashier,'d3000000-0000-4000-8000-000000000005','sell','credit','Synthetic buyer',
+ r:=public.recycling_post_transaction_vat(t,b,sh,cashier,'d3000000-0000-4000-8000-000000000005','sell','credit','Synthetic buyer',
  jsonb_build_array(jsonb_build_object('product_id',p,'quantity',1,'unit','carton','expected_price',18)));
  new_tx:=(r->>'id')::uuid;
  if not exists(select 1 from public.recycling_stock_balances where product_id=p and quantity_base=2 and carrying_cost_minor=3000 and last_transaction_id=new_tx) then raise exception 'NEW_UNIT_SALE_FAILED'; end if;
