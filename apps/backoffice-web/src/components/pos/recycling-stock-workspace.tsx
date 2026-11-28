@@ -539,8 +539,8 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
               </div>
             </div>
           </fieldset>
-          {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">{error}</p>}
         </div>
+        {error && <p role="alert" className="mx-5 mb-2 shrink-0 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">{error}</p>}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3">
           <p className="max-w-xs text-xs text-slate-500">สาขาที่เลือก: {branches.find(b => b.id === editingBranchId)?.name ?? "ยังไม่เลือก"} · การเพิ่มวัสดุไม่ใช่การเพิ่มยอดสต๊อก</p>
           <div className="flex gap-2">
