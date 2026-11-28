@@ -53,3 +53,8 @@ export function formatRecyclingUnitPrice(price: number | null | undefined, unit:
   const fraction = (BigInt(cents) % divisor).toString().padStart((isCustomRecyclingUnit(unit)?2:PRICE_DECIMALS[unit]), "0").replace(/0+$/, "");
   return fraction ? whole.toString() + "." + fraction : whole.toString();
 }
+
+/** Only weight quotes share a canonical stock/price unit. Other unit changes require new prices and an unused material. */
+export function isRecyclingUnitConversionCompatible(previous: RecyclingPriceUnit, next: RecyclingPriceUnit): boolean {
+  return previous === next || (getRecyclingPriceBasis(previous) === "kg" && getRecyclingPriceBasis(next) === "kg");
+}

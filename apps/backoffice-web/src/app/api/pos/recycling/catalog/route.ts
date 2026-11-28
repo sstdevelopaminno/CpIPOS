@@ -66,6 +66,7 @@ export async function POST(request: Request) {
     const id = typeof body.id === "string" && /^[0-9a-f]{8}-[0-9a-f-]{27,36}$/i.test(body.id)
       ? body.id : null;
     let metadata: Record<string, unknown> = {};
+    let previousUnit: string | null = null;
     if (id) {
       const { data: existing, error } = await db.from("products")
         .select("id,sell_unit,metadata").eq("id", id).eq("tenant_id", tenantId)
@@ -78,12 +79,10 @@ export async function POST(request: Request) {
         return fail("not_recycling_material", "Cannot change an unrelated POS product from Recycling catalog.", 403);
       }
       const previousBasis = metadata.recycling_price_basis === "piece" || existing.sell_unit === "piece" ? "piece" : "kg";
-      // Unit changes need a controlled stock conversion/migration workflow.
-      if (previousBasis === "piece" && (metadata.recycling_price_unit ?? "piece") !== priceUnit) return fail("count_unit_locked", "กรุณาสร้าง SKU ใหม่เมื่อเปลี่ยนหน่วยนับ ไม่สามารถเปลี่ยนหน่วยนับของสต๊อกเดิมได้",409);
-      if (previousBasis !== priceBasis) return fail("price_basis_locked", "Material price basis cannot be changed after creation.", 409);
+      previousUnit = typeof metadata.recycling_price_unit === "string" ? metadata.recycling_price_unit : previousBasis;
     }
-    // A removed unit remains immutable on existing products, but cannot be assigned to a new SKU.
-    if (!id || (metadata.recycling_price_unit ?? (metadata.recycling_price_basis === "piece" ? "piece" : "kg")) !== priceUnit) {
+    // Retired units may only remain on their original material.
+    if (!id || previousUnit !== priceUnit) {
       const units=await getRecyclingPriceUnits(tenantId,branchId);
       if(!units.some(u=>u.code===priceUnit&&u.active))return fail("recycling_unit_inactive","หน่วยราคานี้ไม่เปิดใช้งานในสาขา",409);
     }
@@ -101,11 +100,15 @@ export async function POST(request: Request) {
         image_url: imageUrl || null
       }
     };
-    const query = id
-      ? db.from("products").update(patch).eq("id", id).eq("tenant_id", tenantId).eq("branch_id", branchId)
-      : db.from("products").insert({ ...patch, tenant_id: tenantId, branch_id: branchId, is_active: true });
-    const { data, error } = await query.select("id,sku,name,category,price,sell_unit,metadata").single();
+    // The RPC locks the same product row as checkout before checking history.
+    // Missing RPC must fail closed; never fall back to an unguarded update.
+    const { data, error } = id
+      ? await db.rpc("recycling_edit_material_guarded", {p_tenant_id:tenantId,p_branch_id:branchId,p_product_id:id,p_expected_unit:previousUnit,p_sku:sku,p_name:name,p_category:category,p_price:sellPrice,p_basis:priceBasis,p_unit:priceUnit,p_buy_price:buyPrice,p_image_url:imageUrl||null})
+      : await db.from("products").insert({ ...patch, tenant_id: tenantId, branch_id: branchId, is_active: true }).select("id,sku,name,category,price,sell_unit,metadata").single();
     if (error) {
+      if (error.message === "recycling_material_unit_history_locked") return fail("price_basis_locked", "วัสดุนี้มีประวัติธุรกรรมหรือยอดสต๊อกเดิม กรุณาสร้าง SKU ใหม่เมื่อเปลี่ยนหน่วยนับหรือฐานสต๊อก",409);
+      if (error.message === "recycling_material_unit_changed") return fail("recycling_material_unit_changed","หน่วยวัสดุเปลี่ยนแล้ว กรุณารีเฟรชก่อนบันทึก",409);
+      if (error.message === "recycling_unit_inactive") return fail("recycling_unit_inactive","หน่วยราคานี้ไม่เปิดใช้งานในสาขา",409);
       if (error.code === "23505") return fail("duplicate_material_sku", "This barcode/SKU is already registered for this branch.", 409);
       return fail("recycling_catalog_save_failed", "Unable to save material.", 500);
     }
