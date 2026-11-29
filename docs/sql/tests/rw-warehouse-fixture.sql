@@ -40,3 +40,6 @@ insert into recipes(tenant_id,branch_id,product_id,ingredient_id,quantity_per_it
 
 insert into users_profiles(id) values ('00000000-0000-0000-0000-000000000031'),('00000000-0000-0000-0000-000000000032');
 insert into user_branch_roles values ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000032','accountant');
+
+-- Procurement invoker checks active tenant and user profile in the disposable schema.
+grant select on public.tenants,public.users_profiles to service_role;
