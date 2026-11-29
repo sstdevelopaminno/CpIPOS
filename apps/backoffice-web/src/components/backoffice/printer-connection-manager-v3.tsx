@@ -39,6 +39,7 @@ type History = {
   id: string;
   printer_profile_id: string | null;
   event_type: string;
+  details?: { outcome?: string; error_code?: string } | null;
   device_name: string;
   brand: string | null;
   model: string | null;
@@ -754,7 +755,7 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
           <strong>{item.device_name}</strong>
           <span>{item.brand || tr("ทั่วไป")} {item.model || ""}</span>
           <span>{item.connection_mode?.toUpperCase() || "-"} · {item.paper_width_mm || "-"}mm</span>
-          <span>{tr(historyLabel(item.event_type))}</span>
+          <span>{tr(historyLabel(item.event_type === "test_print_requested" && item.details?.outcome === "failed" ? "test_print_failed" : item.event_type))}</span>
           <div className={styles.actions}>
             <span>{fmt(item.created_at)}</span>
             {item.can_reconnect && item.printer_profile_id ? <button className={styles.secondary} onClick={() => void reconnectPrinter(item.printer_profile_id!, item.id)} disabled={busy === `reconnect:${item.id}`}>{busy === `reconnect:${item.id}` ? tr("กำลังเชื่อมต่อ...") : tr("เชื่อมต่อใหม่")}</button> : null}
