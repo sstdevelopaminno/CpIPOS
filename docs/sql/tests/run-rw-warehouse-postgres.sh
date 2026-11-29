@@ -18,6 +18,7 @@ done
 "${PSQL[@]}" -f docs/sql/tests/rw-procurement-order-assertions.sql
 "${PSQL[@]}" -f docs/sql/rw-supplier-invoice-ap-candidate.sql
 "${PSQL[@]}" -f docs/sql/rw-ap-review-candidate.sql
+"${PSQL[@]}" -f docs/sql/rw-ap-finance-posting-candidate.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-supplier-invoice-ap-assertions.sql
 # Separate connections. Simulate the existing POS delta writer holding a row lock.
 # Receipt must wait and apply its delta to the updated quantity, not a stale snapshot.

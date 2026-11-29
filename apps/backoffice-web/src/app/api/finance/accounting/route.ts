@@ -2,7 +2,7 @@ import { fail, ok } from "@/lib/http";
 import {
   accountingIdentity, accountingBranches, accountingDocuments, accountingAging,
   accountingAccounts, accountingCreate, accountingTransition, accountingPost,
-  accountingCreateAccount, accountingJournals, accountingJournalDetail, accountingDocumentDetail, accountingWarehouseIntents, accountingPostWarehouseTransfer, accountingRwApReview,
+  accountingCreateAccount, accountingJournals, accountingJournalDetail, accountingDocumentDetail, accountingWarehouseIntents, accountingPostWarehouseTransfer, accountingRwApReview, accountingRwApReport, accountingRwApConfigure, accountingRwApApprove,
   FinanceAccountingError
 } from "@/lib/server/finance-accounting-workflow";
 import { todayBangkok } from "@/lib/finance-sales-analytics";
@@ -33,6 +33,8 @@ export async function GET(request:Request) {
       return nonCache(ok({branches:await accountingBranches(identity)}));
     if(view==="accounts")
       return nonCache(ok(await accountingAccounts(identity)));
+    if(view==="rw_ap_finance")
+      return nonCache(ok(await accountingRwApReport(identity,branch,url.searchParams.get("asOf")??todayBangkok())));
     if(view==="rw_ap_review")
       return nonCache(ok(await accountingRwApReview(identity,branch)));
     if(view==="warehouse_reconciliation")
@@ -67,6 +69,8 @@ export async function POST(request:Request) {
     const identity=await accountingIdentity("main.finance");
     let result:unknown;
     switch(body.action) {
+      case "rw_ap_configure": result=await accountingRwApConfigure(identity,body); break;
+      case "rw_ap_approve": result=await accountingRwApApprove(identity,body); break;
       case "post_warehouse_reclassification": result=await accountingPostWarehouseTransfer(identity,body); break;
       case "create_document": result=await accountingCreate(identity,body); break;
       case "transition_document": result=await accountingTransition(identity,body); break;
