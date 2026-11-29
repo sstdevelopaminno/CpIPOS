@@ -20,6 +20,8 @@ export async function POST(req:Request){
   const r=await db.rpc("rw_catalog_save_v1",{p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId,p_product:c.productId,p_expected_updated_at:c.expectedUpdatedAt,p_sku:c.sku,p_name:c.name,p_category:c.category,p_store_price:c.storePrice,p_online_price:c.onlinePrice,p_special_price:c.specialPrice,p_wholesale_price:c.wholesalePrice,p_recommended:c.recommended});
   if(r.error){const code=r.error.message?.split("\n")[0]??"";
    if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED"].includes(code))return nc(fail("RW_FORBIDDEN","Access denied.",403));
+   if(code==="RW_CATALOG_NOT_ENABLED")return nc(fail(code,"Branch catalog is not enabled.",503));
+   if(code==="RW_INVALID_CATALOG")return nc(fail(code,"Invalid product details.",422));
    if(r.error.code==="23505"||["RW_CATALOG_CONFLICT","RW_MAPPING_REVIEW","RW_DUPLICATE_SKU","RW_DUPLICATE_NAME"].includes(code))return nc(fail(r.error.code==="23505"?"RW_DUPLICATE_SKU":code,"Reload or review the product before saving.",409));
    return nc(fail("RW_CATALOG_UNAVAILABLE","Product save unavailable.",503));
   }
