@@ -51,6 +51,24 @@ revoke all on public.rw_sale_price_rules,public.rw_credit_customers,public.rw_sa
 grant select on public.rw_sale_price_rules,public.rw_credit_customers to service_role;
 grant select,insert on public.rw_sale_test_orders,public.rw_sale_test_lines,public.rw_ar_test_receipts to service_role;
 
+-- Full reversal events are immutable. No synthetic command may execute on production.
+create table public.rw_sale_test_reversals (
+ tenant_id uuid not null, id uuid not null, sale_id uuid not null, branch_id uuid not null references public.branches(id),
+ reviewer uuid not null, reason text not null check(length(btrim(reason)) between 12 and 200),
+ refund_minor bigint not null check(refund_minor>=0), cancelled_ar_minor bigint not null check(cancelled_ar_minor>=0),
+ cogs_minor bigint not null check(cogs_minor>=0), refund_evidence text,
+ created_at timestamptz not null default now(),
+ primary key(tenant_id,id), unique(tenant_id,sale_id),unique(tenant_id,refund_evidence),
+ foreign key(tenant_id,sale_id) references public.rw_sale_test_orders(tenant_id,id),
+ check((refund_minor=0 and refund_evidence is null) or (refund_minor>0 and refund_evidence is not null and refund_evidence like 'SYNTHETIC:%')),
+ check((refund_minor>0 and cancelled_ar_minor=0) or (cancelled_ar_minor>0 and refund_minor=0))
+);
+alter table public.rw_sale_test_reversals enable row level security;
+revoke all on public.rw_sale_test_reversals from public,anon,authenticated,service_role;
+grant select,insert on public.rw_sale_test_reversals to service_role;
+-- Same evidence reference cannot authorize another synthetic cash/transfer sale.
+create unique index rw_sale_test_tender_evidence on public.rw_sale_test_orders(tenant_id,(request_snapshot->>'evidence')) where payment<>'credit';
+
 create function public.rw_sale_test_candidate(p_tenant uuid,p_branch uuid,p_actor uuid,p_request uuid,p_customer uuid,p_payment text,p_due date,p_lines jsonb,p_evidence text)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $sale$
 declare prior public.rw_sale_test_orders%rowtype; customer public.rw_credit_customers%rowtype;
@@ -118,7 +136,7 @@ begin
  end loop;
  if p_customer is not null then
   select coalesce(sum(s.total_minor),0)-coalesce((select sum(r.amount_minor) from public.rw_ar_test_receipts r join public.rw_sale_test_orders o on o.tenant_id=r.tenant_id and o.id=r.sale_id where o.tenant_id=p_tenant and o.customer_id=p_customer),0)
-   into exposure from public.rw_sale_test_orders s where s.tenant_id=p_tenant and s.customer_id=p_customer and s.payment='credit';
+   into exposure from public.rw_sale_test_orders s where s.tenant_id=p_tenant and s.customer_id=p_customer and s.payment='credit' and not exists(select 1 from public.rw_sale_test_reversals v where v.tenant_id=s.tenant_id and v.sale_id=s.id);
   if exposure<0 or exposure+total>customer.credit_limit_minor then raise exception 'CREDIT_LIMIT_EXCEEDED'; end if;
  end if;
  -- All rows, movement evidence and sale snapshots commit together or roll back.
@@ -149,6 +167,7 @@ begin
  if s.actor_id=p_actor then raise exception 'AR_SEPARATE_REVIEW_REQUIRED'; end if;
  perform pg_advisory_xact_lock(hashtextextended('rw-ar:'||p_tenant::text||':'||p_id::text,0));
  perform pg_advisory_xact_lock(hashtextextended('rw-credit:'||p_tenant::text||':'||s.customer_id::text,0));
+ if exists(select 1 from public.rw_sale_test_reversals v where v.tenant_id=p_tenant and v.sale_id=p_sale) then raise exception 'RW_SALE_REVERSED'; end if;
  select * into prior from public.rw_ar_test_receipts where tenant_id=p_tenant and id=p_id;
  if found then
   if prior.sale_id<>p_sale or prior.actor_id<>p_actor or prior.amount_minor<>p_amount or prior.method<>p_method or prior.evidence_ref<>p_evidence then raise exception 'REQUEST_CONFLICT'; end if;
@@ -161,4 +180,101 @@ begin
 end $ar$;
 revoke all on function public.rw_sale_test_candidate(uuid,uuid,uuid,uuid,uuid,text,date,jsonb,text),public.rw_ar_test_receive_candidate(uuid,uuid,uuid,uuid,uuid,bigint,text,text) from public,anon,authenticated;
 grant execute on function public.rw_sale_test_candidate(uuid,uuid,uuid,uuid,uuid,text,date,jsonb,text),public.rw_ar_test_receive_candidate(uuid,uuid,uuid,uuid,uuid,bigint,text,text) to service_role;
+-- Full return only. Accountant must be distinct from cashier.
+-- An unpaid credit sale may be cancelled; a partially/fully collected credit sale
+-- requires a separate refund/allocation workflow and is rejected.
+create function public.rw_reverse_sale_test_candidate(p_tenant uuid,p_branch uuid,p_actor uuid,p_id uuid,p_sale uuid,p_reason text,p_refund_evidence text)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $reverse$
+declare s public.rw_sale_test_orders%rowtype; old public.rw_sale_test_reversals%rowtype;
+ l public.rw_sale_test_lines%rowtype; stock public.ingredients%rowtype;
+ refund bigint:=0; cancelled bigint:=0; original_count bigint; original_qty numeric;
+begin
+ if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED'; end if;
+ perform public.rw_ap_review_candidate(p_tenant,p_branch,p_actor,true,null);
+ if p_id is null or p_sale is null or p_reason is null or length(btrim(p_reason)) not between 12 and 200 then raise exception 'INVALID_RW_REVERSAL'; end if;
+ select * into s from public.rw_sale_test_orders where tenant_id=p_tenant and branch_id=p_branch and id=p_sale;
+ if not found then raise exception 'RW_SALE_NOT_FOUND'; end if;
+ if s.actor_id=p_actor then raise exception 'RW_SEPARATE_REVIEW_REQUIRED'; end if;
+ perform pg_advisory_xact_lock(hashtextextended('rw-reversal-request:'||p_tenant::text||':'||p_id::text,0));
+ perform pg_advisory_xact_lock(hashtextextended('rw-reversal-sale:'||p_tenant::text||':'||p_sale::text,0));
+ if s.customer_id is not null then
+  perform pg_advisory_xact_lock(hashtextextended('rw-credit:'||p_tenant::text||':'||s.customer_id::text,0));
+ end if;
+ select * into old from public.rw_sale_test_reversals where tenant_id=p_tenant and id=p_id;
+ if found then
+  if old.branch_id<>p_branch or old.sale_id<>p_sale or old.reviewer<>p_actor or old.reason<>btrim(p_reason) or old.refund_evidence is distinct from p_refund_evidence then raise exception 'REQUEST_CONFLICT'; end if;
+  return jsonb_build_object('id',old.id,'refund_minor',old.refund_minor,'cancelled_ar_minor',old.cancelled_ar_minor,'cogs_minor',old.cogs_minor);
+ end if;
+ if exists(select 1 from public.rw_sale_test_reversals where tenant_id=p_tenant and sale_id=p_sale) then raise exception 'RW_SALE_REVERSED'; end if;
+ if s.payment='credit' then
+  if p_refund_evidence is not null then raise exception 'INVALID_RW_REVERSAL'; end if;
+  if exists(select 1 from public.rw_ar_test_receipts where tenant_id=p_tenant and sale_id=p_sale) then raise exception 'RW_COLLECTED_CREDIT_REQUIRES_REFUND'; end if;
+  cancelled:=s.total_minor;
+ else
+  if p_refund_evidence is null or length(p_refund_evidence) not between 12 and 120 or p_refund_evidence not like 'SYNTHETIC:%'
+  or p_refund_evidence=s.request_snapshot->>'evidence' then raise exception 'RW_REFUND_EVIDENCE_REQUIRED'; end if;
+  refund:=s.total_minor;
+ end if;
+ if (select coalesce(sum(net_minor),0) from public.rw_sale_test_lines where tenant_id=p_tenant and sale_id=p_sale)<>s.total_minor
+ or (select coalesce(sum(cogs_minor),0) from public.rw_sale_test_lines where tenant_id=p_tenant and sale_id=p_sale)<>s.cogs_minor
+ then raise exception 'RW_SALE_SNAPSHOT_MISMATCH'; end if;
+ -- Lock in same product order as checkout. Restore original stock mapping, never
+ -- recalculate quantities from today's pack conversion or recipe.
+ for l in select * from public.rw_sale_test_lines where tenant_id=p_tenant and sale_id=p_sale order by product_id loop
+  select count(*),coalesce(sum(m.quantity_delta),0) into original_count,original_qty
+  from public.stock_movements m where m.tenant_id=p_tenant and m.branch_id=p_branch and m.ingredient_id=l.ingredient_id
+  and m.ref_table='rw_sale_test_orders' and m.ref_id=p_sale and m.movement_type='sale_deduction';
+  if original_count<>1 or original_qty<>-l.base_quantity then raise exception 'RW_STOCK_SOURCE_MISMATCH'; end if;
+  perform 1 from public.products where id=l.product_id and tenant_id=p_tenant and branch_id=p_branch for update;
+  if not found then raise exception 'PRODUCT_NOT_FOUND'; end if;
+  select * into stock from public.ingredients where id=l.ingredient_id and tenant_id=p_tenant and branch_id=p_branch and base_unit='piece' for update;
+  if not found then raise exception 'INGREDIENT_NOT_FOUND'; end if;
+  -- No invented valuation: changed cost requires exact carrying-value integration.
+  if stock.quantity_on_hand<0 or stock.quantity_on_hand<>trunc(stock.quantity_on_hand) or stock.avg_unit_cost<0
+  or round(l.base_quantity*stock.avg_unit_cost*100)<>l.cogs_minor then raise exception 'RW_RETURN_VALUATION_REVIEW_REQUIRED'; end if;
+  update public.ingredients set quantity_on_hand=quantity_on_hand+l.base_quantity where id=l.ingredient_id and tenant_id=p_tenant and branch_id=p_branch;
+  insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,ref_table,ref_id,created_by,request_id)
+  values(p_tenant,p_branch,l.ingredient_id,'manual_adjustment',l.base_quantity,'RW synthetic full return','rw_sale_test_reversals',p_id,p_actor,'rw-reversal:'||p_id::text||':'||l.product_id::text);
+ end loop;
+ insert into public.rw_sale_test_reversals(tenant_id,id,sale_id,branch_id,reviewer,reason,refund_minor,cancelled_ar_minor,cogs_minor,refund_evidence)
+ values(p_tenant,p_id,p_sale,p_branch,p_actor,btrim(p_reason),refund,cancelled,s.cogs_minor,p_refund_evidence);
+ return jsonb_build_object('id',p_id,'refund_minor',refund,'cancelled_ar_minor',cancelled,'cogs_minor',s.cogs_minor);
+end $reverse$;
+
+-- Read-only, one SQL statement snapshot over synthetic source records.
+create function public.rw_sale_reconcile_test_candidate(p_tenant uuid,p_branch uuid,p_actor uuid)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $reconcile$
+declare report jsonb;
+begin
+ if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED'; end if;
+ perform public.rw_ap_review_candidate(p_tenant,p_branch,p_actor,true,null);
+ with scoped as (
+  select s.*,v.id reversal_id,coalesce(v.refund_minor,0) refund_minor,coalesce(v.cancelled_ar_minor,0) cancelled_ar_minor,coalesce(v.cogs_minor,0) reversed_cogs,
+  coalesce((select sum(r.amount_minor) from public.rw_ar_test_receipts r where r.tenant_id=s.tenant_id and r.sale_id=s.id),0) collected
+  from public.rw_sale_test_orders s left join public.rw_sale_test_reversals v on v.tenant_id=s.tenant_id and v.sale_id=s.id and v.branch_id=s.branch_id
+  where s.tenant_id=p_tenant and s.branch_id=p_branch
+ ), line_checks as (
+  select s.id,l.product_id,l.net_minor,l.cogs_minor,
+  (select count(*) from public.stock_movements m where m.tenant_id=s.tenant_id and m.branch_id=s.branch_id and m.ingredient_id=l.ingredient_id and m.ref_table='rw_sale_test_orders' and m.ref_id=s.id and m.quantity_delta=-l.base_quantity and m.movement_type='sale_deduction')=1
+  and (select count(*) from public.stock_movements m where m.tenant_id=s.tenant_id and m.branch_id=s.branch_id and m.ingredient_id=l.ingredient_id and m.ref_table='rw_sale_test_reversals' and m.ref_id=s.reversal_id and m.quantity_delta=l.base_quantity and m.movement_type='manual_adjustment')=case when s.reversal_id is null then 0 else 1 end as movement_ok
+  from scoped s join public.rw_sale_test_lines l on l.tenant_id=s.tenant_id and l.sale_id=s.id
+ ), checked as (
+  select s.*,
+  (select coalesce(sum(l.net_minor),0) from line_checks l where l.id=s.id)=s.total_minor
+  and (select coalesce(sum(l.cogs_minor),0) from line_checks l where l.id=s.id)=s.cogs_minor
+  and not exists(select 1 from line_checks l where l.id=s.id and l.movement_ok is distinct from true)
+  and s.collected+s.cancelled_ar_minor<=s.total_minor as matches
+  from scoped s
+ )
+ select jsonb_build_object('status',case when count(*)=0 then 'NOT_EXERCISED' when count(*) filter(where matches is distinct from true)>0 then 'REVIEW' else 'MATCHED_SYNTHETIC' end,
+ 'sales_count',count(*),'reversal_count',count(reversal_id),'mismatch_count',count(*) filter(where matches is distinct from true),
+ 'net_sales_minor',coalesce(sum(total_minor-refund_minor-cancelled_ar_minor),0),
+ 'net_cogs_minor',coalesce(sum(cogs_minor-reversed_cogs),0),
+ 'ar_outstanding_minor',coalesce(sum(total_minor-collected-cancelled_ar_minor) filter(where payment='credit'),0),
+ 'synthetic_refunds_minor',coalesce(sum(refund_minor),0),'gl_verified',false,'bank_verified',false)
+ into report from checked;
+ return report;
+end $reconcile$;
+revoke all on function public.rw_reverse_sale_test_candidate(uuid,uuid,uuid,uuid,uuid,text,text),public.rw_sale_reconcile_test_candidate(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.rw_reverse_sale_test_candidate(uuid,uuid,uuid,uuid,uuid,text,text),public.rw_sale_reconcile_test_candidate(uuid,uuid,uuid) to service_role;
 commit;
