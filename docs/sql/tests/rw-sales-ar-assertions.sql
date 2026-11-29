@@ -3,7 +3,7 @@ do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception
 begin;
 -- Independent fixture; rollback before existing concurrent receipt assertion.
 update public.ingredients set quantity_on_hand=20,avg_unit_cost=2.25 where id='00000000-0000-0000-0000-000000000051';
-insert into public.rw_sale_price_rules values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000041',500,400,6,6);
+insert into public.rw_sale_price_rules(tenant_id,branch_id,product_id,retail_minor,wholesale_minor,wholesale_min_pieces,carton_pieces,pack_pieces) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000041',500,400,6,6,3);
 insert into public.rw_credit_customers(tenant_id,id,code,name,credit_limit_minor) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000701','TEST-CREDIT','Synthetic credit customer',3000);
 set local role service_role;
 do $test$
@@ -37,6 +37,9 @@ begin
  if (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>10 then raise exception 'RW_FINAL_STOCK';end if;
  if (select count(*) from public.rw_sale_test_orders where tenant_id=t)<>3 or (select count(*) from public.rw_ar_test_receipts where tenant_id=t)<>2 then raise exception 'RW_DUPLICATE_EVENTS';end if;
  if (select sum(total_minor) from public.rw_sale_test_orders where tenant_id=t and payment='credit')-(select sum(amount_minor) from public.rw_ar_test_receipts where tenant_id=t)<>1000 then raise exception 'RW_AR_OUTSTANDING';end if;
+ a:=public.rw_sale_test_candidate(t,b,owner_id,'00000000-0000-0000-0000-000000000707',null,'cash',null,'[{"product_id":"00000000-0000-0000-0000-000000000041","quantity":1,"unit":"pack"}]','SYNTHETIC: pack');
+ if (a->>'total_minor')::bigint<>1500 or (a->>'cogs_minor')::bigint<>675 then raise exception 'RW_PACK_PRICE_COGS';end if;
+ if (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>7 then raise exception 'RW_PACK_STOCK';end if;
 end $test$;
 rollback;
 select 'RW RETAIL WHOLESALE SALES AND AR PASSED';

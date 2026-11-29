@@ -7,6 +7,7 @@ create table public.rw_sale_price_rules (
  wholesale_minor bigint not null check(wholesale_minor between 1 and retail_minor),
  wholesale_min_pieces bigint not null check(wholesale_min_pieces between 1 and 999999999),
  carton_pieces bigint not null check(carton_pieces between 1 and 999999999),
+ pack_pieces bigint check(pack_pieces between 1 and 999999999),
  primary key(tenant_id,branch_id,product_id)
 );
 create table public.rw_credit_customers (
@@ -26,7 +27,7 @@ create table public.rw_sale_test_orders (
 );
 create table public.rw_sale_test_lines (
  tenant_id uuid not null, sale_id uuid not null, product_id uuid not null references public.products(id), ingredient_id uuid not null references public.ingredients(id),
- sku text not null, sale_unit text not null check(sale_unit in ('piece','carton')), entered_quantity bigint not null check(entered_quantity>0),
+ sku text not null, sale_unit text not null check(sale_unit in ('piece','pack','carton')), entered_quantity bigint not null check(entered_quantity>0),
  unit_multiplier bigint not null check(unit_multiplier>0), base_quantity bigint not null check(base_quantity>0),
  price_tier text not null check(price_tier in ('retail','wholesale')), unit_minor bigint not null check(unit_minor>0),
  net_minor bigint not null check(net_minor>0), cogs_minor bigint not null check(cogs_minor>=0),
@@ -70,7 +71,7 @@ begin
   if jsonb_typeof(item) is distinct from 'object' or not (item ?& array['product_id','quantity','unit'])
   or (item - array['product_id','quantity','unit'])<>'{}'::jsonb
   or jsonb_typeof(item->'product_id') is distinct from 'string' or jsonb_typeof(item->'quantity') is distinct from 'number'
-  or jsonb_typeof(item->'unit') is distinct from 'string' or item->>'unit' not in ('piece','carton')
+  or jsonb_typeof(item->'unit') is distinct from 'string' or item->>'unit' not in ('piece','pack','carton')
   then raise exception 'INVALID_RW_LINE'; end if;
   if (item->>'product_id') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then raise exception 'INVALID_RW_LINE'; end if;
   qty:=(item->>'quantity')::numeric;
@@ -103,7 +104,8 @@ begin
   select * into stock from public.ingredients where id=ingredient and tenant_id=p_tenant and branch_id=p_branch and base_unit='piece' and name like 'STOCK:%' for update;
   if not found then raise exception 'INGREDIENT_NOT_FOUND'; end if;
   if stock.quantity_on_hand<>trunc(stock.quantity_on_hand) or stock.quantity_on_hand<0 or stock.avg_unit_cost<0 then raise exception 'UNSUPPORTED_BRANCH_VALUATION'; end if;
-  multiplier:=case item->>'unit' when 'carton' then rule.carton_pieces else 1 end;
+  multiplier:=case item->>'unit' when 'carton' then rule.carton_pieces when 'pack' then rule.pack_pieces else 1 end;
+  if multiplier is null then raise exception 'RW_UNIT_NOT_CONFIGURED'; end if;
   pieces:=qty*multiplier;
   if pieces>999999999 or pieces>stock.quantity_on_hand then raise exception 'INSUFFICIENT_STOCK'; end if;
   tier:=case when pieces>=rule.wholesale_min_pieces then 'wholesale' else 'retail' end;

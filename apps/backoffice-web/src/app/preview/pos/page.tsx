@@ -11,6 +11,9 @@ import { RecyclingSalesContent } from "@/components/pos/recycling-sales-content"
 import { getCurrentLanguage } from "@/lib/i18n";
 import { requirePosPagePermission } from "@/lib/pos-page-guard";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
+import { RwSalesPreview } from "@/components/pos/rw-sales-preview";
+import { rwSalesPreviewAllowed } from "@/lib/retail-wholesale/sales-preview-policy";
+import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +44,9 @@ export default async function PosPreviewPage() {
       operatorUserId={posMenuScope.session.user_id}/>;
   }
 
+  if (rwSalesPreviewAllowed(posMenuScope.session.tenant_id,{RW_SALES_UI_UAT_ENABLED:process.env.RW_SALES_UI_UAT_ENABLED,VERCEL_ENV:process.env.VERCEL_ENV,RW_WAREHOUSE_UAT_ENABLED:process.env.RW_WAREHOUSE_UAT_ENABLED,RW_WAREHOUSE_UAT_TENANT_ID:process.env.RW_WAREHOUSE_UAT_TENANT_ID,RW_WAREHOUSE_UAT_TENANT_IDS:process.env.RW_WAREHOUSE_UAT_TENANT_IDS,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_WAREHOUSE_UAT_PROJECT_REF:process.env.RW_WAREHOUSE_UAT_PROJECT_REF}) && ["owner","manager"].includes(String(posMenuScope.session.role)) && await getCustomPosStockUiMode(posMenuScope.session.tenant_id)==="retail_wholesale") {
+    return <RwSalesPreview/>;
+  }
   const lang = await getCurrentLanguage();
   return (
     <main className="h-full min-h-0 w-full">
