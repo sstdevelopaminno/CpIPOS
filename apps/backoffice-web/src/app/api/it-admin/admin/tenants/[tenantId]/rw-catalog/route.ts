@@ -1,5 +1,5 @@
 import { fail, ok } from "@/lib/http";
-import { ItAdminGuardError, requireItSupport } from "@/lib/it-admin-guard";
+import { ItAdminGuardError, requireItSupport, requireItAdmin } from "@/lib/it-admin-guard";
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { isRetailWholesaleProfile } from "@/lib/retail-wholesale/profile";
 export const dynamic="force-dynamic";
@@ -10,7 +10,7 @@ const denied=(e:unknown)=>nc(e instanceof ItAdminGuardError?fail(e.code,"IT auth
 type Context={params:Promise<{tenantId:string}>};
 export async function GET(_req:Request,context:Context){
  try{
-  await requireItSupport();const {tenantId}=await context.params;
+  const {auth}=await requireItSupport();const {tenantId}=await context.params;
   if(!uuid.test(tenantId))return nc(fail("RW_INVALID_SCOPE","Invalid tenant.",422));
   const db=getPrimarySupabaseServiceClient();
   const [t,b,c,l,r]=await Promise.all([
@@ -28,13 +28,13 @@ export async function GET(_req:Request,context:Context){
   if(contract){const p=await db.from("subscription_packages").select("code").eq("id",contract.package_id).maybeSingle();if(p.error)return nc(fail("RW_IT_UNAVAILABLE","Unable to verify package.",503));eligible=contract.currency==="THB"&&isRetailWholesaleProfile(p.data?.code,contract.metadata?.sales_modes);}
   const life=l.data;
   const accessEligible=!!life&&!life.access_locked&&["active","trial"].includes(life.lifecycle_status)&&(!life.expires_at||Date.parse(life.expires_at)>Date.now())&&life.lock_reason!=="subscription_payment_provisional_review";
-  return nc(ok({eligible,accessEligible,tenantActive:t.data.is_active,provisioningEnabled:enabled(),lifecycle:life?.lifecycle_status??null,branches:(b.data??[]).map(x=>({...x,release:(r.data??[]).find(y=>y.branch_id===x.id)??null}))}));
+  return nc(ok({eligible,accessEligible,tenantActive:t.data.is_active,provisioningEnabled:enabled(),canApprove:auth.platformRole==='it_admin',lifecycle:life?.lifecycle_status??null,branches:(b.data??[]).map(x=>({...x,release:(r.data??[]).find(y=>y.branch_id===x.id)??null}))}));
  }catch(e){return denied(e);}
 }
 export async function POST(req:Request,context:Context){
  try{
   if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return nc(fail("RW_ORIGIN_FORBIDDEN","Same-origin JSON required.",403));
-  const {auth}=await requireItSupport(),{tenantId}=await context.params;
+  const {auth}=await requireItAdmin(),{tenantId}=await context.params;
   if(!enabled())return nc(fail("RW_IT_NOT_ENABLED","Provisioning is disabled pending release approval.",503));
   const raw=await req.text();if(raw.length>2048)return nc(fail("RW_INVALID_APPROVAL","Invalid approval.",422));
   let body:Record<string,unknown>;try{const parsed=JSON.parse(raw);if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error();body=parsed;}catch{return nc(fail("RW_INVALID_APPROVAL","Invalid approval.",422));}
