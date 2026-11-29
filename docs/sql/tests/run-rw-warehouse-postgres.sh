@@ -54,3 +54,6 @@ do $$ begin
 end $$;
 select 'CONCURRENT SALE / RECEIPT PASSED';
 SQL
+
+# Distinct branch sessions compete for the same tenant-wide credit limit.
+bash docs/sql/tests/run-rw-credit-concurrency.sh
