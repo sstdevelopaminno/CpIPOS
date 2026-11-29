@@ -1,3 +1,4 @@
+import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { PaymentMethod } from "@pos/shared-types";
 import { after } from "next/server";
 import { appendAuditLog } from "@/lib/audit-log";
@@ -96,6 +97,7 @@ export async function POST(req: Request) {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "receipts:view" });
     const supabase = getSupabaseServiceClient();
     const body = (await req.json()) as CompletePaymentPayload;
+    if (hasUnreleasedRwCheckout(body)) return fail("rw_canonical_checkout_not_released", "RW unit/credit extension is not released; use existing POS checkout.", 409);
 
     if (!body.order_id) {
       const response = fail("missing_order_id", "order_id is required.", 422);

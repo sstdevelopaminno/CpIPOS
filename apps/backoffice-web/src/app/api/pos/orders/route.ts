@@ -1,3 +1,4 @@
+import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import crypto from "node:crypto";
 import { after } from "next/server";
 import type { AuthContext } from "@/lib/auth-context";
@@ -144,6 +145,7 @@ export async function POST(request: Request) {
     };
 
     const body = (await request.json().catch(() => null)) as CreateOrderPayload | null;
+    if (hasUnreleasedRwCheckout(body)) return fail("rw_canonical_checkout_not_released", "RW unit/credit extension is not released; use existing POS checkout.", 409);
     // Legacy /orders supports only plain product+quantity lines. Native configured
     // selections must use the canonical /sales contract; silently stripping them
     // here could charge the wrong price or lose a customer's chosen ingredients.

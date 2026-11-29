@@ -1,25 +1,69 @@
 import {getPosApiAuthContext} from "@/lib/pos-api-auth";
-import {PosGuardError} from "@/lib/pos-session-guard";
+import {PosGuardError,requirePosSession} from "@/lib/pos-session-guard";
 import {requirePosApiFeature,featureGateFail} from "@/lib/pos-api-feature-guard";
 import {getCustomPosStockUiMode} from "@/lib/server/custom-stock-ui-policy";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 import {rwSalesPreviewAllowed} from "@/lib/retail-wholesale/sales-preview-policy";
 import {mapCatalogRule} from "@/lib/retail-wholesale/sales-preview";
+import {parseRwPriceConfig,mergeRwPriceConfig,rwUuid} from "@/lib/retail-wholesale/canonical-boundary";
 import {ok,fail} from "@/lib/http";
 export const dynamic="force-dynamic";
+class BoundaryError extends Error{constructor(public code:string,public status=409){super(code);}}
 function nc(r:Response){r.headers.set("Cache-Control","private, no-store, max-age=0");return r;}
-// GET only. No checkout, inventory, CRM or payment write is exposed.
-export async function GET(){try{
+function response(e:unknown){if(e instanceof BoundaryError)return nc(fail(e.code,e.code,e.status));if(e instanceof PosGuardError)return nc(fail(e.code,"POS access denied.",e.status));const f=featureGateFail(e);return nc(f??fail("RW_BOUNDARY_UNAVAILABLE","RW boundary unavailable.",503));}
+async function scope(){
  const a=await getPosApiAuthContext({requiredPermissions:["sale:create","inventory:view"]});
- if(!a.tenantId||!a.branchId||!rwSalesPreviewAllowed(a.tenantId,{RW_SALES_UI_UAT_ENABLED:process.env.RW_SALES_UI_UAT_ENABLED,VERCEL_ENV:process.env.VERCEL_ENV,RW_WAREHOUSE_UAT_ENABLED:process.env.RW_WAREHOUSE_UAT_ENABLED,RW_WAREHOUSE_UAT_TENANT_ID:process.env.RW_WAREHOUSE_UAT_TENANT_ID,RW_WAREHOUSE_UAT_TENANT_IDS:process.env.RW_WAREHOUSE_UAT_TENANT_IDS,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_WAREHOUSE_UAT_PROJECT_REF:process.env.RW_WAREHOUSE_UAT_PROJECT_REF}))return nc(fail("RW_SALES_PREVIEW_DISABLED","Preview only.",503));
- if((a.branchRole!=="owner"&&a.branchRole!=="manager")||await getCustomPosStockUiMode(a.tenantId)!=="retail_wholesale")return nc(fail("RW_FORBIDDEN","CUSTOM RW owner/manager required.",403));
+ if(!a.tenantId||!a.branchId||!rwSalesPreviewAllowed(a.tenantId,{RW_SALES_UI_UAT_ENABLED:process.env.RW_SALES_UI_UAT_ENABLED,VERCEL_ENV:process.env.VERCEL_ENV,RW_WAREHOUSE_UAT_ENABLED:process.env.RW_WAREHOUSE_UAT_ENABLED,RW_WAREHOUSE_UAT_TENANT_ID:process.env.RW_WAREHOUSE_UAT_TENANT_ID,RW_WAREHOUSE_UAT_TENANT_IDS:process.env.RW_WAREHOUSE_UAT_TENANT_IDS,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_WAREHOUSE_UAT_PROJECT_REF:process.env.RW_WAREHOUSE_UAT_PROJECT_REF}))throw new BoundaryError("RW_SALES_PREVIEW_DISABLED",503);
+ if((a.branchRole!=="owner"&&a.branchRole!=="manager")||await getCustomPosStockUiMode(a.tenantId)!=="retail_wholesale")throw new BoundaryError("RW_FORBIDDEN",403);
  await requirePosApiFeature(a,"stock_management");
  const db=getPrimarySupabaseServiceClient();
  const access=await db.rpc("rw_require_procurement_actor_candidate",{p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId,p_owner:false});
- if(access.error)return nc(fail("RW_SCOPE_UNAVAILABLE","RW scope not verified.",403));
- const r=await db.from("products").select("id,sku,name,price,metadata",{count:"exact"}).eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).eq("is_active",true).is("deleted_at",null).order("sku").order("id").limit(501);
- if(r.error)return nc(fail("RW_CATALOG_UNAVAILABLE","Catalogue unavailable.",503));
- if((r.count??0)>500)return nc(fail("RW_CATALOG_LIMIT","Catalogue exceeds preview limit.",422));
- const rules=(r.data??[]).map(mapCatalogRule).filter(x=>x!==null);
- return nc(ok({rules,excluded:(r.data??[]).length-rules.length,readOnly:true,checkoutEnabled:false}));
- }catch(e){if(e instanceof PosGuardError)return nc(fail(e.code,"POS access denied.",e.status));const f=featureGateFail(e);return nc(f??fail("RW_CATALOG_UNAVAILABLE","Catalogue unavailable.",503));}}
+ if(access.error)throw new BoundaryError("RW_SCOPE_UNAVAILABLE",403);
+ return {a,db,t:a.tenantId,b:a.branchId};
+}
+export async function GET(req:Request){try{
+ const {a,db,t,b}=await scope();
+ const url=new URL(req.url),view=url.searchParams.get("view")??"catalog";
+ if(view==="readiness"){
+  const session=await requirePosSession();
+  if(session.session.tenant_id!==t||session.session.branch_id!==b||session.session.user_id!==a.userId)throw new BoundaryError("RW_SCOPE_UNAVAILABLE",403);
+  // No fallback to another cashier's shift, no session mutation.
+  const shift=session.session.shift_id?await db.from("shifts").select("id,status,device_code").eq("tenant_id",t).eq("branch_id",b).eq("id",session.session.shift_id).maybeSingle():{data:null,error:null};
+  if(shift.error)throw new BoundaryError("RW_SHIFT_QUERY_FAILED",503);
+  const member=await db.from("mobile_members").select("id",{count:"exact",head:true}).eq("tenant_id",t).eq("branch_id",b).is("deleted_at",null).eq("status","active");
+  // A member count is not proof of approved customer credit or CRM synchronization.
+  return nc(ok({shiftOpen:shift.data?.status==="open"&&(!session.session.device_code||shift.data.device_code===session.session.device_code),memberCount:member.error?null:member.count??0,canonicalSales:"/api/pos/sales",canonicalPayments:"/api/pos/payments",canonicalMembers:"/api/pos/members",checkoutEnabled:false}));
+ }
+ if(view==="order"){
+  let id:string;try{id=rwUuid(url.searchParams.get("orderId"));}catch{throw new BoundaryError("RW_INVALID_ID",422);}
+  const order=await db.from("orders").select("id,order_no,status,shift_id,subtotal,discount_amount,tax_total,grand_total,paid_total").eq("tenant_id",t).eq("branch_id",b).eq("id",id).maybeSingle();
+  if(order.error)throw new BoundaryError("RW_ORDER_QUERY_FAILED",503);
+  if(!order.data)throw new BoundaryError("RW_ORDER_NOT_FOUND",404);
+  const lines=await db.from("order_items").select("id,product_id,quantity,unit_price,line_total",{count:"exact"}).eq("tenant_id",t).eq("branch_id",b).eq("order_id",id).limit(501);
+  if(lines.error||(lines.count??0)>500)throw new BoundaryError("RW_ORDER_LINES_UNAVAILABLE",503);
+  // Read persisted totals only; never infer GL, payment evidence or refund completion.
+  return nc(ok({order:order.data,lines:lines.data??[],readOnly:true,glVerified:false,refundVerified:false}));
+ }
+ if(view!=="catalog")throw new BoundaryError("RW_INVALID_VIEW",422);
+ const r=await db.from("products").select("id,sku,name,price,metadata,updated_at",{count:"exact"}).eq("tenant_id",t).eq("branch_id",b).eq("is_active",true).is("deleted_at",null).order("sku").order("id").limit(501);
+ if(r.error)throw new BoundaryError("RW_CATALOG_UNAVAILABLE",503);
+ if((r.count??0)>500)throw new BoundaryError("RW_CATALOG_LIMIT",422);
+ const rules=(r.data??[]).flatMap(row=>{const rule=mapCatalogRule(row);return rule?[{...rule,revision:row.updated_at}]:[];});
+ return nc(ok({rules,excluded:(r.data??[]).length-rules.length,readOnly:true,checkoutEnabled:false,canConfigure:a.branchRole==="owner"}));
+ }catch(e){return response(e);}}
+// Only persistent metadata settings in an explicitly isolated preview project.
+export async function POST(req:Request){try{
+ if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")throw new BoundaryError("ORIGIN_FORBIDDEN",403);
+ const {a,db,t,b}=await scope();if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
+ const raw=await req.text();if(raw.length>4096)throw new BoundaryError("RW_INVALID_INPUT",422);
+ let input;try{input=parseRwPriceConfig(JSON.parse(raw));}catch{throw new BoundaryError("RW_INVALID_INPUT",422);}
+ const r=await db.from("products").select("id,price,metadata,updated_at").eq("tenant_id",t).eq("branch_id",b).eq("id",input.productId).eq("is_active",true).is("deleted_at",null).maybeSingle();
+ if(r.error)throw new BoundaryError("RW_CATALOG_UNAVAILABLE",503);
+ if(!r.data)throw new BoundaryError("RW_PRODUCT_NOT_FOUND",404);
+ if(r.data.updated_at!==input.revision)throw new BoundaryError("RW_PRICE_CONFLICT");
+ let metadata;try{metadata=mergeRwPriceConfig(r.data.metadata,r.data.price,input);}catch{throw new BoundaryError("RW_INVALID_WHOLESALE",422);}
+ const saved=await db.from("products").update({metadata,updated_at:new Date().toISOString()}).eq("tenant_id",t).eq("branch_id",b).eq("id",input.productId).eq("updated_at",input.revision).eq("is_active",true).is("deleted_at",null).select("id,updated_at").maybeSingle();
+ if(saved.error)throw new BoundaryError("RW_PRICE_SAVE_FAILED",503);
+ if(!saved.data)throw new BoundaryError("RW_PRICE_CONFLICT");
+ return nc(ok({id:saved.data.id,revision:saved.data.updated_at,checkoutEnabled:false}));
+ }catch(e){return response(e);}}
