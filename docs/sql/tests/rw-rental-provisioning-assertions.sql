@@ -7,12 +7,15 @@ alter table public.ingredients add column reorder_level numeric not null default
 create table public.product_categories(id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null,name text not null,created_by uuid,unique(tenant_id,branch_id,name));
 create table public.orders(id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null);
 create table public.tenant_data_lifecycle(tenant_id uuid primary key,lifecycle_status text not null,access_locked boolean not null);
-grant select on public.tenant_data_lifecycle to service_role;
+create table public.tenant_subscription_runtime(tenant_id uuid primary key,lifecycle_status text not null,access_locked boolean not null,expires_at timestamptz,lock_reason text);
+create table public.audit_logs(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,actor_user_id uuid,actor_role text not null,action text not null,target_table text not null,target_id uuid,metadata jsonb,user_id uuid,role text,module text,entity_type text,entity_id text,after_data jsonb);
+grant select on public.tenant_data_lifecycle,public.tenant_subscription_runtime to service_role;
 grant select,insert on public.product_categories,public.recipes to service_role;
 grant insert on public.products,public.ingredients to service_role;
 alter table public.rw_live_branch_release add column master_data_enabled boolean not null default false,add column purchasing_enabled boolean not null default false,add column goods_receipt_enabled boolean not null default false,add column transfer_draft_enabled boolean not null default false;
 \ir ../rw-catalog-save-candidate.sql
 \ir ../rw-catalog-rental-lifecycle-candidate.sql
+\ir ../rw-it-rental-provisioning-candidate.sql
 \ir ../../../scripts/sql/rw-catalog-rental-enroll-core.sql
 insert into public.tenants(id) values('00000000-0000-0000-0000-000000000003');
 insert into public.branches(id,tenant_id) values('00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000003');
@@ -20,6 +23,34 @@ insert into public.users_profiles(id,platform_role) values ('00000000-0000-0000-
 insert into public.user_branch_roles values ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000033','owner'),('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000034','owner');
 insert into public.tenant_subscription_contracts(tenant_id,package_id,status,metadata) values ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000021','trial','{"sales_modes":{"retail_wholesale":true}}'),('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000021','active','{"sales_modes":{"retail_wholesale":true}}');
 insert into public.tenant_data_lifecycle values ('00000000-0000-0000-0000-000000000001','active',false),('00000000-0000-0000-0000-000000000002','trial',false),('00000000-0000-0000-0000-000000000003','active',true);
+insert into public.tenant_subscription_runtime values
+ ('00000000-0000-0000-0000-000000000001','active',false,now()+interval '1 month',null),
+ ('00000000-0000-0000-0000-000000000002','trial',false,now()+interval '1 month',null),
+ ('00000000-0000-0000-0000-000000000003','active',false,now()+interval '1 month',null);
+-- Additional empty tenant used exclusively to exercise the real IT portal RPC.
+insert into public.tenants(id) values('00000000-0000-0000-0000-000000000004');
+insert into public.branches(id,tenant_id) values('00000000-0000-0000-0000-000000000014','00000000-0000-0000-0000-000000000004');
+insert into public.users_profiles(id,platform_role) values('00000000-0000-0000-0000-000000000036','tenant_user'),('00000000-0000-0000-0000-000000000037','it_admin');
+insert into public.user_branch_roles values('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000014','00000000-0000-0000-0000-000000000036','owner');
+insert into public.tenant_subscription_contracts(tenant_id,package_id,status,metadata) values('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000021','active','{"sales_modes":{"retail_wholesale":true}}');
+insert into public.tenant_data_lifecycle values('00000000-0000-0000-0000-000000000004','active',false);
+insert into public.tenant_subscription_runtime values('00000000-0000-0000-0000-000000000004','active',false,now()+interval '1 month',null);
+do $begin
+ if has_function_privilege('authenticated','public.rw_it_approve_catalog_v1(uuid,uuid,uuid,text)','EXECUTE') or has_function_privilege('anon','public.rw_it_approve_catalog_v1(uuid,uuid,uuid,text)','EXECUTE') or has_schema_privilege('authenticated','rw_it_private','USAGE') or has_table_privilege('service_role','public.rw_live_branch_release','INSERT') then raise exception 'RW_IT_RPC_GRANT_LEAK';end if;
+end$;
+set local role service_role;
+do $it$
+declare t uuid:='00000000-0000-0000-0000-000000000004';b uuid:='00000000-0000-0000-0000-000000000014';a uuid:='00000000-0000-0000-0000-000000000037';o uuid:='00000000-0000-0000-0000-000000000036';result jsonb;
+begin
+ begin perform public.rw_it_approve_catalog_v1(t,b,o,'synthetic approval IT 01');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_IT_APPROVER_REQUIRED' then raise;end if;end;
+ result:=public.rw_it_approve_catalog_v1(t,b,a,'synthetic approval IT 02');
+ if result->>'catalog_enabled'<>'true' or result->>'branch_id'<>b::text then raise exception 'RW_IT_RPC_RESULT';end if;
+ begin perform public.rw_it_approve_catalog_v1(t,b,a,'synthetic approval IT 03');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_EXISTING_RELEASE_REVIEW_REQUIRED' then raise;end if;end;
+end $it$;
+reset role;
+do $begin
+ if (select count(*) from public.audit_logs where action='rw_catalog_rental_approved' and actor_user_id='00000000-0000-0000-0000-000000000037' and tenant_id='00000000-0000-0000-0000-000000000004')<>1 then raise exception 'RW_IT_AUDIT_MISMATCH';end if;
+end$;
 do $test$
 declare t1 uuid:='00000000-0000-0000-0000-000000000001'; t2 uuid:='00000000-0000-0000-0000-000000000002';t3 uuid:='00000000-0000-0000-0000-000000000003';b1 uuid:='00000000-0000-0000-0000-000000000011';b2 uuid:='00000000-0000-0000-0000-000000000012';b3 uuid:='00000000-0000-0000-0000-000000000013';o2 uuid:='00000000-0000-0000-0000-000000000033';it uuid:='00000000-0000-0000-0000-000000000035';
 begin
@@ -36,7 +67,7 @@ begin
  begin perform pg_temp.rw_catalog_rental_enroll(t3,b3,it,'synthetic approval 07');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_THB_REQUIRED' then raise;end if;end;
  update public.tenant_subscription_contracts set metadata='{"sales_modes":{"retail_wholesale":true}}' where tenant_id=t3;
  perform pg_temp.rw_catalog_rental_enroll(t3,b3,it,'synthetic approval 08');
- if (select count(*) from public.rw_live_branch_release where catalog_enabled and stage='readiness')<>2 or exists(select 1 from public.rw_live_branch_release where master_data_enabled or purchasing_enabled or goods_receipt_enabled or transfer_draft_enabled) then raise exception 'RW_RENTAL_FLAGS';end if;
+ if (select count(*) from public.rw_live_branch_release where catalog_enabled and stage='readiness')<>3 or exists(select 1 from public.rw_live_branch_release where master_data_enabled or purchasing_enabled or goods_receipt_enabled or transfer_draft_enabled) then raise exception 'RW_RENTAL_FLAGS';end if;
 end $test$;
 set local role service_role;
 do $test$
@@ -48,6 +79,18 @@ begin
  begin perform public.rw_catalog_save_v1(t3,b3,o2,null,null,'CROSS','Cross tenant','Catalog',10,null,null,null,false);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
  begin perform public.rw_catalog_save_v1(t2,b2,o2,p3,now(),'CROSS-EDIT','Cross edit','Catalog',10,null,null,null,false);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CATALOG_CONFLICT' then raise;end if;end;
 end $test$;
+reset role;
+-- Paid grace must continue while the authoritative runtime and effective contract permit it.
+update public.tenant_data_lifecycle set lifecycle_status='grace' where tenant_id='00000000-0000-0000-0000-000000000003';
+update public.tenant_subscription_runtime set lifecycle_status='grace',expires_at=now()+interval '1 day' where tenant_id='00000000-0000-0000-0000-000000000003';
+set local role service_role;
+select public.rw_catalog_save_v1('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000034',null,null,'GRACE','Grace catalogue','Catalog',10,null,null,null,false);
+reset role;
+update public.tenant_subscription_runtime set expires_at=now()-interval '1 second' where tenant_id='00000000-0000-0000-0000-000000000003';
+set local role service_role;
+do $begin
+ begin perform public.rw_catalog_save_v1('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000034',null,null,'EXPIRED-GRACE','Expired grace','Catalog',10,null,null,null,false);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIFECYCLE_NOT_ELIGIBLE' then raise;end if;end;
+end$;
 reset role;
 update public.tenant_data_lifecycle set access_locked=true where tenant_id='00000000-0000-0000-0000-000000000002';
 update public.tenant_data_lifecycle set lifecycle_status='expired' where tenant_id='00000000-0000-0000-0000-000000000003';
