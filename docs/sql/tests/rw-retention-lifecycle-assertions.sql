@@ -43,7 +43,11 @@ begin
  if not exists(select 1 from public.orders where id=o) or (select count(*) from public.stock_movements where id in (legacy,rw))<>2 then raise exception 'RW_CONTAMINATED_BATCH_MUTATED';end if;
  -- Remove only the synthetic fixture membership to exercise a clean reviewed batch.
  delete from public.sales_retention_batch_stock_movements where stock_movement_id=rw;
- if app.purge_sales_retention_batch(batch)<>1 or exists(select 1 from public.orders where id=o) or exists(select 1 from public.stock_movements where id=legacy) or not exists(select 1 from public.stock_movements where id=rw) then raise exception 'RW_LEGACY_PURGE_MISMATCH';end if;
+ -- Separate volatile mutation from read assertions to avoid stale statement snapshots.
+ if app.purge_sales_retention_batch(batch)<>1 then raise exception 'RW_LEGACY_PURGE_RETURN';end if;
+ if exists(select 1 from public.orders where id=o) then raise exception 'RW_LEGACY_ORDER_NOT_PURGED';end if;
+ if exists(select 1 from public.stock_movements where id=legacy) then raise exception 'RW_LEGACY_MOVEMENT_NOT_PURGED';end if;
+ if not exists(select 1 from public.stock_movements where id=rw) then raise exception 'RW_PROTECTED_MOVEMENT_PURGED';end if;
  if not exists(select 1 from public.sales_retention_batches where id=batch and status='purged' and purged_stock_movement_count=1) then raise exception 'RW_PURGE_COUNTS';end if;
  begin perform app.purge_tenant_business_data(t);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_TENANT_LIFECYCLE_REVIEW_REQUIRED' then raise;end if;end;
  perform app.rw_assert_tenant_lifecycle_clear_v1(other_t);
