@@ -35,9 +35,9 @@ insert into public.user_branch_roles values('00000000-0000-0000-0000-00000000000
 insert into public.tenant_subscription_contracts(tenant_id,package_id,status,metadata) values('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000021','active','{"sales_modes":{"retail_wholesale":true}}');
 insert into public.tenant_data_lifecycle values('00000000-0000-0000-0000-000000000004','active',false);
 insert into public.tenant_subscription_runtime values('00000000-0000-0000-0000-000000000004','active',false,now()+interval '1 month',null);
-do $begin
+do $$begin
  if has_function_privilege('authenticated','public.rw_it_approve_catalog_v1(uuid,uuid,uuid,text)','EXECUTE') or has_function_privilege('anon','public.rw_it_approve_catalog_v1(uuid,uuid,uuid,text)','EXECUTE') or has_schema_privilege('authenticated','rw_it_private','USAGE') or has_table_privilege('service_role','public.rw_live_branch_release','INSERT') then raise exception 'RW_IT_RPC_GRANT_LEAK';end if;
-end$;
+end$$;
 set local role service_role;
 do $it$
 declare t uuid:='00000000-0000-0000-0000-000000000004';b uuid:='00000000-0000-0000-0000-000000000014';a uuid:='00000000-0000-0000-0000-000000000037';o uuid:='00000000-0000-0000-0000-000000000036';result jsonb;
@@ -49,9 +49,9 @@ begin
  begin perform public.rw_it_approve_catalog_v1(t,b,a,'synthetic approval IT 03');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_EXISTING_RELEASE_REVIEW_REQUIRED' then raise;end if;end;
 end $it$;
 reset role;
-do $begin
+do $$begin
  if (select count(*) from public.audit_logs where action='rw_catalog_rental_approved' and actor_user_id='00000000-0000-0000-0000-000000000037' and tenant_id='00000000-0000-0000-0000-000000000004')<>1 then raise exception 'RW_IT_AUDIT_MISMATCH';end if;
-end$;
+end$$;
 do $test$
 declare t1 uuid:='00000000-0000-0000-0000-000000000001'; t2 uuid:='00000000-0000-0000-0000-000000000002';t3 uuid:='00000000-0000-0000-0000-000000000003';b1 uuid:='00000000-0000-0000-0000-000000000011';b2 uuid:='00000000-0000-0000-0000-000000000012';b3 uuid:='00000000-0000-0000-0000-000000000013';o2 uuid:='00000000-0000-0000-0000-000000000033';it uuid:='00000000-0000-0000-0000-000000000035';
 begin
@@ -89,9 +89,9 @@ select public.rw_catalog_save_v1('00000000-0000-0000-0000-000000000003','0000000
 reset role;
 update public.tenant_subscription_runtime set expires_at=now()-interval '1 second' where tenant_id='00000000-0000-0000-0000-000000000003';
 set local role service_role;
-do $begin
+do $$begin
  begin perform public.rw_catalog_save_v1('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000034',null,null,'EXPIRED-GRACE','Expired grace','Catalog',10,null,null,null,false);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIFECYCLE_NOT_ELIGIBLE' then raise;end if;end;
-end$;
+end$$;
 reset role;
 update public.tenant_data_lifecycle set access_locked=true where tenant_id='00000000-0000-0000-0000-000000000002';
 update public.tenant_data_lifecycle set lifecycle_status='expired' where tenant_id='00000000-0000-0000-0000-000000000003';
