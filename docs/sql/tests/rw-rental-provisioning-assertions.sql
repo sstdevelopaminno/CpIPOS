@@ -19,7 +19,7 @@ alter table public.rw_live_branch_release add column master_data_enabled boolean
 \ir ../../../scripts/sql/rw-catalog-rental-enroll-core.sql
 insert into public.tenants(id) values('00000000-0000-0000-0000-000000000003');
 insert into public.branches(id,tenant_id) values('00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000003');
-insert into public.users_profiles(id,platform_role) values ('00000000-0000-0000-0000-000000000033','user'),('00000000-0000-0000-0000-000000000034','user'),('00000000-0000-0000-0000-000000000035','it_support');
+insert into public.users_profiles(id,platform_role) values ('00000000-0000-0000-0000-000000000033','user'),('00000000-0000-0000-0000-000000000034','user'),('00000000-0000-0000-0000-000000000035','it_admin');
 insert into public.user_branch_roles values ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000033','owner'),('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000034','owner');
 insert into public.tenant_subscription_contracts(tenant_id,package_id,status,metadata) values ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000021','trial','{"sales_modes":{"retail_wholesale":true}}'),('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000021','active','{"sales_modes":{"retail_wholesale":true}}');
 insert into public.tenant_data_lifecycle values ('00000000-0000-0000-0000-000000000001','active',false),('00000000-0000-0000-0000-000000000002','trial',false),('00000000-0000-0000-0000-000000000003','active',true);
@@ -30,7 +30,7 @@ insert into public.tenant_subscription_runtime values
 -- Additional empty tenant used exclusively to exercise the real IT portal RPC.
 insert into public.tenants(id) values('00000000-0000-0000-0000-000000000004');
 insert into public.branches(id,tenant_id) values('00000000-0000-0000-0000-000000000014','00000000-0000-0000-0000-000000000004');
-insert into public.users_profiles(id,platform_role) values('00000000-0000-0000-0000-000000000036','tenant_user'),('00000000-0000-0000-0000-000000000037','it_admin');
+insert into public.users_profiles(id,platform_role) values('00000000-0000-0000-0000-000000000036','tenant_user'),('00000000-0000-0000-0000-000000000037','it_admin'),('00000000-0000-0000-0000-000000000038','it_support');
 insert into public.user_branch_roles values('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000014','00000000-0000-0000-0000-000000000036','owner');
 insert into public.tenant_subscription_contracts(tenant_id,package_id,status,metadata) values('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000021','active','{"sales_modes":{"retail_wholesale":true}}');
 insert into public.tenant_data_lifecycle values('00000000-0000-0000-0000-000000000004','active',false);
@@ -43,6 +43,7 @@ do $it$
 declare t uuid:='00000000-0000-0000-0000-000000000004';b uuid:='00000000-0000-0000-0000-000000000014';a uuid:='00000000-0000-0000-0000-000000000037';o uuid:='00000000-0000-0000-0000-000000000036';result jsonb;
 begin
  begin perform public.rw_it_approve_catalog_v1(t,b,o,'synthetic approval IT 01');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_IT_APPROVER_REQUIRED' then raise;end if;end;
+ begin perform public.rw_it_approve_catalog_v1(t,b,'00000000-0000-0000-0000-000000000038','synthetic support approval');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_IT_APPROVER_REQUIRED' then raise;end if;end;
  result:=public.rw_it_approve_catalog_v1(t,b,a,'synthetic approval IT 02');
  if result->>'catalog_enabled'<>'true' or result->>'branch_id'<>b::text then raise exception 'RW_IT_RPC_RESULT';end if;
  begin perform public.rw_it_approve_catalog_v1(t,b,a,'synthetic approval IT 03');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_EXISTING_RELEASE_REVIEW_REQUIRED' then raise;end if;end;
