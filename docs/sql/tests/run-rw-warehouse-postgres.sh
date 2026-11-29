@@ -2,6 +2,7 @@
 set -euo pipefail
 test "${PGHOST:-}" = "127.0.0.1"
 test "${PGDATABASE:-}" = "rw_warehouse_test"
+bash scripts/audit-rw-stock-movement-consumers.sh
 PSQL=(psql -X -v ON_ERROR_STOP=1)
 "${PSQL[@]}" -f docs/sql/tests/rw-warehouse-fixture.sql
 "${PSQL[@]}" -f docs/sql/rw-live-branch-release-candidate.sql
