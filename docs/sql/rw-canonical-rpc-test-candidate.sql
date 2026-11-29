@@ -1,0 +1,318 @@
+-- Candidate only, installed exclusively in rw_warehouse_test.
+begin;
+do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $guard$;
+create table public.rw_canonical_test_quotes (
+ tenant_id uuid not null,branch_id uuid not null,request_key text not null,actor uuid not null,shift_id uuid not null,
+ payload jsonb not null,total_minor bigint not null check(total_minor>0),primary key(tenant_id,branch_id,request_key)
+);
+create table public.rw_canonical_test_quote_lines (
+ tenant_id uuid not null,branch_id uuid not null,request_key text not null,product_id uuid not null,ingredient_id uuid not null,
+ revision timestamptz not null,base_quantity bigint not null check(base_quantity>0),unit_minor bigint not null check(unit_minor>0),
+ cogs_minor bigint not null check(cogs_minor>=0),primary key(tenant_id,branch_id,request_key,product_id),
+ foreign key(tenant_id,branch_id,request_key) references public.rw_canonical_test_quotes(tenant_id,branch_id,request_key)
+);
+create table public.rw_canonical_test_payment_links (
+ tenant_id uuid not null,branch_id uuid not null,request_key text not null,order_id uuid not null,actor uuid not null,payload jsonb not null,
+ primary key(tenant_id,branch_id,request_key),unique(tenant_id,branch_id,order_id)
+);
+alter table public.rw_canonical_test_quotes enable row level security;
+alter table public.rw_canonical_test_quote_lines enable row level security;
+alter table public.rw_canonical_test_payment_links enable row level security;
+revoke all on public.rw_canonical_test_quotes,public.rw_canonical_test_quote_lines,public.rw_canonical_test_payment_links from public,anon,authenticated,service_role;
+grant select,insert on public.rw_canonical_test_quotes,public.rw_canonical_test_quote_lines,public.rw_canonical_test_payment_links to service_role;
+
+CREATE OR REPLACE FUNCTION app.enforce_non_delivery_catalog_unit_price()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+AS $function$
+declare
+  v_order_type public.order_type;
+  v_catalog_price numeric;
+  v_product_metadata jsonb;
+  v_special_price numeric;
+  v_native jsonb;
+  v_selected jsonb;
+  v_selected_count int;
+  v_recognized_count int;
+  v_delta numeric;
+  v_expected numeric;
+  v_kind text;
+  v_group record;
+  v_group_count int;
+begin
+  if new.quantity is null or new.quantity < 0 then
+    raise exception 'INVALID_ITEM_QTY';
+  end if;
+
+  if new.quantity = 0 then
+    if tg_op <> 'UPDATE' then
+      raise exception 'INVALID_ITEM_QTY';
+    end if;
+
+    if old.quantity is null
+      or old.quantity <= 0
+      or coalesce(new.metadata->>'bill_line_state', '') <> 'cancelled'
+      or new.tenant_id is distinct from old.tenant_id
+      or new.branch_id is distinct from old.branch_id
+      or new.order_id is distinct from old.order_id
+      or new.product_id is distinct from old.product_id
+      or new.unit_price is distinct from old.unit_price
+    then
+      raise exception 'INVALID_ITEM_QTY';
+    end if;
+
+    new.line_total := 0;
+    return new;
+  end if;
+
+  select o.order_type
+    into v_order_type
+  from public.orders o
+  where o.id = new.order_id
+    and o.tenant_id = new.tenant_id
+    and o.branch_id = new.branch_id;
+
+  if not found then
+    raise exception 'ORDER_NOT_FOUND_FOR_ITEM';
+  end if;
+
+  select p.price, p.metadata
+    into v_catalog_price, v_product_metadata
+  from public.products p
+  where p.id = new.product_id
+    and p.tenant_id = new.tenant_id
+    and p.branch_id = new.branch_id
+    and p.is_active = true;
+
+  if not found then
+    raise exception 'PRODUCT_NOT_FOUND:%', new.product_id;
+  end if;
+
+  -- RW candidate accepts only a locked, backend-generated immutable quote row.
+  -- No metadata flag supplied by the browser grants this path.
+  if exists(select 1 from public.rw_canonical_test_quotes q join public.orders o
+    on o.tenant_id=q.tenant_id and o.branch_id=q.branch_id and o.request_id=q.request_key
+    where o.id=new.order_id and q.tenant_id=new.tenant_id and q.branch_id=new.branch_id) then
+    if current_database()<>'rw_warehouse_test' or tg_op<>'INSERT' or v_order_type<>'takeaway'
+    or not exists(select 1 from public.rw_canonical_test_quote_lines l
+      join public.rw_canonical_test_quotes q on q.tenant_id=l.tenant_id and q.branch_id=l.branch_id and q.request_key=l.request_key
+      join public.orders o on o.tenant_id=q.tenant_id and o.branch_id=q.branch_id and o.request_id=q.request_key
+      where o.id=new.order_id and o.tenant_id=new.tenant_id and o.branch_id=new.branch_id
+      and l.product_id=new.product_id and l.base_quantity=new.quantity and l.unit_minor::numeric/100=new.unit_price
+      and l.revision=(select p.updated_at from public.products p where p.id=new.product_id and p.tenant_id=new.tenant_id and p.branch_id=new.branch_id))
+    then raise exception 'RW_CANONICAL_QUOTE_MISMATCH';end if;
+    new.line_total:=round(new.quantity*new.unit_price,2);
+    return new;
+  end if;
+
+  if v_order_type <> 'delivery_manual'::public.order_type then
+    v_special_price := case
+      when jsonb_typeof(v_product_metadata->'special_price')='number'
+        and (v_product_metadata->>'special_price')::numeric >= 0
+      then round((v_product_metadata->>'special_price')::numeric, 2)
+      else null
+    end;
+    v_native := coalesce(new.metadata,'{}'::jsonb)->'native_selection';
+    if v_native is not null then
+      if jsonb_typeof(v_native) <> 'object'
+        or coalesce(v_native->>'price_kind','') not in ('regular','special')
+        or jsonb_typeof(v_native->'modifier_option_ids') <> 'array'
+        or jsonb_typeof(v_native->'cart_line_id') <> 'string'
+        or length(coalesce(v_native->>'cart_line_id','')) not between 3 and 150
+      then
+        raise exception 'INVALID_NATIVE_SELECTION';
+      end if;
+      v_kind := v_native->>'price_kind';
+      v_selected := v_native->'modifier_option_ids';
+      v_selected_count := jsonb_array_length(v_selected);
+      if v_selected_count > 24 or exists(
+        select 1 from jsonb_array_elements_text(v_selected) selected(id)
+        where selected.id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      ) then
+        raise exception 'INVALID_NATIVE_MODIFIER_IDS';
+      end if;
+      select count(*), coalesce(sum(mo.price_delta),0)
+        into v_recognized_count, v_delta
+      from jsonb_array_elements_text(v_selected) selected(id)
+      join public.product_modifier_options mo on mo.id=selected.id::uuid
+        and mo.tenant_id=new.tenant_id and mo.branch_id=new.branch_id and mo.is_active
+      join public.product_modifier_groups mg on mg.id=mo.group_id
+        and mg.tenant_id=new.tenant_id and mg.branch_id=new.branch_id
+        and mg.product_id=new.product_id and mg.is_active;
+      if v_recognized_count <> v_selected_count
+        or v_selected_count <> (
+          select count(distinct picked.id) from jsonb_array_elements_text(v_selected) picked(id)
+        )
+      then
+        raise exception 'INVALID_NATIVE_MODIFIER_IDS';
+      end if;
+      for v_group in
+        select id, selection_type, is_required, min_select, max_select
+        from public.product_modifier_groups
+        where tenant_id=new.tenant_id and branch_id=new.branch_id
+          and product_id=new.product_id and is_active
+      loop
+        select count(*) into v_group_count
+        from jsonb_array_elements_text(v_selected) selected(id)
+        join public.product_modifier_options mo on mo.id=selected.id::uuid
+          and mo.group_id=v_group.id and mo.is_active
+          and mo.tenant_id=new.tenant_id and mo.branch_id=new.branch_id;
+        if (v_group.is_required and v_group_count = 0)
+          or (v_group_count > 0 and v_group_count <
+              case when v_group.is_required then greatest(1,v_group.min_select)
+                   else v_group.min_select end)
+          or v_group_count > v_group.max_select
+          or (v_group.selection_type='single' and v_group_count>1)
+        then
+          raise exception 'INVALID_NATIVE_MODIFIER_GROUP:%',v_group.id;
+        end if;
+      end loop;
+      if v_kind='special' and v_special_price is null then
+        raise exception 'SPECIAL_PRICE_NOT_CONFIGURED';
+      end if;
+      v_expected := round((
+        case when v_kind='special' then v_special_price else v_catalog_price end
+      ) + v_delta, 2);
+      if v_expected is null or v_expected < 0
+        or new.unit_price is null
+        or abs(round(new.unit_price::numeric,2)-v_expected) > 0.009
+      then
+        raise exception 'UNTRUSTED_NATIVE_MODIFIER_PRICE:%',new.product_id;
+      end if;
+      new.unit_price := v_expected;
+    else
+      -- Existing Web/tablet sales use regular or exact configured special price.
+      if new.unit_price is null or (
+        abs(round(new.unit_price::numeric,2)-round(v_catalog_price::numeric,2)) > 0.01
+        and (v_special_price is null or
+          abs(round(new.unit_price::numeric,2)-v_special_price) > 0.01)
+      ) then
+        raise exception 'UNTRUSTED_UNIT_PRICE:%', new.product_id;
+      end if;
+      new.unit_price := round(new.unit_price::numeric,2);
+    end if;
+    new.line_total := round(new.unit_price * new.quantity, 2);
+  else
+    if new.unit_price is null or new.unit_price < 0 then
+      raise exception 'INVALID_ITEM_UNIT_PRICE';
+    end if;
+    new.unit_price := round(new.unit_price::numeric, 2);
+    new.line_total := round(new.unit_price * new.quantity, 2);
+  end if;
+
+  return new;
+end;
+$function$;
+
+
+create function public.rw_canonical_create_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_expected_minor bigint)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $create$
+declare k text:='rw-test:'||p_id::text; q public.rw_canonical_test_quotes%rowtype; p public.products%rowtype; stock public.ingredients%rowtype;
+ item jsonb; pid uuid; iid uuid; qty numeric; mult numeric; base numeric; retail numeric; wholesale numeric; minimum numeric; selected numeric;
+ total numeric:=0; cost numeric; prepared jsonb:='[]'; canonical jsonb:='[]'; result record; o public.orders%rowtype;
+begin
+ if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,false);
+ if p_id is null or p_shift is null or p_expected_minor is null or p_expected_minor not between 1 and 999999999999
+ or jsonb_typeof(p_lines) is distinct from 'array' then raise exception 'RW_INVALID_CHECKOUT';end if;
+ if jsonb_array_length(p_lines) not between 1 and 100 then raise exception 'RW_INVALID_CHECKOUT';end if;
+ perform pg_advisory_xact_lock(hashtextextended('rw-canonical:'||p_tenant::text||':'||p_branch::text||':'||k,0));
+ select * into q from public.rw_canonical_test_quotes where tenant_id=p_tenant and branch_id=p_branch and request_key=k;
+ if found then
+  if q.actor<>p_actor or q.shift_id<>p_shift or q.payload<>p_lines or q.total_minor<>p_expected_minor then raise exception 'REQUEST_CONFLICT';end if;
+  select * into o from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id=k;
+  if not found then raise exception 'RW_CANONICAL_LINK_MISSING';end if;
+  return jsonb_build_object('order_id',o.id,'total_minor',q.total_minor,'duplicate',true);
+ end if;
+ perform 1 from public.shifts where id=p_shift and tenant_id=p_tenant and branch_id=p_branch and status='open' for share;
+ if not found then raise exception 'SHIFT_NOT_OPEN';end if;
+ -- Reject legacy or alternate writers reusing the candidate namespace.
+ if exists(select 1 from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id=k) then raise exception 'REQUEST_CONFLICT';end if;
+ for item in select value from jsonb_array_elements(p_lines) loop
+  if jsonb_typeof(item) is distinct from 'object' or not(item ?& array['product_id','quantity','unit','revision'])
+  or item-array['product_id','quantity','unit','revision']<>'{}'::jsonb
+  or jsonb_typeof(item->'product_id') is distinct from 'string' or jsonb_typeof(item->'quantity') is distinct from 'number'
+  or jsonb_typeof(item->'revision') is distinct from 'string' or coalesce(item->>'unit','') not in ('piece','pack','carton')
+  or (item->>'product_id') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then raise exception 'RW_INVALID_LINE';end if;
+ end loop;
+ if (select count(distinct (value->>'product_id')::uuid) from jsonb_array_elements(p_lines))<>jsonb_array_length(p_lines) then raise exception 'DUPLICATE_RW_PRODUCT';end if;
+ for item in select value from jsonb_array_elements(p_lines) order by (value->>'product_id')::uuid loop
+  pid:=(item->>'product_id')::uuid;qty:=(item->>'quantity')::numeric;
+  if qty<>trunc(qty) or qty not between 1 and 999999999 then raise exception 'RW_INVALID_LINE';end if;
+  select * into p from public.products where id=pid and tenant_id=p_tenant and branch_id=p_branch and is_active and deleted_at is null and stock_deduction_mode='recipe_deduction' for update;
+  if not found then raise exception 'PRODUCT_NOT_FOUND';end if;
+  if p.updated_at is distinct from (item->>'revision')::timestamptz then raise exception 'RW_PRICE_REVISION_CONFLICT';end if;
+  if exists(select 1 from public.product_modifier_groups where tenant_id=p_tenant and branch_id=p_branch and product_id=pid and is_active) then raise exception 'RW_MODIFIER_NOT_SUPPORTED';end if;
+  retail:=p.price*100;
+  if retail<>trunc(retail) or retail not between 1 and 999999999999 then raise exception 'RW_INVALID_PRICE';end if;
+  wholesale:=null;minimum:=null;
+  if jsonb_typeof(p.metadata->'rw_wholesale_price')='number' and jsonb_typeof(p.metadata->'rw_wholesale_min_pieces')='number' then
+   wholesale:=(p.metadata->>'rw_wholesale_price')::numeric*100;minimum:=(p.metadata->>'rw_wholesale_min_pieces')::numeric;
+   if wholesale<>trunc(wholesale) or wholesale not between 1 and retail or minimum<>trunc(minimum) or minimum not between 1 and 999999999 then raise exception 'RW_INVALID_PRICE';end if;
+  elsif coalesce(jsonb_typeof(p.metadata->'rw_wholesale_price'),'null')<>'null' or coalesce(jsonb_typeof(p.metadata->'rw_wholesale_min_pieces'),'null')<>'null' then raise exception 'RW_INVALID_PRICE';end if;
+  mult:=1;
+  if item->>'unit'<>'piece' then
+   if jsonb_typeof(p.metadata->(case when item->>'unit'='pack' then 'rw_pack_pieces' else 'rw_carton_pieces' end)) is distinct from 'number' then raise exception 'RW_UNIT_NOT_CONFIGURED';end if;
+   mult:=(p.metadata->>(case when item->>'unit'='pack' then 'rw_pack_pieces' else 'rw_carton_pieces' end))::numeric;
+  end if;
+  if mult<>trunc(mult) or mult not between 1 and 999999999 then raise exception 'RW_UNIT_NOT_CONFIGURED';end if;
+  base:=qty*mult;
+  if base>999999999 then raise exception 'RW_QUANTITY_OVERFLOW';end if;
+  selected:=case when wholesale is not null and base>=minimum then wholesale else retail end;
+  select r.ingredient_id into iid from public.recipes r where r.tenant_id=p_tenant and r.branch_id=p_branch and r.product_id=pid and r.quantity_per_item=1 and not r.applies_when_takeaway_only;
+  if not found or (select count(*) from public.recipes where product_id=pid)<>1 or (select count(*) from public.recipes where ingredient_id=iid)<>1 then raise exception 'AMBIGUOUS_STOCK_MAPPING';end if;
+  select * into stock from public.ingredients where id=iid and tenant_id=p_tenant and branch_id=p_branch and base_unit='piece' and name like 'STOCK:%' for update;
+  if not found or stock.quantity_on_hand<>trunc(stock.quantity_on_hand) or stock.quantity_on_hand<base or stock.avg_unit_cost<0 then raise exception 'INSUFFICIENT_STOCK';end if;
+  cost:=round(base*stock.avg_unit_cost*100);total:=total+base*selected;
+  if total>999999999999 or cost>999999999999 then raise exception 'RW_AMOUNT_OVERFLOW';end if;
+  prepared:=prepared||jsonb_build_array(jsonb_build_object('product_id',pid,'ingredient_id',iid,'revision',p.updated_at,'base',base,'price',selected,'cost',cost));
+  canonical:=canonical||jsonb_build_array(jsonb_build_object('product_id',pid,'quantity',base,'unit_price',selected/100));
+ end loop;
+ if total<>p_expected_minor then raise exception 'RW_QUOTE_TOTAL_MISMATCH';end if;
+ insert into public.rw_canonical_test_quotes values(p_tenant,p_branch,k,p_actor,p_shift,p_lines,total::bigint);
+ insert into public.rw_canonical_test_quote_lines
+ select p_tenant,p_branch,k,(x->>'product_id')::uuid,(x->>'ingredient_id')::uuid,(x->>'revision')::timestamptz,(x->>'base')::numeric::bigint,(x->>'price')::numeric::bigint,(x->>'cost')::numeric::bigint from jsonb_array_elements(prepared) x;
+ select * into strict result from public.create_pos_order_tx(p_tenant,p_branch,p_shift,p_actor,'takeaway','pos',null,null,null,null,total/100,0,0,p_items=>canonical,p_request_id=>k);
+ if result.duplicate_request then raise exception 'RW_UNLINKED_CANONICAL_REPLAY';end if;
+ select * into strict o from public.orders where id=result.order_id and tenant_id=p_tenant and branch_id=p_branch;
+ if o.shift_id<>p_shift or o.subtotal*100<>total or o.grand_total*100<>total or o.tax_total<>0 or o.status<>'queued'
+ or (select coalesce(sum(line_total),0)*100 from public.order_items where tenant_id=p_tenant and branch_id=p_branch and order_id=o.id)<>total
+ or exists(select 1 from public.rw_canonical_test_quote_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.request_key=k
+ and (select count(*) from public.stock_movements m where m.tenant_id=p_tenant and m.branch_id=p_branch and m.ref_table='orders' and m.ref_id=o.id and m.ingredient_id=l.ingredient_id and m.movement_type='sale_deduction' and m.quantity_delta=-l.base_quantity)<>1)
+ then raise exception 'RW_CANONICAL_RECONCILIATION_FAILED';end if;
+ return jsonb_build_object('order_id',o.id,'total_minor',total,'duplicate',false);
+end $create$;
+
+create function public.rw_canonical_pay_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_order uuid,p_id uuid,p_method text,p_expected_minor bigint)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $pay$
+declare k text:='rw-payment:'||p_id::text; o public.orders%rowtype; q public.rw_canonical_test_quotes%rowtype; prior public.rw_canonical_test_payment_links%rowtype; payload jsonb; result record;
+begin
+ if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,false);
+ if p_id is null or p_order is null or p_method is distinct from 'cash' or p_expected_minor is null or p_expected_minor<=0 then raise exception 'RW_PAYMENT_NOT_SUPPORTED';end if;
+ perform pg_advisory_xact_lock(hashtextextended('rw-canonical-pay:'||p_tenant::text||':'||p_branch::text||':'||p_order::text,0));
+ select * into o from public.orders where tenant_id=p_tenant and branch_id=p_branch and id=p_order;
+ if not found then raise exception 'ORDER_NOT_FOUND';end if;
+ select * into q from public.rw_canonical_test_quotes where tenant_id=p_tenant and branch_id=p_branch and request_key=o.request_id;
+ if not found or q.total_minor<>p_expected_minor or o.grand_total*100<>q.total_minor or o.tax_total<>0 then raise exception 'RW_PAYMENT_TOTAL_MISMATCH';end if;
+ payload:=jsonb_build_array(jsonb_build_object('method',p_method,'amount',q.total_minor::numeric/100));
+ select * into prior from public.rw_canonical_test_payment_links where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order;
+ if found then
+  if prior.request_key<>k or prior.actor<>p_actor or prior.payload<>payload then raise exception 'REQUEST_CONFLICT';end if;
+  if o.status<>'completed' or o.paid_total*100<>q.total_minor or (select coalesce(sum(amount),0)*100 from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order and status='paid')<>q.total_minor then raise exception 'RW_PAYMENT_RECONCILIATION_FAILED';end if;
+  return jsonb_build_object('order_id',p_order,'paid_minor',q.total_minor,'duplicate',true);
+ end if;
+ perform 1 from public.shifts where id=o.shift_id and tenant_id=p_tenant and branch_id=p_branch and status='open' for share;
+ if not found then raise exception 'SHIFT_NOT_OPEN';end if;
+ if o.status<>'queued' or exists(select 1 from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order) then raise exception 'RW_UNLINKED_PAYMENT';end if;
+ insert into public.rw_canonical_test_payment_links values(p_tenant,p_branch,k,p_order,p_actor,payload);
+ select * into strict result from public.complete_pos_payment_tx(p_tenant,p_branch,p_order,p_actor,payload,k);
+ if result.duplicate_request or result.total_paid*100<>q.total_minor or result.order_status<>'completed'
+ or (select count(*) from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order and request_group_id=k and status='paid' and method='cash' and amount*100=q.total_minor)<>1
+ then raise exception 'RW_PAYMENT_RECONCILIATION_FAILED';end if;
+ return jsonb_build_object('order_id',p_order,'paid_minor',q.total_minor,'duplicate',false);
+end $pay$;
+revoke all on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) from public,anon,authenticated;
+grant execute on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) to service_role;
+commit;
