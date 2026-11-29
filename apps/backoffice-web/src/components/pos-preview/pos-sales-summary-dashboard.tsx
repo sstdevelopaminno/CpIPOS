@@ -5,7 +5,7 @@ import { PosBackButton } from "@/components/pos-preview/pos-back-button";
 import { formatSalesMoney, type SalesCurrencyCode } from "@/lib/pos-money";
 import { downloadExcelCsv, type CsvCellValue } from "@/lib/excel-csv";
 import type { Language } from "@/lib/i18n";
-import {loUi} from "@/lib/lao-pos-ui";
+import { salesReportText, salesReportPayment, salesReportStatus } from "@/lib/sales-report-i18n";
 import type { PosSalesSummaryPayload } from "@/lib/services/pos-sales-summary-service";
 import type { SalesPrintKind } from "@/lib/printing/sales-summary-report-html";
 import { SalesSummaryPrintDialog, type SalesPrintTarget } from "@/components/pos-preview/sales-summary-print-dialog";
@@ -69,15 +69,11 @@ function shiftSummaryCsvHeaders(lang: Language): string[] {
 }
 
 function paymentLabel(label: string, method?: string, lang: Language = "th"): string {
-  if (method === "cash") return lang === "lo" ? "ເງິນສົດ" : lang === "th" ? "เงินสด" : "Cash";
-  if (method === "bank_transfer") return lang === "lo" ? "ໂອນ / QR" : lang === "th" ? "โอน / QR" : "Transfer / QR";
-  if (method === "card") return lang === "lo" ? "ບັດເຄຣດິດ / ເດບິດ" : lang === "th" ? "บัตรเครดิต / เดบิต" : "Credit / Debit Card";
-  if (label.includes("เธ") || label.includes("เน")) return method === "other" ? (lang === "th" ? "อื่น ๆ" : "Other") : lang === "th" ? "ยังไม่ชำระ" : "Unpaid";
-  return label || "-";
+  return salesReportPayment(lang, method ?? "", label);
 }
 
 export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = false }: Props) {
-  const ui=(value:string)=>loUi(lang,value);
+  const ui=(value:string)=>salesReportText(lang,value);
   const [payload, setPayload] = useState(initialPayload);
   const [dateFrom, setDateFrom] = useState(initialPayload.filters.dateFrom);
   const [dateTo, setDateTo] = useState(initialPayload.filters.dateTo);
@@ -138,7 +134,7 @@ export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = f
         const response = await fetch(`/api/pos/sales-summary?${buildParams().toString()}`, { cache: "no-store" });
         const body = (await response.json()) as ApiBody;
         if (!response.ok || !body.data) {
-          setError("ไม่สามารถโหลดข้อมูลสรุปยอดขายได้ กรุณาลองใหม่อีกครั้ง");
+          setError(ui("ไม่สามารถโหลดข้อมูลสรุปยอดขายได้ กรุณาลองใหม่อีกครั้ง"));
           return;
         }
         setPayload(body.data);
@@ -148,7 +144,7 @@ export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = f
         setPaymentMethod(body.data.filters.paymentMethod);
         setStatus(body.data.filters.status);
       } catch {
-        setError("ไม่สามารถโหลดข้อมูลสรุปยอดขายได้ กรุณาลองใหม่อีกครั้ง");
+        setError(ui("ไม่สามารถโหลดข้อมูลสรุปยอดขายได้ กรุณาลองใหม่อีกครั้ง"));
       }
     });
   }
@@ -177,9 +173,7 @@ export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = f
 
   function exportSalesRowsDialogCsv() {
     const rows: CsvCellValue[][] = [
-      lang === "th"
-        ? ["เลขที่บิล", "วันเวลา", "สาขา", "พนักงาน", "ชำระเงิน", "ยอดรวม", "ส่วนลด", "ภาษี", "สุทธิ", "สถานะ"]
-        : ["Receipt No.", "DateTime", "Branch", "Cashier", "Payment", "Gross", "Discount", "Tax", "Net", "Status"],
+      ["เลขที่บิล", "วันเวลา", "สาขา", "พนักงาน", "ชำระเงิน", "ยอดรวม", "ส่วนลด", "ภาษี", "สุทธิ", "สถานะ"].map(label => salesReportText(lang, label)),
       ...payload.salesRows.map((row) => [
         row.receiptNo,
         dateTime(row.createdAt, lang),
@@ -227,16 +221,16 @@ export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = f
               <ActionButton onClick={() => setMoreDialogOpen(true)}>{ui("ดูเพิ่มเติม")}</ActionButton>
               <ActionButton onClick={() => setSalesRowsDialogOpen(true)}>{ui("รายการขาย")}</ActionButton>
               <button type="button" onClick={refresh} disabled={isPending} className="h-10 rounded-lg border border-blue-200 bg-blue-600 px-4 text-sm font-bold text-white transition hover:bg-blue-700 disabled:cursor-wait disabled:opacity-70">
-                {isPending ? "กำลังโหลด" : "รีเฟรช"}
+                {ui(isPending ? "กำลังโหลด" : "รีเฟรช")}
               </button>
-              <ActionButton onClick={exportCsv} disabled={visibleShifts.length === 0}>Export CSV</ActionButton>
+              <ActionButton onClick={exportCsv} disabled={visibleShifts.length === 0}>{ui("ส่งออก CSV")}</ActionButton>
             </div>
           </div>
         </header>
 
         {error ? <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">{error}</div> : null}
         {opticalMode ? (
-          <section aria-label="ภาพรวมยอดขาย Optical" className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="optical-sales-summary-kpis">
+          <section aria-label={ui("ภาพรวมยอดขาย Optical")} className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="optical-sales-summary-kpis">
             {[
               { label: ui("ยอดขายรวม"), value: money(payload.summary.grossSales, lang, payload.currencyCode), tone: "text-slate-950" },
               { label: ui("ยอดขายสุทธิ"), value: money(payload.summary.netSales, lang, payload.currencyCode), tone: "text-emerald-800" },
@@ -336,7 +330,7 @@ export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = f
           open={moreDialogOpen}
           title={lang==="en"?"More details":ui("ดูเพิ่มเติม")}
           onClose={() => setMoreDialogOpen(false)}
-          headerActions={<><ActionButton onClick={() => openPrint(moreDialogTab)}>{ui("พิมพ์")} {activeMoreExport.label}</ActionButton><ActionButton onClick={exportMoreDialogCsv} disabled={activeMoreExport.rows.length <= 1}>Export CSV: {activeMoreExport.label}</ActionButton></>}
+          headerActions={<><ActionButton onClick={() => openPrint(moreDialogTab)}>{ui("พิมพ์")} {activeMoreExport.label}</ActionButton><ActionButton onClick={exportMoreDialogCsv} disabled={activeMoreExport.rows.length <= 1}>{ui("ส่งออก CSV")}: {activeMoreExport.label}</ActionButton></>}
           wide
         >
           <div className="grid gap-4">
@@ -356,7 +350,7 @@ export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = f
           open={salesRowsDialogOpen}
           title={lang==="en"?"Sales list":ui("รายการขาย")}
           onClose={() => setSalesRowsDialogOpen(false)}
-          headerActions={<><ActionButton onClick={() => openPrint("sales")} disabled={payload.salesRows.length === 0}>{ui("พิมพ์รายการขาย")}</ActionButton><ActionButton onClick={exportSalesRowsDialogCsv} disabled={payload.salesRows.length === 0}>Export CSV</ActionButton></>}
+          headerActions={<><ActionButton onClick={() => openPrint("sales")} disabled={payload.salesRows.length === 0}>{ui("พิมพ์รายการขาย")}</ActionButton><ActionButton onClick={exportSalesRowsDialogCsv} disabled={payload.salesRows.length === 0}>{ui("ส่งออก CSV")}</ActionButton></>}
           wide
         >
           <Panel title={lang==="en"?"Sales list":ui("รายการขาย")}>
@@ -387,10 +381,10 @@ export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = f
 function buildMoreDialogExport(payload: PosSalesSummaryPayload, tab: MoreDialogTab, lang: Language): { label: string; slug: string; rows: CsvCellValue[][] } {
   if (tab === "products") {
     return {
-      label: lang === "th" ? "สินค้าขายดี" : "Best Products",
+      label: salesReportText(lang, "สินค้าขายดี"),
       slug: "best-products",
       rows: [
-        lang === "th" ? ["ลำดับ", "สินค้า", "หมวดหมู่", "จำนวน", "ยอดรวม", "ยอดสุทธิ"] : ["No.", "Product", "Category", "Quantity", "Gross", "Net"],
+        ["ลำดับ", "สินค้า", "หมวดหมู่", "จำนวน", "ยอดรวม", "ยอดสุทธิ"].map(label => salesReportText(lang, label)),
         ...payload.bestSellingProducts.slice(0, 10).map((product, index) => [
           index + 1,
           product.productName,
@@ -404,10 +398,10 @@ function buildMoreDialogExport(payload: PosSalesSummaryPayload, tab: MoreDialogT
   }
   if (tab === "cashiers") {
     return {
-      label: lang === "th" ? "ประสิทธิภาพพนักงาน" : "Cashier Performance",
+      label: salesReportText(lang, "ประสิทธิภาพพนักงาน"),
       slug: "cashiers",
       rows: [
-        lang === "th" ? ["พนักงาน", "บิล", "ยอดรวม", "ยอดสุทธิ", "ยกเลิก", "เฉลี่ย/บิล"] : ["Cashier", "Bills", "Gross", "Net", "Cancelled", "Average / Bill"],
+        ["พนักงาน", "บิล", "ยอดรวม", "ยอดสุทธิ", "ยกเลิก", "เฉลี่ย/บิล"].map(label => salesReportText(lang, label)),
         ...payload.cashiers.map((cashier) => [
           cashier.cashierName,
           number(cashier.receiptCount, lang),
@@ -420,25 +414,25 @@ function buildMoreDialogExport(payload: PosSalesSummaryPayload, tab: MoreDialogT
     };
   }
   return {
-    label: lang === "th" ? "ช่องทางชำระเงิน" : "Payment Methods",
+    label: salesReportText(lang, "ช่องทางชำระเงิน"),
     slug: "payments",
     rows: [
-      lang === "th" ? ["ช่องทางชำระเงิน", "จำนวนบิล", "ยอดรวม"] : ["Payment Method", "Bills", "Amount"],
+      ["ช่องทางชำระเงิน", "จำนวนบิล", "ยอดรวม"].map(label => salesReportText(lang, label)),
       ...payload.paymentMethods.map((method) => [paymentLabel(method.label, method.method, lang), method.receiptCount, money(method.amount, lang, payload.currencyCode)])
     ]
   };
 }
 
 function PaymentsPanel({ payload, lang, maxPaymentAmount }: { payload: PosSalesSummaryPayload; lang: Language; maxPaymentAmount: number }) {
-  return <Panel title={lang==="en"?"Payment methods":loUi(lang,"ช่องทางชำระเงิน")}>{payload.paymentMethods.length === 0 ? <EmptyState lang={lang} /> : <div className="grid gap-3">{payload.paymentMethods.map((method) => <div key={method.method}><div className="flex items-baseline justify-between gap-3"><span className="text-sm font-bold text-slate-800">{paymentLabel(method.label, method.method, lang)}</span><span className="text-sm font-black text-slate-950">{money(method.amount, lang, payload.currencyCode)}</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-blue-600" style={{ width: `${Math.max(5, (method.amount / maxPaymentAmount) * 100)}%` }} /></div><p className="mt-1 text-xs text-slate-500">{method.receiptCount} บิล</p></div>)}</div>}</Panel>;
+  return <Panel title={lang==="en"?"Payment methods":salesReportText(lang,"ช่องทางชำระเงิน")}>{payload.paymentMethods.length === 0 ? <EmptyState lang={lang} /> : <div className="grid gap-3">{payload.paymentMethods.map((method) => <div key={method.method}><div className="flex items-baseline justify-between gap-3"><span className="text-sm font-bold text-slate-800">{paymentLabel(method.label, method.method, lang)}</span><span className="text-sm font-black text-slate-950">{money(method.amount, lang, payload.currencyCode)}</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-blue-600" style={{ width: `${Math.max(5, (method.amount / maxPaymentAmount) * 100)}%` }} /></div><p className="mt-1 text-xs text-slate-500">{method.receiptCount} {salesReportText(lang,"บิล")}</p></div>)}</div>}</Panel>;
 }
 
 function ProductsPanel({ payload, lang }: { payload: PosSalesSummaryPayload; lang: Language }) {
-  return <Panel title={lang==="en"?"Best products":loUi(lang,"สินค้าขายดี")}><ScrollTable minWidth="680px"><thead><tr><Th>{lang==="en"?"Product":loUi(lang,"สินค้า")}</Th><Th>{lang==="en"?"Category":loUi(lang,"หมวดหมู่")}</Th><Th align="right">{lang==="en"?"Quantity":loUi(lang,"จำนวน")}</Th><Th align="right">{lang==="en"?"Gross":loUi(lang,"ยอดรวม")}</Th><Th align="right">{lang==="en"?"Net":loUi(lang,"ยอดสุทธิ")}</Th></tr></thead><tbody>{payload.bestSellingProducts.length === 0 ? <EmptyRow colSpan={5} lang={lang} /> : payload.bestSellingProducts.slice(0, 10).map((product, index) => <tr key={product.productId} className="border-t border-slate-100"><Td strong><span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-xs font-black text-slate-700">{index + 1}</span>{product.productName}</Td><Td>{product.category}</Td><Td align="right">{number(product.quantitySold, lang)}</Td><Td align="right">{money(product.grossAmount, lang, payload.currencyCode)}</Td><Td align="right">{money(product.netAmount, lang, payload.currencyCode)}</Td></tr>)}</tbody></ScrollTable></Panel>;
+  return <Panel title={lang==="en"?"Best products":salesReportText(lang,"สินค้าขายดี")}><ScrollTable minWidth="680px"><thead><tr><Th>{lang==="en"?"Product":salesReportText(lang,"สินค้า")}</Th><Th>{lang==="en"?"Category":salesReportText(lang,"หมวดหมู่")}</Th><Th align="right">{lang==="en"?"Quantity":salesReportText(lang,"จำนวน")}</Th><Th align="right">{lang==="en"?"Gross":salesReportText(lang,"ยอดรวม")}</Th><Th align="right">{lang==="en"?"Net":salesReportText(lang,"ยอดสุทธิ")}</Th></tr></thead><tbody>{payload.bestSellingProducts.length === 0 ? <EmptyRow colSpan={5} lang={lang} /> : payload.bestSellingProducts.slice(0, 10).map((product, index) => <tr key={product.productId} className="border-t border-slate-100"><Td strong><span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-xs font-black text-slate-700">{index + 1}</span>{product.productName}</Td><Td>{product.category}</Td><Td align="right">{number(product.quantitySold, lang)}</Td><Td align="right">{money(product.grossAmount, lang, payload.currencyCode)}</Td><Td align="right">{money(product.netAmount, lang, payload.currencyCode)}</Td></tr>)}</tbody></ScrollTable></Panel>;
 }
 
 function CashiersPanel({ payload, lang }: { payload: PosSalesSummaryPayload; lang: Language }) {
-  return <Panel title={lang==="en"?"Cashier performance":loUi(lang,"ประสิทธิภาพพนักงาน")}><ScrollTable minWidth="720px"><thead><tr><Th>{lang==="en"?"Cashier":loUi(lang,"พนักงาน")}</Th><Th align="right">{lang==="en"?"Bills":loUi(lang,"บิล")}</Th><Th align="right">{lang==="en"?"Gross":loUi(lang,"ยอดรวม")}</Th><Th align="right">{lang==="en"?"Net":loUi(lang,"ยอดสุทธิ")}</Th><Th align="right">{lang==="en"?"Cancelled":loUi(lang,"ยกเลิก")}</Th><Th align="right">{lang==="en"?"Average / bill":loUi(lang,"เฉลี่ย/บิล")}</Th></tr></thead><tbody>{payload.cashiers.length === 0 ? <EmptyRow colSpan={6} lang={lang} /> : payload.cashiers.map((cashier) => <tr key={cashier.cashierId} className="border-t border-slate-100"><Td strong>{cashier.cashierName}</Td><Td align="right">{number(cashier.receiptCount, lang)}</Td><Td align="right">{money(cashier.grossSales, lang, payload.currencyCode)}</Td><Td align="right">{money(cashier.netSales, lang, payload.currencyCode)}</Td><Td align="right">{cashier.cancelledCount}</Td><Td align="right">{money(cashier.averageReceiptValue, lang, payload.currencyCode)}</Td></tr>)}</tbody></ScrollTable></Panel>;
+  return <Panel title={lang==="en"?"Cashier performance":salesReportText(lang,"ประสิทธิภาพพนักงาน")}><ScrollTable minWidth="720px"><thead><tr><Th>{lang==="en"?"Cashier":salesReportText(lang,"พนักงาน")}</Th><Th align="right">{lang==="en"?"Bills":salesReportText(lang,"บิล")}</Th><Th align="right">{lang==="en"?"Gross":salesReportText(lang,"ยอดรวม")}</Th><Th align="right">{lang==="en"?"Net":salesReportText(lang,"ยอดสุทธิ")}</Th><Th align="right">{lang==="en"?"Cancelled":salesReportText(lang,"ยกเลิก")}</Th><Th align="right">{lang==="en"?"Average / bill":salesReportText(lang,"เฉลี่ย/บิล")}</Th></tr></thead><tbody>{payload.cashiers.length === 0 ? <EmptyRow colSpan={6} lang={lang} /> : payload.cashiers.map((cashier) => <tr key={cashier.cashierId} className="border-t border-slate-100"><Td strong>{cashier.cashierName}</Td><Td align="right">{number(cashier.receiptCount, lang)}</Td><Td align="right">{money(cashier.grossSales, lang, payload.currencyCode)}</Td><Td align="right">{money(cashier.netSales, lang, payload.currencyCode)}</Td><Td align="right">{cashier.cancelledCount}</Td><Td align="right">{money(cashier.averageReceiptValue, lang, payload.currencyCode)}</Td></tr>)}</tbody></ScrollTable></Panel>;
 }
 
 function Dialog({
@@ -459,7 +453,7 @@ function Dialog({
   wide?: boolean;
 }) {
   if (!open) return null;
-  return <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/45 p-4" role="presentation" onMouseDown={onClose}><section role="dialog" aria-modal="true" aria-label={title} className={`max-h-[86vh] w-full overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl ${wide ? "max-w-6xl" : "max-w-4xl"}`} onMouseDown={(event) => event.stopPropagation()}><header className="mb-4 flex items-center justify-between gap-3 border-b border-slate-100 pb-3"><h2 className="text-lg font-black text-slate-950">{title}</h2><div className="flex items-center gap-2">{headerActions}<button type="button" onClick={onClose} aria-label={lang==="en"?"Close":loUi(lang,"ปิด")} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-700 transition hover:bg-slate-50">{lang==="en"?"Close":loUi(lang,"ปิด")}</button></div></header>{children}</section></div>;
+  return <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/45 p-4" role="presentation" onMouseDown={onClose}><section role="dialog" aria-modal="true" aria-label={title} className={`max-h-[86vh] w-full overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl ${wide ? "max-w-6xl" : "max-w-4xl"}`} onMouseDown={(event) => event.stopPropagation()}><header className="mb-4 flex items-center justify-between gap-3 border-b border-slate-100 pb-3"><h2 className="text-lg font-black text-slate-950">{title}</h2><div className="flex items-center gap-2">{headerActions}<button type="button" onClick={onClose} aria-label={lang==="en"?"Close":salesReportText(lang,"ปิด")} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-700 transition hover:bg-slate-50">{lang==="en"?"Close":salesReportText(lang,"ปิด")}</button></div></header>{children}</section></div>;
 }
 
 function ActionButton({ children, onClick, disabled = false }: { children: ReactNode; onClick: () => void; disabled?: boolean }) {
@@ -484,11 +478,11 @@ function PaginationControls({
   return (
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
       <span className="font-semibold text-slate-500">
-        {lang==="en"?"Total":loUi(lang,"ทั้งหมด")} {totalRows} {lang==="en"?"records":loUi(lang,"รายการ")} · {lang==="en"?"page":loUi(lang,"หน้า")} {page}/{totalPages}
+        {lang==="en"?"Total":salesReportText(lang,"ทั้งหมด")} {totalRows} {lang==="en"?"records":salesReportText(lang,"รายการ")} · {lang==="en"?"page":salesReportText(lang,"หน้า")} {page}/{totalPages}
       </span>
       <div className="flex gap-2">
-        <ActionButton onClick={onPrev} disabled={page <= 1}>{lang==="en"?"Previous":loUi(lang,"ก่อนหน้า")}</ActionButton>
-        <ActionButton onClick={onNext} disabled={page >= totalPages}>{lang==="en"?"Next":loUi(lang,"ถัดไป")}</ActionButton>
+        <ActionButton onClick={onPrev} disabled={page <= 1}>{lang==="en"?"Previous":salesReportText(lang,"ก่อนหน้า")}</ActionButton>
+        <ActionButton onClick={onNext} disabled={page >= totalPages}>{lang==="en"?"Next":salesReportText(lang,"ถัดไป")}</ActionButton>
       </div>
     </div>
   );
@@ -520,11 +514,11 @@ function Td({ children, align = "left", strong = false, tone = "normal" }: { chi
 }
 
 function EmptyRow({ colSpan, lang="th" }: { colSpan: number; lang?:Language }) {
-  return <tr><td colSpan={colSpan} className="px-3 py-10 text-center text-sm font-semibold text-slate-500">{lang==="en"?"No sales in this period":loUi(lang,"ยังไม่มีข้อมูลยอดขายในช่วงเวลานี้")}</td></tr>;
+  return <tr><td colSpan={colSpan} className="px-3 py-10 text-center text-sm font-semibold text-slate-500">{lang==="en"?"No sales in this period":salesReportText(lang,"ยังไม่มีข้อมูลยอดขายในช่วงเวลานี้")}</td></tr>;
 }
 
 function EmptyState({lang="th"}:{lang?:Language}) {
-  return <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm font-semibold text-slate-500">{lang==="en"?"No sales in this period":loUi(lang,"ยังไม่มีข้อมูลยอดขายในช่วงเวลานี้")}</div>;
+  return <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm font-semibold text-slate-500">{lang==="en"?"No sales in this period":salesReportText(lang,"ยังไม่มีข้อมูลยอดขายในช่วงเวลานี้")}</div>;
 }
 
 function StatusBadge({ status, lang }: { status: string; lang: Language }) {
@@ -534,29 +528,5 @@ function StatusBadge({ status, lang }: { status: string; lang: Language }) {
 }
 
 function statusLabel(status: string, lang: Language = "th") {
-  if (lang === "en") {
-    return status === "completed"
-      ? "Completed"
-      : status === "cancelled"
-        ? "Cancelled"
-        : status === "draft"
-          ? "Draft"
-          : status === "queued"
-            ? "Queued"
-            : status === "preparing"
-              ? "Preparing"
-              : status;
-  }
-  if(lang==="lo")return ({completed:"ສຳເລັດ",cancelled:"ຍົກເລີກ",draft:"ຮ່າງ",queued:"ລໍຖ້າ",preparing:"ກຳລັງຈັດກຽມ"} as Record<string,string>)[status]??status;
-  return status === "completed"
-    ? "สำเร็จ"
-    : status === "cancelled"
-      ? "ยกเลิก"
-      : status === "draft"
-        ? "ร่าง"
-        : status === "queued"
-          ? "รอทำ"
-          : status === "preparing"
-            ? "กำลังทำ"
-            : status;
+  return salesReportStatus(lang, status);
 }
