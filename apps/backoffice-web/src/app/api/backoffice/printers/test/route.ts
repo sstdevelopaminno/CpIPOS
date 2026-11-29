@@ -56,7 +56,7 @@ export async function POST(req: Request) {
     const message = result?.status === "printed" ? "Print Agent รายงานว่าพิมพ์แล้ว (โปรดยืนยันกระดาษจริง)" : "ส่งงานพิมพ์เข้าคิวแล้ว ยังไม่ยืนยันว่ากระดาษออก";
     return ok({ printer_id: printerId, job: result, message });
   } catch (error) {
-    if (auth && printerId) await recordPrinterDeviceActionHistory(auth, printerId, "test_print_failed", { source: "printer_settings_v3", outcome: "failed", error_code: error instanceof Error ? error.message : "unknown" }).catch(() => undefined);
+    if (auth && printerId) await recordPrinterDeviceActionHistory(auth, printerId, "test_print_requested", { source: "printer_settings_v3", outcome: "failed", error_code: error instanceof Error ? error.message : "unknown" }).catch(() => undefined);
     const message = error instanceof Error ? error.message : "Unknown error";
     if (message === "forbidden_role") return fail("forbidden_role", "Only manager, owner, or Kitchen can run test print.", 403);
     if (message === "printer_not_found") return fail("printer_not_found", "ไม่พบเครื่องพิมพ์นี้ในสาขาปัจจุบัน", 404);
