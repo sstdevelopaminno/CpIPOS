@@ -1,3 +1,4 @@
+import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { OrderType } from "@pos/shared-types";
 import { FeatureGateError, requireTenantFeature } from "@/lib/feature-gate";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
@@ -1123,6 +1124,7 @@ export async function POST(req: Request) {
     }
     const supabase = getSupabaseServiceClient();
     const body = (await req.json()) as PosCreateOrderPayload;
+    if (hasUnreleasedRwCheckout(body)) return fail("rw_canonical_checkout_not_released", "RW unit/credit extension is not released; use existing POS checkout.", 409);
     let usedShiftFallback = false;
 
     if (!body.shift_id) {
