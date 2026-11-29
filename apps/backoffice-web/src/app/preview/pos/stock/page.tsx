@@ -409,7 +409,7 @@ export default async function PosStockPage({
         .eq("branch_id", selectedBranchId)
         .in("product_id", ids);
       const { data: recipeRows, error: recipeError } = retailWholesale
-        ? await collectShiftRowsForIds<RecipeStockRow>(productIds,(batch,from,to)=>recipeQuery(batch).order("product_id",{ascending:true}).order("id",{ascending:true}).range(from,to))
+        ? await collectShiftRowsForIds<RecipeStockRow>(productIds,(batch,from,to)=>supabase.from("recipes").select("product_id,quantity_per_item,applies_when_takeaway_only,ingredients(id,name,base_unit,quantity_on_hand,avg_unit_cost)").eq("tenant_id",auth.tenantId!).eq("branch_id",selectedBranchId).in("product_id",batch).order("product_id",{ascending:true}).order("id",{ascending:true}).range(from,to))
         : await recipeQuery(productIds);
       if(retailWholesale && recipeError) throw new Error("RW stock lookup failed.");
 
