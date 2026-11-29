@@ -10,9 +10,9 @@ declare w public.rw_warehouses%rowtype; s public.rw_suppliers%rowtype;
 begin
  perform public.rw_require_live_actor_v1(p_tenant,p_branch,p_actor,true);
  if not exists(select 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch and stage='readiness' and master_data_enabled) then raise exception 'RW_MASTER_NOT_ENABLED';end if;
- if p_id is null or p_code is null or btrim(p_code)<>p_code or length(p_code) not between 1 and 40 then raise exception 'RW_MASTER_INVALID';end if;
+ if p_action is null or p_id is null or p_code is null or btrim(p_code)<>p_code or length(p_code) not between 1 and 40 then raise exception 'RW_MASTER_INVALID';end if;
  if p_action in ('create_warehouse','create_supplier') then
-  if p_name is null or length(btrim(p_name)) not between 1 and case when p_action='create_warehouse' then 120 else 200 end then raise exception 'RW_MASTER_INVALID';end if;
+  if p_name is null or length(btrim(p_name)) not between 1 and (case when p_action='create_warehouse' then 120 else 200 end) then raise exception 'RW_MASTER_INVALID';end if;
  elsif p_action='register_sku' then
   if p_name is not null then raise exception 'RW_MASTER_INVALID';end if;
  else raise exception 'RW_MASTER_INVALID';end if;
