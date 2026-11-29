@@ -10,6 +10,7 @@ import { StockSettingsPopupButton } from "@/components/pos-preview/stock-setting
 import { StockRowActionIcons } from "@/components/pos-preview/stock-row-action-icons";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { StockSkuReveal } from "@/components/pos-preview/stock-sku-reveal";
+import { RwBarcodePrint } from "@/components/pos-preview/rw-barcode-print";
 import { UnitStockPopupButton } from "@/components/pos-preview/unit-stock-popup-button";
 import { IngredientUnitManagePopupButton, type IngredientUnitOption } from "@/components/pos-preview/ingredient-unit-manage-popup-button";
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
@@ -849,6 +850,7 @@ const headerTools = (
     {modeTabs}
     <div className="flex flex-wrap items-center justify-end gap-2">
       <BestSellersPopupButton th={th} branchId={branchId} branchOptions={branchOptions} canViewAllBranches={canManageCatalog && branchOptions.length > 1} />
+      {retailWholesale&&<RwBarcodePrint th={th} products={filteredProducts.filter(p=>selectedFilteredProductIds.includes(p.id))}/> }
       <button
         type="button"
         onClick={() => setFilterPopupOpen(true)}
@@ -1006,7 +1008,7 @@ const headerTools = (
                   <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-900">{item.name}</td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-800">{formatIngredientQty(item)}</td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-600">{ingredientUnitDisplayLabel(item.baseUnit)}</td>
-                  <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = getIngredientStatus(item); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{retailWholesale&&item.stock_on_hand_units==null?(th?"รอตรวจสอบสต๊อก":"Stock unverified"):status.label}</span>; })()}</td>
+                  <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = getIngredientStatus(item); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
                   <td className="sticky right-0 z-10 min-w-[132px] border-b border-l border-slate-100 bg-white px-3 py-3 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"><div className="flex flex-nowrap items-center gap-1.5">
                     <button type="button" onClick={() => openEditIngredientPopup(item)} disabled={busyIngredientId === item.id} title={th ? "แก้ไขวัตถุดิบ" : "Edit ingredient"} aria-label={th ? "แก้ไขวัตถุดิบ" : "Edit ingredient"} className="inline-flex min-h-8 items-center justify-center rounded-lg border border-slate-200 px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" /></svg></button>
                     <button type="button" onClick={() => openDeleteIngredientPopup(item)} disabled={busyIngredientId === item.id} title={th ? "ลบวัตถุดิบ" : "Delete ingredient"} aria-label={th ? "ลบวัตถุดิบ" : "Delete ingredient"} className="inline-flex min-h-8 items-center justify-center rounded-lg border border-red-200 px-2 py-1 text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /></svg></button>
@@ -1040,7 +1042,7 @@ const headerTools = (
               {filteredProducts.length === 0 ? <tr><td colSpan={retailWholesale?(canManageCatalog?12:11):10} className="px-3 py-6 text-center text-sm text-slate-500">{th ? "ไม่พบรายการสินค้าตามตัวกรองนี้" : "No products match this filter."}</td></tr> : pagedProducts.map((item) => (
                 <tr key={item.id}>
                   <td className="border-b border-slate-100 px-3 py-3"><input type="checkbox" checked={selectedProductIds.includes(item.id)} onChange={() => toggleProductSelection(item.id)} aria-label={th ? `เลือกรายการสินค้า ${item.name}` : `Select product ${item.name}`} className="h-4 w-4 rounded border-slate-300" /></td>
-                  <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-700"><StockSkuReveal sku={item.sku} th={th} name={item.name} /></td>
+                  <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-700">{retailWholesale?<RwBarcodePrint th={th} products={[item]} compact/>:<StockSkuReveal sku={item.sku} th={th} name={item.name} />}</td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-700">{retailWholesale ? (item.rw_thumbnail ? <img src={item.rw_thumbnail} alt={item.name} loading="lazy" className="h-12 w-12 rounded border border-slate-200 object-contain"/> : <span className="grid h-12 w-12 place-items-center rounded bg-slate-100 text-[10px] text-slate-500">{th?"ไม่มีรูป":"No image"}</span>) : item.category ?? (th ? "ไม่ระบุหมวดหมู่" : "Uncategorized")}</td>
                   <td className="border-b border-slate-100 px-3 py-3"><p className="text-sm font-bold text-slate-900">{item.name}</p>{retailWholesale&&item.category?<p className="text-xs text-slate-500">{item.category}</p>:null}</td>
                   <td className="border-b border-slate-100 px-3 py-3">{item.stock_on_hand_units === null ? <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-600">-</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div> : <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-900">{item.stock_on_hand_units}</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div>}</td>
