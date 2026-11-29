@@ -5,6 +5,7 @@ do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception
 \ir ../rw-live-purchasing-command-candidate.sql
 \ir ../rw-live-goods-receipt-candidate.sql
 \ir ../rw-live-transfer-draft-candidate.sql
+\ir ../rw-live-transfer-execution-candidate.sql
 set local role service_role;
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';w uuid:='00000000-0000-0000-0000-000000000951';r jsonb;
@@ -95,5 +96,34 @@ begin
  if (select quantity from public.rw_warehouse_balances where tenant_id=t and warehouse_id=w and sku='A')<>2 or (select count(*) from public.rw_warehouse_ledger where tenant_id=t)<>2 then raise exception 'RW_DRAFT_STOCK_CHANGED';end if;
  if has_function_privilege('authenticated','public.rw_live_create_transfer_v1(uuid,uuid,uuid,uuid,uuid,jsonb)','EXECUTE') then raise exception 'RW_TRANSFER_BROWSER_GRANTED';end if;
 end $test$;
+do $test$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';tr uuid;
+begin
+ select id into strict tr from public.rw_warehouse_transfers where tenant_id=t;
+ begin perform public.rw_live_approve_transfer_v1(t,b,a,tr,'00000000-0000-0000-0000-000000000960');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_TRANSFER_EXECUTION_DISABLED' then raise;end if;end;
+end $test$;
+reset role;
+update public.rw_live_branch_release set transfer_execution_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001';
+set local role service_role;
+do $test$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';m uuid:='00000000-0000-0000-0000-000000000955';w uuid:='00000000-0000-0000-0000-000000000951';tr uuid;self_tr uuid;ap uuid:='00000000-0000-0000-0000-000000000960';ds uuid:='00000000-0000-0000-0000-000000000961';rc uuid:='00000000-0000-0000-0000-000000000962';r jsonb; before_qty numeric; before_cost numeric; ing uuid;
+begin
+ select id into strict self_tr from public.rw_warehouse_transfers where tenant_id=t;
+ begin perform public.rw_live_approve_transfer_v1(t,b,a,self_tr,ap);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'SEPARATE_APPROVER_REQUIRED' then raise;end if;end;
+ tr:=(public.rw_live_create_transfer_v1(t,w,b,m,'00000000-0000-0000-0000-000000000959','[{"sku":"A","quantity":1}]')->>'transfer_id')::uuid;
+ begin perform public.rw_live_dispatch_v1(t,b,tr,a,ds);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'APPROVAL_REQUIRED' then raise;end if;end;
+ r:=public.rw_live_approve_transfer_v1(t,b,a,tr,ap);
+ if r->>'status'<>'approved' or public.rw_live_approve_transfer_v1(t,b,a,tr,ap) is distinct from r then raise exception 'RW_TRANSFER_APPROVAL_REPLAY';end if;
+ r:=public.rw_live_dispatch_v1(t,b,tr,a,ds);
+ if r->>'status'<>'in_transit' or public.rw_live_dispatch_v1(t,b,tr,a,ds) is distinct from r then raise exception 'RW_DISPATCH_REPLAY';end if;
+ if (select quantity from public.rw_warehouse_balances where tenant_id=t and warehouse_id=w and sku='A')<>1 then raise exception 'RW_DISPATCH_BALANCE';end if;
+ select destination_ingredient_id into strict ing from public.rw_warehouse_transfer_lines where tenant_id=t and transfer_id=tr;
+ select quantity_on_hand,round(quantity_on_hand*avg_unit_cost*100) into before_qty,before_cost from public.ingredients where id=ing;
+ r:=public.rw_live_branch_receive_v1(t,b,tr,m,rc,'A',1);
+ if r->>'status'<>'received' or public.rw_live_branch_receive_v1(t,b,tr,m,rc,'A',1) is distinct from r then raise exception 'RW_RECEIVE_REPLAY';end if;
+ if (select quantity_on_hand from public.ingredients where id=ing)<>before_qty+1 or (select round(quantity_on_hand*avg_unit_cost*100) from public.ingredients where id=ing)<>before_cost+125 then raise exception 'RW_RECEIVE_VALUE';end if;
+ if (select sum(transit_delta) from public.rw_warehouse_ledger where tenant_id=t and transfer_id=tr)<>0 or (select sum(transit_value_delta) from public.rw_warehouse_ledger where tenant_id=t and transfer_id=tr)<>0 then raise exception 'RW_TRANSIT_RECONCILIATION';end if;
+ if has_function_privilege('authenticated','public.rw_live_branch_receive_v1(uuid,uuid,uuid,uuid,uuid,text,bigint)','EXECUTE') then raise exception 'RW_RECEIVE_BROWSER_GRANTED';end if;
+end $test$;
 rollback;
-select 'RW LIVE MASTER PO GR TRANSFER DRAFT PASSED';
+select 'RW LIVE MASTER PO GR TRANSFER EXECUTION PASSED';
