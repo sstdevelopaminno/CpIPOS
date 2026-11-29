@@ -6,6 +6,8 @@ PSQL=(psql -X -v ON_ERROR_STOP=1)
 "${PSQL[@]}" -f docs/sql/tests/rw-warehouse-fixture.sql
 "${PSQL[@]}" -f docs/sql/rw-live-branch-release-candidate.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-live-branch-release-assertions.sql
+"${PSQL[@]}" -f supabase/migrations/20261129073333_rw_warehouse_purchasing_schema_v1.sql
+"${PSQL[@]}" -f docs/sql/tests/rw-live-warehouse-schema-assertions.sql
 for file in rw-warehouse-schema rw-branch-adjustment rw-warehouse-inbound rw-warehouse-draft rw-warehouse-transfer-approval rw-warehouse-pin-adapter rw-warehouse-dispatch rw-warehouse-receive rw-warehouse-finance-intents; do
   "${PSQL[@]}" -f "docs/sql/${file}-candidate.sql"
 done
