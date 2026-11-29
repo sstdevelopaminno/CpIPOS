@@ -71,6 +71,7 @@ type DeliveryRateForForm = {
 type RecipeStockRow = {
   product_id: string;
   quantity_per_item: number;
+  applies_when_takeaway_only?: boolean;
   ingredients:
     | {
         id?: string | null;
@@ -403,7 +404,7 @@ export default async function PosStockPage({
     if (productIds.length > 0) {
       const recipeQuery = (ids: string[]) => supabase
         .from("recipes")
-        .select(retailWholesale ? "product_id,quantity_per_item,ingredients(id,name,base_unit,quantity_on_hand,avg_unit_cost)" : "product_id,quantity_per_item,ingredients(id,name,base_unit,quantity_on_hand)")
+        .select(retailWholesale ? "product_id,quantity_per_item,applies_when_takeaway_only,ingredients(id,name,base_unit,quantity_on_hand,avg_unit_cost)" : "product_id,quantity_per_item,ingredients(id,name,base_unit,quantity_on_hand)")
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", selectedBranchId)
         .in("product_id", ids);
@@ -443,6 +444,23 @@ export default async function PosStockPage({
       }
     }
 
+    // RW stock is a verified single private piece mapping, not the minimum of an arbitrary food recipe.
+    const verifiedRwProducts=new Set<string>();
+    if(retailWholesale){
+      const groups=new Map<string,RecipeStockRow[]>(), uses=new Map<string,number>();
+      for(const r of recipeRowsForStock){
+        groups.set(r.product_id,[...(groups.get(r.product_id)??[]),r]);
+        const i=Array.isArray(r.ingredients)?r.ingredients[0]:r.ingredients;
+        if(i?.id)uses.set(i.id,(uses.get(i.id)??0)+1);
+      }
+      for(const p of productsData){
+        const group=groups.get(p.id)??[],r=group[0],i=Array.isArray(r?.ingredients)?r.ingredients[0]:r?.ingredients;
+        if(p.stock_deduction_mode==="recipe_deduction"&&group.length===1&&i?.id&&uses.get(i.id)===1&&i.name?.startsWith(FALLBACK_INGREDIENT_PREFIX)&&i.base_unit==="piece"&&Number(r.quantity_per_item)===1&&r.applies_when_takeaway_only===false&&i.quantity_on_hand!==null&&i.quantity_on_hand!==undefined&&Number.isSafeInteger(Number(i.quantity_on_hand))&&Number(i.quantity_on_hand)>=0){
+          verifiedRwProducts.add(p.id);
+          recipeStockByProduct.set(p.id,Number(i.quantity_on_hand));
+        }else recipeStockByProduct.set(p.id,null);
+      }
+    }
     const rwCostLines = new Map<string, Array<{ quantity: number; cost: unknown }>>();
     if (retailWholesale && canManageCatalog) {
       for (const row of recipeRowsForStock) {
@@ -470,7 +488,7 @@ export default async function PosStockPage({
         ...row,
         price: basePrice,
         ...(retailWholesale ? {
-          rw_cost: canManageCatalog ? estimateRetailStockCost(rwCostLines.get(row.id) ?? []) : null,
+          rw_cost: canManageCatalog && verifiedRwProducts.has(row.id) ? estimateRetailStockCost(rwCostLines.get(row.id) ?? []) : null,
           rw_online_price: explicitRetailPrice(row.metadata?.rw_online_price),
           rw_wholesale_price: explicitRetailPrice(row.metadata?.rw_wholesale_price),
           rw_thumbnail: rwMedia.get(row.id) ?? null
