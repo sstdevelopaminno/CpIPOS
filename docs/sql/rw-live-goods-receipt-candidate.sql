@@ -23,7 +23,7 @@ begin
  select * into prior from public.rw_warehouse_commands where tenant_id=p_tenant and request_id=p_request;
  if found then
   if prior.actor_id<>p_actor or prior.payload<>payload then raise exception 'REQUEST_CONFLICT';end if;
-  if not exists(select 1 from public.rw_purchase_receipt_events where tenant_id=p_tenant and request_id=p_request and purchase_line_id=p_line and actor_id=p_actor and quantity=p_quantity and response=prior.result) then raise exception 'RW_GR_REPLAY_MISMATCH';end if;
+  if not exists(select 1 from public.rw_purchase_receipt_events e where e.tenant_id=p_tenant and e.request_id=p_request and e.purchase_line_id=p_line and e.actor_id=p_actor and e.quantity=p_quantity and e.response=prior.result) then raise exception 'RW_GR_REPLAY_MISMATCH';end if;
   return prior.result;
  end if;
  select * into h from public.rw_purchase_orders where tenant_id=p_tenant and branch_id=p_branch and id=p_order and status='approved' for share;
