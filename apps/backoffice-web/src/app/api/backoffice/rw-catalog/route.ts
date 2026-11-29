@@ -14,7 +14,7 @@ export async function POST(req:Request){
   if(!a.tenantId||!a.branchId||!a.userId||!["owner","manager"].includes(a.branchRole??"")||await getCustomPosStockUiMode(a.tenantId)!=="retail_wholesale")return nc(fail("RW_FORBIDDEN","CUSTOM RW owner or manager required.",403));
   await requirePosApiFeature(a,"stock_management");
   if(process.env.RW_CATALOG_ENABLED!=="true")return nc(fail("RW_CATALOG_NOT_ENABLED","RW catalog is not yet enabled.",503));
-  let c;try{const raw=await req.text();if(raw.length>8192)throw Error();c=parseRwCatalogCommand(JSON.parse(raw),()=>crypto.randomUUID().replace(/-/g,"").toUpperCase());}catch{return nc(fail("RW_INVALID_CATALOG","Invalid product details.",422));}
+  let c;try{const raw=await req.text();if(raw.length>8192)throw Error();c=parseRwCatalogCommand(JSON.parse(raw),()=>String(crypto.getRandomValues(new Uint8Array(6)).reduce((n,b)=>n*256+b,0)%100000000000000).padStart(14,"0"));}catch{return nc(fail("RW_INVALID_CATALOG","Invalid product details.",422));}
   if(c.branchId!==a.branchId)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session first.",403));
   const db=getPrimarySupabaseServiceClient();
   const r=await db.rpc("rw_catalog_save_v1",{p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId,p_product:c.productId,p_expected_updated_at:c.expectedUpdatedAt,p_sku:c.sku,p_name:c.name,p_category:c.category,p_store_price:c.storePrice,p_online_price:c.onlinePrice,p_special_price:c.specialPrice,p_wholesale_price:c.wholesalePrice,p_recommended:c.recommended});
