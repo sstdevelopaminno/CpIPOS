@@ -315,4 +315,28 @@ begin
 end $pay$;
 revoke all on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) from public,anon,authenticated;
 grant execute on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) to service_role;
+-- Cash-only end-to-end rehearsal. Canonical create and payment must be in one
+-- transaction. Never install this function in a customer database.
+create function public.rw_canonical_cash_checkout_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_quote_minor bigint,p_tender_minor bigint)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $cash$
+declare created jsonb; paid jsonb; oid uuid; snapshot_cost numeric;
+begin
+ if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,false);
+ if p_id is null or p_tender_minor is null or p_tender_minor<=0 then raise exception 'RW_INVALID_TENDER';end if;
+ -- Both helpers serialize the same request/order. An exception from the
+ -- payment step rolls back the created order, quote and stock movements.
+ created:=public.rw_canonical_create_test(p_tenant,p_branch,p_actor,p_shift,p_id,p_lines,p_quote_minor);
+ oid:=(created->>'order_id')::uuid;
+ paid:=public.rw_canonical_pay_test(p_tenant,p_branch,p_actor,oid,p_id,'cash',p_tender_minor);
+ if (created->>'duplicate')::boolean is distinct from (paid->>'duplicate')::boolean
+ then raise exception 'RW_CHECKOUT_INCOMPLETE_REPLAY';end if;
+ select coalesce(sum(cogs_minor),0) into snapshot_cost from public.rw_canonical_test_quote_lines
+ where tenant_id=p_tenant and branch_id=p_branch and request_key='rw-test:'||p_id::text;
+ return jsonb_build_object('order_id',oid,'total_minor',(created->>'total_minor')::bigint,
+ 'paid_minor',(paid->>'paid_minor')::bigint,'cogs_snapshot_minor',snapshot_cost,'duplicate',(created->>'duplicate')::boolean,
+ 'gl_posted',false,'vat_verified',false,'synthetic',true);
+end $cash$;
+revoke all on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint) from public,anon,authenticated;
+grant execute on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint) to service_role;
 commit;

@@ -1,0 +1,23 @@
+# CUSTOM RW release gate — 2026-11-29
+
+Target: CpIPOS PR #586, existing main POS UI and payment flow preserved. RW remains a reusable CUSTOM entitlement per tenant, not a store-specific customization.
+
+## Verified baseline
+- CpiPOS-001 and CpiPOS-Communications are the only visible Supabase projects. Only main branch returned for CpiPOS-001. No dedicated RW UAT project confirmed. Communications is NOT an acceptable UAT data plane.
+- Prior head 974fc8da5313de279fee8d77f4e49892b8642107 passed disposable PostgreSQL. Main comparison at inspection: 41 ahead, 9 behind, no overlapping changed file paths. Sync/retest against current main before review; do not infer conflict-free content from stale checks.
+- Live schema check is read-only: use scripts/sql/rw-release-schema-preflight.sql and existing migration audit. A schema MATCH does not certify the deployment. No RW tables found in Production before this commit. No migration applied.
+
+## Required release evidence (all must pass; no automatic production release)
+| Gate | Required evidence |
+|---|---|
+| CI | Exact merged candidate SHA; typecheck, lint, unit, synthetic PG, build and migration audit |
+| Isolated data plane | Explicit approved non-production Supabase project, synthetic tenants and separate roles; never point preview service role to production or communications |
+| Migration | Replay actual existing migration chain in isolated environment; resolve drift; security advisors, verified RLS/grants, reviewed additive migration and rollback/restore procedure |
+| Checkout | Preserve canonical screen, barcode, held bills, member, discount, drawer, tender, receipts; verify server authoritative pricing/version, one stock deduction, session/device/shift and price policy for all modes |
+| CRM / AR | Persist verified scoped customer identity and credit terms; shared credit concurrency, settlement and refunds; no invented cash payment for credit |
+| VAT / printing | Verified VAT status and evidence, legal invoice/credit note and receipt numbering, print 58/80 and A4/A5, no unsupported tax recognition |
+| Inventory / GL | Exact integer valuation, cost snapshots, returns, period locking, chart mapping, posted AR/AP aging and independent reconciliation |
+| Authenticated UAT | At least two synthetic tenants and branches, negative cross-tenant/role cases, actual authenticated web/browser flow, existing Android/Windows/CRM/Recycling/Optical regression |
+| Release | Reviewed exact head, approved migration sequence, production deploy SHA and smoke checks; keep flags disabled until all evidence exists |
+
+Current candidate is intentionally cash-only in disposable PostgreSQL, not a Production API. Do not deploy this draft or run the fixture on a live database. No test customer or payment is a real transaction.

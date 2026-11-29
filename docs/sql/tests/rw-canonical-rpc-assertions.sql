@@ -29,6 +29,23 @@ begin
  exception when others then if sqlerrm not like 'UNTRUSTED_UNIT_PRICE:%' then raise;end if;end;
  select * into legacy from public.create_pos_order_tx(t,b,sh,a,'takeaway','pos',null,null,null,null,5,0,0,p_items=>'[{"product_id":"00000000-0000-0000-0000-000000000041","quantity":1,"unit_price":5}]',p_request_id=>'legacy-good');
  if legacy.duplicate_request or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>13 then raise exception 'LEGACY_REGRESSION';end if;
+ -- A wrong tender amount fails AFTER canonical creation, proving rollback of
+ -- the entire checkout and its stock movements, not just the payment.
+ begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000904',lines,2400,2399);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_PAYMENT_TOTAL_MISMATCH' then raise;end if;end;
+ if exists(select 1 from public.orders where request_id='rw-test:00000000-0000-0000-0000-000000000904')
+ or exists(select 1 from public.rw_canonical_test_quotes where request_key='rw-test:00000000-0000-0000-0000-000000000904')
+ or exists(select 1 from public.rw_canonical_test_payment_links where request_key='rw-payment:00000000-0000-0000-0000-000000000904')
+ or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>13
+ then raise exception 'RW_CHECKOUT_ROLLBACK_FAILED';end if;
+ r:=public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000904',lines,2400,2400);oid:=(r->>'order_id')::uuid;
+ if r->>'duplicate'<>'false' or (r->>'paid_minor')::bigint<>2400 or (r->>'cogs_snapshot_minor')::bigint<>1350
+ or r->>'gl_posted'<>'false' then raise exception 'RW_ATOMIC_CHECKOUT';end if;
+ if public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000904',lines,2400,2400)->>'duplicate'<>'true'
+ then raise exception 'RW_ATOMIC_CHECKOUT_REPLAY';end if;
+ if (select count(*) from public.payments where order_id=oid)<>1 or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>7
+ then raise exception 'RW_ATOMIC_CHECKOUT_DUPLICATED';end if;
+ if has_function_privilege('authenticated','public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint)','EXECUTE') then raise exception 'RW_BROWSER_GRANTED';end if;
 end $test$;
 rollback;
 select 'RW CANONICAL RPC SNAPSHOT INTEGRATION PASSED';
