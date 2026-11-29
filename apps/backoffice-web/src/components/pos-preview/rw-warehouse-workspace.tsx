@@ -18,7 +18,7 @@ const labels:Record<Command,[string,string]>={
 };
 const statuses:Record<string,[string,string]>={draft:["ร่าง","Draft"],approved:["อนุมัติแล้ว","Approved"],in_transit:["ระหว่างทาง","In transit"],partially_received:["รับบางส่วน","Partially received"],received:["รับครบ","Received"],cancelled:["ยกเลิก","Cancelled"]};
 const field="min-h-10 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900";
-export function RwWarehouseWorkspace({th}:{th:boolean}) {
+export function RwWarehouseWorkspace({th,verifiedPurchasing=false}:{th:boolean;verifiedPurchasing?:boolean}) {
  const tr=(a:string,b:string)=>th?a:b;
  const [data,setData]=useState<Data|null>(null);
  const [error,setError]=useState("");
@@ -89,7 +89,7 @@ export function RwWarehouseWorkspace({th}:{th:boolean}) {
    </div>}
    <form onSubmit={submit} className="grid gap-3 rounded-md border border-slate-200 p-4 text-sm">
     <fieldset disabled={busy} className="grid gap-3">
-    <label className="grid gap-1">{tr("ทำรายการ","Action")}<select className={field} value={action} onChange={e=>setCommand(e.target.value as Command)}>{(data.owner?ownerCommands:["receive"] as Command[]).map(c=><option key={c} value={c}>{labels[c][th?0:1]}</option>)}</select></label>
+    <label className="grid gap-1">{tr("ทำรายการ","Action")}<select className={field} value={action} onChange={e=>setCommand(e.target.value as Command)}>{(data.owner?ownerCommands.filter(c=>!verifiedPurchasing||c!=="inbound"):["receive"] as Command[]).map(c=><option key={c} value={c}>{labels[c][th?0:1]}</option>)}</select></label>
     {action==="create_warehouse"&&<div className="grid gap-2 sm:grid-cols-2"><label>{tr("รหัสคลัง","Code")}<input className={field+" w-full"} required maxLength={40} value={code} onChange={e=>setCode(e.target.value)}/></label><label>{tr("ชื่อคลัง","Name")}<input className={field+" w-full"} required maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></label></div>}
     {needsWarehouse&&<label className="grid gap-1">{tr("คลังสินค้า","Warehouse")}<select className={field} required value={warehouse} onChange={e=>{setWarehouse(e.target.value);setSku("");}}><option value="">{tr("เลือกคลัง","Select warehouse")}</option>{data.warehouses.map(w=><option key={w.id} value={w.id}>{w.code} — {w.name}</option>)}</select></label>}
     {needsTransfer&&<label className="grid gap-1">{tr("ใบโอนสินค้า","Transfer")}<select className={field} required value={transfer} onChange={e=>{setTransfer(e.target.value);setSku("");}}><option value="">{tr("เลือกใบโอน","Select transfer")}</option>{eligible.map(t=><option key={t.id} value={t.id}>{t.id.slice(0,8)} — {statuses[t.status]?.[th?0:1]??t.status}</option>)}</select></label>}

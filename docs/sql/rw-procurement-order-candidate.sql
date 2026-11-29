@@ -158,4 +158,17 @@ grant execute on function public.rw_require_procurement_actor_candidate(uuid,uui
  public.rw_create_supplier_candidate(uuid,uuid,uuid,uuid,text,text),
  public.rw_create_purchase_order_candidate(uuid,uuid,uuid,uuid,text,uuid,uuid,jsonb),
  public.rw_approve_purchase_order_candidate(uuid,uuid,uuid,uuid) to service_role;
+-- Branch-scoped entry point for the authenticated Purchasing API.
+create function public.rw_receive_approved_po_candidate(p_tenant uuid,p_branch uuid,p_actor uuid,p_order uuid,p_line uuid,p_request uuid,p_quantity bigint)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $
+begin
+ perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,true);
+ if not exists(select 1 from public.rw_purchase_orders h join public.rw_purchase_order_lines l on l.tenant_id=h.tenant_id and l.order_id=h.id
+ join public.rw_verified_purchase_lines v on v.tenant_id=l.tenant_id and v.id=l.id and v.source_document='rw-po:'||h.id::text
+ where h.tenant_id=p_tenant and h.branch_id=p_branch and h.id=p_order and h.status='approved' and l.id=p_line)
+ then raise exception 'PURCHASE_LINE_NOT_FOUND'; end if;
+ return public.rw_receive_verified_purchase_candidate(p_tenant,p_line,p_actor,p_request,p_quantity);
+end $;
+revoke all on function public.rw_receive_approved_po_candidate(uuid,uuid,uuid,uuid,uuid,uuid,bigint) from public,anon,authenticated;
+grant execute on function public.rw_receive_approved_po_candidate(uuid,uuid,uuid,uuid,uuid,uuid,bigint) to service_role;
 commit;

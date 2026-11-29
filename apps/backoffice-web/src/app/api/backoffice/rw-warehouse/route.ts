@@ -107,6 +107,7 @@ export async function POST(req:Request) {
         dbResult(result.error);return nonCache(ok(result.data,201));
       }
       case "inbound":
+        if(process.env.RW_PROCUREMENT_UAT_ENABLED==="true")throw new WarehouseError("VERIFIED_PURCHASE_REQUIRED",409);
         // UAT-only receipt reference. Production requires verified purchasing document lines.
         fn="rw_inbound_candidate";params={...common,p_warehouse:uuid(body.warehouseId),p_sku:clean(body.sku,40),
           p_quantity:integer(body.quantity),p_total_minor:integer(body.totalMinor,0),p_source_document:clean(body.sourceDocument,120)};break;

@@ -46,7 +46,11 @@ begin
  perform public.rw_approve_purchase_order_candidate(t,b,owner_id,po);
  if (select count(*) from public.rw_verified_purchase_lines where tenant_id=t and source_document='rw-po:'||po::text)<>2 then raise exception 'APPROVAL_SNAPSHOT_COUNT'; end if;
  if (select sum(quantity) from public.rw_warehouse_balances where tenant_id=t and warehouse_id=w)<>0 then raise exception 'APPROVAL_MOVED_STOCK'; end if;
- result:=public.rw_receive_verified_purchase_candidate(t,l,owner_id,'00000000-0000-0000-0000-000000000410',2);
+ begin perform public.rw_receive_approved_po_candidate(t,b,owner_id,bad_po,l,'00000000-0000-0000-0000-000000000410',2); raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'PURCHASE_LINE_NOT_FOUND' then raise; end if; end;
+ begin perform public.rw_receive_approved_po_candidate(t,'00000000-0000-0000-0000-000000000012',owner_id,po,l,'00000000-0000-0000-0000-000000000410',2); raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise; end if; end;
+ result:=public.rw_receive_approved_po_candidate(t,b,owner_id,po,l,'00000000-0000-0000-0000-000000000410',2);
  if (result->>'receipt_cost_minor')::bigint<>666 or (result->>'remaining_quantity')::bigint<>1 then raise exception 'APPROVED_PO_RECEIPT'; end if;
  if (select quantity=2 and carrying_minor=666 from public.rw_warehouse_balances where tenant_id=t and warehouse_id=w and sku='X') is distinct from true then raise exception 'APPROVED_PO_STOCK'; end if;
 end $$;
