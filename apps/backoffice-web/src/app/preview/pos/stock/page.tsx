@@ -1,6 +1,8 @@
 import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
+import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
+import { RwWarehouseLockedWorkspace } from "@/components/pos-preview/rw-warehouse-locked-workspace";
 import type { BranchRole } from "@pos/shared-types";
 import { PosBackButton } from "@/components/pos-preview/pos-back-button";
 import { StockBranchSelector } from "@/components/pos-preview/stock-branch-selector";
@@ -178,6 +180,7 @@ export default async function PosStockPage({
   let rwDataWarning = "";
   let warehouseView = false;
   let canSelectBranch = false;
+  let rwCatalogEnabled = false;
 
   try {
     const resolvedSearchParams = (await searchParams) ?? {};
@@ -251,6 +254,10 @@ export default async function PosStockPage({
         : "Requested branch is not available for your role.";
     }
 
+    if (retailWholesale && canManageCatalog && selectedBranchId===auth.branchId && process.env.RW_CATALOG_ENABLED==="true") {
+      const release=await supabase.from("rw_live_branch_release").select("stage,catalog_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).maybeSingle();
+      rwCatalogEnabled=!release.error&&release.data?.stage==="readiness"&&release.data.catalog_enabled===true;
+    }
     // The inactive warehouse workspace has no branch stock query or branch totals.
     if (warehouseView) return (
       <section className="rw-stock-layout flex h-full min-h-0 w-full flex-col overflow-y-auto bg-white">
@@ -258,15 +265,11 @@ export default async function PosStockPage({
           <PosBackButton lang={lang} href="/preview/pos/more" label={th?"กลับเมนูเพิ่มเติม":"Back to More"} className="mb-3"/>
           <h2 className="text-xl font-extrabold text-slate-900">{th?"จัดการสินค้าและสต๊อก · ค้าปลีก–ค้าส่ง":"Retail & Wholesale Inventory"}</h2>
           <nav aria-label={th?"ประเภทสต๊อก":"Inventory scope"} className="mt-3 flex flex-wrap gap-2">
-            <Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}`} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700">{th?"สต๊อกร้าน / สาขา":"Branch stock"}</Link>
-            <span aria-current="page" className="rounded-lg border border-blue-600 bg-blue-600 px-4 py-2 text-sm font-bold text-white">{th?"สต๊อกคลังสินค้า":"Warehouse stock"}</span>
+            <Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}`} style={{color:"#1e293b",backgroundColor:"#fff"}} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700">{th?"สต๊อกร้าน / สาขา":"Branch stock"}</Link>
+            <span aria-current="page" style={{color:"#fff",backgroundColor:"#1d4ed8"}} className="rounded-lg border border-blue-600 bg-blue-600 px-4 py-2 text-sm font-bold text-white">{th?"สต๊อกคลังสินค้า":"Warehouse stock"}</span>
           </nav>
         </header>
-        {rwAtomicUat ? <><RwWarehouseWorkspace th={th} verifiedPurchasing={process.env.RW_PROCUREMENT_UAT_ENABLED==="true"}/>{process.env.RW_PROCUREMENT_UAT_ENABLED==="true"&&selectedBranchId===scope.session.branch_id&&<><RwProcurementWorkspace th={th}/>{process.env.RW_AP_UAT_ENABLED==="true"&&scope.session.role==="owner"&&<RwApWorkspace th={th}/>}</>}</> : (scope.session.role==="owner"||scope.session.role==="manager")&&selectedBranchId===scope.session.branch_id&&rwLiveReadinessAllowed({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED}) ? <>{scope.session.role==="owner"&&<RwLiveWarehouseSummary th={th}/>} {process.env.RW_LIVE_MASTER_PURCHASING_ENABLED==="true"&&<RwProcurementWorkspace th={th} live/>}{process.env.RW_LIVE_TRANSFER_DRAFT_ENABLED==="true"&&<RwLiveTransferDraft th={th}/>}</> : <section className="m-4 rounded-lg border border-amber-200 bg-amber-50 p-5" data-testid="rw-warehouse-not-active">
-          <h3 className="font-extrabold text-slate-900">{th?"คลังสินค้ากลาง · ยังไม่เปิดรับ/โอนสินค้าจริง":"Central warehouse · transactions not enabled"}</h3>
-          <p className="mt-2 text-sm text-slate-700">{th?"คลังกลางแยกจากยอดสาขา ระบบยังไม่เปิดให้รับสินค้า ออกใบโอน หรือยืนยันรับปลายทาง จึงไม่มีการแสดงยอดสมมติ":"Warehouse inventory is separate from branch stock. Receiving, transfer and destination receipt are not enabled; no estimated balances are displayed."}</p>
-          <p className="mt-2 text-xs text-slate-600">{th?"ขั้นตอนที่เตรียมไว้: รับเข้าคลัง → จัดส่ง → สินค้าระหว่างทาง → สาขาตรวจรับ":"Planned flow: warehouse receipt → dispatch → in transit → branch receipt"}</p>
-        </section>}
+        {rwAtomicUat ? <><RwWarehouseWorkspace th={th} verifiedPurchasing={process.env.RW_PROCUREMENT_UAT_ENABLED==="true"}/>{process.env.RW_PROCUREMENT_UAT_ENABLED==="true"&&selectedBranchId===scope.session.branch_id&&<><RwProcurementWorkspace th={th}/>{process.env.RW_AP_UAT_ENABLED==="true"&&scope.session.role==="owner"&&<RwApWorkspace th={th}/>}</>}</> : (scope.session.role==="owner"||scope.session.role==="manager")&&selectedBranchId===scope.session.branch_id&&rwLiveReadinessAllowed({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED}) ? <>{scope.session.role==="owner"&&<RwLiveWarehouseSummary th={th}/>} {process.env.RW_LIVE_MASTER_PURCHASING_ENABLED==="true"&&<RwProcurementWorkspace th={th} live/>}{process.env.RW_LIVE_TRANSFER_DRAFT_ENABLED==="true"&&<RwLiveTransferDraft th={th}/>}</> : <RwWarehouseLockedWorkspace th={th}/> }
       </section>
     );
 
@@ -551,6 +554,7 @@ export default async function PosStockPage({
         commissionVatRatePct: Number(row.commission_vat_rate_pct ?? 0)
       }));
   } catch {
+    rwCatalogEnabled=false;
     if(retailWholesale) {
       canManageCatalog = false;
       rwDataWarning = th ? "โหลดข้อมูลสินค้าไม่ครบ กรุณาตรวจสอบการเชื่อมต่อก่อนปรับสต๊อก" : "Product data is incomplete. Check the connection before adjusting stock.";
@@ -607,7 +611,7 @@ export default async function PosStockPage({
                 </div>
               </div>
             </details>
-            {!warehouseView ? <AddProductPopupButton
+            {!warehouseView ? retailWholesale ? <RwProductPopup th={th} branchId={selectedBranchId} categories={categoryList} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
               th={th}
               categories={categoryList}
               ingredients={ingredientList}
@@ -620,8 +624,8 @@ export default async function PosStockPage({
         </div>
 
         {retailWholesale ? <nav aria-label={th ? "ประเภทสต๊อก" : "Inventory scope"} className="mt-3 flex flex-wrap gap-2">
-          <Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}`} aria-current={!warehouseView?"page":undefined} className={`rounded-lg border px-4 py-2 text-sm font-bold ${!warehouseView?"border-blue-600 bg-blue-600 text-white":"border-slate-300 bg-white text-slate-700"}`}>{th?"สต๊อกร้าน / สาขา":"Branch stock"}</Link>
-          <Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&stock_scope=warehouse`} aria-current={warehouseView?"page":undefined} className={`rounded-lg border px-4 py-2 text-sm font-bold ${warehouseView?"border-blue-600 bg-blue-600 text-white":"border-slate-300 bg-white text-slate-700"}`}>{th?"สต๊อกคลังสินค้า":"Warehouse stock"}</Link>
+          <Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}`} aria-current={!warehouseView?"page":undefined} style={{color:!warehouseView?"#fff":"#1e293b",backgroundColor:!warehouseView?"#1d4ed8":"#fff"}} className={`rounded-lg border px-4 py-2 text-sm font-bold ${!warehouseView?"border-blue-600 bg-blue-600 text-white":"border-slate-300 bg-white text-slate-700"}`}>{th?"สต๊อกร้าน / สาขา":"Branch stock"}</Link>
+          <Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&stock_scope=warehouse`} aria-current={warehouseView?"page":undefined} style={{color:warehouseView?"#fff":"#1e293b",backgroundColor:warehouseView?"#1d4ed8":"#fff"}} className={`rounded-lg border px-4 py-2 text-sm font-bold ${warehouseView?"border-blue-600 bg-blue-600 text-white":"border-slate-300 bg-white text-slate-700"}`}>{th?"สต๊อกคลังสินค้า":"Warehouse stock"}</Link>
         </nav>:null}
         {!warehouseView ? <div
           id="stock-page-action-toolbar"
@@ -652,6 +656,7 @@ export default async function PosStockPage({
             canManageCatalog={canManageCatalog}
             retailWholesale={retailWholesale}
             rwAtomicUat={rwAtomicUat}
+            rwCatalogEnabled={rwCatalogEnabled}
           />
         </div>
       </div>}
