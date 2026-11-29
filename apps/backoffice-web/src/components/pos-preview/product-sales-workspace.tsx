@@ -59,7 +59,7 @@ function monthLastDay(month: string) {
 }
 
 function formatMoney(value: number, lang: Language) {
-  return Number(value || 0).toLocaleString(lang === "th" ? "th-TH" : "en-US", {
+  return Number(value || 0).toLocaleString(lang === "lo" ? "lo-LA" : lang === "th" ? "th-TH" : "en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
@@ -216,7 +216,7 @@ export function ProductSalesWorkspace({ lang, canViewAllBranches, initialBranchI
             <h1 className="text-2xl font-black text-slate-950">{th ? ui("รายการขายสินค้า") : "Product Sales"}</h1>
             <p className="mt-1 text-sm font-medium text-slate-500">
               {th
-                ? "ตรวจสอบสินค้าที่ขายจริง ราคา จำนวน สาขา และสถานะสินค้าขายดี"
+                ? ui("ตรวจสอบสินค้าที่ขายจริง ราคา จำนวน สาขา และสถานะสินค้าขายดี")
                 : "Review sold products, price, quantity, branch and best-seller status."}
             </p>
           </div>
@@ -252,7 +252,7 @@ export function ProductSalesWorkspace({ lang, canViewAllBranches, initialBranchI
         ) : null}
 
         {opticalMode ? (
-          <section className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3" aria-label="ภาพรวมรายการขายสินค้า Optical" data-testid="optical-product-sales-kpis">
+          <section className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3" aria-label={lang === "lo" ? "ພາບລວມລາຍການຂາຍສິນຄ້າ Optical" : th ? "ภาพรวมรายการขายสินค้า Optical" : "Optical product sales overview"} data-testid="optical-product-sales-kpis">
             <Summary label={th ? ui("รายการที่พบ") : "Sale lines"} value={filteredSummary.line_count.toLocaleString()} />
             <Summary label={th ? ui("จำนวนขายสำเร็จ (ชิ้น)") : "Units sold"} value={filteredSummary.units.toLocaleString(lang === "lo" ? "lo-LA" : th ? "th-TH" : "en-US", { maximumFractionDigits: 3 })} />
             <article className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
@@ -288,10 +288,10 @@ export function ProductSalesWorkspace({ lang, canViewAllBranches, initialBranchI
                     <td colSpan={9} className="px-4 py-12 text-center text-slate-500">
                       {loading
                         ? th
-                          ? "กำลังโหลด..."
+                          ? ui("กำลังโหลด...")
                           : "Loading..."
                         : th
-                          ? opticalMode ? "ไม่พบรายการขายสินค้าในช่วงวันที่เลือก ลองเปลี่ยนตัวกรองเป็นรายเดือนหรือรายปี" : "ไม่พบรายการขายสินค้าในช่วงเวลานี้"
+                          ? opticalMode ? ui("ไม่พบรายการขายสินค้าในช่วงวันที่เลือก ลองเปลี่ยนตัวกรองเป็นรายเดือนหรือรายปี") : ui("ไม่พบรายการขายสินค้าในช่วงเวลานี้")
                           : "No product sales in this period."}
                     </td>
                   </tr>
@@ -409,18 +409,18 @@ export function ProductSalesWorkspace({ lang, canViewAllBranches, initialBranchI
                   >
                     {value === "today"
                       ? th
-                        ? "วันนี้"
+                        ? ui("วันนี้")
                         : "Today"
                       : value === "custom"
                         ? th
-                          ? "วันที่ ถึง วันที่"
+                          ? (lang === "lo" ? "ຊ່ວງວັນທີ" : "วันที่ ถึง วันที่")
                           : "Date range"
                         : value === "month"
                           ? th
-                            ? "รายเดือน"
+                            ? ui("รายเดือน")
                             : "Monthly"
                           : th
-                            ? "รายปี"
+                            ? ui("รายปี")
                             : "Yearly"}
                   </button>
                 ))}
