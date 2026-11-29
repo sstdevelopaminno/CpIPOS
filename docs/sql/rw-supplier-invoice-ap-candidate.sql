@@ -95,7 +95,9 @@ begin
  or p_method is null or p_method not in ('cash','bank_transfer') or p_evidence is null or length(btrim(p_evidence)) not between 8 and 120
  then raise exception 'INVALID_AP_PAYMENT'; end if;
  perform pg_advisory_xact_lock(hashtextextended('rw-ap-payment:'||p_tenant::text||':'||p_id::text,0));
- select * into inv from public.rw_supplier_invoices where tenant_id=p_tenant and branch_id=p_branch and id=p_invoice for update;
+ -- Invoice is immutable. Serialize proposals by tenant/invoice, without UPDATE grants.
+ perform pg_advisory_xact_lock(hashtextextended('rw-ap-invoice:'||p_tenant::text||':'||p_invoice::text,0));
+ select * into inv from public.rw_supplier_invoices where tenant_id=p_tenant and branch_id=p_branch and id=p_invoice;
  if not found then raise exception 'SUPPLIER_INVOICE_NOT_FOUND'; end if;
  select * into prior from public.rw_ap_payment_proposals where tenant_id=p_tenant and id=p_id;
  if found then

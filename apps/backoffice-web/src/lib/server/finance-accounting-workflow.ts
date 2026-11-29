@@ -372,3 +372,13 @@ export async function accountingPostWarehouseTransfer(identity:FinanceIdentity,b
   failClosedDb(result.error);
   return result.data;
 }
+
+/** Read-only accountant review queue, never a posted AP balance. */
+export async function accountingRwApReview(identity:FinanceIdentity,branchId:string|null){
+ await authorize(identity,"finance.purchases_payables");
+ if(process.env.RW_PROCUREMENT_UAT_ENABLED!=="true"||process.env.RW_AP_UAT_ENABLED!=="true"||
+ !rwWarehouseUatAllowed(identity.tenantId,{VERCEL_ENV:process.env.VERCEL_ENV,RW_WAREHOUSE_UAT_ENABLED:process.env.RW_WAREHOUSE_UAT_ENABLED,RW_WAREHOUSE_UAT_TENANT_ID:process.env.RW_WAREHOUSE_UAT_TENANT_ID,RW_WAREHOUSE_UAT_TENANT_IDS:process.env.RW_WAREHOUSE_UAT_TENANT_IDS,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_WAREHOUSE_UAT_PROJECT_REF:process.env.RW_WAREHOUSE_UAT_PROJECT_REF})||
+ await getCustomPosStockUiMode(identity.tenantId)!=="retail_wholesale")throw new FinanceAccountingError("finance_rw_ap_uat_disabled",503);
+ const r=await getPrimarySupabaseServiceClient().rpc("rw_ap_review_candidate",{p_tenant:identity.tenantId,p_branch:validBranch(identity,branchId),p_actor:identity.userId,p_finance:true,p_order:null});
+ failClosedDb(r.error);return r.data;
+}

@@ -40,6 +40,16 @@ begin
  perform public.rw_propose_ap_payment_candidate(t,b,owner_id,pay2,inv,180,'cash','synthetic-pay-2');
  if (select sum(amount_minor) from public.rw_ap_payment_proposals where tenant_id=t and invoice_id=inv)<>300 then raise exception 'PAYMENT_PROPOSAL_SUM'; end if;
  if (select quantity=3 and carrying_minor=300 from public.rw_warehouse_balances where tenant_id=t and warehouse_id=w and sku='X') is distinct from true then raise exception 'DUPLICATE_STOCK'; end if;
+ result:=public.rw_ap_review_candidate(t,b,owner_id,false,po);
+ if (result->>'matched_minor')::bigint<>300 or (result->>'proposed_minor')::bigint<>300
+ or jsonb_array_length(result->'receipts')<>0 or jsonb_array_length(result->'invoices')<>1 then raise exception 'AP_QUEUE_TOTAL'; end if;
+ result:=public.rw_ap_review_candidate(t,b,'00000000-0000-0000-0000-000000000032',true,null);
+ if result->>'readOnly'<>'true' or result->>'glPosted'<>'false' or (result->>'matched_minor')::bigint<>300 then raise exception 'FINANCE_REVIEW_QUEUE'; end if;
+ begin perform public.rw_ap_review_candidate(t,b,owner_id,true,null); raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'finance_accounting_actor_forbidden' then raise; end if; end;
+ begin perform public.rw_ap_review_candidate(t,'00000000-0000-0000-0000-000000000012',owner_id,false,null); raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise; end if; end;
+ if has_table_privilege('service_role','public.rw_supplier_invoices','UPDATE') then raise exception 'INVOICE_MUTATION_GRANTED'; end if;
  if (select count(*) from public.finance_accounting_journals)<>journal_count then raise exception 'UNAUTHORIZED_GL_POSTING'; end if;
 end $test$;
 rollback;
