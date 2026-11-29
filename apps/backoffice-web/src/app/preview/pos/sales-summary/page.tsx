@@ -3,18 +3,18 @@ import { RecyclingHistoryReports } from "@/components/pos/recycling-history-repo
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
 import type { RecyclingReportQuery } from "@/lib/server/recycling-history-reports";
 import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
-import { requirePermission, requirePosSession } from "@/lib/pos-session-guard";
+import { requirePermission } from "@/lib/pos-session-guard";
 import { authorizeOpticalMoreMenu } from "@/lib/server/optical-more-feature-access";
 import type { BranchRole } from "@pos/shared-types";
 import { PosSalesSummaryDashboard } from "@/components/pos-preview/pos-sales-summary-dashboard";
 import { getCurrentLanguage } from "@/lib/i18n";
-import { requirePosPagePermission } from "@/lib/pos-page-guard";
+import { requirePosPagePermission, requirePosPageSession } from "@/lib/pos-page-guard";
 import { loadPosSalesSummaryData } from "@/lib/services/pos-sales-summary-service";
 import styles from "./sales-summary-responsive.module.css";
 import { requireOpticalRetailEntitlement } from "@/lib/server/optical-entitlement";
 
 export default async function PosSalesSummaryPage({searchParams}:{searchParams?:Promise<RecyclingReportQuery>}) {
-  const posMenuScope = await requirePosSession();
+  const posMenuScope = await requirePosPageSession();
   await assertPosMenuPageAllowed(posMenuScope.session.tenant_id, "/preview/pos/sales-summary");
   // CUSTOM Recycling has an independent purchases/sales ledger. Do not show empty legacy order reports.
   const requestedMode = (await searchParams)?.report_mode;

@@ -21,3 +21,6 @@ Target: CpIPOS PR #586, existing main POS UI and payment flow preserved. RW rema
 | Release | Reviewed exact head, approved migration sequence, production deploy SHA and smoke checks; keep flags disabled until all evidence exists |
 
 Current candidate is intentionally cash-only in disposable PostgreSQL, not a Production API. Do not deploy this draft or run the fixture on a live database. No test customer or payment is a real transaction.
+
+## Isolated UAT environment
+Only the two live Supabase projects and main branch are visible. Reject both live refs in the shared UAT policy, even when explicitly configured. No cloud resources or secrets changed. A separate approved project or branch must use schema-only migrations, synthetic tenants and users, isolated preview-only credentials, and disabled live mail, payments and printer integrations. Keep feature switches off until schema replay and access checks pass. Never reuse the live communications plane. Disposable PostgreSQL CI does not substitute for authenticated UAT. Main 63c1d45f186b38aaf48cda6e893924eb9257e195 is included as a second merge parent using its disjoint changed file blobs; retest the merged candidate before release.

@@ -53,3 +53,20 @@ export function formatRecyclingUnitPrice(price: number | null | undefined, unit:
   const fraction = (BigInt(cents) % divisor).toString().padStart((isCustomRecyclingUnit(unit)?2:PRICE_DECIMALS[unit]), "0").replace(/0+$/, "");
   return fraction ? whole.toString() + "." + fraction : whole.toString();
 }
+
+/** Only weight quotes share a canonical stock/price unit. Other unit changes require new prices and an unused material. */
+export function isRecyclingUnitConversionCompatible(previous: RecyclingPriceUnit, next: RecyclingPriceUnit): boolean {
+  return previous === next || (getRecyclingPriceBasis(previous) === "kg" && getRecyclingPriceBasis(next) === "kg");
+}
+
+/** Verify a catalog mutation/readback before the UI acknowledges a save. */
+export function isSavedRecyclingPriceUnit(material: unknown, expectedId: string | undefined, expectedUnit: RecyclingPriceUnit): material is {id:string; sell_unit:string; metadata:Record<string,unknown>} {
+  if (!material || typeof material !== "object" || Array.isArray(material)) return false;
+  const row = material as Record<string,unknown>;
+  const metadata = row.metadata;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
+  const m = metadata as Record<string,unknown>;
+  const basis = getRecyclingPriceBasis(expectedUnit);
+  return typeof row.id === "string" && row.id.length > 0 && (!expectedId || row.id === expectedId) &&
+    row.sell_unit === basis && m.business_mode === "recycling" && m.recycling_price_basis === basis && m.recycling_price_unit === expectedUnit;
+}

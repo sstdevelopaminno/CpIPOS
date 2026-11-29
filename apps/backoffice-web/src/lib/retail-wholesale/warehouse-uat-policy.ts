@@ -2,7 +2,8 @@
  * RW is a reusable CUSTOM business profile. This is a temporary UAT release
  * fence, not a customer licence, and never grants access to production.
  */
-const PRODUCTION_PROJECT_REF = "deejlitaivfnsbwqdugy";
+// Both existing live data planes are forbidden in UAT.
+const LIVE_PROJECT_REFS = new Set(["deejlitaivfnsbwqdugy", "wznixoeezgyhtwurcswb"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function rwWarehouseUatAllowed(tenantId: string, env: {
@@ -15,7 +16,7 @@ export function rwWarehouseUatAllowed(tenantId: string, env: {
 }): boolean {
   const ref = env.RW_WAREHOUSE_UAT_PROJECT_REF;
   if (env.VERCEL_ENV !== "preview" || env.RW_WAREHOUSE_UAT_ENABLED !== "true" ||
-      !UUID.test(tenantId) || !ref || !/^[a-z0-9]{20}$/.test(ref) || ref === PRODUCTION_PROJECT_REF) return false;
+      !UUID.test(tenantId) || !ref || !/^[a-z0-9]{20}$/.test(ref) || LIVE_PROJECT_REFS.has(ref)) return false;
 
   // A supplied plural configuration takes precedence. Malformed or ambiguous
   // configuration fails closed; do not fall back to a permissive tenant match.

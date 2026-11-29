@@ -14,6 +14,7 @@ export type RecyclingCatalogItem = {
   buyPrice: number | null;
   sellPrice: number | null;
   quantityBase: number | null;
+  stockRevision?: string | null;
   priceBasis: RecyclingPriceBasis;
   priceUnit: RecyclingPriceUnit;
   active: boolean;
@@ -84,13 +85,15 @@ export async function getRecyclingCatalog(tenantId: string, branchId: string): P
   // is installed and verified. Gate the extra query to avoid repeated
   // PostgREST 404 log events (and unnecessary Vercel usage) during rollout.
   const quantityByProduct = new Map<string, number>();
+  const revisionByProduct = new Map<string,string>();
   if (process.env.RECYCLING_STOCK_SCHEMA_READY === "1") {
     const balances = await db.from("recycling_stock_balances")
-      .select("product_id,quantity_base")
+      .select("product_id,quantity_base,updated_at")
       .eq("tenant_id", tenantId).eq("branch_id", branchId).limit(1000);
     if (balances.error) throw new Error("recycling_balance_query_failed");
     for (const row of balances.data ?? []) {
       quantityByProduct.set(String(row.product_id), Number(row.quantity_base));
+      revisionByProduct.set(String(row.product_id),String(row.updated_at));
     }
   }
 
@@ -119,6 +122,7 @@ export async function getRecyclingCatalog(tenantId: string, branchId: string): P
       sellPrice: Number.isFinite(sell) && sell >= 0 ? sell : null,
       quantityBase: process.env.RECYCLING_STOCK_SCHEMA_READY === "1"
         ? quantityByProduct.get(String(product.id)) ?? 0 : null,
+      stockRevision: process.env.RECYCLING_STOCK_SCHEMA_READY === "1" ? revisionByProduct.get(String(product.id)) ?? null : undefined,
       priceBasis: basis,
       priceUnit,
       active: Boolean(product.is_active)

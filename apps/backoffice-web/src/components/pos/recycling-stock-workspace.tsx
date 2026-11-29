@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type { RecyclingCatalogItem, RecyclingPriceBasis } from "@/lib/server/recycling-pos-service";
 import { formatRecyclingUnitPriceDisplay } from "@/lib/recycling-money-display";
 import { RecyclingPriceUnitManager,type PriceUnitRow } from "@/components/pos/recycling-price-unit-manager";
-import { type RecyclingPriceUnit, formatRecyclingUnitPrice, getRecyclingPriceBasis, parseRecyclingUnitPrice, priceUnitLabel } from "@/lib/recycling-price-units";
+import { type RecyclingPriceUnit, formatRecyclingUnitPrice, getRecyclingPriceBasis, parseRecyclingUnitPrice, priceUnitLabel, isRecyclingUnitConversionCompatible, isRecyclingPriceUnit, isSavedRecyclingPriceUnit } from "@/lib/recycling-price-units";
 import type { RecyclingStockBranch } from "@/lib/server/recycling-stock-branch-scope";
 
 const money = (v: number | null) => v === null ? "ยังไม่กำหนด"
@@ -67,18 +67,28 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   const [busy, setBusy] = useState(false);
   const [deleteTarget,setDeleteTarget] = useState<RecyclingCatalogItem|"all"|null>(null);
   const [deleteConfirmation,setDeleteConfirmation] = useState("");
+  const [skipStock,setSkipStock]=useState(false);
+  const deletePhrase=skipStock?"ลบเฉพาะไม่มีสต๊อก":"ลบทั้งหมด";
+  const [unitLocked,setUnitLocked]=useState(false);
+  const [unitOrigin,setUnitOrigin]=useState<RecyclingCatalogItem|null>(null);
+  const [correctedQuantity,setCorrectedQuantity]=useState("");
+  const [correctionReason,setCorrectionReason]=useState("");
+  const [correctionConfirmed,setCorrectionConfirmed]=useState(false);
+  const needsCorrection=Boolean(editing?.id && unitOrigin && !isRecyclingUnitConversionCompatible(unitOrigin.priceUnit,editing.price_unit));
   const [deleteError,setDeleteError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const rows = useMemo(() => items.filter(item =>
+  const [verifiedEdit,setVerifiedEdit] = useState<{source:RecyclingCatalogItem[]; item:RecyclingCatalogItem}|null>(null);
+  const catalogItems = useMemo(()=>verifiedEdit?.source===items ? items.map(item=>item.id===verifiedEdit.item.id?verifiedEdit.item:item) : items,[items,verifiedEdit]);
+  const rows = useMemo(() => catalogItems.filter(item =>
     [item.name, item.sku, item.category].some(value => value.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))
-  ), [items, filter]);
-  const incomplete = items.filter(item => item.buyPrice === null || item.sellPrice === null).length;
+  ), [catalogItems, filter]);
+  const incomplete = catalogItems.filter(item => item.buyPrice === null || item.sellPrice === null).length;
 
   function edit(item?: RecyclingCatalogItem) {
     // New materials require an explicit branch choice in the dialog, even
     // when the visible listing has a default branch.
-    setPhotoFile(null);
+    setPhotoFile(null);setUnitLocked(false);setUnitOrigin(item??null);setCorrectedQuantity("");setCorrectionReason("");setCorrectionConfirmed(false);
     setEditingBranchId(item ? branchId : "");
     setError("");
     setNotice("");
@@ -92,10 +102,11 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   }
 
   function selectPriceUnit(nextUnit: RecyclingPriceUnit) {
+    setUnitLocked(false);setError("");setCorrectedQuantity("");setCorrectionConfirmed(false);
     setEditing(current => {
-      if (!current || (current.id && (getRecyclingPriceBasis(nextUnit) !== current.price_basis || (current.price_basis === "piece" && current.price_unit !== nextUnit)))) return current;
+      if (!current || !isRecyclingPriceUnit(nextUnit) || (!unitRows.some(u=>u.active&&u.code===nextUnit) && nextUnit!==current.price_unit)) return current;
       const nextBasis = getRecyclingPriceBasis(nextUnit);
-      const sameBasis = current.price_basis === nextBasis && (nextBasis !== "piece" || current.price_unit === nextUnit);
+      const sameBasis = isRecyclingUnitConversionCompatible(current.price_unit, nextUnit);
       const buy = sameBasis ? parseRecyclingUnitPrice(current.buy_price, current.price_unit) : null;
       const sell = sameBasis ? parseRecyclingUnitPrice(current.sell_price, current.price_unit) : null;
       return {
@@ -138,35 +149,65 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
       setError("ไม่สามารถย้ายวัสดุข้ามสาขาด้วยการแก้ไขทะเบียนได้");
       return;
     }
-    if (!editing.id && !unitRows.some(u=>u.active&&u.code===editing.price_unit)){setError("กรุณาเลือกหน่วยราคาที่เปิดใช้งานในสาขา");return;}
+    if ((!editing.id || catalogItems.find(item=>item.id===editing.id)?.priceUnit!==editing.price_unit) && !unitRows.some(u=>u.active&&u.code===editing.price_unit)){setError("กรุณาเลือกหน่วยราคาที่เปิดใช้งานในสาขา");return;}
     if (parseRecyclingUnitPrice(editing.buy_price, editing.price_unit) === null ||
         parseRecyclingUnitPrice(editing.sell_price, editing.price_unit) === null) {
       setError("กรุณาระบุราคาที่แปลงเป็นหน่วยฐานได้ตรงสตางค์: บาท/กก. 2, บาท/ขีด 3, บาท/กรัม 5 ตำแหน่ง");
+      return;
+    }
+    if (needsCorrection && (!unitOrigin || unitOrigin.quantityBase===null || unitOrigin.stockRevision===undefined ||
+      !/^\d{1,12}(?:\.\d{1,6})?$/.test(correctedQuantity) || !correctionConfirmed ||
+      correctionReason.trim().length<10 || correctionReason.trim().length>500 ||
+      (editing.price_basis==="piece"&&!Number.isInteger(Number(correctedQuantity))) ||
+      (unitOrigin.quantityBase===0)!==(Number(correctedQuantity)===0) || editing.sku!==unitOrigin.sku)) {
+      setError("กรุณาใช้ SKU เดิม ตรวจนับจำนวนในหน่วยใหม่ ระบุเหตุผลอย่างน้อย 10 ตัวอักษรและยืนยัน หากยอดเดิมไม่พร้อมให้รีเฟรช");
       return;
     }
     setBusy(true);
     setError("");
     try {
       const response = await fetch("/api/pos/recycling/catalog", {
-        method: "POST", credentials: "same-origin",
+        method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...editing,
           branch_id: editingBranchId,
           buy_price: editing.buy_price,
-          sell_price: editing.sell_price
+          sell_price: editing.sell_price,
+          ...(needsCorrection&&unitOrigin?{unit_correction:{
+            expected_unit:unitOrigin.priceUnit,expected_quantity:String(unitOrigin.quantityBase),
+            expected_revision:unitOrigin.stockRevision,new_quantity:correctedQuantity,
+            reason:correctionReason.trim(),confirmed:correctionConfirmed
+          }}:{})
         })
       });
       const payload = await response.json().catch(() => null) as {
-        data?: { material?: { id?: string } };
+        data?: { material?: unknown };
         error?: { message?: string; code?: string } | null;
       } | null;
       if (!response.ok) {
+        setUnitLocked(payload?.error?.code==="price_basis_locked");
         setError(payload?.error?.message ?? "บันทึกสินค้าไม่สำเร็จ โปรดลองใหม่");
         return;
       }
-      const savedId = payload?.data?.material?.id || editing.id;
-      if (!savedId) { setError("ไม่พบรหัสวัสดุที่บันทึก โปรดรีเฟรช"); return; }
+      const material = payload?.data?.material;
+      if (!isSavedRecyclingPriceUnit(material,editing.id,editing.price_unit)) {
+        setError("เซิร์ฟเวอร์ยังไม่ยืนยันหน่วยราคาที่เลือก กรุณาตรวจสอบรายการก่อนบันทึกซ้ำ");
+        return;
+      }
+      const savedId = material.id;
+      const existing = catalogItems.find(item=>item.id===savedId);
+      if (existing) {
+        const savedItem:RecyclingCatalogItem={...existing,sku:editing.sku,name:editing.name,category:editing.category,
+          priceBasis:editing.price_basis,priceUnit:editing.price_unit,
+          ...(needsCorrection?{quantityBase:Number(correctedQuantity),stockRevision:undefined}:{}),
+          buyPrice:parseRecyclingUnitPrice(editing.buy_price,editing.price_unit),
+          sellPrice:parseRecyclingUnitPrice(editing.sell_price,editing.price_unit),imageUrl:editing.image_url||null};
+        setVerifiedEdit({source:items,item:savedItem});
+        // If a subsequent optional photo upload fails, retry the same-unit edit,
+        // not the already committed correction.
+        setUnitOrigin(savedItem);setCorrectionConfirmed(false);
+      }
       if (photoFile) {
         try {
           const media = await optimizeRecyclingMaterialImage(photoFile);
@@ -190,7 +231,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
         }
       }
       setEditing(null);setPhotoFile(null);
-      setNotice("บันทึกวัสดุเรียบร้อยแล้ว");
+      setNotice("บันทึกวัสดุเรียบร้อยแล้ว · หน่วยราคา "+priceUnitLabel(editing.price_unit));
       if (editingBranchId !== branchId) {
         router.push("/preview/pos/recycling/stock?branch_id=" + encodeURIComponent(editingBranchId));
       } else {
@@ -206,7 +247,7 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   function requestDelete(target: RecyclingCatalogItem|"all", trigger:HTMLButtonElement) {
     if (busy || !canManage) return;
     deleteTriggerRef.current=trigger;
-    setDeleteTarget(target);setDeleteConfirmation("");setDeleteError("");setNotice("");
+    setDeleteTarget(target);setSkipStock(false);setDeleteConfirmation("");setDeleteError("");setNotice("");
   }
   function cancelDelete() {
     if (busy) return;
@@ -230,8 +271,8 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
   async function confirmDelete() {
     if(!deleteTarget||busy||!canManage)return;
     const isBulk=deleteTarget==="all";
-    if(isBulk&&(deleteConfirmation.trim()!=="ลบทั้งหมด"||items.length===0)){
-      setDeleteError("กรุณาพิมพ์คำว่า ลบทั้งหมด เพื่อยืนยัน");return;
+    if(isBulk&&(deleteConfirmation.trim()!==deletePhrase||items.length===0)){
+      setDeleteError("กรุณาพิมพ์คำว่า "+deletePhrase+" เพื่อยืนยัน");return;
     }
     setBusy(true);setDeleteError("");
     try{
@@ -240,19 +281,20 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
         headers:{"Content-Type":"application/json"},
         body:JSON.stringify({
           branch_id:branchId,
-          ...(isBulk?{delete_all:true,expected_count:items.length,confirmation:"ลบทั้งหมด"}
+          ...(isBulk?{delete_all:true,expected_count:items.length,confirmation:deletePhrase,skip_stock:skipStock}
             :{id:deleteTarget.id,confirmation:"ลบรายการนี้"})
         })
       });
       const result=await response.json().catch(()=>null) as {
-        data?:{deleted_count?:number}|null;error?:{message?:string}|null
+        data?:{deleted_count?:number;retained_count?:number}|null;error?:{message?:string}|null
       }|null;
       const count=result?.data?.deleted_count;
-      if(!response.ok||typeof count!=="number"||count!==(isBulk?items.length:1)){
+      const retained=result?.data?.retained_count??0;
+      if(!response.ok||typeof count!=="number"||!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(retained)||retained<0||count+retained!==(isBulk?items.length:1)||(!skipStock&&retained!==0)){
         setDeleteError(result?.error?.message??"ลบวัสดุไม่สำเร็จ กรุณารีเฟรชรายการแล้วลองใหม่");
         return;
       }
-      setNotice(isBulk?`ลบวัสดุในสาขา ${branchName} ออกจากรายการแล้ว ${count} รายการ`
+      setNotice(isBulk?`ลบวัสดุในสาขา ${branchName} ออกจากรายการแล้ว ${count} รายการ${retained?` · เก็บไว้ ${retained} รายการที่ยังมีสต๊อกหรือมูลค่า`:""}`
         :`ลบวัสดุ ${deleteTarget.name} ออกจากรายการแล้ว`);
       setDeleteTarget(null);setDeleteConfirmation("");
       router.refresh();window.requestAnimationFrame(()=>addButtonRef.current?.focus());
@@ -394,14 +436,15 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
         </div>
         <p className="mt-4 rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-700">
           ระบบจะซ่อนวัสดุจากการใช้งาน แต่ยังคงประวัติซื้อขายและเอกสารย้อนหลัง
-          วัสดุที่มีสต๊อกคงเหลือจะไม่อนุญาตให้ลบ
+          วัสดุที่มีสต๊อกหรือมูลค่าคงเหลือจะยังไม่ถูกลบ
         </p>
+        {deleteTarget==="all" && <label className="mt-3 flex items-center gap-2 text-sm font-semibold text-slate-800"><input type="checkbox" checked={skipStock} disabled={busy} onChange={event=>{setSkipStock(event.target.checked);setDeleteConfirmation("");setDeleteError("");}}/> ลบเฉพาะรายการที่ไม่มีสต๊อกและมูลค่าคงเหลือ</label>}
         {deleteTarget==="all" && <label htmlFor="recycling-delete-all-phrase"
           className="mt-4 block text-sm font-semibold text-slate-800">
-          พิมพ์ <strong>ลบทั้งหมด</strong> เพื่อยืนยัน
+          พิมพ์ <strong>{deletePhrase}</strong> เพื่อยืนยัน
           <input id="recycling-delete-all-phrase" autoFocus type="text" autoComplete="off"
             value={deleteConfirmation} onChange={event=>setDeleteConfirmation(event.target.value)}
-            disabled={busy} placeholder="ลบทั้งหมด"
+            disabled={busy} placeholder={deletePhrase}
             className="mt-2 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm outline-none focus:border-rose-500 disabled:opacity-50"/>
         </label>}
         {deleteError && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">{deleteError}</p>}
@@ -411,9 +454,9 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
             ยกเลิก
           </button>
           <button type="button" onClick={()=>void confirmDelete()}
-            disabled={busy || (deleteTarget==="all"&&deleteConfirmation.trim()!=="ลบทั้งหมด")}
+            disabled={busy || (deleteTarget==="all"&&deleteConfirmation.trim()!==deletePhrase)}
             className="min-h-11 rounded-lg bg-rose-700 px-4 text-sm font-extrabold text-white hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50">
-            {busy?"กำลังลบ...":deleteTarget==="all"?`ยืนยันลบ ${items.length} รายการ`:"ยืนยันลบรายการ"}
+            {busy?"กำลังลบ...":deleteTarget==="all"?(skipStock?"ยืนยันลบเฉพาะที่ไม่มีสต๊อก":`ยืนยันลบ ${items.length} รายการ`):"ยืนยันลบรายการ"}
           </button>
         </div>
       </section>
@@ -462,18 +505,30 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
                   placeholder="กลุ่มวัสดุ" className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"/>
               </label>
               <label className="block text-xs font-semibold text-slate-700">หน่วยราคามาตรฐาน
-                <select value={unitRows.some(u=>u.active&&u.code===editing.price_unit)||editing.id?editing.price_unit:""}
+                <select data-testid="recycling-material-price-unit" required value={unitRows.some(u=>u.active&&u.code===editing.price_unit)||editing.id?editing.price_unit:""}
                   onChange={event => selectPriceUnit(event.target.value as RecyclingPriceUnit)}
                   className="mt-1 block h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none">
                   <option value="" disabled>เลือกหน่วยราคา</option>
-                  {unitRows.filter(u=>u.active||Boolean(editing.id)&&u.code===editing.price_unit).map(u=><option key={u.code} value={u.code} disabled={Boolean(editing.id)&&(getRecyclingPriceBasis(u.code)!==editing.price_basis||editing.price_basis==="piece"&&editing.price_unit!==u.code)}>{priceUnitLabel(u.code)} (บาท/{u.code==="kg"?"กก.":priceUnitLabel(u.code)}){u.active?"":" · เลิกใช้"}</option>)}
+                  {unitRows.filter(u=>u.active||Boolean(editing.id)&&u.code===editing.price_unit).map(u=><option key={u.code} value={u.code}>{priceUnitLabel(u.code)} (บาท/{u.code==="kg"?"กก.":priceUnitLabel(u.code)}){u.active?"":" · เลิกใช้"}</option>)}
                   {editing.id&&!unitRows.some(u=>u.code===editing.price_unit)&&<option value={editing.price_unit}>{priceUnitLabel(editing.price_unit)}</option>}
                 </select>
                 {unitError&&<span role="alert" className="block text-rose-700">{unitError}</span>}
                 {editingBranchId&&branches.some(b=>b.id===editingBranchId&&b.canManage)&&<button type="button" onClick={()=>setUnitsOpen(true)} className="mt-2 text-blue-700">+ เพิ่ม / ลบหน่วยราคามาตรฐาน</button>}
               </label>
             </div>
-            <p className="text-xs font-medium text-slate-600">สามารถสลับหน่วย กก. / ขีด / กรัม โดยแปลงราคาอ้างอิงอย่างแม่นยำ · ยอดสต๊อกใช้กิโลกรัมเหมือนเดิม {editing.id ? "· ห้ามเปลี่ยนหน่วยนับของ SKU เดิมหลังบันทึกทะเบียน" : ""}</p>
+            <p className="text-xs font-medium text-slate-600">สามารถสลับหน่วย กก. / ขีด / กรัม โดยแปลงราคาอ้างอิงอย่างแม่นยำ · ยอดสต๊อกใช้กิโลกรัมเหมือนเดิม {editing.id ? "· เปลี่ยนหน่วยนับหรือฐานสต๊อกของ SKU เดิมได้เมื่อยืนยันจำนวนจริงและราคาใหม่" : ""}</p>
+            {needsCorrection && unitOrigin && <section data-testid="recycling-unit-correction" className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-slate-900">
+              <p className="font-bold">แก้ไขหน่วยของ SKU เดิม · {unitOrigin.sku}</p>
+              <p>ยอดเดิม: {unitOrigin.quantityBase===null?"ยังตรวจสอบไม่ได้":unitOrigin.quantityBase} {unitOrigin.priceBasis==="kg"?"กก.":priceUnitLabel(unitOrigin.priceUnit)} → หน่วยสต๊อกใหม่: {editing.price_basis==="kg"?"กก.":priceUnitLabel(editing.price_unit)}</p>
+              <label className="block font-semibold">จำนวนสต๊อกที่ตรวจนับจริงในหน่วยใหม่
+                <input required inputMode="decimal" type="number" min="0" max="999999999999.999999" step={editing.price_basis==="piece"?1:0.000001} value={correctedQuantity} onChange={e=>{setCorrectedQuantity(e.target.value);setCorrectionConfirmed(false);}} className="mt-1 block h-10 w-full rounded border border-amber-300 bg-white px-2"/>
+              </label>
+              <label className="block font-semibold">เหตุผลในการแก้ไขหน่วย
+                <input required minLength={10} maxLength={500} value={correctionReason} onChange={e=>{setCorrectionReason(e.target.value);setCorrectionConfirmed(false);}} placeholder="เช่น บันทึกหน่วยวัสดุผิดจากการรับซื้อ" className="mt-1 block h-10 w-full rounded border border-amber-300 bg-white px-2"/>
+              </label>
+              <p className="text-xs">มูลค่าต้นทุนและบิลเดิมไม่เปลี่ยน การยกเลิกบิลก่อนการแก้หน่วยต้องให้ฝ่ายบัญชีตรวจสอบ ระบบจะไม่ย้อนยอดจากหน่วยเก่าโดยอัตโนมัติ</p>
+              <label className="flex items-start gap-2"><input required type="checkbox" checked={correctionConfirmed} onChange={e=>setCorrectionConfirmed(e.target.checked)}/> ยืนยันจำนวนจริงในหน่วยใหม่และเข้าใจว่าประวัติบิลเดิมจะคงอยู่</label>
+            </section>}
           </fieldset>
 
           <fieldset className="space-y-3 border-t border-slate-200 pt-4">
@@ -526,8 +581,9 @@ export function RecyclingStockWorkspace({ items, branches, branchId, branchName,
               </div>
             </div>
           </fieldset>
-          {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">{error}</p>}
         </div>
+        {unitLocked && editing.id && <p className="mx-5 mb-2 text-xs font-bold text-amber-800">กรุณายืนยันการแก้หน่วยในแบบฟอร์ม หรือรีเฟรชเพื่อโหลดสต๊อกล่าสุด</p>}
+        {error && <p role="alert" className="mx-5 mb-2 shrink-0 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">{error}</p>}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3">
           <p className="max-w-xs text-xs text-slate-500">สาขาที่เลือก: {branches.find(b => b.id === editingBranchId)?.name ?? "ยังไม่เลือก"} · การเพิ่มวัสดุไม่ใช่การเพิ่มยอดสต๊อก</p>
           <div className="flex gap-2">

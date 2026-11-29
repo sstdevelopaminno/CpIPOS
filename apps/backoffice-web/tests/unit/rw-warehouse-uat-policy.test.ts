@@ -27,6 +27,7 @@ describe("RW warehouse UAT release fence",()=>{
  it("requires preview, explicit switch and exact isolated database for every tenant",()=>{
   const config={...base,RW_WAREHOUSE_UAT_TENANT_IDS:a+","+b};
   for(const tenant of [a,b]){
+   expect(rwWarehouseUatAllowed(tenant,{...config,RW_WAREHOUSE_UAT_PROJECT_REF:"wznixoeezgyhtwurcswb",NEXT_PUBLIC_SUPABASE_URL:"https://wznixoeezgyhtwurcswb.supabase.co"})).toBe(false);
    expect(rwWarehouseUatAllowed(tenant,{...config,VERCEL_ENV:"production"})).toBe(false);
    expect(rwWarehouseUatAllowed(tenant,{...config,RW_WAREHOUSE_UAT_ENABLED:"false"})).toBe(false);
    expect(rwWarehouseUatAllowed(tenant,{})).toBe(false);

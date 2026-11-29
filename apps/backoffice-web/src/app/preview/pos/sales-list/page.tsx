@@ -3,18 +3,18 @@ import { RecyclingSalesListPageContent } from "@/components/pos/recycling-sales-
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
 import { isAuthorizedCustomGeneralSaleTenant } from "@/lib/server/recycling-general-sale-entitlement";
 import type { RecyclingReportQuery } from "@/lib/server/recycling-history-reports";
-import { requirePermission, requirePosSession } from "@/lib/pos-session-guard";
+import { requirePermission } from "@/lib/pos-session-guard";
 import { requireOpticalRetailEntitlement } from "@/lib/server/optical-entitlement";
 import { hasBranchFeature } from "@/lib/feature-gate";
 import { PosOpticalBasicSalesHistory } from "@/components/pos-preview/pos-optical-basic-sales-history";
 import type { BranchRole } from "@pos/shared-types";
 import { PosSalesListWorkspace } from "@/components/pos-preview/pos-sales-list-workspace";
 import { getCurrentLanguage } from "@/lib/i18n";
-import { requirePosPagePermission } from "@/lib/pos-page-guard";
+import { requirePosPagePermission, requirePosPageSession } from "@/lib/pos-page-guard";
 import { loadPosSalesListData } from "@/lib/services/pos-sales-list-service";
 
 export default async function PosSalesListPage({searchParams}:{searchParams?:Promise<RecyclingReportQuery>}) {
-  const posMenuScope = await requirePosSession();
+  const posMenuScope = await requirePosPageSession();
   await assertPosMenuPageAllowed(posMenuScope.session.tenant_id, "/preview/pos/sales-list");
   // Only CUSTOM Recycling has the buy-in/sell-out inventory and accounting
   // ledger. Preserve the ordinary POS order list for all other packages.
