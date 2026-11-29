@@ -66,6 +66,25 @@ begin
  if a->>'status'<>'MATCHED_SYNTHETIC' or (a->>'reversal_count')::bigint<>2 or (a->>'net_sales_minor')::bigint<>3900
  or (a->>'net_cogs_minor')::bigint<>2025 or (a->>'ar_outstanding_minor')::bigint<>0 or (a->>'synthetic_refunds_minor')::bigint<>1000 then raise exception 'RW_RECONCILE_AFTER_RETURN';end if;
  if has_function_privilege('authenticated','public.rw_reverse_sale_test_candidate(uuid,uuid,uuid,uuid,uuid,text,text)','EXECUTE') then raise exception 'RW_BROWSER_REVERSAL_GRANTED';end if;
+ -- s1 was fully collected (2400); one returned piece is refunded, not cancelled AR.
+ a:=public.rw_partial_return_test_candidate(t,b,acct,'00000000-0000-0000-0000-000000000711',s1,'00000000-0000-0000-0000-000000000041',1,'Synthetic partial credit return','SYNTHETIC: refund partial 1');
+ if (a->>'refund_minor')::bigint<>400 or (a->>'cancelled_ar_minor')::bigint<>0 or (a->>'cogs_minor')::bigint<>225 then raise exception 'RW_PARTIAL_CREDIT_REFUND';end if;
+ if public.rw_partial_return_test_candidate(t,b,acct,'00000000-0000-0000-0000-000000000711',s1,'00000000-0000-0000-0000-000000000041',1,'Synthetic partial credit return','SYNTHETIC: refund partial 1') is distinct from a then raise exception 'RW_PARTIAL_RETRY';end if;
+ begin perform public.rw_partial_return_test_candidate(t,b,acct,'00000000-0000-0000-0000-000000000712',s1,'00000000-0000-0000-0000-000000000041',6,'Synthetic excess credit return','SYNTHETIC: excess');raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_RETURN_EXCEEDS_SOLD' then raise;end if;end;
+ -- New credit sale 2 pieces = 1000; collect 750, return 1 piece = 500.
+ perform public.rw_sale_test_candidate(t,b,owner_id,'00000000-0000-0000-0000-000000000713',customer_id_value,'credit',due,piece,null);
+ perform public.rw_ar_test_receive_candidate(t,b,acct,'00000000-0000-0000-0000-000000000714','00000000-0000-0000-0000-000000000713',750,'cash','SYNTHETIC: partial collection');
+ a:=public.rw_partial_return_test_candidate(t,b,acct,'00000000-0000-0000-0000-000000000715','00000000-0000-0000-0000-000000000713','00000000-0000-0000-0000-000000000041',1,'Synthetic split refund','SYNTHETIC: split refund');
+ if (a->>'refund_minor')::bigint<>250 or (a->>'cancelled_ar_minor')::bigint<>250 then raise exception 'RW_PARTIAL_SPLIT_REFUND';end if;
+ begin perform public.rw_ar_test_receive_candidate(t,b,acct,'00000000-0000-0000-0000-000000000716','00000000-0000-0000-0000-000000000713',1,'cash','SYNTHETIC: excess collection');raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'AR_OVERPAYMENT' then raise;end if;end;
+ begin perform public.rw_reverse_sale_test_candidate(t,b,acct,'00000000-0000-0000-0000-000000000716',s1,'Synthetic duplicate full return',null);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_PARTIAL_RETURN_EXISTS' then raise;end if;end;
+ a:=public.rw_sale_reconcile_test_candidate(t,b,acct);
+ if a->>'status'<>'MATCHED_SYNTHETIC' or (a->>'partial_return_count')::int<>2 or (a->>'net_sales_minor')::bigint<>4000
+ or (a->>'net_cogs_minor')::bigint<>2025 or (a->>'ar_outstanding_minor')::bigint<>0 or (a->>'synthetic_refunds_minor')::bigint<>1650 then raise exception 'RW_PARTIAL_RECONCILIATION';end if;
+ if (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>11 then raise exception 'RW_PARTIAL_STOCK';end if;
 end $test$;
 rollback;
 select 'RW RETAIL WHOLESALE SALES AND AR PASSED';

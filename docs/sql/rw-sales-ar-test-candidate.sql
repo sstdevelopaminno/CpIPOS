@@ -69,6 +69,23 @@ grant select,insert on public.rw_sale_test_reversals to service_role;
 -- Same evidence reference cannot authorize another synthetic cash/transfer sale.
 create unique index rw_sale_test_tender_evidence on public.rw_sale_test_orders(tenant_id,(request_snapshot->>'evidence')) where payment<>'credit';
 
+-- Partial returns are single-line immutable events. All amounts are derived from the original sale.
+create table public.rw_sale_test_partial_returns (
+ tenant_id uuid not null, id uuid not null, sale_id uuid not null, product_id uuid not null,
+ branch_id uuid not null references public.branches(id), reviewer uuid not null,
+ base_quantity bigint not null check(base_quantity>0), net_minor bigint not null check(net_minor>0),
+ cogs_minor bigint not null check(cogs_minor>=0), cancelled_ar_minor bigint not null check(cancelled_ar_minor>=0),
+ refund_minor bigint not null check(refund_minor>=0), refund_evidence text,
+ reason text not null check(length(btrim(reason)) between 12 and 200), created_at timestamptz not null default now(),
+ primary key(tenant_id,id), unique(tenant_id,refund_evidence),
+ foreign key(tenant_id,sale_id,product_id) references public.rw_sale_test_lines(tenant_id,sale_id,product_id),
+ check(net_minor=refund_minor+cancelled_ar_minor),
+ check((refund_minor=0 and refund_evidence is null) or (refund_minor>0 and refund_evidence like 'SYNTHETIC:%' and length(refund_evidence) between 12 and 120 and refund_evidence is not null))
+);
+alter table public.rw_sale_test_partial_returns enable row level security;
+revoke all on public.rw_sale_test_partial_returns from public,anon,authenticated,service_role;
+grant select,insert on public.rw_sale_test_partial_returns to service_role;
+
 create function public.rw_sale_test_candidate(p_tenant uuid,p_branch uuid,p_actor uuid,p_request uuid,p_customer uuid,p_payment text,p_due date,p_lines jsonb,p_evidence text)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $sale$
 declare prior public.rw_sale_test_orders%rowtype; customer public.rw_credit_customers%rowtype;
@@ -137,6 +154,9 @@ begin
  if p_customer is not null then
   select coalesce(sum(s.total_minor),0)-coalesce((select sum(r.amount_minor) from public.rw_ar_test_receipts r join public.rw_sale_test_orders o on o.tenant_id=r.tenant_id and o.id=r.sale_id where o.tenant_id=p_tenant and o.customer_id=p_customer),0)
    into exposure from public.rw_sale_test_orders s where s.tenant_id=p_tenant and s.customer_id=p_customer and s.payment='credit' and not exists(select 1 from public.rw_sale_test_reversals v where v.tenant_id=s.tenant_id and v.sale_id=s.id);
+  select exposure-coalesce(sum(r.cancelled_ar_minor),0) into exposure
+  from public.rw_sale_test_partial_returns r join public.rw_sale_test_orders o on o.tenant_id=r.tenant_id and o.id=r.sale_id
+  where o.tenant_id=p_tenant and o.customer_id=p_customer and o.payment='credit';
   if exposure<0 or exposure+total>customer.credit_limit_minor then raise exception 'CREDIT_LIMIT_EXCEEDED'; end if;
  end if;
  -- All rows, movement evidence and sale snapshots commit together or roll back.
@@ -174,7 +194,8 @@ begin
   return jsonb_build_object('id',p_id,'amount_minor',p_amount);
  end if;
  select coalesce(sum(amount_minor),0) into paid from public.rw_ar_test_receipts where tenant_id=p_tenant and sale_id=p_sale;
- if paid+p_amount>s.total_minor then raise exception 'AR_OVERPAYMENT'; end if;
+ if paid+p_amount>s.total_minor-coalesce((select sum(r.cancelled_ar_minor) from public.rw_sale_test_partial_returns r where r.tenant_id=p_tenant and r.sale_id=p_sale),0)
+ then raise exception 'AR_OVERPAYMENT'; end if;
  insert into public.rw_ar_test_receipts(tenant_id,id,sale_id,actor_id,amount_minor,method,evidence_ref) values(p_tenant,p_id,p_sale,p_actor,p_amount,p_method,p_evidence);
  return jsonb_build_object('id',p_id,'amount_minor',p_amount);
 end $ar$;
@@ -206,6 +227,7 @@ begin
   return jsonb_build_object('id',old.id,'refund_minor',old.refund_minor,'cancelled_ar_minor',old.cancelled_ar_minor,'cogs_minor',old.cogs_minor);
  end if;
  if exists(select 1 from public.rw_sale_test_reversals where tenant_id=p_tenant and sale_id=p_sale) then raise exception 'RW_SALE_REVERSED'; end if;
+ if exists(select 1 from public.rw_sale_test_partial_returns where tenant_id=p_tenant and sale_id=p_sale) then raise exception 'RW_PARTIAL_RETURN_EXISTS'; end if;
  if s.payment='credit' then
   if p_refund_evidence is not null then raise exception 'INVALID_RW_REVERSAL'; end if;
   if exists(select 1 from public.rw_ar_test_receipts where tenant_id=p_tenant and sale_id=p_sale) then raise exception 'RW_COLLECTED_CREDIT_REQUIRES_REFUND'; end if;
@@ -213,6 +235,11 @@ begin
  else
   if p_refund_evidence is null or length(p_refund_evidence) not between 12 and 120 or p_refund_evidence not like 'SYNTHETIC:%'
   or p_refund_evidence=s.request_snapshot->>'evidence' then raise exception 'RW_REFUND_EVIDENCE_REQUIRED'; end if;
+  perform pg_advisory_xact_lock(hashtextextended('rw-refund-evidence:'||p_tenant::text||':'||p_refund_evidence,0));
+  if exists(select 1 from public.rw_sale_test_partial_returns where tenant_id=p_tenant and refund_evidence=p_refund_evidence)
+  or exists(select 1 from public.rw_ar_test_receipts where tenant_id=p_tenant and evidence_ref=p_refund_evidence)
+  or exists(select 1 from public.rw_sale_test_orders where tenant_id=p_tenant and request_snapshot->>'evidence'=p_refund_evidence)
+  then raise exception 'RW_REFUND_EVIDENCE_REUSED';end if;
   refund:=s.total_minor;
  end if;
  if (select coalesce(sum(net_minor),0) from public.rw_sale_test_lines where tenant_id=p_tenant and sale_id=p_sale)<>s.total_minor
@@ -242,6 +269,78 @@ begin
 end $reverse$;
 
 -- Read-only, one SQL statement snapshot over synthetic source records.
+-- Quantity is in original base pieces, never the current pack multiplier.
+-- All money effects and stock movement commit together in the disposable DB.
+create function public.rw_partial_return_test_candidate(p_tenant uuid,p_branch uuid,p_actor uuid,p_id uuid,p_sale uuid,p_product uuid,p_quantity bigint,p_reason text,p_evidence text)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $partial$
+declare s public.rw_sale_test_orders%rowtype; l public.rw_sale_test_lines%rowtype;
+ prior public.rw_sale_test_partial_returns%rowtype; stock public.ingredients%rowtype;
+ returned numeric; prior_cogs numeric; net bigint; cost bigint; collected numeric; cancelled_before numeric; cancel_ar bigint:=0; refund bigint:=0;
+ source_count bigint; source_delta numeric;
+begin
+ if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ perform public.rw_ap_review_candidate(p_tenant,p_branch,p_actor,true,null);
+ if p_id is null or p_sale is null or p_product is null or p_quantity is null or p_quantity<=0 or p_quantity>999999999
+ or p_reason is null or length(btrim(p_reason)) not between 12 and 200 then raise exception 'INVALID_RW_PARTIAL_RETURN';end if;
+ select * into s from public.rw_sale_test_orders where tenant_id=p_tenant and branch_id=p_branch and id=p_sale;
+ if not found then raise exception 'RW_SALE_NOT_FOUND';end if;
+ if s.actor_id=p_actor then raise exception 'RW_SEPARATE_REVIEW_REQUIRED';end if;
+ perform pg_advisory_xact_lock(hashtextextended('rw-partial-request:'||p_tenant::text||':'||p_id::text,0));
+ perform pg_advisory_xact_lock(hashtextextended('rw-reversal-sale:'||p_tenant::text||':'||p_sale::text,0));
+ if s.customer_id is not null then perform pg_advisory_xact_lock(hashtextextended('rw-credit:'||p_tenant::text||':'||s.customer_id::text,0));end if;
+ select * into prior from public.rw_sale_test_partial_returns where tenant_id=p_tenant and id=p_id;
+ if found then
+  if prior.sale_id<>p_sale or prior.product_id<>p_product or prior.branch_id<>p_branch or prior.reviewer<>p_actor or prior.base_quantity<>p_quantity or prior.reason<>btrim(p_reason) or prior.refund_evidence is distinct from p_evidence
+  then raise exception 'REQUEST_CONFLICT';end if;
+  return jsonb_build_object('id',prior.id,'net_minor',prior.net_minor,'cogs_minor',prior.cogs_minor,'cancelled_ar_minor',prior.cancelled_ar_minor,'refund_minor',prior.refund_minor);
+ end if;
+ if exists(select 1 from public.rw_sale_test_reversals where tenant_id=p_tenant and sale_id=p_sale) then raise exception 'RW_SALE_REVERSED';end if;
+ select * into l from public.rw_sale_test_lines where tenant_id=p_tenant and sale_id=p_sale and product_id=p_product;
+ if not found then raise exception 'RW_SALE_LINE_NOT_FOUND';end if;
+ select coalesce(sum(r.base_quantity),0),coalesce(sum(r.cogs_minor),0) into returned,prior_cogs
+ from public.rw_sale_test_partial_returns r where r.tenant_id=p_tenant and r.sale_id=p_sale and r.product_id=p_product;
+ if returned+p_quantity>l.base_quantity then raise exception 'RW_RETURN_EXCEEDS_SOLD';end if;
+ net:=(p_quantity::numeric*l.unit_minor)::bigint;
+ cost:=(round(l.cogs_minor::numeric*(returned+p_quantity)/l.base_quantity)-prior_cogs)::bigint;
+ if cost<0 then raise exception 'RW_RETURN_VALUATION_REVIEW_REQUIRED';end if;
+ if s.payment='credit' then
+  select coalesce(sum(amount_minor),0) into collected from public.rw_ar_test_receipts where tenant_id=p_tenant and sale_id=p_sale;
+  select coalesce(sum(cancelled_ar_minor),0) into cancelled_before from public.rw_sale_test_partial_returns where tenant_id=p_tenant and sale_id=p_sale;
+  if collected+cancelled_before>s.total_minor then raise exception 'RW_AR_RECONCILIATION_REQUIRED';end if;
+  cancel_ar:=least(net,s.total_minor-collected-cancelled_before)::bigint;
+ end if;
+ refund:=net-cancel_ar;
+ if refund>0 then
+  if p_evidence is null or length(p_evidence) not between 12 and 120 or p_evidence not like 'SYNTHETIC:%'
+  or p_evidence=s.request_snapshot->>'evidence' then raise exception 'RW_REFUND_EVIDENCE_REQUIRED';end if;
+  -- Cross-workflow evidence uniqueness serialized explicitly.
+  perform pg_advisory_xact_lock(hashtextextended('rw-refund-evidence:'||p_tenant::text||':'||p_evidence,0));
+  if exists(select 1 from public.rw_sale_test_partial_returns where tenant_id=p_tenant and refund_evidence=p_evidence)
+  or exists(select 1 from public.rw_sale_test_reversals where tenant_id=p_tenant and refund_evidence=p_evidence)
+  or exists(select 1 from public.rw_ar_test_receipts where tenant_id=p_tenant and evidence_ref=p_evidence)
+  or exists(select 1 from public.rw_sale_test_orders where tenant_id=p_tenant and request_snapshot->>'evidence'=p_evidence)
+  then raise exception 'RW_REFUND_EVIDENCE_REUSED';end if;
+ elsif p_evidence is not null then raise exception 'INVALID_RW_PARTIAL_RETURN';end if;
+ select count(*),coalesce(sum(quantity_delta),0) into source_count,source_delta from public.stock_movements
+ where tenant_id=p_tenant and branch_id=p_branch and ingredient_id=l.ingredient_id and ref_table='rw_sale_test_orders' and ref_id=p_sale and movement_type='sale_deduction';
+ if source_count<>1 or source_delta<>-l.base_quantity then raise exception 'RW_STOCK_SOURCE_MISMATCH';end if;
+ perform 1 from public.products where tenant_id=p_tenant and branch_id=p_branch and id=l.product_id for update;
+ if not found then raise exception 'PRODUCT_NOT_FOUND';end if;
+ select * into stock from public.ingredients where tenant_id=p_tenant and branch_id=p_branch and id=l.ingredient_id and base_unit='piece' for update;
+ if not found then raise exception 'INGREDIENT_NOT_FOUND';end if;
+ if stock.quantity_on_hand<0 or stock.quantity_on_hand<>trunc(stock.quantity_on_hand) or stock.avg_unit_cost<0
+ or round(l.base_quantity*stock.avg_unit_cost*100)<>l.cogs_minor
+ or round(p_quantity*stock.avg_unit_cost*100)<>cost then raise exception 'RW_RETURN_VALUATION_REVIEW_REQUIRED';end if;
+ update public.ingredients set quantity_on_hand=quantity_on_hand+p_quantity where tenant_id=p_tenant and branch_id=p_branch and id=l.ingredient_id;
+ insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,ref_table,ref_id,created_by,request_id)
+ values(p_tenant,p_branch,l.ingredient_id,'manual_adjustment',p_quantity,'RW synthetic partial return','rw_sale_test_partial_returns',p_id,p_actor,'rw-partial:'||p_id::text);
+ insert into public.rw_sale_test_partial_returns(tenant_id,id,sale_id,product_id,branch_id,reviewer,base_quantity,net_minor,cogs_minor,cancelled_ar_minor,refund_minor,refund_evidence,reason)
+ values(p_tenant,p_id,p_sale,p_product,p_branch,p_actor,p_quantity,net,cost,cancel_ar,refund,p_evidence,btrim(p_reason));
+ return jsonb_build_object('id',p_id,'net_minor',net,'cogs_minor',cost,'cancelled_ar_minor',cancel_ar,'refund_minor',refund);
+end $partial$;
+revoke all on function public.rw_partial_return_test_candidate(uuid,uuid,uuid,uuid,uuid,uuid,bigint,text,text) from public,anon,authenticated;
+grant execute on function public.rw_partial_return_test_candidate(uuid,uuid,uuid,uuid,uuid,uuid,bigint,text,text) to service_role;
+
 create function public.rw_sale_reconcile_test_candidate(p_tenant uuid,p_branch uuid,p_actor uuid)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $reconcile$
 declare report jsonb;
@@ -249,7 +348,10 @@ begin
  if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED'; end if;
  perform public.rw_ap_review_candidate(p_tenant,p_branch,p_actor,true,null);
  with scoped as (
-  select s.*,v.id reversal_id,coalesce(v.refund_minor,0) refund_minor,coalesce(v.cancelled_ar_minor,0) cancelled_ar_minor,coalesce(v.cogs_minor,0) reversed_cogs,
+  select s.*,v.id reversal_id,
+  coalesce(v.refund_minor,0)+coalesce((select sum(r.refund_minor) from public.rw_sale_test_partial_returns r where r.tenant_id=s.tenant_id and r.sale_id=s.id),0) refund_minor,
+  coalesce(v.cancelled_ar_minor,0)+coalesce((select sum(r.cancelled_ar_minor) from public.rw_sale_test_partial_returns r where r.tenant_id=s.tenant_id and r.sale_id=s.id),0) cancelled_ar_minor,
+  coalesce(v.cogs_minor,0)+coalesce((select sum(r.cogs_minor) from public.rw_sale_test_partial_returns r where r.tenant_id=s.tenant_id and r.sale_id=s.id),0) reversed_cogs,
   coalesce((select sum(r.amount_minor) from public.rw_ar_test_receipts r where r.tenant_id=s.tenant_id and r.sale_id=s.id),0) collected
   from public.rw_sale_test_orders s left join public.rw_sale_test_reversals v on v.tenant_id=s.tenant_id and v.sale_id=s.id and v.branch_id=s.branch_id
   where s.tenant_id=p_tenant and s.branch_id=p_branch
@@ -263,11 +365,16 @@ begin
   (select coalesce(sum(l.net_minor),0) from line_checks l where l.id=s.id)=s.total_minor
   and (select coalesce(sum(l.cogs_minor),0) from line_checks l where l.id=s.id)=s.cogs_minor
   and not exists(select 1 from line_checks l where l.id=s.id and l.movement_ok is distinct from true)
-  and s.collected+s.cancelled_ar_minor<=s.total_minor as matches
+  and s.collected+s.cancelled_ar_minor<=s.total_minor
+  and s.refund_minor+s.cancelled_ar_minor<=s.total_minor and s.reversed_cogs<=s.cogs_minor
+  and not exists(select 1 from public.rw_sale_test_partial_returns r join public.rw_sale_test_lines l on l.tenant_id=r.tenant_id and l.sale_id=r.sale_id and l.product_id=r.product_id
+    where r.tenant_id=s.tenant_id and r.sale_id=s.id and
+    (select count(*) from public.stock_movements m where m.tenant_id=r.tenant_id and m.branch_id=r.branch_id and m.ingredient_id=l.ingredient_id and m.ref_table='rw_sale_test_partial_returns' and m.ref_id=r.id and m.quantity_delta=r.base_quantity and m.movement_type='manual_adjustment')<>1)
+  as matches
   from scoped s
  )
  select jsonb_build_object('status',case when count(*)=0 then 'NOT_EXERCISED' when count(*) filter(where matches is distinct from true)>0 then 'REVIEW' else 'MATCHED_SYNTHETIC' end,
- 'sales_count',count(*),'reversal_count',count(reversal_id),'mismatch_count',count(*) filter(where matches is distinct from true),
+ 'sales_count',count(*),'reversal_count',count(reversal_id),'partial_return_count',(select count(*) from public.rw_sale_test_partial_returns r where r.tenant_id=p_tenant and r.branch_id=p_branch),'mismatch_count',count(*) filter(where matches is distinct from true),
  'net_sales_minor',coalesce(sum(total_minor-refund_minor-cancelled_ar_minor),0),
  'net_cogs_minor',coalesce(sum(cogs_minor-reversed_cogs),0),
  'ar_outstanding_minor',coalesce(sum(total_minor-collected-cancelled_ar_minor) filter(where payment='credit'),0),
