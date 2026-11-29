@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import Link from "next/link";
 import { TenantAdminNav } from "@/components/it-admin/tenant-admin-nav";
+import { RwRentalCatalogPanel } from "@/components/it-admin/rw-rental-catalog-panel";
 
 type SectionKey = "branches" | "users" | "devices" | "login-policies" | "sessions" | "shifts" | "features";
 
@@ -349,6 +350,8 @@ export function TenantSectionConsole({ tenantId, section }: { tenantId: string; 
       {section === "shifts" ? (
         <ShiftsPane tenantId={tenantId} shifts={shifts} busy={busy} onChanged={() => void loadSection()} setError={setError} setBusy={setBusy} />
       ) : null}
+
+      {section === "features" ? <RwRentalCatalogPanel key={tenantId} tenantId={tenantId}/> : null}
 
       {section === "features" ? (
         <FeaturesPane
