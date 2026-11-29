@@ -46,7 +46,7 @@ begin
  p3:=(public.rw_catalog_save_v1(t3,b3,o3,null,null,'000123','Shared SKU','Catalog',20,null,null,null,false)->>'id')::uuid;
  if p2=p3 or not exists(select 1 from public.products where id=p2 and tenant_id=t2 and branch_id=b2 and price=10) or not exists(select 1 from public.products where id=p3 and tenant_id=t3 and branch_id=b3 and price=20) then raise exception 'RW_RENTAL_SKU_ISOLATION';end if;
  begin perform public.rw_catalog_save_v1(t3,b3,o2,null,null,'CROSS','Cross tenant','Catalog',10,null,null,null,false);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
- begin perform public.rw_catalog_save_v1(t2,b2,o2,p3,now(),'000123','Cross edit','Catalog',10,null,null,null,false);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CATALOG_CONFLICT' then raise;end if;end;
+ begin perform public.rw_catalog_save_v1(t2,b2,o2,p3,now(),'CROSS-EDIT','Cross edit','Catalog',10,null,null,null,false);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CATALOG_CONFLICT' then raise;end if;end;
 end $test$;
 reset role;
 update public.tenant_data_lifecycle set access_locked=true where tenant_id='00000000-0000-0000-0000-000000000002';
