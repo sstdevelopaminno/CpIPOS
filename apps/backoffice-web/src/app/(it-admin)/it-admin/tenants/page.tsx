@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { requireItSupport } from "@/lib/it-admin-guard";
 import { listTenantSummaries } from "@/lib/services/it-admin/tenant-admin-service";
 
@@ -37,7 +38,7 @@ export default async function TenantsPage() {
               <tr key={tenant.id} style={{ borderTop: "1px solid #e8edf3" }}>
                 <td style={{ padding: 12, fontWeight: 800, color: "#246af0" }}>{codeMap.get(tenant.id) ?? "-"}</td>
                 <td><strong>{tenant.name}</strong><br /><small>{tenant.code}</small></td>
-                <td>{tenant.package_name ?? "-"}</td>
+                <td>{tenant.package_name ?? "-"}{String(tenant.package_code??"").trim().toLowerCase()==="custom"&&<><br/><Link href={`/it-admin/tenants/${tenant.id}/rw-catalog`}>CUSTOM RW · ตรวจสอบสิทธิ์</Link></>}</td>
                 <td>{tenant.active_branch_count}/{tenant.branch_count}</td>
                 <td>{tenant.active_device_count}/{tenant.device_count}</td>
                 <td>{tenant.active_session_count}</td>
