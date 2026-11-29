@@ -48,7 +48,14 @@ describe("Sales summary thermal report printing",()=>{
     const html=render("payments");
     expect(html).toContain("&lt;script&gt;");
     expect(html).not.toContain("<script>alert(1)</script>");
-    expect(html).toContain("LAK (1 bills)");
+    expect(html).toContain("LAK (1 บิล): ₭50,000");
+    for (const [language, label] of [["en", "LAK (1 Bills): ₭50,000"], ["lo", "LAK (1 ບິນ): ₭50,000"]] as const) {
+      const localized = renderSalesPrintHtml({payload:sample,kind:"payments",paperWidthMm:80,language}).html;
+      expect(localized).toContain(label);
+      expect(localized).toContain("฿155.00");
+      expect(localized).toContain("&lt;script&gt;");
+      expect(localized).not.toContain("<script>alert(1)</script>");
+    }
     expect(html).toContain("฿155.00");
   });
   it("renders all three details plus authorized sale and shift rows",()=>{
