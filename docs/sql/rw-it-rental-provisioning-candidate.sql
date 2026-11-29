@@ -11,7 +11,7 @@ declare
  actor_role text;
 begin
  if t is null or b is null or a is null or ref is null or length(ref) not between 12 and 120 then raise exception 'RW_APPROVAL_REFERENCE_REQUIRED';end if;
- select platform_role::text into actor_role from public.users_profiles where id=a and is_active and archived_at is null and platform_role in ('it_admin','it_support');
+ select platform_role::text into actor_role from public.users_profiles where id=a and is_active and archived_at is null and platform_role='it_admin';
  if actor_role is null then raise exception 'RW_IT_APPROVER_REQUIRED';end if;
  -- Serialize against concurrent runs for this branch; do not overwrite an
  -- existing approval or change any warehouse transaction flags.
