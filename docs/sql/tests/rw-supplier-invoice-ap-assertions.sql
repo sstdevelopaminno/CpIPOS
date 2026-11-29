@@ -1,0 +1,46 @@
+\set ON_ERROR_STOP on
+do $$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED'; end if; end $$;
+begin;
+insert into public.users_profiles(id) values('00000000-0000-0000-0000-000000000034');
+insert into public.user_branch_roles values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000034','manager');
+insert into public.rw_warehouses(tenant_id,id,code,name) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000501','AP-TEST','Synthetic AP');
+insert into public.rw_warehouse_balances(tenant_id,warehouse_id,sku) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000501','X');
+set local role service_role;
+do $test$
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
+ owner_id uuid:='00000000-0000-0000-0000-000000000031'; manager_id uuid:='00000000-0000-0000-0000-000000000034';
+ w uuid:='00000000-0000-0000-0000-000000000501'; s uuid:='00000000-0000-0000-0000-000000000502';
+ po uuid:='00000000-0000-0000-0000-000000000503'; r1 uuid:='00000000-0000-0000-0000-000000000504'; r2 uuid:='00000000-0000-0000-0000-000000000505';
+ inv uuid:='00000000-0000-0000-0000-000000000506'; inv2 uuid:='00000000-0000-0000-0000-000000000507';
+ pay uuid:='00000000-0000-0000-0000-000000000508'; pay2 uuid:='00000000-0000-0000-0000-000000000509';
+ l uuid; result jsonb; journal_count bigint;
+begin
+ if has_table_privilege('authenticated','public.rw_supplier_invoices','SELECT') or has_table_privilege('anon','public.rw_ap_payment_proposals','INSERT') then raise exception 'BROWSER_ACCESS_GRANTED'; end if;
+ select count(*) into journal_count from public.finance_accounting_journals;
+ perform public.rw_create_supplier_candidate(t,b,owner_id,s,'AP-SUP','Synthetic supplier');
+ perform public.rw_create_purchase_order_candidate(t,b,manager_id,po,'AP-PO',s,w,'[{"sku":"X","quantity":3,"unit_net_minor":100}]');
+ perform public.rw_approve_purchase_order_candidate(t,b,owner_id,po);
+ select id into l from public.rw_purchase_order_lines where tenant_id=t and order_id=po;
+ perform public.rw_receive_approved_po_candidate(t,b,owner_id,po,l,r1,1);
+ perform public.rw_receive_approved_po_candidate(t,b,owner_id,po,l,r2,2);
+ begin perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv,po,'INV-1',current_date,current_date+30,'credit','synthetic-ref-1',array[r1,r2],300,21); raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'VERIFIED_INPUT_VAT_REQUIRED' then raise; end if; end;
+ begin perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv,po,'INV-1',current_date,current_date+30,'credit','synthetic-ref-1',array[r1,r1],200,0); raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'DUPLICATE_RECEIPT' then raise; end if; end;
+ begin perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv,po,'INV-1',current_date,current_date+30,'credit','synthetic-ref-1',array[r1,r2],301,0); raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'INVOICE_AMOUNT_MISMATCH' then raise; end if; end;
+ result:=public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv,po,'INV-1',current_date,current_date+30,'credit','synthetic-ref-1',array[r1,r2],300,0);
+ if result is distinct from public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv,po,'INV-1',current_date,current_date+30,'credit','synthetic-ref-1',array[r2,r1],300,0) then raise exception 'INVOICE_RETRY'; end if;
+ begin perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv2,po,'INV-2',current_date,current_date,'cash','synthetic-ref-2',array[r1],100,0); raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RECEIPT_ALREADY_INVOICED' then raise; end if; end;
+ result:=public.rw_propose_ap_payment_candidate(t,b,owner_id,pay,inv,120,'bank_transfer','synthetic-pay-1');
+ if result is distinct from public.rw_propose_ap_payment_candidate(t,b,owner_id,pay,inv,120,'bank_transfer','synthetic-pay-1') then raise exception 'PAY_RETRY'; end if;
+ begin perform public.rw_propose_ap_payment_candidate(t,b,owner_id,pay2,inv,181,'cash','synthetic-pay-2'); raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'AP_OVERPAYMENT_PROPOSAL' then raise; end if; end;
+ perform public.rw_propose_ap_payment_candidate(t,b,owner_id,pay2,inv,180,'cash','synthetic-pay-2');
+ if (select sum(amount_minor) from public.rw_ap_payment_proposals where tenant_id=t and invoice_id=inv)<>300 then raise exception 'PAYMENT_PROPOSAL_SUM'; end if;
+ if (select quantity=3 and carrying_minor=300 from public.rw_warehouse_balances where tenant_id=t and warehouse_id=w and sku='X') is distinct from true then raise exception 'DUPLICATE_STOCK'; end if;
+ if (select count(*) from public.finance_accounting_journals)<>journal_count then raise exception 'UNAUTHORIZED_GL_POSTING'; end if;
+end $test$;
+rollback;
+select 'SUPPLIER INVOICE MATCH AND AP PROPOSALS PASSED';
