@@ -3,6 +3,7 @@ begin;
 do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $guard$;
 \ir ../rw-live-master-command-candidate.sql
 \ir ../rw-live-purchasing-command-candidate.sql
+\ir ../rw-live-goods-receipt-candidate.sql
 set local role service_role;
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';w uuid:='00000000-0000-0000-0000-000000000951';r jsonb;
@@ -53,5 +54,28 @@ begin
  if (select quantity from public.rw_warehouse_balances where tenant_id=t and warehouse_id=w and sku='A')<>0 or exists(select 1 from public.rw_warehouse_ledger) or exists(select 1 from public.rw_purchase_receipt_events) then raise exception 'RW_PO_STOCK_CHANGED';end if;
  if has_function_privilege('authenticated','public.rw_live_create_po_v1(uuid,uuid,uuid,uuid,text,uuid,uuid,jsonb)','EXECUTE') then raise exception 'RW_BROWSER_PO_GRANTED';end if;
 end $test$;
+do $test$
+declare l uuid;
+begin
+ select id into l from public.rw_purchase_order_lines where order_id='00000000-0000-0000-0000-000000000954';
+ begin perform public.rw_live_receive_po_v1('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000031','00000000-0000-0000-0000-000000000954',l,'00000000-0000-0000-0000-000000000956',1,'SYNTHETIC GR1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_GR_NOT_ENABLED' then raise;end if;end;
+end $test$;
+reset role;
+update public.rw_live_branch_release set goods_receipt_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001';
+set local role service_role;
+do $test$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';p uuid:='00000000-0000-0000-0000-000000000954';w uuid:='00000000-0000-0000-0000-000000000951';req uuid:='00000000-0000-0000-0000-000000000956';req2 uuid:='00000000-0000-0000-0000-000000000957';l uuid;r jsonb;
+begin
+ select id into strict l from public.rw_purchase_order_lines where tenant_id=t and order_id=p;
+ r:=public.rw_live_receive_po_v1(t,b,a,p,l,req,1,'SYNTHETIC GR1');
+ if r->>'receipt_cost_minor'<>'125' or r->>'remaining_quantity'<>'1' or r->>'gl_posted'<>'false' then raise exception 'RW_GR_FIRST';end if;
+ if public.rw_live_receive_po_v1(t,b,a,p,l,req,1,'SYNTHETIC GR1') is distinct from r then raise exception 'RW_GR_REPLAY';end if;
+ begin perform public.rw_live_receive_po_v1(t,b,a,p,l,req2,1,'SYNTHETIC GR1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_GR_EVIDENCE_REUSED' then raise;end if;end;
+ begin perform public.rw_live_receive_po_v1(t,b,a,p,l,req2,2,'SYNTHETIC GR2');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'PURCHASE_OVER_RECEIPT' then raise;end if;end;
+ r:=public.rw_live_receive_po_v1(t,b,a,p,l,req2,1,'SYNTHETIC GR2');
+ if r->>'remaining_quantity'<>'0' or r->>'received_cost_minor'<>'250' or r->>'warehouse_quantity'<>'2' or r->>'warehouse_carrying_minor'<>'250' then raise exception 'RW_GR_FINAL';end if;
+ if (select count(*) from public.rw_purchase_receipt_events where tenant_id=t)<>2 or (select sum(warehouse_delta) from public.rw_warehouse_ledger where tenant_id=t and warehouse_id=w)<>2 or (select sum(warehouse_value_delta) from public.rw_warehouse_ledger where tenant_id=t and warehouse_id=w)<>250 then raise exception 'RW_GR_LEDGER';end if;
+ if has_function_privilege('authenticated','public.rw_live_receive_po_v1(uuid,uuid,uuid,uuid,uuid,uuid,bigint,text)','EXECUTE') then raise exception 'RW_GR_BROWSER_GRANTED';end if;
+end $test$;
 rollback;
-select 'RW LIVE WAREHOUSE SUMMARY, MASTER AND PO COMMANDS PASSED';
+select 'RW LIVE WAREHOUSE SUMMARY, MASTER, PO AND GR COMMANDS PASSED';
