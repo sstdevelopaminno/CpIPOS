@@ -9,7 +9,9 @@ begin
  -- Recheck subscription/actor after obtaining the same branch lock as provisioning.
  perform public.rw_require_live_actor_v1(p_tenant,p_branch,p_actor,false);
  if not exists(select 1 from public.users_profiles where id=p_actor and is_active and archived_at is null) then raise exception 'RW_FORBIDDEN';end if;
- if not exists(select 1 from public.tenant_data_lifecycle where tenant_id=p_tenant and access_locked=false and lifecycle_status in ('trial','active')) then raise exception 'RW_LIFECYCLE_NOT_ELIGIBLE';end if;
+ -- Honor existing unlocked paid grace while the effective CUSTOM contract remains valid.
+ if not exists(select 1 from public.tenant_data_lifecycle where tenant_id=p_tenant and access_locked=false and lifecycle_status in ('trial','active','grace'))
+ or not exists(select 1 from public.tenant_subscription_runtime where tenant_id=p_tenant and access_locked=false and lifecycle_status in ('trial','active','grace') and (expires_at>now() or (lifecycle_status='active' and expires_at is null)) and lock_reason is distinct from 'subscription_payment_provisional_review') then raise exception 'RW_LIFECYCLE_NOT_ELIGIBLE';end if;
  if not exists(select 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch and stage='readiness' and catalog_enabled) then raise exception 'RW_CATALOG_NOT_ENABLED';end if;
  if p_sku is null or p_sku !~ '^[A-Z0-9][A-Z0-9._-]{0,39}$' or p_name is null or length(btrim(p_name)) not between 1 and 120 or p_category is null or length(btrim(p_category)) not between 1 and 80 or p_recommended is null or p_store_price is null or (p_product is null)<>(p_expected_updated_at is null) then raise exception 'RW_INVALID_CATALOG';end if;
  if exists(select 1 from unnest(array[p_store_price,p_online_price,p_special_price,p_wholesale_price]) as x where x is not null and (x<0 or x>9999999999.99 or x<>round(x,2))) then raise exception 'RW_INVALID_CATALOG';end if;
