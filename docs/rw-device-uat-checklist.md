@@ -14,3 +14,5 @@ Record exact Vercel deployment SHA, tenant/branch, device model/OS/app version, 
 | Transfer | Draft / approval / dispatch / receipt; exact value reconciliation; only after release | BLOCKED |
 | Checkout / AR / VAT / GL | Canonical flow, real authorization and reconciled payments; only after release | BLOCKED |
 Current PR remains draft. All entries are pending physical/authenticated UAT. Never infer hardware success from CI.
+
+Release blocker: production manual adjustment approval trigger discovered. Dedicated transfer-receipt movement compatibility must pass new CI and consumer review; no dispatch or branch receipt in production until then. Existing device-only checks remain separate from actual sales and stock transactions.

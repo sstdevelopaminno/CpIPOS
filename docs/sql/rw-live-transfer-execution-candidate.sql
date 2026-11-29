@@ -46,7 +46,7 @@ begin
   if p_tenant is null or p_transfer is null or p_actor is null or p_request is null then
     raise exception 'INVALID_COMMAND'; end if;
   perform pg_advisory_xact_lock(hashtextextended(p_tenant::text || ':' || p_request::text,0));
-  select * into h from public.rw_warehouse_transfers where tenant_id=p_tenant and id=p_transfer for update;
+  select * into h from public.rw_warehouse_transfers where tenant_id=p_tenant and id=p_transfer and destination_branch_id=p_branch for update;
   if not found then raise exception 'TRANSFER_NOT_FOUND'; end if;
   -- Owner only until a warehouse-specific role is available.
   perform public.rw_require_live_actor_v1(p_tenant,p_branch,p_actor,true);
@@ -57,7 +57,7 @@ begin
     if prior.actor_id<>p_actor or prior.payload<>payload then raise exception 'REQUEST_CONFLICT'; end if;
     return prior.result;
   end if;
-  if h.status<>'approved' or h.approved_by is null or h.approved_at is null
+  if h.status<>'approved' or h.approved_by is null or h.approved_by=h.created_by or h.approved_at is null
     then raise exception 'APPROVAL_REQUIRED'; end if;
   if not exists(select 1 from public.branches where tenant_id=p_tenant and id=h.destination_branch_id and is_active)
     or not exists(select 1 from public.rw_warehouses where tenant_id=p_tenant and id=h.warehouse_id and active)
@@ -161,11 +161,11 @@ begin
   response := jsonb_build_object('status',new_status,'transfer_id',p_transfer,'sku',p_sku,'received',p_quantity);
   insert into public.rw_warehouse_commands(tenant_id,request_id,actor_id,payload,result)
     values(p_tenant,p_request,p_actor,command_payload,response);
-  insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,ref_table,ref_id,created_by,request_id)
-    values(p_tenant,h.destination_branch_id,i.id,'manual_adjustment',p_quantity,'RW warehouse receipt','rw_warehouse_transfers',p_transfer,p_actor,'rw-receive:'||p_request::text);
   insert into public.rw_warehouse_ledger(tenant_id,request_id,warehouse_id,sku,transfer_id,event,
     warehouse_delta,transit_delta,branch_delta,warehouse_value_delta,transit_value_delta,branch_value_delta)
     values(p_tenant,p_request,h.warehouse_id,p_sku,p_transfer,'branch_receipt',0,-p_quantity,p_quantity,0,-amount,amount);
+  insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,ref_table,ref_id,created_by,request_id)
+    values(p_tenant,h.destination_branch_id,i.id,'rw_transfer_receipt',p_quantity,'RW warehouse receipt','rw_warehouse_transfers',p_transfer,p_actor,'rw-receive:'||p_request::text);
   update public.rw_warehouse_transfers set status=new_status where tenant_id=p_tenant and id=p_transfer;
   return response;
 end $$;

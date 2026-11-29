@@ -5,7 +5,39 @@ do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception
 \ir ../rw-live-purchasing-command-candidate.sql
 \ir ../rw-live-goods-receipt-candidate.sql
 \ir ../rw-live-transfer-draft-candidate.sql
+create schema app;
+CREATE OR REPLACE FUNCTION app.enforce_stock_adjustment_approval()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+AS $function$
+begin
+  if new.movement_type = 'manual_adjustment' then
+    if new.approval_id is null then
+      raise exception 'Manual stock adjustment requires approval.';
+    end if;
+
+    if not exists (
+      select 1
+      from manager_pin_approvals a
+      where a.id = new.approval_id
+        and a.action = 'stock_adjustment'
+        and a.target_table = 'stock_movements'
+        and a.target_id = new.id
+        and a.expires_at > now()
+    ) then
+      raise exception 'Stock adjustment approval is invalid or expired.';
+    end if;
+  end if;
+
+  return new;
+end;
+$function$
+;
+create trigger trg_stock_adjustment_guard before insert on public.stock_movements for each row execute function app.enforce_stock_adjustment_approval();
+\ir ../rw-live-transfer-movement-guard-candidate.sql
 \ir ../rw-live-transfer-execution-candidate.sql
+\ir ../rw-live-inventory-reconcile-candidate.sql
 set local role service_role;
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';w uuid:='00000000-0000-0000-0000-000000000951';r jsonb;
@@ -125,5 +157,14 @@ begin
  if (select sum(transit_delta) from public.rw_warehouse_ledger where tenant_id=t and transfer_id=tr)<>0 or (select sum(transit_value_delta) from public.rw_warehouse_ledger where tenant_id=t and transfer_id=tr)<>0 then raise exception 'RW_TRANSIT_RECONCILIATION';end if;
  if has_function_privilege('authenticated','public.rw_live_branch_receive_v1(uuid,uuid,uuid,uuid,uuid,text,bigint)','EXECUTE') then raise exception 'RW_RECEIVE_BROWSER_GRANTED';end if;
 end $test$;
+do $test$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';ing uuid:='00000000-0000-0000-0000-000000000051';tr uuid;
+begin
+ select id into strict tr from public.rw_warehouse_transfers where tenant_id=t and status='received';
+ if (select count(*) from public.stock_movements where tenant_id=t and branch_id=b and ref_id=tr and movement_type='rw_transfer_receipt' and quantity_delta=1)<>1 then raise exception 'RW_MOVEMENT_TYPE_MISMATCH';end if;
+ begin insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,created_by) values(t,b,ing,'manual_adjustment',1,'SYNTHETIC unauthorized',a);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'Manual stock adjustment requires approval.' then raise;end if;end;
+ begin insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,created_by,ref_table,ref_id,request_id) values(t,b,ing,'rw_transfer_receipt',1,'SYNTHETIC forged',a,'rw_warehouse_transfers',tr,'rw-receive:00000000-0000-0000-0000-000000000999');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_TRANSFER_MOVEMENT_UNVERIFIED' then raise;end if;end;
+ if (public.rw_live_inventory_reconcile_v1(t,b,a)->>'status')<>'WAREHOUSE_LEDGER_MATCHED' or (public.rw_live_inventory_reconcile_v1(t,b,a)->>'warehouse_minor')<>'125' or (public.rw_live_inventory_reconcile_v1(t,b,a)->>'in_transit_minor')<>'0' or (public.rw_live_inventory_reconcile_v1(t,b,a)->>'gl_verified')<>'false' then raise exception 'RW_RECONCILE_MISMATCH';end if;
+end $test$;
 rollback;
-select 'RW LIVE MASTER PO GR TRANSFER EXECUTION PASSED';
+select 'RW LIVE MASTER PO GR TRANSFER EXECUTION AND PRODUCTION MOVEMENT GUARD PASSED';
