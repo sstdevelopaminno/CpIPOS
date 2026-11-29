@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { salesReportText, salesPrintError } from "@/lib/sales-report-i18n";
 import type { Language } from "@/lib/i18n";
 import type { PosSalesSummaryPayload } from "@/lib/services/pos-sales-summary-service";
 import type { SalesPrintKind } from "@/lib/printing/sales-summary-report-html";
@@ -41,7 +42,7 @@ export function SalesSummaryPrintDialog({
   const t=(thai:string,english:string,lao:string)=>lang==="th"?thai:lang==="lo"?lao:english;
   const isRow=target.kind==="sale_row"||target.kind==="shift_row";
   const signature=JSON.stringify({
-    kind,rowId:target.rowId??null,paper,period,day,month,year,rangeFrom,rangeTo,
+    kind,rowId:target.rowId??null,paper,period,day,month,year,rangeFrom,rangeTo,lang,
     appliedFilters:payload.filters
   });
 
@@ -51,13 +52,13 @@ export function SalesSummaryPrintDialog({
       filters.dateFrom=day;
       filters.dateTo=day;
     } else if(period==="month"){
-      if(!/^\d{4}-\d{2}$/.test(month)) throw new Error("กรุณาเลือกเดือน");
+      if(!/^\d{4}-\d{2}$/.test(month)) throw new Error("select_month");
       const y=Number(month.slice(0,4)),m=Number(month.slice(5,7));
-      if(m<1||m>12) throw new Error("เดือนที่เลือกไม่ถูกต้อง");
+      if(m<1||m>12) throw new Error("invalid_month");
       filters.dateFrom=month+"-01";
       filters.dateTo=month+"-"+String(new Date(Date.UTC(y,m,0)).getUTCDate()).padStart(2,"0");
     } else if(period==="year"){
-      if(!/^\d{4}$/.test(year)) throw new Error("กรุณาระบุปี ค.ศ. 4 หลัก");
+      if(!/^\d{4}$/.test(year)) throw new Error("invalid_year");
       filters.dateFrom=year+"-01-01";
       filters.dateTo=year+"-12-31";
     } else if(period==="range"){
@@ -77,11 +78,11 @@ export function SalesSummaryPrintDialog({
         body:JSON.stringify({mode:"preview",kind,paperWidthMm:paper,language:lang,rowId:target.rowId??null,filters:reportFilters()})
       });
       const json=await response.json().catch(()=>null) as ApiReply|null;
-      if(!response.ok||!json?.data?.html||!json.data.previewHash)throw new Error(json?.error?.message??"สร้างตัวอย่างรายงานไม่สำเร็จ");
+      if(!response.ok||!json?.data?.html||!json.data.previewHash)throw new Error(json?.error?.code??"sales_print_failed");
       setHtml(json.data.html);
       setPreviewHash(json.data.previewHash);
       setPreparedSignature(current);
-    }catch(e){setError(e instanceof Error?e.message:"สร้างตัวอย่างรายงานไม่สำเร็จ")}
+    }catch(e){setError(salesPrintError(lang,e instanceof Error?e.message:undefined,"preview"))}
     finally{setBusy(false)}
   }
   async function confirm() {
@@ -91,7 +92,7 @@ export function SalesSummaryPrintDialog({
       if(hasLocalWindowsPrintBridge()){
         // Explicit manual action only; local Windows spool acceptance is not proof of paper output.
         const result=await printWindowsReceiptHtml(html,{reprint:true});
-        setNotice("Windows รับงานพิมพ์แล้ว ("+result.printer+") โปรดตรวจใบกระดาษจริง");
+        setNotice(t("Windows รับงานพิมพ์แล้ว","Windows accepted the print job","Windows ຮັບວຽກພິມແລ້ວ")+" ("+result.printer+") "+t("โปรดตรวจใบกระดาษจริง","Check physical output.","ກະລຸນາກວດຜົນພິມ"));
       }else{
         // Android / browser print agents must have a branch/device-scoped printer route.
         const response=await fetch("/api/pos/sales-summary/print",{
@@ -104,18 +105,18 @@ export function SalesSummaryPrintDialog({
           })
         });
         const json=await response.json().catch(()=>null) as ApiReply|null;
-        if(!response.ok||json?.data?.queued!==true)throw new Error(json?.error?.message??"ไม่พบเครื่องพิมพ์ Android ที่เชื่อมต่อ");
-        setNotice("ส่งเข้าคิวพิมพ์ Android/Print Agent แล้ว โปรดตรวจงานที่เครื่องพิมพ์");
+        if(!response.ok||json?.data?.queued!==true)throw new Error(json?.error?.code??"sales_print_failed");
+        setNotice(salesReportText(lang,"ส่งเข้าคิวพิมพ์ Android/Print Agent แล้ว โปรดตรวจงานที่เครื่องพิมพ์"));
       }
     }catch(e){
-      setError((e instanceof Error?e.message:"ส่งงานพิมพ์ไม่สำเร็จ")
-        +" — หากผลไม่แน่นอน กรุณาตรวจคิวก่อนสั่งพิมพ์ซ้ำ");
+      setError(salesPrintError(lang,e instanceof Error?e.message:undefined,"queue")
+        +" — "+salesReportText(lang,"หากผลไม่แน่นอน กรุณาตรวจคิวก่อนสั่งพิมพ์ซ้ำ"));
     }finally{setBusy(false)}
   }
 
   return (
     <div className="fixed inset-0 z-[80] grid place-items-center bg-slate-950/60 p-3" role="presentation">
-      <section role="dialog" aria-modal="true" aria-label="พิมพ์สรุปยอดขาย"
+      <section role="dialog" aria-modal="true" aria-label={salesReportText(lang,"พิมพ์สรุปยอดขาย")}
         className="max-h-[94vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl">
         <header className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
           <h2 className="text-lg font-black">{t("ตัวอย่างและยืนยันพิมพ์ยอดขาย","Preview and confirm report","ຕົວຢ່າງແລະຢືນຢັນພິມ")}</h2>
@@ -126,7 +127,7 @@ export function SalesSummaryPrintDialog({
             <select className={selectClass} value={kind} disabled={isRow}
               onChange={e=>setKind(e.target.value as SalesPrintKind)}>
               {(Object.keys(kindNames) as SalesPrintKind[]).filter(x=>!x.endsWith("_row")||isRow&&x===target.kind)
-                .map(x=><option key={x} value={x}>{kindNames[x]}</option>)}
+                .map(x=><option key={x} value={x}>{salesReportText(lang,kindNames[x])}</option>)}
             </select>
           </label>
           <label><span className={smallLabel}>{t("ช่วงรายงาน","Reporting period","ໄລຍະລາຍງານ")}</span>
@@ -143,12 +144,12 @@ export function SalesSummaryPrintDialog({
               <option value={58}>58 mm</option><option value={80}>80 mm</option>
             </select>
           </label>
-          {period==="day"?<label><span className={smallLabel}>วันที่</span><input type="date" className={selectClass} value={day} onChange={e=>setDay(e.target.value)}/></label>:null}
-          {period==="month"?<label><span className={smallLabel}>เดือน</span><input type="month" className={selectClass} value={month} onChange={e=>setMonth(e.target.value)}/></label>:null}
-          {period==="year"?<label><span className={smallLabel}>ปี ค.ศ.</span><input type="number" min={2000} max={2100} step={1} className={selectClass} value={year} onChange={e=>setYear(e.target.value)}/></label>:null}
+          {period==="day"?<label><span className={smallLabel}>{salesReportText(lang,"วันที่")}</span><input type="date" className={selectClass} value={day} onChange={e=>setDay(e.target.value)}/></label>:null}
+          {period==="month"?<label><span className={smallLabel}>{salesReportText(lang,"เดือน")}</span><input type="month" className={selectClass} value={month} onChange={e=>setMonth(e.target.value)}/></label>:null}
+          {period==="year"?<label><span className={smallLabel}>{salesReportText(lang,"ปี ค.ศ.")}</span><input type="number" min={2000} max={2100} step={1} className={selectClass} value={year} onChange={e=>setYear(e.target.value)}/></label>:null}
           {period==="range"?<>
-            <label><span className={smallLabel}>ตั้งแต่</span><input type="date" className={selectClass} value={rangeFrom} onChange={e=>setRangeFrom(e.target.value)}/></label>
-            <label><span className={smallLabel}>ถึง</span><input type="date" className={selectClass} value={rangeTo} onChange={e=>setRangeTo(e.target.value)}/></label>
+            <label><span className={smallLabel}>{salesReportText(lang,"ตั้งแต่")}</span><input type="date" className={selectClass} value={rangeFrom} onChange={e=>setRangeFrom(e.target.value)}/></label>
+            <label><span className={smallLabel}>{salesReportText(lang,"ถึง")}</span><input type="date" className={selectClass} value={rangeTo} onChange={e=>setRangeTo(e.target.value)}/></label>
           </>:null}
         </div>
         <p className="mt-3 rounded-lg bg-blue-50 p-2 text-xs font-semibold text-blue-950">
@@ -168,7 +169,7 @@ export function SalesSummaryPrintDialog({
           <div className="mt-3 rounded-xl border border-slate-200 bg-slate-100 p-3">
             <p className="mb-2 text-sm font-bold text-slate-800">{t("ตัวอย่างใบสรุป","Report preview","ຕົວຢ່າງລາຍງານ")} ({paper} mm)</p>
             <div className="flex justify-center overflow-x-auto">
-              <iframe title="Sales summary print preview" srcDoc={html} sandbox=""
+              <iframe title={t("ตัวอย่างใบสรุป","Sales summary print preview","ຕົວຢ່າງລາຍງານ")} srcDoc={html} sandbox=""
                 style={{width:(paper*3.78)+"px",height:Math.min(1280,Math.max(570,(html.match(/class="kv/g)?.length ?? 0)*31+260))+"px",background:"#fff",border:"1px solid #cbd5e1",boxShadow:"0 10px 30px rgba(15,23,42,.12)"}}/>
             </div>
           </div>:null}

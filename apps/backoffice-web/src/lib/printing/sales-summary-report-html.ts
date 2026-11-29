@@ -1,3 +1,4 @@
+import { salesReportText, salesReportPayment, salesReportStatus } from "@/lib/sales-report-i18n";
 import type { PosSalesSummaryPayload } from "@/lib/services/pos-sales-summary-service";
 
 export type SalesPrintKind = "summary" | "payments" | "products" | "cashiers" | "sales" | "sale_row" | "shift_row";
@@ -40,8 +41,8 @@ function localTime(value: string | null, lang: SalesPrintLanguage) {
   const d = new Date(value);
   return Number.isFinite(d.getTime()) ? d.toLocaleString(lang==="th"?"th-TH":lang==="lo"?"lo-LA":"en-GB",{timeZone:"Asia/Bangkok",dateStyle:"short",timeStyle:"short"}) : "-";
 }
-function paymentName(value: string, l: readonly string[]) {
-  return value==="cash"?l[18]:value==="bank_transfer"?l[19]:value==="card"?l[20]:safeReportText(value);
+function paymentName(value: string, language: SalesPrintLanguage, label?: string) {
+  return salesReportPayment(language,value,label);
 }
 const headings: Record<SalesPrintKind, number> = {summary:2,payments:3,products:4,cashiers:5,sales:6,sale_row:7,shift_row:8};
 
@@ -49,13 +50,13 @@ export function renderSalesPrintHtml({payload,kind,paperWidthMm,language,rowId}:
   const l = translations[language];
   const s = payload.summary, f = payload.filters, currency = payload.currencyCode;
   const money = (n:number) => fmt(n,currency);
-  const branchName = f.branchId==="all" ? (language==="th"?"ทุกสาขา":"All branches")
+  const branchName = f.branchId==="all" ? salesReportText(language,"ทุกสาขา")
     : payload.branchOptions.find(x=>x.id===f.branchId)?.name ?? "-";
   const selectedFilters = [
-    f.shiftId!=="all" ? "Shift: "+f.shiftId : "",
+    f.shiftId!=="all" ? salesReportText(language,"กะ")+": "+f.shiftId : "",
     f.cashierId!=="all" ? l[14]+": "+(payload.cashierOptions.find(x=>x.id===f.cashierId)?.label ?? "-") : "",
-    f.paymentMethod!=="all" ? l[27]+": "+paymentName(f.paymentMethod,l) : "",
-    f.status!=="all" ? l[35]+": "+f.status : ""
+    f.paymentMethod!=="all" ? l[27]+": "+paymentName(f.paymentMethod,language) : "",
+    f.status!=="all" ? l[35]+": "+salesReportStatus(language,f.status) : ""
   ].filter(Boolean).join(" · ");
   let body="";
   if(kind==="summary") {
@@ -64,7 +65,7 @@ export function renderSalesPrintHtml({payload,kind,paperWidthMm,language,rowId}:
       +pair(l[21],money(s.discountTotal))+pair(l[22],money(s.taxTotal))
       +pairWithCount(l[23],money(s.cancelledTotal),s.cancelledCount,l[15]);
   } else if(kind==="payments") {
-    body=payload.paymentMethods.map(p=>pair(paymentName(p.method,l)+" ("+p.receiptCount+")",money(p.amount))).join("")
+    body=payload.paymentMethods.map(p=>pair(paymentName(p.method,language,p.label)+" ("+p.receiptCount+")",money(p.amount))).join("")
       +pair(l[17],money(s.netSales),true);
   } else if(kind==="products") {
     body=payload.bestSellingProducts.map((p,i)=>'<div class="item"><b>'+esc((i+1)+". "+p.productName)+'</b><small>'
@@ -77,16 +78,16 @@ export function renderSalesPrintHtml({payload,kind,paperWidthMm,language,rowId}:
     if(payload.salesRows.length>120) throw new Error("sales_print_too_many_rows_narrow_period");
     body=payload.salesRows.map(p=>'<div class="item"><b>'+esc(p.receiptNo)+'</b><small>'
       +esc(localTime(p.createdAt,language))+'</small>'+pair(l[14],p.cashierName)
-      +pair(l[27],paymentName(p.paymentMethod,l))+pair(l[17],money(p.netTotal),true)
-      +pair(l[35],p.status)+'</div>').join("");
+      +pair(l[27],paymentName(p.paymentMethod,language,p.paymentLabel))+pair(l[17],money(p.netTotal),true)
+      +pair(l[35],salesReportStatus(language,p.status))+'</div>').join("");
     body+=pair(l[15],payload.salesRows.length)+pair(l[17],money(s.netSales),true);
   } else if(kind==="sale_row") {
     const r=payload.salesRows.find(p=>p.id===rowId);
     if(!r) throw new Error("sales_print_row_not_in_authorized_scope");
     body=pair(l[13],r.receiptNo)+pair(l[28],localTime(r.createdAt,language))
-      +pair(l[9],r.branchName)+pair(l[14],r.cashierName)+pair(l[27],paymentName(r.paymentMethod,l))
+      +pair(l[9],r.branchName)+pair(l[14],r.cashierName)+pair(l[27],paymentName(r.paymentMethod,language,r.paymentLabel))
       +pair(l[16],money(r.grossTotal))+pair(l[21],money(r.discount))+pair(l[22],money(r.tax))
-      +pair(l[17],money(r.netTotal),true)+pair(l[35],r.status);
+      +pair(l[17],money(r.netTotal),true)+pair(l[35],salesReportStatus(language,r.status));
   } else if(kind==="shift_row") {
     const r=payload.shifts.find(p=>p.id===rowId);
     if(!r) throw new Error("sales_print_row_not_in_authorized_scope");
@@ -99,7 +100,7 @@ export function renderSalesPrintHtml({payload,kind,paperWidthMm,language,rowId}:
   if(!body) body='<div class="empty">-</div>';
   const otherCurrencies=payload.currencyBuckets.filter(b=>b.currencyCode!==currency);
   const note=otherCurrencies.length?'<p class="note">'+esc(l[36])+'<br/>'
-    +otherCurrencies.map(b=>esc(b.currencyCode+" ("+b.receiptCount+" bills): "+(b.currencyCode==="UNKNOWN"?String(b.netSales):fmt(b.netSales,b.currencyCode)))).join("<br/>")+'</p>':"";
+    +otherCurrencies.map(b=>esc(b.currencyCode+" ("+b.receiptCount+" "+salesReportText(language,"บิล")+"): "+(b.currencyCode==="UNKNOWN"?String(b.netSales):fmt(b.netSales,b.currencyCode)))).join("<br/>")+'</p>':"";
   // XP-80C/XP-80T drivers can shift a centered report toward the right edge.
   // Keep the conservative 56/42mm content width but anchor it close to the
   // physical left edge, matching the already-hardened POS receipt renderer.

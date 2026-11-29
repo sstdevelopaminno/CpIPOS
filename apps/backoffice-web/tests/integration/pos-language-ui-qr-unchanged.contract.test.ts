@@ -1,5 +1,6 @@
 import {readFileSync} from "node:fs";
 import {describe,expect,it} from "vitest";
+import { salesReportText, salesReportStatus } from "../../src/lib/sales-report-i18n";
 const source=(p:string)=>readFileSync(new URL("../../src/"+p,import.meta.url),"utf8");
 
 describe("three POS languages and legacy QR preservation",()=>{
@@ -16,7 +17,11 @@ describe("three POS languages and legacy QR preservation",()=>{
   expect(summary).toContain('lang==="en"?"From date":ui("ตั้งแต่")');
   expect(summary).toContain('>{lang==="en"?({payments:"Payment methods"');
   expect(summary).toContain("status === \"completed\"");
-  expect(summary).toContain('if(lang==="lo")');
+  expect(summary).toContain("salesReportStatus(lang, status)");
+  expect(salesReportStatus("lo", "completed")).toBe("ສຳເລັດ");
+  expect(salesReportStatus("en", "completed")).toBe("Completed");
+  expect(salesReportText("lo", "ยังไม่มีข้อมูลยอดขายในช่วงเวลานี้")).toMatch(/[\u0e80-\u0eff]/);
+  expect(salesReportText("en", "ยังไม่มีข้อมูลยอดขายในช่วงเวลานี้")).toBe("No sales in this period");
  });
  it("keeps QR image and PromptPay routes intact, changing only labels and discount currency",()=>{
   const sales=source("components/pos/pos-sales-module.tsx");
