@@ -996,6 +996,13 @@ export async function POST(req: Request) {
       requestedBranchId: typeof rawBody.branch_id === "string" ? rawBody.branch_id : null
     });
     const body = rawBody as CatalogActionPayload;
+    // The RW atomic catalog uses its own scoped endpoint; never let the old
+    // recipe/reset writers overwrite a verified SKU balance once activated.
+    if(process.env.RW_CATALOG_ENABLED==="true" &&
+      ["create_product_with_stock_setup","update_product_with_stock_setup","upsert_product","upsert_ingredient","add_ingredient_stock","delete_ingredient","upsert_recipe_line","delete_recipe_line","bulk_unlink_product_recipes","bulk_delete_ingredients"].includes(body.action) &&
+      await getCustomPosStockUiMode(auth.tenantId!)==="retail_wholesale") {
+      return fail("rw_legacy_catalog_mutation_disabled","Use the CUSTOM RW catalog or verified warehouse receipt workflow.",409);
+    }
     // UAT only: keep the legacy non-transactional stock and recipe writers closed.
     // New catalogue items must be seeded by an isolated test fixture until their
     // creation/metadata-only edit commands are migrated. No change to live stores.

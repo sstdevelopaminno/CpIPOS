@@ -8,8 +8,9 @@ import { CategoryManagePopupButton } from "@/components/pos-preview/category-man
 import { EditProductPopupButton } from "@/components/pos-preview/edit-product-popup-button";
 import { StockSettingsPopupButton } from "@/components/pos-preview/stock-settings-popup-button";
 import { StockRowActionIcons } from "@/components/pos-preview/stock-row-action-icons";
-import { RetailPriceSetupButton } from "@/components/pos-preview/retail-price-setup-button";
+import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { StockSkuReveal } from "@/components/pos-preview/stock-sku-reveal";
+import { RwBarcodePrint } from "@/components/pos-preview/rw-barcode-print";
 import { UnitStockPopupButton } from "@/components/pos-preview/unit-stock-popup-button";
 import { IngredientUnitManagePopupButton, type IngredientUnitOption } from "@/components/pos-preview/ingredient-unit-manage-popup-button";
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
@@ -88,6 +89,7 @@ type Props = {
   canManageCatalog: boolean;
   retailWholesale?: boolean;
   rwAtomicUat?: boolean;
+  rwCatalogEnabled?: boolean;
 };
 
 type ApiEnvelope<T> = {
@@ -167,7 +169,8 @@ export function StockProductsTable({
   branchOptions,
   canManageCatalog,
   retailWholesale = false,
-  rwAtomicUat = false
+  rwAtomicUat = false,
+  rwCatalogEnabled = false
 }: Props) {
   const PAGE_SIZE = retailWholesale ? 25 : 10;
   const router = useRouter();
@@ -248,8 +251,8 @@ export function StockProductsTable({
   );
 
   useEffect(() => {
-    void reloadIngredientUnits();
-  }, [reloadIngredientUnits]);
+    if(!retailWholesale) void reloadIngredientUnits();
+  }, [reloadIngredientUnits,retailWholesale]);
 
   const baseProductsByMode = useMemo(() => {
     if (modeFilter === "ingredients" || modeFilter === "all") return products;
@@ -833,12 +836,12 @@ export function StockProductsTable({
     <button type="button" onClick={() => selectMode("all")} className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${modeFilter === "all" ? "border-blue-600 bg-blue-600 text-white" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}>
       {th ? `ทั้งหมด (${products.length})` : `All (${products.length})`}
     </button>
-    <button type="button" onClick={() => selectMode("unit_only")} className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${modeFilter === "unit_only" ? "border-emerald-600 bg-emerald-600 text-white" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}>
+    {!retailWholesale&&<>    <button type="button" onClick={() => selectMode("unit_only")} className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${modeFilter === "unit_only" ? "border-emerald-600 bg-emerald-600 text-white" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}>
       {th ? `ตัดแบบชิ้น (${unitCount})` : `Unit Only (${unitCount})`}
     </button>
     <button type="button" onClick={() => selectMode("ingredients")} className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${modeFilter === "ingredients" ? "border-sky-600 bg-sky-600 text-white" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}>
       {th ? `วัตถุดิบ (${ingredientList.length})` : `Ingredients (${ingredientList.length})`}
-    </button>
+    </button></>}
   </div>
 );
 
@@ -847,6 +850,7 @@ const headerTools = (
     {modeTabs}
     <div className="flex flex-wrap items-center justify-end gap-2">
       <BestSellersPopupButton th={th} branchId={branchId} branchOptions={branchOptions} canViewAllBranches={canManageCatalog && branchOptions.length > 1} />
+      {retailWholesale&&<RwBarcodePrint th={th} products={filteredProducts.filter(p=>selectedFilteredProductIds.includes(p.id))}/> }
       <button
         type="button"
         onClick={() => setFilterPopupOpen(true)}
@@ -857,7 +861,7 @@ const headerTools = (
       <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <CategoryManagePopupButton th={th} categories={categoryList} branchId={branchId} />
       </div>
-      <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
+      {!retailWholesale&&<>      <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <IngredientUnitManagePopupButton
           th={th}
           branchId={branchId}
@@ -869,7 +873,7 @@ const headerTools = (
       </div>
       <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <UnitStockPopupButton th={th} items={unitStockList} />
-      </div>
+      </div></>}
       <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <StockSettingsPopupButton th={th} initialAllowNegativeStock={allowNegativeStock} storageReady={inventorySettingsReady} initialStorageMessage={inventorySettingsMessage} />
       </div>
@@ -896,7 +900,7 @@ const headerTools = (
               : th ? `เลือกสินค้าแล้ว ${selectedFilteredProductIds.length} รายการ` : `${selectedFilteredProductIds.length} products selected`}
           </p>
           <div className="flex flex-wrap gap-2">
-            {modeFilter !== "ingredients" ? (
+            {!retailWholesale && modeFilter !== "ingredients" ? (
               <button type="button" onClick={() => openBulkUnlinkPopup("selected")} className="inline-flex min-h-9 items-center rounded-lg border border-sky-200 bg-white px-3 text-xs font-bold text-sky-700 hover:bg-sky-50">
                 {th ? `ยกเลิกผูกวัตถุดิบที่เลือก (${selectedFilteredProductIds.length})` : `Unlink Selected (${selectedFilteredProductIds.length})`}
               </button>
@@ -956,7 +960,7 @@ const headerTools = (
             )}
             <div className="mt-4 flex flex-wrap justify-between gap-2 border-t border-slate-100 pt-3">
               <div className="flex flex-wrap gap-2">
-                {modeFilter !== "ingredients" ? (
+                {!retailWholesale && modeFilter !== "ingredients" ? (
                   <button type="button" onClick={() => openBulkUnlinkPopup(selectedFilteredProductIds.length > 0 ? "selected" : "all")} disabled={filteredProducts.length === 0} className="inline-flex min-h-9 items-center rounded-lg border border-sky-200 bg-sky-50 px-3 text-xs font-bold text-sky-700 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50">
                     {th ? (selectedFilteredProductIds.length > 0 ? `ยกเลิกผูกวัตถุดิบที่เลือก (${selectedFilteredProductIds.length})` : `ยกเลิกผูกวัตถุดิบทั้งหมด (${filteredProducts.length})`) : (selectedFilteredProductIds.length > 0 ? `Unlink Selected Recipes (${selectedFilteredProductIds.length})` : `Unlink All Recipes (${filteredProducts.length})`)}
                   </button>
@@ -1038,10 +1042,10 @@ const headerTools = (
               {filteredProducts.length === 0 ? <tr><td colSpan={retailWholesale?(canManageCatalog?12:11):10} className="px-3 py-6 text-center text-sm text-slate-500">{th ? "ไม่พบรายการสินค้าตามตัวกรองนี้" : "No products match this filter."}</td></tr> : pagedProducts.map((item) => (
                 <tr key={item.id}>
                   <td className="border-b border-slate-100 px-3 py-3"><input type="checkbox" checked={selectedProductIds.includes(item.id)} onChange={() => toggleProductSelection(item.id)} aria-label={th ? `เลือกรายการสินค้า ${item.name}` : `Select product ${item.name}`} className="h-4 w-4 rounded border-slate-300" /></td>
-                  <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-700"><StockSkuReveal sku={item.sku} th={th} name={item.name} /></td>
+                  <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-700">{retailWholesale?<RwBarcodePrint th={th} products={[item]} compact/>:<StockSkuReveal sku={item.sku} th={th} name={item.name} />}</td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-700">{retailWholesale ? (item.rw_thumbnail ? <img src={item.rw_thumbnail} alt={item.name} loading="lazy" className="h-12 w-12 rounded border border-slate-200 object-contain"/> : <span className="grid h-12 w-12 place-items-center rounded bg-slate-100 text-[10px] text-slate-500">{th?"ไม่มีรูป":"No image"}</span>) : item.category ?? (th ? "ไม่ระบุหมวดหมู่" : "Uncategorized")}</td>
                   <td className="border-b border-slate-100 px-3 py-3"><p className="text-sm font-bold text-slate-900">{item.name}</p>{retailWholesale&&item.category?<p className="text-xs text-slate-500">{item.category}</p>:null}</td>
-                  <td className="border-b border-slate-100 px-3 py-3">{item.stock_on_hand_units === null ? <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-600">-</p>{item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div> : <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-900">{item.stock_on_hand_units}</p>{item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div>}</td>
+                  <td className="border-b border-slate-100 px-3 py-3">{item.stock_on_hand_units === null ? <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-600">-</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div> : <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-900">{item.stock_on_hand_units}</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div>}</td>
                   {retailWholesale&&canManageCatalog?<td className="border-b border-slate-100 px-3 py-3 text-right text-sm tabular-nums">{item.rw_cost==null?"—":formatMoney(item.rw_cost)}</td>:null}
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-slate-800">{formatMoney(item.price)}</td>
                   {retailWholesale?<td className="border-b border-slate-100 px-3 py-3 text-right text-sm tabular-nums">{item.rw_online_price==null?"—":formatMoney(item.rw_online_price)}</td>:null}
@@ -1051,9 +1055,8 @@ const headerTools = (
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-orange-600">{retailWholesale?(item.rw_wholesale_price==null?"—":formatMoney(item.rw_wholesale_price)):formatMoney(item.delivery_price_preview ?? item.price)}</td>
                   <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = getSellableStockStatus(item.stock_on_hand_units, item.is_active, th); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
                   <td className="sticky right-0 z-10 min-w-[132px] border-b border-l border-slate-100 bg-white px-3 py-3 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"><div className="flex flex-nowrap items-center gap-1.5">
-                    <EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />
-                    {retailWholesale&&canManageCatalog?<RetailPriceSetupButton key={item.updated_at} th={th} branchId={branchId} product={item}/>:null}
-                     <StockRowActionIcons th={th} busy={busyProductId === item.id} onDelete={() => openDeactivateProductPopup(item)} onStock={() => openStockPopup(item)} disabled={!canManageCatalog} />
+                    {retailWholesale?<RwProductPopup th={th} branchId={branchId} categories={categoryList} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
+                    {!retailWholesale||rwAtomicUat?<StockRowActionIcons th={th} busy={busyProductId === item.id} onDelete={() => openDeactivateProductPopup(item)} onStock={() => openStockPopup(item)} disabled={!canManageCatalog}/>:<button type="button" disabled={!canManageCatalog||busyProductId===item.id} onClick={()=>openDeactivateProductPopup(item)} className="min-h-8 rounded-lg border border-red-200 px-2 text-xs font-bold text-red-700 disabled:opacity-50">{th?"ปิดการขาย":"Deactivate"}</button>}
                   </div></td>
                 </tr>
               ))}
