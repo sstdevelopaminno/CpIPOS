@@ -14,5 +14,13 @@ export function parseLivePurchasingCommand(v:unknown){
   if(Object.keys(r).length!==3)return invalid();
   return {action:r.action,warehouseId:id(r.warehouseId),code:clean(r.code,40)} as const;
  }
+ if(r.action==="receive_line"){
+  if(Object.keys(r).length!==6)return invalid();
+  const {evidenceRef,...base}=r;
+  const p=parseProcurementCommand(base);
+  if(p.action!=="receive_line")return invalid();
+  const evidence=clean(evidenceRef,120);if(evidence.length<8)return invalid();
+  return {...p,evidenceRef:evidence};
+ }
  const p=parseProcurementCommand(v);if(p.action==="receive_line")return invalid();return p;
 }

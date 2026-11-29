@@ -19,7 +19,7 @@ export function RwProcurementWorkspace({th,live=false}:{th:boolean;live?:boolean
  const [error,setError]=useState(""),[notice,setNotice]=useState("");
  const [code,setCode]=useState(""),[name,setName]=useState(""),[orderNo,setOrderNo]=useState(""),[supplier,setSupplier]=useState(""),[warehouse,setWarehouse]=useState("");
  const [lines,setLines]=useState<DraftLine[]>([blank()]);
- const [quantities,setQuantities]=useState<Record<string,string>>({});
+ const [quantities,setQuantities]=useState<Record<string,string>>({}),[evidence,setEvidence]=useState<Record<string,string>>({});
  const pending=useRef<Record<string,unknown>|null>(null),locked=useRef(false);
  const [retry,setRetry]=useState(false);
  const refresh=useCallback(async(p:number,signal?:AbortSignal)=>{
@@ -42,7 +42,7 @@ export function RwProcurementWorkspace({th,live=false}:{th:boolean;live?:boolean
    const action=pending.current.action;pending.current=null;setRetry(false);
    if(action==="create_supplier"){setCode("");setName("");}
    if(action==="create_order"){setOrderNo("");setLines([blank()]);}
-   if(action==="receive_line")setQuantities({});
+   if(action==="receive_line"){setQuantities({});setEvidence({});}
    if(action==="create_warehouse"){setWarehouseCode("");setWarehouseName("");}
    if(action==="register_sku")setSku("");
    setNotice(live?(th?"บันทึกข้อมูลจริงสำเร็จ":"Saved live record"):(th?"บันทึกสำเร็จ (UAT)":"Saved (UAT)"));
@@ -58,7 +58,7 @@ export function RwProcurementWorkspace({th,live=false}:{th:boolean;live?:boolean
  }
  return <section className="space-y-4 border-t border-slate-200 bg-slate-50 p-4" data-testid={live?"rw-procurement-live":"rw-procurement-uat"}>
   <header><h2 className="text-xl font-extrabold text-slate-900">{tr("จัดซื้อและซัพพลายเออร์","Purchasing & suppliers")}</h2>
-   <p className="text-sm text-amber-800">{live?tr("ข้อมูลจริง · สาขาที่เข้าสู่ระบบ · บาท (THB) · ยังไม่รับสินค้าและลงบัญชี","Live records · signed-in branch · THB · no receipt or GL posting"):tr("UAT เท่านั้น · สาขาที่เข้าสู่ระบบ · บาท (THB) · ไม่ลงบัญชีจริง","UAT only · signed-in branch · THB · no GL posting")}</p></header>
+   <p className="text-sm text-amber-800">{live?tr("ข้อมูลจริง · สาขาที่เข้าสู่ระบบ · บาท (THB) · ยังไม่ลงบัญชี","Live records · signed-in branch · THB · no GL posting"):tr("UAT เท่านั้น · สาขาที่เข้าสู่ระบบ · บาท (THB) · ไม่ลงบัญชีจริง","UAT only · signed-in branch · THB · no GL posting")}</p></header>
   {error&&<p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
   {notice&&<p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
   {retry&&<div className="rounded-lg bg-amber-50 p-3 text-sm"><p>{tr("ยังยืนยันผลไม่ได้ ให้ส่งคำสั่งเดิมซ้ำโดยไม่เปลี่ยนข้อมูล","Outcome uncertain. Retry the identical command without changing data.")}</p><button type="button" className={primary} disabled={busy} onClick={()=>void send()}>{tr("ส่งคำสั่งเดิมซ้ำ","Retry same command")}</button></div>}
@@ -109,8 +109,9 @@ export function RwProcurementWorkspace({th,live=false}:{th:boolean;live?:boolean
      {o.canApprove&&<button type="button" className={primary} onClick={()=>void send({action:"approve_order",orderId:o.id})}>{tr("อนุมัติใบสั่งซื้อ","Approve PO")}</button>}
      {o.lines.map(l=><div className="flex flex-wrap items-center gap-2 border-t pt-2 text-sm" key={l.id}>
       <span className="min-w-40 flex-1">{l.sku} · {l.received_quantity??0}/{l.quantity} · {money(l.net_minor)}</span>
-      {(!live||data.receiptEnabled)&&data.owner&&o.status==="approved"&&l.received_quantity!==null&&l.received_quantity<l.quantity&&<form className="flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();void send({action:"receive_line",requestId:crypto.randomUUID(),orderId:o.id,lineId:l.id,quantity:Number(quantities[l.id]??"1")});}}>
+      {(!live||data.receiptEnabled)&&data.owner&&o.status==="approved"&&l.received_quantity!==null&&l.received_quantity<l.quantity&&<form className="flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();void send({action:"receive_line",requestId:crypto.randomUUID(),orderId:o.id,lineId:l.id,quantity:Number(quantities[l.id]??"1"),...(live?{evidenceRef:evidence[l.id]??""}:{})});}}>
        <label className="flex items-center gap-1">{tr("รับ","Receive")}<input className={field+" w-24"} required type="number" min="1" max={l.quantity-l.received_quantity} step="1" value={quantities[l.id]??"1"} onChange={e=>setQuantities(old=>({...old,[l.id]:e.target.value}))}/></label>
+       {live&&<label className="grid gap-1">{tr("เลขอ้างอิงใบส่งสินค้า/หลักฐาน","Delivery evidence reference")}<input className={field} required minLength={8} maxLength={120} value={evidence[l.id]??""} onChange={e=>setEvidence(old=>({...old,[l.id]:e.target.value}))}/></label>}
        <button className={primary} type="submit">{tr("รับเข้าคลัง","Receive to warehouse")}</button>
       </form>}
      </div>)}

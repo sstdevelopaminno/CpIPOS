@@ -4,6 +4,7 @@ do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception
 \ir ../rw-live-master-command-candidate.sql
 \ir ../rw-live-purchasing-command-candidate.sql
 \ir ../rw-live-goods-receipt-candidate.sql
+\ir ../rw-live-transfer-draft-candidate.sql
 set local role service_role;
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';w uuid:='00000000-0000-0000-0000-000000000951';r jsonb;
@@ -77,5 +78,22 @@ begin
  if (select count(*) from public.rw_purchase_receipt_events where tenant_id=t)<>2 or (select sum(warehouse_delta) from public.rw_warehouse_ledger where tenant_id=t and warehouse_id=w)<>2 or (select sum(warehouse_value_delta) from public.rw_warehouse_ledger where tenant_id=t and warehouse_id=w)<>250 then raise exception 'RW_GR_LEDGER';end if;
  if has_function_privilege('authenticated','public.rw_live_receive_po_v1(uuid,uuid,uuid,uuid,uuid,uuid,bigint,text)','EXECUTE') then raise exception 'RW_GR_BROWSER_GRANTED';end if;
 end $test$;
+do $test$
+begin
+ begin perform public.rw_live_create_transfer_v1('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000951','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000031','00000000-0000-0000-0000-000000000958','[{"sku":"A","quantity":1}]');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_TRANSFER_DRAFT_DISABLED' then raise;end if;end;
+end $test$;
+reset role;
+update public.rw_live_branch_release set transfer_draft_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001';
+set local role service_role;
+do $test$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';w uuid:='00000000-0000-0000-0000-000000000951';req uuid:='00000000-0000-0000-0000-000000000958';r jsonb;lines jsonb:='[{"sku":"A","quantity":1}]';
+begin
+ r:=public.rw_live_create_transfer_v1(t,w,b,a,req,lines);
+ if r->>'status'<>'draft' or public.rw_live_create_transfer_v1(t,w,b,a,req,lines) is distinct from r then raise exception 'RW_TRANSFER_DRAFT_REPLAY';end if;
+ if (select count(*) from public.rw_warehouse_transfers where tenant_id=t and id=(r->>'transfer_id')::uuid and destination_branch_id=b and status='draft')<>1 then raise exception 'RW_TRANSFER_DRAFT_SCOPE';end if;
+ begin perform public.rw_live_create_transfer_v1(t,w,b,a,req,'[{"sku":"A","quantity":2}]');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'REQUEST_CONFLICT' then raise;end if;end;
+ if (select quantity from public.rw_warehouse_balances where tenant_id=t and warehouse_id=w and sku='A')<>2 or (select count(*) from public.rw_warehouse_ledger where tenant_id=t)<>2 then raise exception 'RW_DRAFT_STOCK_CHANGED';end if;
+ if has_function_privilege('authenticated','public.rw_live_create_transfer_v1(uuid,uuid,uuid,uuid,uuid,jsonb)','EXECUTE') then raise exception 'RW_TRANSFER_BROWSER_GRANTED';end if;
+end $test$;
 rollback;
-select 'RW LIVE WAREHOUSE SUMMARY, MASTER, PO AND GR COMMANDS PASSED';
+select 'RW LIVE MASTER PO GR TRANSFER DRAFT PASSED';

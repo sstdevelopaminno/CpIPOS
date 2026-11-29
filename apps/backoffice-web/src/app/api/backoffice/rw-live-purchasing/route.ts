@@ -18,7 +18,7 @@ export async function GET(req:Request){
   const db=getPrimarySupabaseServiceClient(),common={p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId},owner=a.branchRole==="owner";
   const access=await db.rpc("rw_require_live_actor_v1",{...common,p_owner:false});
   if(access.error)return nc(fail("RW_SCOPE_UNAVAILABLE","Access not verified.",403));
-  const gate=await db.from("rw_live_branch_release").select("stage,master_data_enabled,purchasing_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
+  const gate=await db.from("rw_live_branch_release").select("stage,master_data_enabled,purchasing_enabled,goods_receipt_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
   if(gate.error)return nc(fail("RW_COMMAND_UNAVAILABLE","Release gate unavailable.",503));
   if(gate.data?.stage!=="readiness")return nc(fail("RW_NOT_ENROLLED","Branch not enrolled.",403));
   const masterEnabled=owner&&gate.data.master_data_enabled===true,purchasingEnabled=gate.data.purchasing_enabled===true;
@@ -44,7 +44,7 @@ export async function GET(req:Request){
   const receipts=lineIds.length?await db.from("rw_verified_purchase_lines").select("id,received_quantity,received_cost_minor").eq("tenant_id",t).in("id",lineIds).limit(1000):{data:[],error:null};
   checkRead(receipts.error);
   const byId=new Map((receipts.data??[]).map(r=>[String(r.id),r]));
-  return nc(ok({owner,masterEnabled,purchasingEnabled,receiptEnabled:false,branchId:b,page,hasNext:(orders.count??0)>offset+10,
+  return nc(ok({owner,masterEnabled,purchasingEnabled,receiptEnabled:owner&&purchasingEnabled&&gate.data.goods_receipt_enabled===true&&process.env.RW_LIVE_GOODS_RECEIPT_ENABLED==="true",branchId:b,page,hasNext:(orders.count??0)>offset+10,
    suppliers:suppliers.data??[],warehouses:warehouses.data??[],skus:skus.data??[],
    orders:rows.map(r=>({id:r.id,order_no:r.order_no,supplier_name:r.supplier_name,warehouse_id:r.warehouse_id,status:r.status,net_minor:r.net_minor,
    canApprove:purchasingEnabled&&owner&&r.status==="draft"&&r.prepared_by!==common.p_actor,
@@ -69,8 +69,11 @@ export async function POST(req:Request){
    case "register_sku":r=await db.rpc("rw_live_master_command_v1",{...scope,p_action:c.action,p_id:c.warehouseId,p_code:c.code,p_name:null});break;
    case "create_order":r=await db.rpc("rw_live_create_po_v1",{...scope,p_id:c.requestId,p_order_no:c.orderNo,p_supplier:c.supplierId,p_warehouse:c.warehouseId,p_lines:c.lines});break;
    case "approve_order":r=await db.rpc("rw_live_approve_po_v1",{...scope,p_order:c.orderId});break;
+   case "receive_line":
+    if(process.env.RW_LIVE_GOODS_RECEIPT_ENABLED!=="true")return nc(fail("RW_GR_NOT_ENABLED","Goods receipt disabled.",503));
+    r=await db.rpc("rw_live_receive_po_v1",{...scope,p_order:c.orderId,p_line:c.lineId,p_request:c.requestId,p_quantity:c.quantity,p_evidence:c.evidenceRef});break;
   }
-  if(r.error){const code=r.error.message?.split("\n")[0]??"";const allowed=new Set(["RW_MASTER_NOT_ENABLED","RW_PURCHASING_NOT_ENABLED","REQUEST_CONFLICT","SEPARATE_APPROVER_REQUIRED","RW_SKU_NOT_VERIFIED","RW_WAREHOUSE_NOT_FOUND","PURCHASE_ORDER_NOT_FOUND","SUPPLIER_NOT_FOUND","WAREHOUSE_NOT_FOUND","SKU_NOT_REGISTERED","INVALID_PURCHASE_LINE","INVALID_PURCHASE_ORDER","RW_MASTER_INVALID"]);
+  if(r.error){const code=r.error.message?.split("\n")[0]??"";const allowed=new Set(["RW_MASTER_NOT_ENABLED","RW_PURCHASING_NOT_ENABLED","REQUEST_CONFLICT","SEPARATE_APPROVER_REQUIRED","RW_SKU_NOT_VERIFIED","RW_WAREHOUSE_NOT_FOUND","PURCHASE_ORDER_NOT_FOUND","SUPPLIER_NOT_FOUND","WAREHOUSE_NOT_FOUND","SKU_NOT_REGISTERED","INVALID_PURCHASE_LINE","INVALID_PURCHASE_ORDER","RW_MASTER_INVALID","RW_GR_NOT_ENABLED","RW_GR_EVIDENCE_REUSED","PURCHASE_OVER_RECEIPT","PURCHASE_LINE_NOT_FOUND","RW_GR_SOURCE_MISMATCH","INVALID_PURCHASE_RECEIPT"]);
    if(code==="FORBIDDEN_PROCUREMENT"||code==="RW_THB_REQUIRED")return nc(fail("RW_FORBIDDEN","Access denied.",403));
    if(allowed.has(code)||r.error.code==="23505")return nc(fail(r.error.code==="23505"?"DUPLICATE_RECORD":code,"Command rejected.",409));
    return nc(fail("RW_COMMAND_UNAVAILABLE","Command unavailable.",503));
