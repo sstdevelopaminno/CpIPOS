@@ -6,7 +6,7 @@ declare
  owner_id uuid;
 begin
  if t is null or b is null or a is null or ref is null or length(ref) not between 12 and 120 then raise exception 'RW_APPROVAL_REFERENCE_REQUIRED';end if;
- if not exists(select 1 from public.users_profiles where id=a and is_active and archived_at is null and platform_role='it_support') then raise exception 'RW_IT_APPROVER_REQUIRED';end if;
+ if not exists(select 1 from public.users_profiles where id=a and is_active and archived_at is null and platform_role='it_admin') then raise exception 'RW_IT_APPROVER_REQUIRED';end if;
  -- Serialize against concurrent runs for this branch; do not overwrite an
  -- existing approval or change any warehouse transaction flags.
  perform pg_advisory_xact_lock(hashtextextended('rw_catalog:'||t::text||':'||b::text,0));
