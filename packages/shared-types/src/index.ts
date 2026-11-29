@@ -9,7 +9,7 @@ export type DeliveryChannel = "storefront" | "walk_home" | "grab" | "line_man" |
 export type OrderStatus = "draft" | "queued" | "preparing" | "completed" | "cancelled";
 export type DeliveryStatus = "pending" | "preparing" | "completed" | "cancelled";
 export type ShiftStatus = "open" | "closed" | "suspended";
-export type StockMovementType = "purchase" | "sale_deduction" | "manual_adjustment" | "waste";
+export type StockMovementType = "purchase" | "sale_deduction" | "manual_adjustment" | "waste" | "sale_void_restore" | "rw_transfer_receipt";
 export type ApprovalAction =
   | "cancel_bill"
   | "stock_adjustment"

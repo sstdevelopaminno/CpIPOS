@@ -2,13 +2,16 @@
 set -euo pipefail
 test "${PGHOST:-}" = "127.0.0.1"
 test "${PGDATABASE:-}" = "rw_warehouse_test"
+bash scripts/audit-rw-stock-movement-consumers.sh
 PSQL=(psql -X -v ON_ERROR_STOP=1)
 "${PSQL[@]}" -f docs/sql/tests/rw-warehouse-fixture.sql
 "${PSQL[@]}" -f docs/sql/rw-live-branch-release-candidate.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-live-branch-release-assertions.sql
 "${PSQL[@]}" -f supabase/migrations/20261129073333_rw_warehouse_purchasing_schema_v1.sql
 "${PSQL[@]}" -f supabase/migrations/20261129073840_rw_live_warehouse_summary_v1.sql
+"${PSQL[@]}" -f docs/sql/rw-live-transfer-enum-candidate.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-live-master-command-assertions.sql
+"${PSQL[@]}" -f docs/sql/tests/rw-retention-lifecycle-assertions.sql
 "${PSQL[@]}" -c 'drop function public.rw_live_warehouse_summary_v1(uuid,uuid,uuid)'
 "${PSQL[@]}" -f docs/sql/tests/rw-live-warehouse-schema-assertions.sql
 for file in rw-warehouse-schema rw-branch-adjustment rw-warehouse-inbound rw-warehouse-draft rw-warehouse-transfer-approval rw-warehouse-pin-adapter rw-warehouse-dispatch rw-warehouse-receive rw-warehouse-finance-intents; do

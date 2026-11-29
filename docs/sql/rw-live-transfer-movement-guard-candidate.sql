@@ -6,7 +6,18 @@ create unique index rw_transfer_receipt_request_unique on public.stock_movements
 create function public.rw_validate_transfer_stock_movement_v1()
 returns trigger language plpgsql security invoker set search_path=pg_catalog,public as $guard$
 begin
+ -- Existing browser roles retain legacy table grants under RLS. RW receipts
+ -- are append-only, including against UPDATE-to-RW and DELETE of RW rows.
+ if tg_op='DELETE' then
+  if old.movement_type::text='rw_transfer_receipt' then raise exception 'RW_TRANSFER_MOVEMENT_IMMUTABLE';end if;
+  return old;
+ end if;
+ if tg_op='UPDATE' then
+  if old.movement_type::text='rw_transfer_receipt' or new.movement_type::text='rw_transfer_receipt' then raise exception 'RW_TRANSFER_MOVEMENT_IMMUTABLE';end if;
+  return new;
+ end if;
  if new.movement_type::text<>'rw_transfer_receipt' then return new;end if;
+ if current_user<>'service_role' then raise exception 'RW_TRANSFER_MOVEMENT_FORBIDDEN';end if;
  if new.ref_table is distinct from 'rw_warehouse_transfers' or new.ref_id is null or new.request_id is null
  or new.approval_id is not null or new.quantity_delta is null or new.quantity_delta<=0
  or new.quantity_delta<>trunc(new.quantity_delta)
@@ -32,5 +43,5 @@ begin
 end $guard$;
 revoke all on function public.rw_validate_transfer_stock_movement_v1() from public,anon,authenticated;
 grant execute on function public.rw_validate_transfer_stock_movement_v1() to service_role;
-create trigger trg_rw_transfer_stock_movement before insert on public.stock_movements
+create trigger trg_rw_transfer_stock_movement before insert or update or delete on public.stock_movements
  for each row execute function public.rw_validate_transfer_stock_movement_v1();
