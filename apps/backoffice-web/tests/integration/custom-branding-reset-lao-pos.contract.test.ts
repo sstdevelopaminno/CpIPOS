@@ -1,5 +1,6 @@
 import {readFileSync} from "node:fs";
 import {describe,expect,it} from "vitest";
+import { salesReportText } from "../../src/lib/sales-report-i18n";
 const file=(path:string)=>readFileSync(new URL("../../src/"+path,import.meta.url),"utf8");
 
 describe("CUSTOM branding reset and Lao POS interface contracts",()=>{
@@ -35,7 +36,9 @@ describe("CUSTOM branding reset and Lao POS interface contracts",()=>{
    expect(packagePage).toContain("getCurrentLanguage");
    expect(packagePage).toContain("lang={lang}");
    expect(packageUi).toContain("ui(item.label)");
-   expect(sales).toContain("loUi(lang");
+   expect(sales).toContain("salesReportText(lang");
+   expect(salesReportText("lo", "สรุปยอดขาย")).toBe("ສະຫຼຸບຍອດຂາຍ");
+   expect(salesReportText("en", "สรุปยอดขาย")).toBe("Sales Summary");
    expect(product).toContain('lang !== "en"');
    expect(product).toContain("lo-LA");
  });
