@@ -4,7 +4,8 @@ import {CUSTOMER_DISPLAY_V2_ENABLED_KEY,isIntegratedWindowsWebPos} from "@/lib/c
 import {buildRecyclingDisplay,type RecyclingDisplayInput} from "@/lib/recycling-customer-display";
 
 export function RecyclingCustomerDisplayPublisher({tenantId,branchId,input}:{tenantId:string;branchId:string;input:RecyclingDisplayInput}){
- const latest=useRef(input);latest.current=input;
+ const latest=useRef(input);
+ useEffect(()=>{latest.current=input;},[input]);
  useEffect(()=>{
   let stopped=false,inFlight=false,lastSignature="",lastSuccess=0,retryAfter=0,failures=0;
   let controller:AbortController|null=null;
