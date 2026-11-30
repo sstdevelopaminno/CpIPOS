@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT } from "@/lib/customer-display-v2";
 import { hasLocalWindowsPrintBridge } from "@/lib/printing/windows-local-printer-test";
 import Image from "next/image";
 import type { OrderType } from "@pos/shared-types";
@@ -3969,6 +3970,21 @@ export function PosSalesModule({
       }
     };
   }, [transferSlipPreviewUrl]);
+
+  // Customer display receives committed React state without waiting for draft persistence.
+  useEffect(() => {
+    if (!isHydrated || typeof window === "undefined") return;
+    const timer = window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent(CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT, {
+        detail: {
+          cart,
+          orderNo: activeOrder?.order_no ?? null,
+          paymentOpen: Boolean(cashReviewOrder || transferReviewOrder || receiptSession)
+        }
+      }));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [cart, activeOrder, cashReviewOrder, transferReviewOrder, receiptSession, isHydrated]);
 
   useEffect(() => {
     if (!isHydrated || typeof window === "undefined") return;

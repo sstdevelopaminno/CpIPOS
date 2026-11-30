@@ -10,6 +10,7 @@ import {
   CUSTOMER_DISPLAY_V2_LAST_ACTIVITY_KEY,
   CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS,
   CUSTOMER_DISPLAY_V2_PAYMENT_EVENT,
+  CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT,
   CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY,
   readCustomerDisplayV2PaymentState,
   resolveCustomerDisplayV2Phase,
@@ -49,6 +50,8 @@ type SalesSnapshot = {
     name?: string | null;
   } | null;
 };
+
+type DisplaySaleState = { cart: CartItem[]; orderNo: string | null; paymentOpen: boolean };
 
 type ActiveOrder = {
   order_no?: string | null;
@@ -154,7 +157,7 @@ function readFreshPaymentState(nowMs: number) {
   const updatedAtMs = new Date(state.updated_at).getTime();
   if (!Number.isFinite(updatedAtMs)) return null;
   const maxAge = state.phase === "paid" ? CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS : OPEN_PAYMENT_STALE_MS;
-  if (nowMs - updatedAtMs > maxAge) {
+  if (nowMs - updatedAtMs >= maxAge) {
     window.localStorage.removeItem(CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY);
     return null;
   }
@@ -177,6 +180,8 @@ export function PosCustomerDisplayV2Publisher() {
   useEffect(() => {
     let disposed = false;
     let activeController: AbortController | null = null;
+    let latestSale: DisplaySaleState | null = null;
+    let paidTimer: number | null = null;
 
     const publish = (payload: CustomerDisplayV2Payload, signature: string) => {
       if (disposed) return;
@@ -184,12 +189,15 @@ export function PosCustomerDisplayV2Publisher() {
         pendingRef.current = { payload, signature };
         return;
       }
-      if (publishedSignatureRef.current === signature && !inFlightRef.current) return;
       if (inFlightRef.current) {
         pendingRef.current = { payload, signature };
         return;
       }
 
+      // A new snapshot supersedes any state queued during retry backoff.
+      // Never replay an older bill after successfully publishing the latest.
+      pendingRef.current = null;
+      if (publishedSignatureRef.current === signature) return;
       inFlightRef.current = true;
       publishedSignatureRef.current = signature;
       const controller = new AbortController();
@@ -233,8 +241,8 @@ export function PosCustomerDisplayV2Publisher() {
       if ((window.localStorage.getItem(CUSTOMER_DISPLAY_V2_ENABLED_KEY) !== "1" && !isIntegratedWindowsWebPos())) return;
 
       const nowMs = Date.now();
-      const cart = readJson<CartItem[]>(CART_KEY) ?? [];
-      const activeOrder = readJson<ActiveOrder>(ACTIVE_ORDER_KEY);
+      const cart = latestSale?.cart ?? readJson<CartItem[]>(CART_KEY) ?? [];
+      const activeOrder = latestSale ? { order_no: latestSale.orderNo } : readJson<ActiveOrder>(ACTIVE_ORDER_KEY);
       if (!snapshotCacheRef.current || nowMs - snapshotReadAtRef.current >= STATIC_CONTEXT_REFRESH_MS) {
         snapshotCacheRef.current = readJson<SalesSnapshot>(SALES_SNAPSHOT_KEY);
         snapshotReadAtRef.current = nowMs;
@@ -261,7 +269,7 @@ export function PosCustomerDisplayV2Publisher() {
         lastActivityAtMs = rememberActivity(nowMs);
       }
 
-      const paymentState = readFreshPaymentState(nowMs);
+      const paymentState = latestSale && !latestSale.paymentOpen ? null : readFreshPaymentState(nowMs);
       const paymentSignature = paymentState
         ? JSON.stringify({ ...paymentState, updated_at: undefined })
         : "none";
@@ -281,6 +289,7 @@ export function PosCustomerDisplayV2Publisher() {
         itemCount,
         paymentState
       });
+      const idle = phase === "idle";
       const storeName = String(snapshot?.store_profile?.display_name ?? snapshot?.store_profile?.name ?? "CpIPOS").trim() || "CpIPOS";
       const payload: CustomerDisplayV2Payload = {
         version: 2,
@@ -291,21 +300,21 @@ export function PosCustomerDisplayV2Publisher() {
         device_id: String(device?.id ?? "").trim() || null,
         device_code: String(device?.code ?? "").trim() || null,
         device_name: String(device?.name ?? device?.code ?? "").trim() || null,
-        order_no: String(paymentState?.order_no ?? activeOrder?.order_no ?? "").trim() || null,
-        items: cart.map((item) => ({
+        order_no: idle ? null : String(paymentState?.order_no ?? activeOrder?.order_no ?? "").trim() || null,
+        items: (idle ? [] : cart).map((item) => ({
           product_id: String(item.product_id),
           name: String(item.name),
           quantity: normalizeNumber(item.quantity),
           price: normalizeNumber(item.price),
           notes: item.notes ?? null
         })),
-        subtotal_amount: pricing.subtotal_amount,
-        discount_amount: pricing.discount_amount,
-        total_amount: totalAmount,
+        subtotal_amount: idle ? 0 : pricing.subtotal_amount,
+        discount_amount: idle ? 0 : pricing.discount_amount,
+        total_amount: idle ? 0 : totalAmount,
         cash_received: paymentState?.cash_received == null ? null : normalizeNumber(paymentState.cash_received),
         change_amount: paymentState?.change_amount == null ? null : normalizeNumber(paymentState.change_amount),
         payment_method: paymentState?.payment_method ?? null,
-        payment_qr_url: String(paymentState?.payment_qr_url ?? "").trim() || null,
+        payment_qr_url: phase === "qr" ? String(paymentState?.payment_qr_url ?? "").trim() || null : null,
         media_urls: [],
         last_activity_at: new Date(lastActivityAtMs).toISOString(),
         updated_at: new Date(nowMs).toISOString()
@@ -356,17 +365,49 @@ export function PosCustomerDisplayV2Publisher() {
       }
     };
 
+    const publishNow = () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+      buildAndPublish();
+    };
+    const cancelPaidTimer = () => {
+      if (paidTimer !== null) window.clearTimeout(paidTimer);
+      paidTimer = null;
+    };
+    const onSaleState = (event: Event) => {
+      const detail = (event as CustomEvent<DisplaySaleState>).detail;
+      if (!detail || !Array.isArray(detail.cart)) return;
+      latestSale = detail;
+      if (!detail.paymentOpen) {
+        cancelPaidTimer();
+        window.localStorage.removeItem(CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY);
+      }
+      publishNow();
+    };
     const onPayment = (event: Event) => {
+      cancelPaidTimer();
       const detail = (event as CustomEvent<CustomerDisplayV2PaymentState | null>).detail;
       if (!detail) {
         window.localStorage.removeItem(CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY);
       } else {
         window.localStorage.setItem(CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY, JSON.stringify(detail));
         rememberActivity();
+        if (detail.phase === "paid") {
+          const remaining = Math.max(0, Date.parse(detail.updated_at) + CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS - Date.now());
+          paidTimer = window.setTimeout(() => {
+            paidTimer = null;
+            const current = readCustomerDisplayV2PaymentState(window.localStorage.getItem(CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY));
+            if (current?.phase === "paid" && current.updated_at === detail.updated_at) {
+              window.localStorage.removeItem(CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY);
+              publishNow();
+            }
+          }, remaining);
+        }
       }
-      schedule(0);
+      publishNow();
     };
 
+    window.addEventListener(CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT, onSaleState);
     window.addEventListener("storage", onStorage);
     window.addEventListener(CUSTOMER_DISPLAY_V2_PAYMENT_EVENT, onPayment as EventListener);
     const onSaleInteraction = () => schedule(0);
@@ -390,6 +431,8 @@ export function PosCustomerDisplayV2Publisher() {
     return () => {
       disposed = true;
       activeController?.abort();
+      cancelPaidTimer();
+      window.removeEventListener(CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT, onSaleState);
       summaryObserver.disconnect();
       document.removeEventListener('input', onSaleInteraction);
       document.removeEventListener('change', onSaleInteraction);
