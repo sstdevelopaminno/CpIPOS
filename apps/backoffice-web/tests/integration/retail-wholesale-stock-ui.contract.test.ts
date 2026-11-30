@@ -8,7 +8,8 @@ describe("RW stock UI isolation",()=>{
     expect(page).toContain('requirePosPagePermission("inventory:view")');
     expect(page).toContain('customStockMode === "retail_wholesale"');
     expect(page).toContain('loadProductMediaMap({tenantId:auth.tenantId!,branchId:selectedBranchId');
-    expect(page).toContain("rw-warehouse-not-active");
+    expect(page).toContain("RwWarehouseLiveWorkspace");
+    expect(page).toContain("RwWarehouseLockedWorkspace");
   });
   it("only uses RW prices in RW view and keeps existing catalogue actions",()=>{
     const table=read("components/pos-preview/stock-products-table.tsx");
