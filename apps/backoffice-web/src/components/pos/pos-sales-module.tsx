@@ -7562,7 +7562,16 @@ export function PosSalesModule({
     if (order) void setTablePaymentLock(order, false);
   }
 
+  // Wake only the existing authenticated, device-enrolled Windows agent.
+  // This hint never queues, pays, opens the drawer or submits a print.
+  function primeWindowsCheckoutPrint() {
+    if (typeof window !== "undefined" && hasLocalWindowsPrintBridge()) {
+      window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
+    }
+  }
+
   function openCashPaymentPopup(order: CheckoutReviewOrder) {
+    primeWindowsCheckoutPrint();
     void setTablePaymentLock(order, true);
     setTakeawayCreatingPreview(null);
     setReviewOrder(null);
@@ -7577,6 +7586,7 @@ export function PosSalesModule({
   }
 
   function openTransferPaymentPopup(order: CheckoutReviewOrder) {
+    primeWindowsCheckoutPrint();
     void setTablePaymentLock(order, true);
     setTakeawayCreatingPreview(null);
     setReviewOrder(null);
@@ -8162,6 +8172,7 @@ export function PosSalesModule({
       setCashNoticeMessage(text.cashInsufficient);
       return;
     }
+    primeWindowsCheckoutPrint();
     const nextReceiptSession: ReceiptSession = {
       ...cashReviewOrder,
       payment_method: "cash",
@@ -8278,6 +8289,7 @@ export function PosSalesModule({
 
   async function printTransferPaymentNotice() {
     if (!transferReviewOrder || paymentNoticeSubmitting || transferSubmitting) return;
+    primeWindowsCheckoutPrint();
     // Outstanding-balance notices are valid for any sale, including tables
     // without PromptPay/INET configured. A missing/blocked QR must never
     // silently disable the button or produce an incorrect payment QR.
@@ -8348,6 +8360,7 @@ export function PosSalesModule({
       setTransferError(text.transferPaymentSettingsRequiredBody);
       return;
     }
+    if (isOnline) primeWindowsCheckoutPrint();
     const pendingPaymentEntry: PendingPaymentQueueItem = {
       idempotencyKey: `pos-transfer-${crypto.randomUUID()}`,
       payload: {
