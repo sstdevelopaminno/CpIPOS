@@ -1,3 +1,7 @@
+import { buildCustomerDisplayV2Channel } from "@/lib/customer-display-v2";
+import { requirePosSession, PosGuardError } from "@/lib/pos-session-guard";
+import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
+import { isPosManagementMenuAllowed } from "@/lib/server/pos-menu-policy-service";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import {
   createPairingCode,
@@ -11,6 +15,7 @@ import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 
 type CreatePairingBody = {
   channel?: string;
+  mode?: string;
 };
 
 function isSchemaMissingError(message: string): boolean {
@@ -40,7 +45,22 @@ export async function POST(req: Request) {
       return fail("invalid_json", "Request body must be valid JSON.", 400);
     }
 
-    const channel = normalizeDisplayChannel(body.channel ?? "main");
+    let channel = normalizeDisplayChannel(body.channel ?? "main");
+    if (body.mode === "v2_device") {
+      const scope = await requirePosSession();
+      if (scope.session.tenant_id !== auth.tenantId || scope.session.branch_id !== auth.branchId || scope.session.user_id !== auth.userId)
+        return fail("customer_display_scope_mismatch", "POS session scope changed.", 403);
+      if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.display"))
+        return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
+      await requirePosApiFeature(auth, "customer_facing_display");
+      if (!scope.session.device_id && !scope.session.device_code)
+        return fail("customer_display_v2_device_required", "Register a POS device first.", 409);
+      channel = buildCustomerDisplayV2Channel({id:scope.session.device_id,code:scope.session.device_code});
+      if (body.channel !== channel)
+        return fail("customer_display_scope_mismatch", "POS device changed. Reload settings.", 409);
+    } else if (body.mode !== undefined) {
+      return fail("invalid_display_mode", "Unsupported display mode.", 422);
+    }
     const policyScope = {
       tenantId: auth.tenantId!,
       branchId: auth.branchId!,
@@ -87,6 +107,9 @@ export async function POST(req: Request) {
       expires_at: expiresAt
     }, 201);
   } catch (error) {
+    const featureError=featureGateFail(error);
+    if(featureError)return featureError;
+    if(error instanceof PosGuardError)return fail(error.code,error.message,error.status);
     const message = error instanceof Error ? error.message : "Unknown error";
     if (message.includes("not authenticated") || message.includes("authenticated")) {
       return fail("customer_display_pairing_unauthorized", message, 401);
