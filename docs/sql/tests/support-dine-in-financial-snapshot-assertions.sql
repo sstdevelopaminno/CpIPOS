@@ -19,10 +19,10 @@ create table public.recipes(tenant_id uuid,branch_id uuid,product_id uuid,ingred
 create table public.product_modifier_groups(id uuid primary key,tenant_id uuid,branch_id uuid,product_id uuid,is_active boolean,selection_type text,is_required boolean,min_select int,max_select int);
 create table public.product_modifier_options(id uuid primary key,tenant_id uuid,branch_id uuid,group_id uuid,is_active boolean,price_delta numeric);
 create table public.product_modifier_option_ingredients(tenant_id uuid,branch_id uuid,option_id uuid,ingredient_id uuid,quantity_delta_per_item numeric);
-do $ begin
+do $$ begin
   if not exists(select 1 from pg_roles where rolname='anon') then create role anon; end if;
   if not exists(select 1 from pg_roles where rolname='authenticated') then create role authenticated; end if;
-end $;
+end $$;
 \ir ../../../supabase/migrations/20261105070127_native_validated_modifier_price_trigger_20261105.sql
 create trigger trg_order_items_enforce_catalog_price before insert or update of order_id,product_id,quantity,unit_price,line_total on public.order_items for each row execute function app.enforce_non_delivery_catalog_unit_price();
 \ir ../../../supabase/migrations/20261105070134_native_order_ingredient_requirements_20261105.sql
