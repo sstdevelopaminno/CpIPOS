@@ -1,3 +1,4 @@
+import { isPosManagementMenuAllowed } from "@/lib/server/pos-menu-policy-service";
 import { headers } from "next/headers";
 import { fail, ok } from "@/lib/http";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
@@ -19,6 +20,7 @@ function readClientIp(headerStore: Headers) {
 export async function POST(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.activity")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     const body = (await request.json()) as ActivityAuditInput;
     const headerStore = await headers();
     const data = await loadActivityAudit(auth, body, {
