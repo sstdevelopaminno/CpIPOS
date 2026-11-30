@@ -168,6 +168,7 @@ function canActorEditTarget(input: { actorRole: BranchRole | null | undefined; a
 async function getPosUsersAuthContext(requiredPermission: PosPermission): Promise<AuthContext> {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.users")) throw new PosGuardError("pos_menu_disabled", "Menu disabled by IT.", 403);
     await requirePosApiFeature(auth, "user_management");
     return auth;
   } catch (error) {
@@ -332,7 +333,6 @@ async function grantAccountantAllActiveBranches(tenantId: string, userId: string
 export async function GET(request: Request) {
   try {
     const auth = await getPosUsersAuthContext("users:view");
-    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.users")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     if (auth.branchRole !== "owner" && auth.branchRole !== "manager") {
       return fail("forbidden_role", "Only owner or manager can view POS users.", 403);
     }
@@ -422,6 +422,7 @@ export async function GET(request: Request) {
   } catch (error) {
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
+    if (error instanceof PosGuardError && error.code === "pos_menu_disabled") return fail(error.code,error.message,error.status);
     if (error instanceof Error && error.message === "forbidden_branch_scope") return fail("forbidden_branch_scope", "Cross-branch access is not allowed.", 403);
     return fail("unauthorized", error instanceof Error ? error.message : "Authentication failed.", 401);
   }
@@ -440,7 +441,6 @@ async function isItProtectedPrimaryOwner(tenantId: string, userId: string) {
 export async function PATCH(request: Request) {
   try {
     const auth = await getPosUsersAuthContext("users:manage");
-    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.users")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     const body = (await request.json()) as PatchPayload;
     const action = String(body?.action ?? "").trim();
     const userId = String((body as { user_id?: string })?.user_id ?? "").trim();
@@ -581,6 +581,7 @@ export async function PATCH(request: Request) {
   } catch (error) {
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
+    if (error instanceof PosGuardError && error.code === "pos_menu_disabled") return fail(error.code,error.message,error.status);
     if (error instanceof Error && error.message === "forbidden_branch_scope") return fail("forbidden_branch_scope", "Cross-branch access is not allowed.", 403);
     return fail("unauthorized", error instanceof Error ? error.message : "Authentication failed.", 401);
   }
@@ -589,7 +590,6 @@ export async function PATCH(request: Request) {
 export async function POST(request: Request) {
   try {
     const auth = await getPosUsersAuthContext("users:manage");
-    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.users")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     if (!canActorAdd(auth.branchRole)) return fail("forbidden_role", "Only the Owner can add POS managers and staff.", 403);
     const body = (await request.json()) as CreatePayload;
     const fullName = String(body.full_name ?? "").trim();
@@ -752,6 +752,7 @@ export async function POST(request: Request) {
   } catch (error) {
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
+    if (error instanceof PosGuardError && error.code === "pos_menu_disabled") return fail(error.code,error.message,error.status);
     if (error instanceof Error && error.message === "forbidden_branch_scope") return fail("forbidden_branch_scope", "Cross-branch access is not allowed.", 403);
     return fail("unauthorized", error instanceof Error ? error.message : "Authentication failed.", 401);
   }
@@ -760,7 +761,6 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const auth = await getPosUsersAuthContext("users:manage");
-    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.users")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     if (!canActorDelete(auth.branchRole)) return fail("forbidden_role", "Only owner can delete POS users.", 403);
     const { searchParams } = new URL(request.url);
     const userId = String(searchParams.get("user_id") ?? "").trim();
@@ -794,6 +794,7 @@ export async function DELETE(request: Request) {
   } catch (error) {
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
+    if (error instanceof PosGuardError && error.code === "pos_menu_disabled") return fail(error.code,error.message,error.status);
     if (error instanceof Error && error.message === "forbidden_branch_scope") return fail("forbidden_branch_scope", "Cross-branch access is not allowed.", 403);
     return fail("unauthorized", error instanceof Error ? error.message : "Authentication failed.", 401);
   }
