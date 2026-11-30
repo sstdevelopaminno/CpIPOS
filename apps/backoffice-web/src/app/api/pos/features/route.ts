@@ -7,7 +7,7 @@ import { requirePosSession, PosGuardError } from "@/lib/pos-session-guard";
 import { isDineInLinkedFeature, normalizePosSalesModes, normalizeCustomPosSalesModes, resolvePosSalesModePolicy } from "@/lib/pos-sales-modes";
 import { readThroughRuntimeCache } from "@/lib/route-runtime-cache";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
-import { getTenantPosMenuOverrides } from "@/lib/server/pos-menu-policy-service";
+import { getTenantPosMenuOverrides, isTenantCustomPosPackage } from "@/lib/server/pos-menu-policy-service";
 import { getInternalItTestMode } from "@/lib/server/internal-it-test-store";
 import { hasFinancePackageAccess } from "@/lib/server/finance-package-access";
 import { isCustomPosMenuVisible } from "@/lib/pos-menu-policy";
@@ -88,12 +88,14 @@ async function loadTenantFeatureSnapshot(tenantId: string, branchId: string, men
     };
   }
   const featureCodes = allPosMenuFeatureCodes();
+  // Menu identity is independent of whether features are currently licensed.
+  const customMenuIdentity = await isTenantCustomPosPackage(tenantId);
 
   if (isFeatureUnlockEnabled()) {
     return {
       features: Object.fromEntries(featureCodes.map((feature) => [feature, true])),
       salesModes: normalizePosSalesModes(metadata.sales_modes),
-      isCustom: false
+      isCustom: customMenuIdentity
     };
   }
 
@@ -101,7 +103,7 @@ async function loadTenantFeatureSnapshot(tenantId: string, branchId: string, men
     return {
       features: Object.fromEntries(featureCodes.map((feature) => [feature, false])),
       salesModes: normalizeCustomPosSalesModes(metadata.sales_modes),
-      isCustom: false
+      isCustom: customMenuIdentity
     };
   }
 
