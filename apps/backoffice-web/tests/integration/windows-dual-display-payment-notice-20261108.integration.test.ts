@@ -31,7 +31,7 @@ describe("Windows Web POS second-screen integration", () => {
     expect(observer).toContain("CUSTOMER_DISPLAY_V2_PAYMENT_EVENT");
     expect(screen).toContain('fetch("/api/pos/customer-display/v2/native-state"');
     expect(screen).toContain('credentials: "same-origin"');
-    expect(cashier).toContain("Screen.AllScreens.FirstOrDefault(screen => !screen.Primary)");
+    expect(cashier).toContain("Screen.AllScreens.FirstOrDefault(screen => screen.DeviceName != cashierScreen.DeviceName)");
     expect(externalWindow).toContain("EnsureCoreWebView2Async(environment)");
     expect(externalWindow).toContain("/customer-display/v2/native");
     expect(externalWindow).not.toContain("bridge_token");
