@@ -1,3 +1,4 @@
+import { isPosManagementMenuAllowed } from "@/lib/server/pos-menu-policy-service";
 import { fail, ok } from "@/lib/http";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
@@ -30,6 +31,7 @@ export async function GET(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "settings:view" });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.taxes")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     await requirePosApiFeature(auth, "core_pos_sales");
     const body = (await request.json()) as TaxSettingsInput;
     const tax_settings = await saveTaxSettings(auth, body);
