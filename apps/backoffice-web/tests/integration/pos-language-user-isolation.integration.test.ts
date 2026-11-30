@@ -11,6 +11,8 @@ class PosGuardError extends Error {
   }
 }
 
+const menuAllowed = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/server/pos-menu-policy-service", () => ({ isPosManagementMenuAllowed: menuAllowed }));
 vi.mock("@/lib/pos-session-guard", () => ({
   PosGuardError,
   requirePosSession: mocks.requirePosSession
@@ -90,6 +92,7 @@ describe("POS language preference is scoped to the signed-in user", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    menuAllowed.mockResolvedValue(true);
   });
 
   it("saves one employee language without changing another employee or another tenant", async () => {
@@ -160,4 +163,9 @@ describe("POS language preference is scoped to the signed-in user", () => {
     expect(store.writes).toEqual([]);
     expect(store.preferences.has("tenant-a:missing-employee")).toBe(false);
   });
+});
+
+it("rejects language changes when IT revokes the menu without writing a profile", async()=>{
+ const store=createProfileStore();signIn("tenant-a","employee-a");menuAllowed.mockResolvedValue(false);
+ try {const {POST}=await import("@/app/api/pos/settings/language/route");const res=await POST(languageRequest("en"));expect(res.status).toBe(403);expect((await res.json()).error.code).toBe("pos_menu_disabled");expect(menuAllowed).toHaveBeenCalledWith("tenant-a","settings.language");expect(store.writes).toEqual([]);}finally{menuAllowed.mockResolvedValue(true);}
 });
