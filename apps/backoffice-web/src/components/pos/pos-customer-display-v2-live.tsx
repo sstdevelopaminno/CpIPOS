@@ -163,7 +163,7 @@ export function PosCustomerDisplayV2Live({ lang }: { lang: Language }) {
 
   const [clock,setClock]=useState(0);
   useEffect(()=>{ const timer=window.setInterval(()=>setClock(Date.now()),1000);return()=>window.clearInterval(timer); },[]);
-  const screenState = useMemo(() => (payload && isCustomerDisplayPayloadFresh(payload,clock || Date.now()) ? toScreenState(payload) : emptyIdleState()), [payload,clock]);
+  const screenState = useMemo(() => (payload && isCustomerDisplayPayloadFresh(payload,clock) ? toScreenState(payload) : emptyIdleState()), [payload,clock]);
   const hideCashRowsForTransferPaid = payload?.phase === "paid" && payload.payment_method === "bank_transfer";
 
   if (!deviceToken) {
