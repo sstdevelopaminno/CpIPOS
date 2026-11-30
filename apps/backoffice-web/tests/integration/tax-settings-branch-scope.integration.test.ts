@@ -72,6 +72,7 @@ describe("tax settings branch scope API", () => {
     expect(body.data.branch_id).toBe("branch-2");
     expect(body.data.tax_settings.is_enabled).toBe(false);
   });
-});
 
-it("denies a revoked tax menu before the save service",async()=>{menuAllowed.mockResolvedValue(false);saveTaxSettings.mockClear();try{const {PATCH}=await import("@/app/api/pos/settings/tax/route");const response=await PATCH(new Request("http://localhost/api/pos/settings/tax",{method:"PATCH",body:JSON.stringify(branchTaxSettings)}));expect(response.status).toBe(403);expect(menuAllowed).toHaveBeenCalledWith("tenant-1","settings.taxes");expect(saveTaxSettings).not.toHaveBeenCalled();}finally{menuAllowed.mockResolvedValue(true);}});
+  it("denies a revoked tax menu before the save service",async()=>{menuAllowed.mockResolvedValue(false);saveTaxSettings.mockClear();try{const {PATCH}=await import("@/app/api/pos/settings/tax/route");const response=await PATCH(new Request("http://localhost/api/pos/settings/tax",{method:"PATCH",body:JSON.stringify(branchTaxSettings)}));expect(response.status).toBe(403);expect(menuAllowed).toHaveBeenCalledWith("tenant-1","settings.taxes");expect(saveTaxSettings).not.toHaveBeenCalled();}finally{menuAllowed.mockResolvedValue(true);}});
+
+});
