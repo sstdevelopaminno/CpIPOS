@@ -8,6 +8,7 @@ create table public.product_categories(id uuid primary key default gen_random_uu
 grant select,insert on public.product_categories,public.recipes to service_role;
 grant insert on public.products,public.ingredients to service_role;
 \ir ../rw-catalog-save-candidate.sql
+\ir ../rw-bulk-catalog-save-candidate.sql
 do $$begin if has_function_privilege('authenticated','public.rw_catalog_save_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean)','EXECUTE') or has_function_privilege('anon','public.rw_catalog_save_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean)','EXECUTE') then raise exception 'RW_CATALOG_PUBLIC_GRANT';end if;end$$;
 insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','readiness','00000000-0000-0000-0000-000000000031','synthetic catalog gate');
 set local role service_role;
@@ -39,5 +40,30 @@ begin
  if exists(select 1 from public.stock_movements where ingredient_id=i) then raise exception 'RW_CATALOG_POSTED_STOCK';end if;
 end $test$;
 reset role;
+do $$begin
+ if has_function_privilege('authenticated','public.rw_bulk_catalog_save_v1(uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('anon','public.rw_bulk_catalog_save_v1(uuid,uuid,uuid,jsonb)','EXECUTE') then raise exception 'RW_BULK_PUBLIC_GRANT';end if;
+end$$;
+set local role service_role;
+do $bulk_test$
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000031'; x jsonb; y jsonb; result jsonb; detail text;
+begin
+ x:='{"sku":"000987","name":"Bulk A","category":"Bulk Cat","storePrice":10,"onlinePrice":null,"specialPrice":null,"wholesalePrice":8,"recommended":false}';
+ y:='{"sku":"000988","name":"Bulk B","category":"Bulk Cat","storePrice":20,"onlinePrice":22,"specialPrice":19,"wholesalePrice":15,"recommended":true}';
+ begin
+  perform public.rw_bulk_catalog_save_v1(t,b,a,jsonb_build_array(x,x));
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then
+  get stacked diagnostics detail=pg_exception_detail;
+  if sqlerrm<>'RW_DUPLICATE_SKU' or detail<>'2' then raise;end if;
+ end;
+ if exists(select 1 from public.products where tenant_id=t and branch_id=b and sku='000987') or exists(select 1 from public.product_categories where tenant_id=t and branch_id=b and name='Bulk Cat') then raise exception 'RW_BULK_PARTIAL_WRITE';end if;
+ result:=public.rw_bulk_catalog_save_v1(t,b,a,jsonb_build_array(x,y));
+ if jsonb_array_length(result)<>2 or result->0->>'sku'<>'000987' or result->1->>'sku'<>'000988' then raise exception 'RW_BULK_RESULT';end if;
+ if (select count(*) from public.products p join public.recipes r on r.product_id=p.id join public.ingredients i on i.id=r.ingredient_id where p.tenant_id=t and p.branch_id=b and p.sku in ('000987','000988') and r.quantity_per_item=1 and i.quantity_on_hand=0 and i.avg_unit_cost=0)<>2 then raise exception 'RW_BULK_MAPPING';end if;
+ if exists(select 1 from public.stock_movements m join public.recipes r on r.ingredient_id=m.ingredient_id join public.products p on p.id=r.product_id where p.tenant_id=t and p.branch_id=b and p.sku in ('000987','000988')) then raise exception 'RW_BULK_POSTED_STOCK';end if;
+ begin perform public.rw_bulk_catalog_save_v1('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012',a,jsonb_build_array(x));raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ begin perform public.rw_bulk_catalog_save_v1(t,b,a,'[]');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_CATALOG' then raise;end if;end;
+end $bulk_test$;
+reset role;
 rollback;
-select 'RW CATALOG ATOMIC MAPPING AND METADATA EDIT PASSED';
+select 'RW CATALOG AND BULK ATOMIC MAPPING PASSED';
