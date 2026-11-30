@@ -63,9 +63,11 @@ function dateTime(value: string) {
 
 export function renderPaymentNoticeHtml(input: PaymentNoticeHtmlInput) {
   const paper = input.paperWidthMm;
+  // Match the standard receipt safe ink width and left offset. A centered
+  // full-width notice can exceed the Windows thermal driver's printable area.
   const layout = paper === 58
-    ? { printableMm: 49, basePx: 12.75, titlePx: 16, grandPx: 17, qrMm: 36, logoMaxWidthMm: 30, qtyMm: 8.5, totalMm: 16.5 }
-    : { printableMm: 70, basePx: 13.5, titlePx: 19, grandPx: 19, qrMm: 48, logoMaxWidthMm: 42, qtyMm: 11, totalMm: 22 };
+    ? { printableMm: 45, basePx: 12.75, titlePx: 16, grandPx: 17, qrMm: 36, logoMaxWidthMm: 30, qtyMm: 8.5, totalMm: 16.5 }
+    : { printableMm: 56, basePx: 13.5, titlePx: 19, grandPx: 19, qrMm: 48, logoMaxWidthMm: 42, qtyMm: 11, totalMm: 22 };
   const logoUrl = clean(input.logoUrl) ?? DEFAULT_RECEIPT_LOGO_URL;
   const storeName = clean(input.storeName) ?? clean(input.branchName) ?? "CpIPOS";
   const tableLabel = clean(input.tableLabel);
@@ -90,19 +92,23 @@ export function renderPaymentNoticeHtml(input: PaymentNoticeHtmlInput) {
     @page { size: ${paper}mm auto; margin: 0; }
     html, body { margin: 0; padding: 0; width: ${paper}mm; background: #fff; color: #000; font-family: "Noto Sans Thai", "Tahoma", "Segoe UI", sans-serif; }
     * { box-sizing: border-box; }
-    .notice { --notice-paper-width-mm: ${paper}; --notice-printable-width-mm: ${layout.printableMm}; width: ${layout.printableMm}mm; margin: 0 auto; padding: 1.2mm 0 2mm; font-size: ${layout.basePx}px; line-height: 1.3; }
-    .center { text-align: center; }
+    .notice { --notice-paper-width-mm: ${paper}; --notice-printable-width-mm: ${layout.printableMm}; width: ${layout.printableMm}mm; margin: 0 0 0 1mm; padding: 1.2mm 0 2mm; font-size: ${layout.basePx}px; line-height: 1.3; }
+    .center { text-align: center; overflow-wrap: anywhere; word-break: break-word; }
     .logo { max-width: ${layout.logoMaxWidthMm}mm; max-height: 12mm; object-fit: contain; }
     .store { font-size: ${layout.titlePx}px; font-weight: 900; }
     .muted { font-size: ${paper === 58 ? 11.5 : 12.5}px; font-weight: 700; color: #222; }
     .title { margin: 1mm 0; padding: 1mm 0; border-top: 1px solid #000; border-bottom: 1px solid #000; font-size: ${layout.titlePx}px; font-weight: 900; }
-    .meta, .summary-line { display: flex; justify-content: space-between; gap: 1mm; margin: .55mm 0; }
+    .meta, .summary-line { display: table; table-layout: fixed; width: 100%; border-collapse: collapse; margin: .55mm 0; }
+    .meta > span, .meta > strong, .summary-line > span, .summary-line > strong { display: table-cell; width: 50%; vertical-align: baseline; overflow-wrap: anywhere; word-break: break-word; }
+    .meta > strong, .summary-line > strong { text-align: right; }
+    .due-before-qr > span { width: 52%; }
+    .due-before-qr > strong { width: 48%; }
     table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 1mm 0; }
     th { padding: .6mm 0; border-bottom: 1px solid #000; font-size: ${paper === 58 ? 10.75 : 11.5}px; text-align: left; }
     td { padding: .6mm 0; vertical-align: top; }
     .col-name { padding-right: 1mm; overflow-wrap: anywhere; }
     .col-qty { width: ${layout.qtyMm}mm; text-align: center; }
-    .col-total { width: ${layout.totalMm}mm; text-align: right; white-space: nowrap; }
+    .col-total { width: ${layout.totalMm}mm; text-align: right; overflow-wrap: anywhere; word-break: break-word; }
     .item-note { white-space: pre-line; overflow-wrap: anywhere; margin-top: .3mm; }
     .unit, .foot { font-size: ${paper === 58 ? 10.75 : 11.5}px; }
     .due { margin: 1mm 0; padding: 1mm 0; border-top: 1px solid #000; border-bottom: 1px solid #000; font-size: ${layout.grandPx}px; font-weight: 900; }
