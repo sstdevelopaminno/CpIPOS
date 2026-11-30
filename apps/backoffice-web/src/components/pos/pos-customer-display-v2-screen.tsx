@@ -9,10 +9,15 @@ export type CustomerDisplayV2Item = {
   name: string;
   quantity: number;
   price: number;
+  line_total?: number;
+  quantity_label?: string;
+  price_unit_label?: string;
 };
 
 export type CustomerDisplayV2ScreenState = {
   phase: CustomerDisplayV2Phase;
+  transaction_kind?: "recycling_buy" | "recycling_sell";
+  tax_amount?: number;
   store_name: string;
   store_logo_url?: string | null;
   branch_name?: string | null;
@@ -104,7 +109,10 @@ export function PosCustomerDisplayV2Screen({
   const total = Number(state.total_amount ?? 0);
   const discount = Math.max(0, Number(state.discount_amount ?? 0));
   const mediaUrl = state.media_urls?.find((value) => String(value ?? "").trim()) ?? null;
-  const showCash = state.phase === "cash" || state.phase === "paid";
+  const recycling = !!state.transaction_kind;
+  const purchase = state.transaction_kind === "recycling_buy";
+  const totalLabel = recycling ? (lang==="th" ? (purchase ? "ยอดเงินที่ร้านจ่าย" : "ยอดเงินที่ร้านรับ") : (purchase ? "Store pays" : "Store receives")) : t.total;
+  const showCash = !recycling && (state.phase === "cash" || state.phase === "paid");
 
   return (
     <main className="cdv2-screen" data-phase={state.phase}>
@@ -236,9 +244,9 @@ export function PosCustomerDisplayV2Screen({
                 {state.items.map((item, index) => (
                   <article key={`${item.product_id}-${index}`} className="cdv2-row cdv2-item">
                     <strong className="cdv2-item-name">{item.name}</strong>
-                    <strong className="cdv2-center">{item.quantity}</strong>
-                    <span className="cdv2-money">{formatMoney(item.price, lang)}</span>
-                    <strong className="cdv2-money">{formatMoney(item.price * item.quantity, lang)}</strong>
+                    <strong className="cdv2-center">{item.quantity_label ?? item.quantity}</strong>
+                    <span className="cdv2-money">{formatMoney(item.price, lang)}{item.price_unit_label ? ` /${item.price_unit_label}` : ""}</span>
+                    <strong className="cdv2-money">{formatMoney(item.line_total ?? item.price * item.quantity, lang)}</strong>
                   </article>
                 ))}
               </div>
@@ -251,8 +259,9 @@ export function PosCustomerDisplayV2Screen({
                   <strong>-{formatMoney(discount, lang)}</strong>
                 </div>
               ) : null}
+              {recycling && Number(state.tax_amount ?? 0)>0 ? <div className="cdv2-summary-line"><span>VAT</span><strong>{formatMoney(Number(state.tax_amount),lang)}</strong></div> : null}
               <div className="cdv2-summary-line">
-                <span className="cdv2-total-label">{t.total}</span>
+                <span className="cdv2-total-label">{totalLabel}</span>
                 <strong className="cdv2-total">{formatMoney(total, lang)}</strong>
               </div>
               {showCash ? (
@@ -277,7 +286,7 @@ export function PosCustomerDisplayV2Screen({
               <div className="cdv2-media-inner">
                 <div className="cdv2-paid">
                   <div className="cdv2-paid-icon">✓</div>
-                  <h2 className="cdv2-paid-title">{t.paid}</h2>
+                  <h2 className="cdv2-paid-title">{recycling ? (lang==="th" ? "บันทึกรายการสำเร็จ" : "Transaction recorded") : t.paid}</h2>
                   <div className="cdv2-thanks">{t.thanks}</div>
                 </div>
               </div>
