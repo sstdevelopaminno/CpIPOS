@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   deleteDeviceSettings: vi.fn()
 }));
 
+const menuAllowed = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/server/pos-menu-policy-service", () => ({ isPosManagementMenuAllowed: menuAllowed }));
 vi.mock("@/lib/pos-api-auth", () => ({
   getPosApiAuthContext: mocks.getPosApiAuthContext
 }));
@@ -40,6 +42,7 @@ describe("POS cashier device list is readable independently of enrollment featur
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    menuAllowed.mockResolvedValue(true);
     mocks.getPosApiAuthContext.mockResolvedValue({
       tenantId: "tenant-1",
       branchId: "branch-1",
