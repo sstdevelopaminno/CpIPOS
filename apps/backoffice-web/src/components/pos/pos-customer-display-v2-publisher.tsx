@@ -189,12 +189,15 @@ export function PosCustomerDisplayV2Publisher() {
         pendingRef.current = { payload, signature };
         return;
       }
-      if (publishedSignatureRef.current === signature && !inFlightRef.current) return;
       if (inFlightRef.current) {
         pendingRef.current = { payload, signature };
         return;
       }
 
+      // A new snapshot supersedes any state queued during retry backoff.
+      // Never replay an older bill after successfully publishing the latest.
+      pendingRef.current = null;
+      if (publishedSignatureRef.current === signature) return;
       inFlightRef.current = true;
       publishedSignatureRef.current = signature;
       const controller = new AbortController();

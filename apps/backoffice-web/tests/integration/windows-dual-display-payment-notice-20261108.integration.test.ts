@@ -27,7 +27,9 @@ describe("Windows Web POS second-screen integration", () => {
     expect(publisher).toContain("!isIntegratedWindowsWebPos()");
     expect(observer).toContain("!isIntegratedWindowsWebPos()");
     expect(publisher).toContain('fetch("/api/pos/customer-display/v2/publish"');
-    expect(publisher).toContain("items: cart.map((item)");
+    expect(publisher).toContain("items: (idle ? [] : cart).map((item)");
+    expect(publisher).toContain("total_amount: idle ? 0 : totalAmount");
+    expect(publisher).toContain('payment_qr_url: phase === "qr"');
     expect(observer).toContain("CUSTOMER_DISPLAY_V2_PAYMENT_EVENT");
     expect(screen).toContain('fetch("/api/pos/customer-display/v2/native-state"');
     expect(screen).toContain('credentials: "same-origin"');

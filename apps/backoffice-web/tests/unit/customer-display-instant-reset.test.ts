@@ -30,6 +30,7 @@ describe("instant bill reset",()=>{
   expect(sales).toContain("new CustomEvent(CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT");
   expect(publisher).toContain("latestSale?.cart");
   expect(publisher).toContain("!detail.paymentOpen");
+  expect(publisher).toContain("pendingRef.current = null;\n      if (publishedSignatureRef.current === signature) return;");
   expect(publisher).toContain('payment_qr_url: phase === "qr"');
  });
 });
