@@ -1,3 +1,4 @@
+import { isPosManagementMenuAllowed } from "@/lib/server/pos-menu-policy-service";
 import {fail,ok} from "@/lib/http";
 import {PosGuardError,requirePosSession,requirePermission} from "@/lib/pos-session-guard";
 import {isAuthorizedRecyclingTenant} from "@/lib/server/recycling-pos-service";
@@ -6,6 +7,7 @@ export const dynamic="force-dynamic";
 async function authorize(){
  const scope=await requirePosSession();requirePermission(scope,"settings:view");
  const s=scope.session;
+ if(!await isPosManagementMenuAllowed(s.tenant_id,"settings.store"))throw new PosGuardError("pos_menu_disabled","Menu disabled by IT.",403);
  if(!["owner","manager"].includes(s.role)||!await isAuthorizedRecyclingTenant(s.tenant_id)||!await canManageRecyclingCashierDate(s.tenant_id,s.branch_id,s.user_id))throw new PosGuardError("recycling_cashier_date_forbidden","เฉพาะเจ้าของหรือผู้จัดการ CUSTOM Recycling",403);
  return s;
 }
