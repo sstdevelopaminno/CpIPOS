@@ -1,3 +1,4 @@
+import { isPosManagementMenuAllowed } from "@/lib/server/pos-menu-policy-service";
 import { FeatureGateError } from "@/lib/feature-gate";
 import { fail, ok } from "@/lib/http";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
@@ -32,6 +33,7 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "settings:view" });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.inet_nops")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     const body = (await request.json()) as SaveInetNopsSettingsInput;
     const settings = await saveInetNopsSettings(auth, body);
     return ok({ settings });
@@ -44,6 +46,7 @@ export async function PUT(request: Request) {
 export async function POST(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "settings:view" });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.inet_nops")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     const body = (await request.json().catch(() => ({}))) as { branch_id?: string; action?: string };
     if (body.action !== "test_connection") {
       return fail("invalid_action", "action must be test_connection.", 422);

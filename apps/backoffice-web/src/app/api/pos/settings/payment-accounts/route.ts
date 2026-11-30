@@ -1,3 +1,4 @@
+import { isPosManagementMenuAllowed } from "@/lib/server/pos-menu-policy-service";
 import { fail, ok } from "@/lib/http";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import {
@@ -67,6 +68,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "settings:view" });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.payments")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     const body = (await request.json()) as PaymentAccountInput;
     const account = await savePaymentAccount(auth, body);
     return ok({ account }, 201);
@@ -79,6 +81,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "settings:view" });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.payments")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     const body = (await request.json()) as PaymentAccountInput;
     const account = await savePaymentAccount(auth, body);
     return ok({ account });
@@ -91,6 +94,7 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "settings:view" });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.payments")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     const { searchParams } = new URL(request.url);
     const accountId = searchParams.get("account_id") ?? "";
     const approvalId = String(searchParams.get("approval_id") ?? "").trim();

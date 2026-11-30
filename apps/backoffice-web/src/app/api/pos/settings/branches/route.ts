@@ -1,3 +1,4 @@
+import { isPosManagementMenuAllowed } from "@/lib/server/pos-menu-policy-service";
 import { fail, ok } from "@/lib/http";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
@@ -48,6 +49,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "settings:view" });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.branches")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     await requirePosApiFeature(auth, "branch_management");
     await requireOpticalBranchManagement(auth.tenantId!, auth.branchId);
     const body = (await request.json()) as BranchSettingsInput;
@@ -64,6 +66,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "settings:view" });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.branches")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     await requirePosApiFeature(auth, "branch_management");
     await requireOpticalBranchManagement(auth.tenantId!, auth.branchId);
     const body = (await request.json()) as BranchSettingsInput;
@@ -80,6 +83,7 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "settings:view" });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.branches")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     await requirePosApiFeature(auth, "branch_management");
     await requireOpticalBranchManagement(auth.tenantId!, auth.branchId);
     const { searchParams } = new URL(request.url);

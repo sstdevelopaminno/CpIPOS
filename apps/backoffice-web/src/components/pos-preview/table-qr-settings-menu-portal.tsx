@@ -42,7 +42,7 @@ function findSettingsMenuGrid() {
 }
 function ensureTableQrSettingsSlot() {
   const customerDisplayCard = findCustomerDisplayCard();
-  const grid = customerDisplayCard?.parentElement ?? findSettingsMenuGrid();
+  const grid = document.querySelector<HTMLElement>("[data-cpipos-settings-menu-grid]") ?? customerDisplayCard?.parentElement ?? findSettingsMenuGrid();
   if (!grid) return null;
   const existing = grid.querySelector<HTMLElement>(`[${SLOT_ATTRIBUTE}]`);
   if (existing) return existing;

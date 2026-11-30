@@ -15,6 +15,7 @@ import {CustomBrandingSettings} from "@/components/pos-preview/custom-branding-s
 import {settingsLaoLabels} from "@/lib/lao-pos-ui";
 import { PosSupportPushSettingsModal } from "@/components/pos-preview/pos-support-push-control";
 import { POS_SETTINGS_FEATURES } from "@/lib/pos-feature-map";
+import { TableQrSettingsMenuPortal } from "@/components/pos-preview/table-qr-settings-menu-portal";
 import { isCustomPosMenuVisible, isPosMenuEnabled } from "@/lib/pos-menu-policy";
 import { getProductProfilePolicy } from "@/lib/product-profile-policy";
 import type {
@@ -3521,7 +3522,7 @@ function MainMenuPlacementPopup({
   );
 }
 
-export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout=false, canManageRecyclingCashierDate=false }: { lang: Language; initialData: PosSettingsSnapshot; canManageReceiptLayout?:boolean; canManageRecyclingCashierDate?:boolean }) {
+export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout=false, canManageRecyclingCashierDate=false, initialIsCustom=false, canManageTableQr=false, timelineEnabled=false }: { lang: Language; initialData: PosSettingsSnapshot; canManageReceiptLayout?:boolean; canManageRecyclingCashierDate?:boolean; initialIsCustom?:boolean; canManageTableQr?:boolean; timelineEnabled?:boolean }) {
   const labels = lang === "en" ? TEXT.en : lang === "lo" ? { ...TEXT.en, ...settingsLaoLabels } : TEXT.th;
   const [view, setView] = useState<SettingsView>("menu");
   const [store, setStore] = useState(initialData.store);
@@ -3541,8 +3542,10 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
   const [menuPlacementPopupOpen, setMenuPlacementPopupOpen] = useState(false);
   const [pushSettingsOpen, setPushSettingsOpen] = useState(false);
   const [menuPolicy, setMenuPolicy] = useState<Record<string, boolean>>({});
-  const [isCustom, setIsCustom] = useState(false);
+  const [isCustom, setIsCustom] = useState(initialIsCustom);
   const [policyReady, setPolicyReady] = useState(false);
+  const [policyError,setPolicyError]=useState(false);
+  const [policyRetry,setPolicyRetry]=useState(0);
   const canManage = initialData.metadata.can_manage;
   const productProfilePolicy = getProductProfilePolicy(initialData.metadata.product_profile);
 
@@ -3564,19 +3567,21 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
       try {
         const response = await fetch("/api/pos/features?refresh=1", { cache: "no-store", credentials: "same-origin" });
         const body = (await response.json().catch(() => null)) as { data?: { features?: Record<string, boolean>; menu_policy?: Record<string, boolean>; is_custom?: boolean } | null } | null;
-        if (!cancelled && response.ok) {
-          setEnabledFeatures(body?.data?.features ?? {});
+        if (!response.ok || !body?.data?.features || !body.data.menu_policy || typeof body.data.is_custom !== "boolean") throw new Error("POS menu policy unavailable");
+        if (!cancelled) {
+          setPolicyError(false);
+          setEnabledFeatures(body.data.features);
           setMenuPolicy(body?.data?.menu_policy ?? {});
           setIsCustom(body?.data?.is_custom === true);
           setPolicyReady(true);
         }
       } catch {
-        if (!cancelled) setEnabledFeatures({});
+        if (!cancelled) {setPolicyReady(false);setPolicyError(true);setEnabledFeatures(null);setView("menu");setLanguagePopupOpen(false);setCurrencyPopupOpen(false);setMenuPlacementPopupOpen(false);setPushSettingsOpen(false);}
       }
     }
     // Refresh the IT menu policy when staff returns to this tab after an IT
     // change. Do not poll Vercel every few seconds: one read on focus suffices.
-    let lastRefresh = Date.now();
+    let lastRefresh = 0;
     function onFocus() {
       if (Date.now() - lastRefresh < 5_000) return;
       lastRefresh = Date.now();
@@ -3593,9 +3598,11 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
+  }, [policyRetry]);
 
-  function menuVisible(menuKey: string) { return isCustom ? isCustomPosMenuVisible(menuKey, menuPolicy, true) : isPosMenuEnabled(menuKey, menuPolicy); }
+  function menuVisible(menuKey: string) { return policyReady && (isCustom ? isCustomPosMenuVisible(menuKey, menuPolicy, true) : isPosMenuEnabled(menuKey, menuPolicy)); }
+  function viewAllowed(viewKey: SettingsView) { if(viewKey==="menu")return true;const key=viewKey==="receipt_layout"?"settings.printers":viewKey==="recycling_cashier_date"?"settings.store":"settings."+viewKey;return menuVisible(key); }
+  useEffect(()=>{if(!policyReady)return;const allowed=(key:string)=>isCustom?isCustomPosMenuVisible(key,menuPolicy,true):isPosMenuEnabled(key,menuPolicy);if(view!=="menu"&&!allowed(view==="receipt_layout"?"settings.printers":view==="recycling_cashier_date"?"settings.store":"settings."+view))setView("menu");if(!allowed("settings.language"))setLanguagePopupOpen(false);if(!allowed("settings.currency"))setCurrencyPopupOpen(false);if(!allowed("settings.placement"))setMenuPlacementPopupOpen(false);if(!allowed("settings.push_notifications"))setPushSettingsOpen(false);},[policyReady,isCustom,menuPolicy,view]);
 
   function isSettingLocked(viewKey: keyof typeof POS_SETTINGS_FEATURES) {
     if (viewKey === "devices") return false;
@@ -3605,7 +3612,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
   }
 
   function openSettingsView(viewKey: Exclude<SettingsView, "menu">) {
-    if(viewKey==="recycling_cashier_date"){if(isCustom&&canManageRecyclingCashierDate)setView(viewKey);return;}
+    if(viewKey==="recycling_cashier_date"){if(isCustom&&canManageRecyclingCashierDate&&menuVisible("settings.store"))setView(viewKey);return;}
     if(viewKey==="receipt_layout"){if(isCustom&&canManageReceiptLayout&&menuVisible("settings.printers"))setView(viewKey);return;}
     if (!menuVisible("settings." + viewKey)) {
       setItLockedMenu(lang === "th" ? "เมนูตั้งค่า" : "Settings");
@@ -3627,9 +3634,9 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
           </div>
         ) : null}
 
-        {view === "menu" && !policyReady ? <p role="status">กำลังตรวจสอบสิทธิ์เมนู...</p> : null}
-        {view === "menu" && policyReady ? (
-          <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
+        {!policyReady ? <div role="status">{policyError ? <><p>{lang==="en"?"Unable to verify menu permissions.":"ไม่สามารถตรวจสอบสิทธิ์เมนูได้"}</p><button type="button" onClick={()=>setPolicyRetry(n=>n+1)}>{lang==="en"?"Retry":"ลองใหม่"}</button></> : <p>กำลังตรวจสอบสิทธิ์เมนู...</p>}</div> : null}
+        {(view === "menu" || !viewAllowed(view)) && policyReady && (!isCustom || menuVisible("main.settings")) ? (
+          <div data-cpipos-settings-menu-grid="true" className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
             {isCustom && canManage && menuVisible("settings.branding") ? (
               <MenuButton icon="store" title={lang === "lo" ? "ສີທີມ / ໂລໂກ້ / ຊື່ລະບົບ (CUSTOM)" : lang === "en" ? "Theme / Logo / System Name (CUSTOM)" : "ธีมสี / โลโก้ / ชื่อระบบ (CUSTOM)"}
                 desc={lang === "lo" ? "ຕັ້ງສີໄຮໄລທ໌ ພື້ນຫຼັງ ໂລໂກ້ ແລະຊື່ລະບົບ · Powered by CpiPOS" : "เลือกสีไฮไลต์และพื้นหลังเมนู พร้อมโลโก้และชื่อร้าน · Powered by CpiPOS"}
@@ -3645,7 +3652,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
               onClick={() => openSettingsView("printers")}
                menuEnabled={!isCustom || isCustomPosMenuVisible("settings.printers", menuPolicy, true)} locked={isSettingLocked("printers") || !menuVisible("settings.printers")}
             />
-            {isCustom&&canManageRecyclingCashierDate&&<MenuButton icon="edit" title="ตั้งค่าวันเวลาเอกสาร (ร้านค้าของเก่า)" desc="เปิด–ปิดปุ่มเปลี่ยนวันเวลาเอกสารชั่วคราวเฉพาะสาขา" onClick={()=>openSettingsView("recycling_cashier_date")} menuEnabled locked={false}/>}
+            {isCustom&&canManageRecyclingCashierDate&&menuVisible("settings.store")&&<MenuButton icon="edit" title="ตั้งค่าวันเวลาเอกสาร (ร้านค้าของเก่า)" desc="เปิด–ปิดปุ่มเปลี่ยนวันเวลาเอกสารชั่วคราวเฉพาะสาขา" onClick={()=>openSettingsView("recycling_cashier_date")} menuEnabled locked={false}/>}
             {isCustom&&canManageReceiptLayout&&menuVisible("settings.printers")&&<MenuButton icon="receipt" title="รูปแบบใบเสร็จ / บิล" desc="เลือกข้อมูลที่แสดงบนหัวบิล" onClick={()=>openSettingsView("receipt_layout")} menuEnabled locked={false}/>}
             {!isStoreSpecificSettingHidden("activity") ? <MenuButton icon="activity" title={labels.activityAudit} desc={labels.activityAuditDesc} onClick={() => openSettingsView("activity")}  menuEnabled={!isCustom || isCustomPosMenuVisible("settings.activity", menuPolicy, true)} locked={isSettingLocked("activity") || !menuVisible("settings.activity")} /> : null}
             <MenuButton icon="payment" title={labels.payments} desc={labels.paymentsDesc} onClick={() => openSettingsView("payments")}  menuEnabled={!isCustom || isCustomPosMenuVisible("settings.payments", menuPolicy, true)} locked={isSettingLocked("payments") || !menuVisible("settings.payments")} compact />
@@ -3689,16 +3696,17 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
             <MenuButton icon="language" title={labels.language} desc={labels.languageDesc}  onClick={() => !menuVisible("settings.language") ? setItLockedMenu(lang === "th" ? "เปลี่ยนภาษา" : "Change Language") : setLanguagePopupOpen(true)} menuEnabled={!isCustom || isCustomPosMenuVisible("settings.language", menuPolicy, true)} locked={!menuVisible("settings.language")} />
             <MenuButton icon="language" title={labels.mainMenuPlacement} desc={labels.mainMenuPlacementDesc}  onClick={() => !menuVisible("settings.placement") ? setItLockedMenu(lang === "th" ? "สลับแถบเมนูหลัก" : "Main Menu Placement") : setMenuPlacementPopupOpen(true)} menuEnabled={!isCustom || isCustomPosMenuVisible("settings.placement", menuPolicy, true)} locked={!menuVisible("settings.placement")} />
             {!isStoreSpecificSettingHidden("display") ? <MenuLink icon="display" title={labels.display} desc={labels.displayDesc} href="/preview/pos/customer-display"  menuEnabled={!isCustom || isCustomPosMenuVisible("settings.display", menuPolicy, true)} locked={isSettingLocked("display") || !menuVisible("settings.display")} onLocked={() => !menuVisible("settings.display") ? setItLockedMenu(labels.display) : setPackageLockOpen(true)} /> : null}
+            {canManageTableQr?<TableQrSettingsMenuPortal lang={lang} timelineEnabled={timelineEnabled} menuPolicy={menuPolicy} isCustom={isCustom}/>:null}
           </div>
         ) : null}
 
-        {view === "recycling_cashier_date" && isCustom && canManageRecyclingCashierDate ? <RecyclingCashierDateSettings onBack={()=>setView("menu")}/> : null}
-        {view === "receipt_layout" && isCustom && canManageReceiptLayout && menuVisible("settings.printers") ? <CustomReceiptLayoutSettings onBack={()=>setView("menu")}/> : null}
-        {view === "branding" && isCustom && canManage && menuVisible("settings.branding") ? <CustomBrandingSettings lang={lang} onBack={()=>setView("menu")}/> : null}
-        {view === "store" ? (
+        {view === "recycling_cashier_date" && viewAllowed(view) && isCustom && canManageRecyclingCashierDate ? <RecyclingCashierDateSettings onBack={()=>setView("menu")}/> : null}
+        {view === "receipt_layout" && viewAllowed(view) && isCustom && canManageReceiptLayout && menuVisible("settings.printers") ? <CustomReceiptLayoutSettings onBack={()=>setView("menu")}/> : null}
+        {view === "branding" && viewAllowed(view) && isCustom && canManage && menuVisible("settings.branding") ? <CustomBrandingSettings lang={lang} onBack={()=>setView("menu")}/> : null}
+        {view === "store" && viewAllowed(view) ? (
           <StorePanel labels={labels} store={store} setStore={setStore} onBack={() => setView("menu")} canManage={canManage} reportStatus={reportStatus} />
         ) : null}
-        {view === "branches" ? (
+        {view === "branches" && viewAllowed(view) ? (
           <BranchPanel
             labels={labels}
             branches={branches}
@@ -3710,7 +3718,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
             reportStatus={reportStatus}
           />
         ) : null}
-        {view === "devices" ? (
+        {view === "devices" && viewAllowed(view) ? (
           <DevicePanel
             labels={labels}
             lang={lang}
@@ -3727,7 +3735,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
             reportStatus={reportStatus}
           />
         ) : null}
-        {view === "printers" ? (
+        {view === "printers" && viewAllowed(view) ? (
           <div className="grid gap-4">
             <div>
               <ActionButton variant="plain" onClick={() => setView("menu")}>
@@ -3737,7 +3745,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
             <PrintersModule lang={lang} />
           </div>
         ) : null}
-        {view === "activity" ? (
+        {view === "activity" && viewAllowed(view) ? (
           <ActivityAuditPanel
             labels={labels}
             lang={lang}
@@ -3746,7 +3754,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
             reportStatus={reportStatus}
           />
         ) : null}
-        {view === "payments" ? (
+        {view === "payments" && viewAllowed(view) ? (
           <PaymentPanel
             labels={labels}
             lang={lang}
@@ -3759,7 +3767,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
             reportStatus={reportStatus}
           />
         ) : null}
-        {view === "inet_nops" ? (
+        {view === "inet_nops" && viewAllowed(view) ? (
           <InetNopsSettingsPanel
             lang={lang}
             branches={branches}
@@ -3769,7 +3777,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
             reportStatus={reportStatus}
           />
         ) : null}
-        {view === "taxes" ? (
+        {view === "taxes" && viewAllowed(view) ? (
           <TaxPanel
             labels={labels}
             taxSettings={taxSettings}
@@ -3781,7 +3789,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
             reportStatus={reportStatus}
           />
         ) : null}
-        {view === "notifications" ? (
+        {view === "notifications" && viewAllowed(view) ? (
           <NotificationPanel
             labels={labels}
             lang={lang}
@@ -3794,19 +3802,19 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
             reportStatus={reportStatus}
           />
         ) : null}
-        {view === "users" ? <PosUsersModule lang={lang} embedded onBack={() => setView("menu")} /> : null}
+        {view === "users" && viewAllowed(view) ? <PosUsersModule lang={lang} embedded onBack={() => setView("menu")} /> : null}
       </section>
       {savePopup ? <SaveSuccessPopup labels={labels} message={savePopup} onClose={() => setSavePopup("")} /> : null}
-      {languagePopupOpen ? <LanguageSettingsPopup lang={lang} labels={labels} onClose={() => setLanguagePopupOpen(false)} /> : null}
-      {currencyPopupOpen ? <CurrencySettingsPopup onClose={() => setCurrencyPopupOpen(false)} lang={lang} canManage={canManage} /> : null}
-      {menuPlacementPopupOpen ? (
+      {languagePopupOpen && menuVisible("settings.language") ? <LanguageSettingsPopup lang={lang} labels={labels} onClose={() => setLanguagePopupOpen(false)} /> : null}
+      {currencyPopupOpen && menuVisible("settings.currency") ? <CurrencySettingsPopup onClose={() => setCurrencyPopupOpen(false)} lang={lang} canManage={canManage} /> : null}
+      {menuPlacementPopupOpen && menuVisible("settings.placement") ? (
         <MainMenuPlacementPopup
           labels={labels}
           onClose={() => setMenuPlacementPopupOpen(false)}
           onSaved={() => reportStatus(labels.saved, { popup: true })}
         />
       ) : null}
-      <PosSupportPushSettingsModal open={pushSettingsOpen} onClose={() => setPushSettingsOpen(false)} lang={lang === "en" ? "en" : "th"} />
+      <PosSupportPushSettingsModal open={pushSettingsOpen && menuVisible("settings.push_notifications")} onClose={() => setPushSettingsOpen(false)} lang={lang === "en" ? "en" : "th"} />
       <PackageLockDialog lang={lang} open={packageLockOpen} onClose={() => setPackageLockOpen(false)} />
       <ItMenuLockDialog lang={lang} open={itLockedMenu !== null} menuLabel={itLockedMenu ?? undefined} onClose={() => setItLockedMenu(null)} />
     </main>

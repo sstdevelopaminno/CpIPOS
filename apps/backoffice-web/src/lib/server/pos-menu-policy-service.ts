@@ -73,3 +73,11 @@ export async function assertPosMenuPageAllowed(tenantId: string, path: string, e
     notFound();
   }
 }
+
+/** Explicitly opted-in management API check. Do not gate background printing,
+ * settlement, shift, or other shared runtime reads on a navigation switch. */
+export async function isPosManagementMenuAllowed(tenantId: string | null | undefined, menuKey: string): Promise<boolean> {
+  if (!tenantId) return false;
+  if (!await isTenantCustomPosPackage(tenantId)) return true;
+  return isCustomPosMenuVisible(menuKey, await getTenantPosMenuOverrides(tenantId), true);
+}

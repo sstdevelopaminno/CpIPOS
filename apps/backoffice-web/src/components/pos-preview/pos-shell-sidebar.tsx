@@ -129,9 +129,10 @@ export function PosShellSidebar({ lang, settingsLabel, placement }: Props) {
     let cancelled = false;
     async function loadFeatures() {
       try {
-        const response = await fetch("/api/pos/features", { cache: "no-store" });
+        const response = await fetch("/api/pos/features?refresh=1", { cache: "no-store" });
         const body = (await response.json().catch(() => null)) as { data?: { features?: Record<string, boolean>; menu_policy?: Record<string, boolean>; is_custom?: boolean; is_internal_test_full?:boolean; finance_access?:boolean; sales_modes?:{optical_retail?:boolean;recycling?:boolean} } | null } | null;
-        if (!cancelled && response.ok) {
+        if (!response.ok || !body?.data?.features || !body.data.menu_policy || typeof body.data.is_custom !== "boolean") throw new Error("POS menu policy unavailable");
+        if (!cancelled) {
           setEnabledFeatures(body?.data?.features ?? {});
           setMenuPolicy(body?.data?.menu_policy ?? {});
           setIsCustom(body?.data?.is_custom === true);
@@ -141,12 +142,12 @@ export function PosShellSidebar({ lang, settingsLabel, placement }: Props) {
           setPolicyReady(true);
         }
       } catch {
-        if (!cancelled){setEnabledFeatures({});setOpticalMenuAllowed(false);setRecyclingMenuAllowed(false);setFinanceAllowed(false);}
+        if (!cancelled){setPolicyReady(false);setEnabledFeatures(null);setOpticalMenuAllowed(false);setRecyclingMenuAllowed(false);setFinanceAllowed(false);}
       }
     }
     // Refresh the IT menu policy when staff returns to this tab after an IT
     // change. Do not poll Vercel every few seconds: one read on focus suffices.
-    let lastRefresh = Date.now();
+    let lastRefresh = 0;
     function onFocus() {
       if (Date.now() - lastRefresh < 5_000) return;
       lastRefresh = Date.now();

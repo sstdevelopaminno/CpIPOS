@@ -1,3 +1,4 @@
+import { isPosManagementMenuAllowed } from "@/lib/server/pos-menu-policy-service";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import { appendAuditLog } from "@/lib/audit-log";
@@ -167,6 +168,7 @@ function canActorEditTarget(input: { actorRole: BranchRole | null | undefined; a
 async function getPosUsersAuthContext(requiredPermission: PosPermission): Promise<AuthContext> {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.users")) throw new PosGuardError("pos_menu_disabled", "Menu disabled by IT.", 403);
     await requirePosApiFeature(auth, "user_management");
     return auth;
   } catch (error) {
@@ -420,6 +422,7 @@ export async function GET(request: Request) {
   } catch (error) {
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
+    if (error instanceof PosGuardError && error.code === "pos_menu_disabled") return fail(error.code,error.message,error.status);
     if (error instanceof Error && error.message === "forbidden_branch_scope") return fail("forbidden_branch_scope", "Cross-branch access is not allowed.", 403);
     return fail("unauthorized", error instanceof Error ? error.message : "Authentication failed.", 401);
   }
@@ -578,6 +581,7 @@ export async function PATCH(request: Request) {
   } catch (error) {
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
+    if (error instanceof PosGuardError && error.code === "pos_menu_disabled") return fail(error.code,error.message,error.status);
     if (error instanceof Error && error.message === "forbidden_branch_scope") return fail("forbidden_branch_scope", "Cross-branch access is not allowed.", 403);
     return fail("unauthorized", error instanceof Error ? error.message : "Authentication failed.", 401);
   }
@@ -748,6 +752,7 @@ export async function POST(request: Request) {
   } catch (error) {
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
+    if (error instanceof PosGuardError && error.code === "pos_menu_disabled") return fail(error.code,error.message,error.status);
     if (error instanceof Error && error.message === "forbidden_branch_scope") return fail("forbidden_branch_scope", "Cross-branch access is not allowed.", 403);
     return fail("unauthorized", error instanceof Error ? error.message : "Authentication failed.", 401);
   }
@@ -789,6 +794,7 @@ export async function DELETE(request: Request) {
   } catch (error) {
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
+    if (error instanceof PosGuardError && error.code === "pos_menu_disabled") return fail(error.code,error.message,error.status);
     if (error instanceof Error && error.message === "forbidden_branch_scope") return fail("forbidden_branch_scope", "Cross-branch access is not allowed.", 403);
     return fail("unauthorized", error instanceof Error ? error.message : "Authentication failed.", 401);
   }
