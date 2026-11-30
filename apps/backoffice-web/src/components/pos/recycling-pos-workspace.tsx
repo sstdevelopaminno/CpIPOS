@@ -600,12 +600,13 @@ export function RecyclingPosWorkspace({ products, tenantId, branchId, mediaByPro
         return;
       }
       const committedId = body.data.transaction.id;
+      const confirmedAt = Date.now();
       setPosted({
         id: committedId,
         receipt_no: body.data.transaction.receipt_no,
         total_minor: Number(body.data.transaction.total_minor ?? 0),
         printRequestId: currentRequestId,
-        direction, confirmedAt:Date.now()
+        direction, confirmedAt
       });
       requestIdRef.current = "";
       setDocumentOverride(null);
