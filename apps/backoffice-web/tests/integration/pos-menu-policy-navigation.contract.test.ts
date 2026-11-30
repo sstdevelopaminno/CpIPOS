@@ -49,8 +49,8 @@ describe("POS tenant menu toggle regression", () => {
     expect(settings).toContain('if (!menuVisible("settings." + viewKey)) {');
   });
   it("retains injected Order Kitchen / Table QR cards and locks them on selection", () => {
-    expect(settingsPage).toContain("getTenantPosMenuOverrides(scope.session.tenant_id)");
-    expect(settingsPage).toContain("menuPolicy={settingsMenuPolicy}");
+    expect(settingsPage).toContain("isTenantCustomPosPackage(scope.session.tenant_id)");
+    expect(settings).toContain("menuPolicy={menuPolicy}");
     expect(qrPortal).toContain('isPosMenuEnabled("settings.order_kitchen", menuPolicy)');
     expect(qrPortal).toContain('isPosMenuEnabled("settings.table_qr", menuPolicy)');
     expect(qrPortal).toContain("timelineEnabled");
@@ -116,7 +116,7 @@ describe("POS tenant menu toggle regression", () => {
       expect(component).toContain("lastRefresh < 5_000");
     }
     // A failed /api/pos/features response must not grant or display unauthorized menus.
-    expect(more).toContain('if (!response.ok || !body?.data?.features || !body.data.menu_policy) {');
+    expect(more).toContain('typeof body.data.is_custom !== "boolean"');
     expect(more).toContain("setPolicyReady(false); // Fail closed");
     expect(more).toContain("setPolicyError(");
   });
