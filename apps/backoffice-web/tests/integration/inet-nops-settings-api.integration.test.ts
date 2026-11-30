@@ -5,6 +5,8 @@ const loadInetNopsSettings = vi.fn();
 const saveInetNopsSettings = vi.fn();
 const testInetNopsProviderConnection = vi.fn();
 
+const menuAllowed = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/server/pos-menu-policy-service", () => ({ isPosManagementMenuAllowed: menuAllowed }));
 vi.mock("@/lib/pos-api-auth", () => ({ getPosApiAuthContext }));
 vi.mock("@/lib/services/inet-nops-settings-service", () => ({
   loadInetNopsSettings,
@@ -39,6 +41,7 @@ const settings = {
 describe("INET NOPS settings API", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    menuAllowed.mockResolvedValue(true);
     getPosApiAuthContext.mockResolvedValue(auth);
   });
 
