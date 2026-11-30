@@ -38,14 +38,15 @@ export function PosCustomerDisplayV2AutoReview({ lang,orientation,previewPhase }
     branch_name: lang === "th" ? "สาขาทดสอบ Preview" : "Preview Test Branch",
     device_name: "POS-01",
     order_no: "#PV-20260820-001",
-    items: ITEMS,
+    items: phase === "idle" ? [] : ITEMS,
     total_amount: 255,
     cash_received: phase === "cash" || phase === "paid" ? 500 : null,
     change_amount: phase === "cash" || phase === "paid" ? 245 : null,
     payment_qr_url: null,
+    payment_method: phase === "qr" ? "bank_transfer" : phase === "cash" || phase === "paid" ? "cash" : null,
     media_urls: []
   };
 
-  if(orientation)return <div style={{width:"100vw",height:"100dvh",overflow:"hidden"}}><CustomerDisplayOrientationFrame orientation={orientation}><PosCustomerDisplayV2Screen lang={lang} state={state} /></CustomerDisplayOrientationFrame></div>;
-  return <PosCustomerDisplayV2Screen lang={lang} state={state} />;
+  if(orientation)return <div style={{width:"100vw",height:"100dvh",overflow:"hidden"}}><CustomerDisplayOrientationFrame orientation={orientation}><PosCustomerDisplayV2Screen lang={lang} state={state} demo /></CustomerDisplayOrientationFrame></div>;
+  return <PosCustomerDisplayV2Screen lang={lang} state={state} demo />;
 }

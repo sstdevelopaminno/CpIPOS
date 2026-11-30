@@ -25,7 +25,8 @@ describe("terminal-scoped Customer Display orientation",()=>{
   const s=source("components/pos/customer-display-orientation-frame.tsx");
   expect(s).toContain("rotate(90deg)");expect(s).toContain("rotate(-90deg)");
   expect(s).toContain("width:100dvh;height:100vw");
-  expect(s).toContain("grid-template-rows:minmax(0,64%) minmax(0,36%)");
+  expect(s).not.toContain(".cdv2-layout");
+  expect(source("components/pos/pos-customer-display-v2-screen.tsx")).toContain("grid-template-rows:auto minmax(0,1fr) auto");
   expect(s).toContain("cdv2-oriented-surface");
  });
  it("shows two simulated screens and never mounts a second cashier or publishes demo sales",()=>{

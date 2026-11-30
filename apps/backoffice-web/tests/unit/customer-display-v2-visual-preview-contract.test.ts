@@ -69,7 +69,7 @@ describe("customer display v2 visual preview contract", () => {
 
   it("keeps the existing POS preview protected", () => {
     expect(protectedPage).toContain('requirePosPagePermission("customer_display:manage")');
-    expect(protectedPage).toContain("PosCustomerDisplayV2VisualPreview");
+    expect(protectedPage).toContain("PosCustomerDisplayV2AutoReview");
   });
 
   it("provides a public mock-only review that exercises the same transparent live renderer", () => {
