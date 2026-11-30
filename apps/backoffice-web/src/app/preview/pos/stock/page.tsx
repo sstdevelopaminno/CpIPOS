@@ -2,6 +2,7 @@ import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
+import { RwBulkCatalogEntry } from "@/components/pos-preview/rw-bulk-catalog-entry";
 import { RwWarehouseLockedWorkspace } from "@/components/pos-preview/rw-warehouse-locked-workspace";
 import type { BranchRole } from "@pos/shared-types";
 import { PosBackButton } from "@/components/pos-preview/pos-back-button";
@@ -180,12 +181,14 @@ export default async function PosStockPage({
   let branchScopeWarning = "";
   let rwDataWarning = "";
   let warehouseView = false;
+  let bulkView = false;
   let canSelectBranch = false;
   let rwCatalogEnabled = false;
 
   try {
     const resolvedSearchParams = (await searchParams) ?? {};
     warehouseView = retailWholesale && resolvedSearchParams.stock_scope === "warehouse";
+    bulkView = retailWholesale && !warehouseView && resolvedSearchParams.view === "bulk-add";
     const cookieStore = await cookies();
     const cookieFallback = readBoolCookie(cookieStore.get(POS_ALLOW_NEGATIVE_STOCK_COOKIE)?.value);
     const fallbackAllowNegativeStock = cookieFallback ?? envFallbackAllowNegativeStock();
@@ -258,6 +261,14 @@ export default async function PosStockPage({
     if (retailWholesale && canManageCatalog && selectedBranchId===auth.branchId && process.env.RW_CATALOG_ENABLED==="true") {
       const release=await supabase.from("rw_live_branch_release").select("stage,catalog_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).maybeSingle();
       rwCatalogEnabled=!release.error&&release.data?.stage==="readiness"&&release.data.catalog_enabled===true;
+    }
+    // Bulk entry uses the same authenticated branch scope, but needs only category data.
+    if(bulkView){
+      const registry=await supabase.from("product_categories").select("name").eq("tenant_id",auth.tenantId!).eq("branch_id",selectedBranchId).order("name").limit(1000);
+      if(registry.error)throw new Error("Failed to load bulk catalogue categories.");
+      const bulkCategories=mergeCategoryCountItems((registry.data??[]).map(r=>({name:String(r.name??""),productCount:0})),th?"th":"en");
+      const manage=canManageCatalog&&selectedBranchId===auth.branchId&&(!requestedBranchId||requestedBranchId===selectedBranchId);
+      return <RwBulkCatalogEntry th={th} branchId={selectedBranchId} branchName={selectedBranchName} categories={bulkCategories} canManage={manage} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
     }
     // The inactive warehouse workspace has no branch stock query or branch totals.
     if (warehouseView) return (
@@ -629,6 +640,7 @@ export default async function PosStockPage({
                 </div>
               </div>
             </details>
+            {!warehouseView&&retailWholesale&&canManageCatalog&&<Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}</Link>}
             {!warehouseView ? retailWholesale ? <RwProductPopup th={th} branchId={selectedBranchId} categories={categoryList} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
               th={th}
               categories={categoryList}
