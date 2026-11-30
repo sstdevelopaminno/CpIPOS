@@ -1,4 +1,6 @@
 ﻿import { buildCustomerDisplayV2Channel } from "@/lib/customer-display-v2";
+import { cookies } from "next/headers";
+import { customerDisplayOrientationCookie,parseCustomerDisplayOrientation } from "@/lib/customer-display-orientation";
 import { fail, ok } from "@/lib/http";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { PosGuardError, requirePermission, requirePosSession } from "@/lib/pos-session-guard";
@@ -75,12 +77,16 @@ export async function GET() {
       }
     });
 
+    const key=customerDisplayOrientationCookie({tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,id:deviceId,code:deviceCode});
+    const orientation=key?parseCustomerDisplayOrientation((await cookies()).get(key)?.value):"auto";
     const response = ok({
+      orientation,
       channel,
       device_id: deviceId,
       device_code: deviceCode,
       data
     });
+    response.headers.set("Cache-Control","private, no-store");
     response.headers.set("x-pos-customer-display-cache", source);
     response.headers.set("x-pos-customer-display-v2-native-ms", String(Date.now() - startedAt));
     return response;

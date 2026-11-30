@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { PosCustomerDisplayV2Screen, type CustomerDisplayV2Phase, type CustomerDisplayV2ScreenState } from "@/components/pos/pos-customer-display-v2-screen";
+import { CustomerDisplayOrientationFrame } from "@/components/pos/customer-display-orientation-frame";
+import type { CustomerDisplayOrientation } from "@/lib/customer-display-orientation";
 import type { Language } from "@/lib/i18n";
 
 const STEPS: Array<{ phase: CustomerDisplayV2Phase; durationMs: number }> = [
@@ -18,15 +20,16 @@ const ITEMS = [
   { product_id: "water", name: "น้ำดื่ม", quantity: 2, price: 20 }
 ];
 
-export function PosCustomerDisplayV2AutoReview({ lang }: { lang: Language }) {
+export function PosCustomerDisplayV2AutoReview({ lang,orientation,previewPhase }: { lang: Language;orientation?:CustomerDisplayOrientation;previewPhase?:CustomerDisplayV2Phase }) {
   const [stepIndex, setStepIndex] = useState(0);
-  const phase = STEPS[stepIndex]?.phase ?? "idle";
+  const phase = previewPhase ?? STEPS[stepIndex]?.phase ?? "idle";
 
   useEffect(() => {
+    if(previewPhase)return;
     const current = STEPS[stepIndex] ?? STEPS[0];
     const timer = window.setTimeout(() => setStepIndex((index) => (index + 1) % STEPS.length), current.durationMs);
     return () => window.clearTimeout(timer);
-  }, [stepIndex]);
+  }, [stepIndex,previewPhase]);
 
   const state: CustomerDisplayV2ScreenState = {
     phase,
@@ -43,5 +46,6 @@ export function PosCustomerDisplayV2AutoReview({ lang }: { lang: Language }) {
     media_urls: []
   };
 
+  if(orientation)return <div style={{width:"100vw",height:"100dvh",overflow:"hidden"}}><CustomerDisplayOrientationFrame orientation={orientation}><PosCustomerDisplayV2Screen lang={lang} state={state} /></CustomerDisplayOrientationFrame></div>;
   return <PosCustomerDisplayV2Screen lang={lang} state={state} />;
 }

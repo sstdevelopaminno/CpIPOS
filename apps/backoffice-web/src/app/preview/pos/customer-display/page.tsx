@@ -9,6 +9,6 @@ export default async function PosPreviewCustomerDisplayPage() {
   await assertPosMenuPageAllowed(posMenuScope.session.tenant_id, "/preview/pos/customer-display");
   const scope = await requirePosPagePermission("customer_display:manage");
   const lang = await getCurrentLanguage();
-  return <PosCustomerDisplayV2Setup lang={lang} terminal={{ id: scope.session.device_id ?? null, code: scope.session.device_code ?? null, branchName: scope.branch?.name ?? null }} />;
+  return <PosCustomerDisplayV2Setup lang={lang} terminal={{ tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,id: scope.session.device_id ?? null, code: scope.session.device_code ?? null, branchName: scope.branch?.name ?? null }} />;
 }
 
