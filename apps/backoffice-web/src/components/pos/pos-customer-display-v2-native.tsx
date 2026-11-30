@@ -84,6 +84,7 @@ function toScreenState(payload: CustomerDisplayV2Payload): CustomerDisplayV2Scre
     cash_received: payload.cash_received,
     change_amount: payload.change_amount,
     payment_qr_url: payload.payment_qr_url,
+    payment_method: payload.payment_method,
     media_urls: Array.isArray(payload.media_urls) ? payload.media_urls : []
   };
 }
@@ -202,56 +203,7 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
       data-cdv2-transfer-paid={hideCashRowsForTransferPaid ? "1" : "0"}
       style={{ width: "100vw", height: "100dvh", minHeight: "100vh", overflow: "hidden", overscrollBehavior: "none" }}
     >
-      <style>{`
-        [data-cdv2-native="1"],
-        [data-cdv2-native="1"] .cdv2-screen {
-          width: 100% !important;
-          height: 100% !important;
-          min-height: 0 !important;
-          overflow: hidden !important;
-          overscroll-behavior: none;
-        }
-
-        @media (orientation: landscape) {
-          [data-cdv2-native="1"] .cdv2-layout {
-            grid-template-columns: minmax(0, 1.55fr) minmax(180px, .75fr) !important;
-            grid-template-rows: minmax(0, 1fr) !important;
-          }
-          [data-cdv2-native="1"] .cdv2-transaction {
-            border-right: 1px solid #dbe3ec !important;
-            border-bottom: 0 !important;
-          }
-          [data-cdv2-native="1"] .cdv2-media {
-            padding: clamp(10px, 2vw, 22px) !important;
-          }
-          [data-cdv2-native="1"] .cdv2-qr-block {
-            gap: clamp(6px, 1.4vh, 14px) !important;
-          }
-          [data-cdv2-native="1"] .cdv2-qr-img,
-          [data-cdv2-native="1"] .cdv2-qr-placeholder {
-            width: min(72%, 42vh, 260px) !important;
-            max-height: 52vh;
-          }
-          [data-cdv2-native="1"] .cdv2-qr-amount {
-            font-size: clamp(25px, 3.25vw, 48px) !important;
-          }
-          [data-cdv2-native="1"] .cdv2-powered {
-            display: block !important;
-          }
-        }
-
-        @media (orientation: landscape) and (max-width: 620px) {
-          [data-cdv2-native="1"] .cdv2-layout {
-            grid-template-columns: minmax(0, 1.62fr) minmax(150px, .72fr) !important;
-          }
-          [data-cdv2-native="1"] .cdv2-header {
-            padding: 10px 12px !important;
-          }
-          [data-cdv2-native="1"] .cdv2-summary {
-            padding: 9px 12px !important;
-          }
-        }
-      `}</style>
+      <style>{`[data-cdv2-native="1"] .cdv2-screen {width:100%;height:100%;min-height:0;overflow:hidden;overscroll-behavior:none;}`}</style>
       {hideCashRowsForTransferPaid ? (
         <style>{`[data-cdv2-transfer-paid="1"] .cdv2-cash-detail { display: none; }`}</style>
       ) : null}
