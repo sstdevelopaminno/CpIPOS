@@ -1,3 +1,4 @@
+import { isPosManagementMenuAllowed } from "@/lib/server/pos-menu-policy-service";
 import { NextResponse } from "next/server";
 import { PosGuardError, requirePosSession } from "@/lib/pos-session-guard";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
@@ -52,6 +53,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const scope = await requirePosSession();
+    if (!await isPosManagementMenuAllowed(scope.session.tenant_id, "settings.language")) throw new PosGuardError("pos_menu_disabled", "Menu disabled by IT.", 403);
     const body = (await request.json().catch(() => null)) as Body | null;
     const raw = String(body?.language ?? "").trim();
     if (raw !== "th" && raw !== "en" && raw !== "lo") {
