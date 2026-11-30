@@ -72,8 +72,8 @@ export function WindowsNativePrintAgent() {
     let priorityPollUntil = 0;
     let urgentWakePending = false;
     let warmRequested = false;
-    // Only the authenticated Windows POS profile flagged for fast HTML
-    // printing gets a shorter *idle* safety poll. Other tenants retain the
+    // Only an authenticated Windows POS profile opted into fast HTML or
+    // fast wake gets a shorter *idle* safety poll. Other tenants retain the
     // existing 12/30s cadence, and no polling occurs without local bridge.
     let enrolledFastPrinter = false;
     let authenticatedFastIdlePollMs: 5000 | null = null;
@@ -93,9 +93,9 @@ export function WindowsNativePrintAgent() {
       let nextMs = Date.now() < priorityPollUntil ? 1_000 : (idlePolls > 7 ? 30_000 : 12_000);
       try {
         const data = await command({ action: "claim" }, abort.signal);
-        const response = data as { jobs?: Job[]; prewarm_fast_html?: boolean; fast_idle_poll_ms?: number | null; stale_job_held?: boolean; unsupported_job_held?: boolean };
+        const response = data as { jobs?: Job[]; prewarm_fast_html?: boolean; fast_wake?: boolean; fast_idle_poll_ms?: number | null; stale_job_held?: boolean; unsupported_job_held?: boolean };
         if (!Array.isArray(response.jobs)) throw new Error("windows_agent_invalid_claim");
-        enrolledFastPrinter = response.prewarm_fast_html === true;
+        enrolledFastPrinter = response.prewarm_fast_html === true || response.fast_wake === true;
         authenticatedFastIdlePollMs = response.fast_idle_poll_ms === 5000 ? 5000 : null;
         // Only prewarm when the authenticated claim identifies a printer
         // enrolled in fast HTML mode for this exact Windows POS session.

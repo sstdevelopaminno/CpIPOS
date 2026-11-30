@@ -98,6 +98,13 @@ export async function POST(req: Request) {
     const fastIdlePollMs = profiles.some(profile =>
       asRecord(profile.metadata).windows_fast_idle_poll_ms === 5000) ? 5000 : null;
 
+    // An older native bridge can prime the existing queue without supporting
+    // persistent HTML rendering. Only an explicitly assigned profile may opt in.
+    const fastWake = profiles.some(profile => {
+      const metadata = asRecord(profile.metadata);
+      return metadata.windows_receipt_fast_wake === true && metadata.windows_fast_idle_poll_ms === 5000;
+    });
+
     const agentName = `Windows Native POS · ${session.device_code}`;
     const lookup = db.from("print_agents").select(AGENT_COLUMNS)
       .eq("tenant_id", session.tenant_id)
@@ -156,7 +163,7 @@ export async function POST(req: Request) {
       });
       const job = jobs[0] ?? null;
       if (!job) return storeNoCache(ok({ jobs: [], prewarm_fast_html: prewarmFastHtml,
-        fast_idle_poll_ms: fastIdlePollMs }));
+        fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs }));
       // Never reprint a sale completed while this Windows station was offline.
       // The leased stale job is explicitly parked as failed, not replayed.
       if (!Number.isFinite(Date.parse(job.created_at)) ||
@@ -167,7 +174,7 @@ export async function POST(req: Request) {
           error_code: "windows_receipt_stale_manual_review_required",
           error_message: "Windows was unavailable; print manually after verifying physical receipts."
         });
-        return storeNoCache(ok({ jobs: [], stale_job_held: true, prewarm_fast_html: prewarmFastHtml, fast_idle_poll_ms: fastIdlePollMs }));
+        return storeNoCache(ok({ jobs: [], stale_job_held: true, prewarm_fast_html: prewarmFastHtml, fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs }));
       }
       const metadata = asRecord(job.metadata);
       const html = typeof metadata.payload_html === "string" ? metadata.payload_html : "";
@@ -185,14 +192,14 @@ export async function POST(req: Request) {
           error_code: "windows_receipt_unsupported_payload",
           error_message: "Windows job is not an assigned HTML document or an authorized printer-kick drawer command."
         });
-        return storeNoCache(ok({ jobs: [], unsupported_job_held: true, prewarm_fast_html: prewarmFastHtml, fast_idle_poll_ms: fastIdlePollMs }));
+        return storeNoCache(ok({ jobs: [], unsupported_job_held: true, prewarm_fast_html: prewarmFastHtml, fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs }));
       }
       const orderNo = typeof asRecord(job.payload_json).order_no === "string"
         ? String(asRecord(job.payload_json).order_no)
         : typeof metadata.order_no === "string" ? metadata.order_no : null;
       return storeNoCache(ok({
         prewarm_fast_html: prewarmFastHtml,
-        fast_idle_poll_ms: fastIdlePollMs,
+        fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs,
         jobs: [{
           id: job.id,
           agent_attempt_id: job.agent_attempt_id,
