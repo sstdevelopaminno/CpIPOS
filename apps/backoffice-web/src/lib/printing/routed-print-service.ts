@@ -89,6 +89,7 @@ async function queueOnRoute(args: {
   orderId: string | null;
   kitchenTicketId?: string | null;
   idempotencyKey?: string | null;
+  maxRetryCount?: number;
   printerRole: "receipt" | "kitchen" | "report";
   payloadText: string;
   payloadJson?: JsonRecord;
@@ -103,6 +104,7 @@ async function queueOnRoute(args: {
       kitchenTicketId: args.kitchenTicketId ?? null,
       idempotencyKey: buildRoutePrintIdempotencyKey({ baseKey: args.idempotencyKey, kitchenTicketId: args.kitchenTicketId, route: args.route, copy }),
       printerRole: args.printerRole,
+      maxRetryCount: args.maxRetryCount,
       payloadText: args.payloadText,
       payloadJson: args.payloadJson ?? {},
       metadata: {
@@ -243,6 +245,9 @@ export async function queueRoutedSalesReceipt(args: {
       auth: args.auth,
       route,
       orderId: args.order.id,
+      // Original paid receipt: deduplicate replayed payment requests per route/copy.
+      // Explicit receipt-history reprints use a separate path.
+      idempotencyKey: `sales-receipt:${args.order.id}`,
       printerRole: "receipt",
       payloadText: payload,
       payloadJson: {
@@ -883,6 +888,7 @@ export async function queueRoutedSalesSummaryReport(args: {
   routes = routes.filter((route) => {
     const meta = asRecord(route.printer.metadata);
     return meta.target_runtime !== "windows_native" &&
+      (route.printer.printer_role === "receipt" || route.printer.printer_role === "report") &&
       (!route.runtimeDeviceCode || route.runtimeDeviceCode === safeCode);
   });
   if (!routes.length) return [];
@@ -903,7 +909,10 @@ export async function queueRoutedSalesSummaryReport(args: {
     route,
     orderId: null,
     idempotencyKey: "sales-summary:" + args.requestId,
-    printerRole: "report",
+    // The claim RPC matches the profile role; document_type still identifies a report.
+    printerRole: route.printer.printer_role,
+    // A lost acknowledgement does not prove that paper was not printed.
+    maxRetryCount: 1,
     payloadText: plainText,
     payloadJson: { document_type: "sales_summary_report", kind: args.kind },
     metadata: {
