@@ -1,3 +1,4 @@
+import { isPosManagementMenuAllowed } from "@/lib/server/pos-menu-policy-service";
 import { fail, ok } from "@/lib/http";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { loadPosSettingsSnapshot, updateStoreSettings, type StoreSettingsInput } from "@/lib/services/pos-settings-service";
@@ -23,6 +24,7 @@ export async function GET() {
 export async function PATCH(request: Request) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "settings:view" });
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.store")) return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
     const body = (await request.json()) as StoreSettingsInput;
     const store = await updateStoreSettings(auth, body);
     return ok({ store });
