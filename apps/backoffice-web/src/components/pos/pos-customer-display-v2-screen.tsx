@@ -1,5 +1,7 @@
 "use client";
 
+import React from "react";
+
 import type { Language } from "@/lib/i18n";
 
 export type CustomerDisplayV2Phase = "idle" | "cart" | "cash" | "qr" | "paid";
