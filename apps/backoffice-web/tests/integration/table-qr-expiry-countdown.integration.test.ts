@@ -21,7 +21,10 @@ const paymentLockRoute = source("../../src/app/api/pos/tables/[tableId]/payment-
 describe("Table QR timed/bill expiry and customer countdown contract", () => {
   it("exposes Table QR settings to management roles as a normal submenu after Customer Display", () => {
     expect(settingsPage).toContain('role === "owner" || role === "manager"');
-    expect(settingsPage).toContain("TableQrSettingsMenuPortal");
+    expect(settingsPage).toContain("canManageTableQr={canManageTableQr}");
+    const workspace = source("../../src/components/pos-preview/pos-settings-workspace.tsx");
+    expect(workspace).toContain("TableQrSettingsMenuPortal");
+    expect(workspace).toContain("menuPolicy={menuPolicy} isCustom={isCustom}");
     expect(settingsPage).not.toContain('href="/preview/pos/settings/table-qr"');
     expect(settingsMenuPortal).toContain('const CUSTOMER_DISPLAY_HREF = "/preview/pos/customer-display"');
     expect(settingsMenuPortal).toContain('customerDisplayCard.insertAdjacentElement("afterend", slot)');
