@@ -93,7 +93,7 @@ export function WindowsNativePrintAgent() {
       let nextMs = Date.now() < priorityPollUntil ? 1_000 : (idlePolls > 7 ? 30_000 : 12_000);
       try {
         const data = await command({ action: "claim" }, abort.signal);
-        const response = data as { jobs?: Job[]; prewarm_fast_html?: boolean; fast_idle_poll_ms?: number | null };
+        const response = data as { jobs?: Job[]; prewarm_fast_html?: boolean; fast_idle_poll_ms?: number | null; stale_job_held?: boolean; unsupported_job_held?: boolean };
         if (!Array.isArray(response.jobs)) throw new Error("windows_agent_invalid_claim");
         enrolledFastPrinter = response.prewarm_fast_html === true;
         authenticatedFastIdlePollMs = response.fast_idle_poll_ms === 5000 ? 5000 : null;
@@ -105,7 +105,11 @@ export function WindowsNativePrintAgent() {
         }
         const jobs = response.jobs ?? [];
         const job = jobs[0];
-        idlePolls = job ? 0 : idlePolls + 1;
+        // A held job is terminal on the server, not an empty queue. Drain the next
+        // job without replaying the held job or creating concurrent claims.
+        const heldJob = response.stale_job_held === true || response.unsupported_job_held === true;
+        idlePolls = job || heldJob ? 0 : idlePolls + 1;
+        if (heldJob) nextMs = 350;
         if (job && !stopped) {
           // Claim the next receipt/drawer job immediately after the previous
           // job has reached a terminal state. Agent still processes one at a time.

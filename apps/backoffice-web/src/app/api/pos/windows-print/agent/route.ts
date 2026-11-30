@@ -167,7 +167,7 @@ export async function POST(req: Request) {
           error_code: "windows_receipt_stale_manual_review_required",
           error_message: "Windows was unavailable; print manually after verifying physical receipts."
         });
-        return storeNoCache(ok({ jobs: [], stale_job_held: true }));
+        return storeNoCache(ok({ jobs: [], stale_job_held: true, prewarm_fast_html: prewarmFastHtml, fast_idle_poll_ms: fastIdlePollMs }));
       }
       const metadata = asRecord(job.metadata);
       const html = typeof metadata.payload_html === "string" ? metadata.payload_html : "";
@@ -185,7 +185,7 @@ export async function POST(req: Request) {
           error_code: "windows_receipt_unsupported_payload",
           error_message: "Windows job is not an assigned HTML document or an authorized printer-kick drawer command."
         });
-        return storeNoCache(ok({ jobs: [], unsupported_job_held: true }));
+        return storeNoCache(ok({ jobs: [], unsupported_job_held: true, prewarm_fast_html: prewarmFastHtml, fast_idle_poll_ms: fastIdlePollMs }));
       }
       const orderNo = typeof asRecord(job.payload_json).order_no === "string"
         ? String(asRecord(job.payload_json).order_no)

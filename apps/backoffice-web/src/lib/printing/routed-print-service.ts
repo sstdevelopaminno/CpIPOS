@@ -124,7 +124,7 @@ async function queueOnRoute(args: {
   return jobs;
 }
 
-async function loadBranchName(auth: AuthContext, fallback?: string | null) {
+async function loadBranchNameValue(auth: AuthContext) {
   const supabase = getSupabaseServiceClient();
   const { data } = await supabase
     .from("branches")
@@ -132,7 +132,11 @@ async function loadBranchName(auth: AuthContext, fallback?: string | null) {
     .eq("tenant_id", auth.tenantId!)
     .eq("id", auth.branchId!)
     .maybeSingle<{ name: string | null }>();
-  return String(data?.name ?? fallback ?? "Branch POS");
+  return data?.name ?? null;
+}
+
+async function loadBranchName(auth: AuthContext, fallback?: string | null) {
+  return String(await loadBranchNameValue(auth) ?? fallback ?? "Branch POS");
 }
 
 function storeTemplateFields(profile: Awaited<ReturnType<typeof loadReceiptStoreProfile>>) {
@@ -300,11 +304,12 @@ export async function queueRoutedPaymentNotice(args: {
   });
   if (routes.length === 0) return [];
 
-  const [storeProfile, sellerName] = await Promise.all([
+  const [storeProfile, sellerName, branchNameValue] = await Promise.all([
     loadReceiptStoreProfile(args.auth.tenantId!),
-    loadReceiptSellerName(args.auth, args.auth.userId, { seller_name: args.sellerName ?? null })
+    loadReceiptSellerName(args.auth, args.auth.userId, { seller_name: args.sellerName ?? null }),
+    loadBranchNameValue(args.auth)
   ]);
-  const branchName = await loadBranchName(args.auth, storeProfile?.display_name ?? storeProfile?.name);
+  const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
   const jobs = [];
   for (const route of routes) {
     const html = renderPaymentNoticeHtml({
