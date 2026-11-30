@@ -31,7 +31,7 @@ describe("release candidates use the public production POS origin and independen
     expect(main).toContain('native_app_version = "0.2.6"');
   });
   it("keeps two-screen display read-only, optional and separate from cashier controls", () => {
-    expect(main).toContain("Screen.AllScreens.FirstOrDefault(screen => !screen.Primary)");
+    expect(main).toContain("Screen.AllScreens.FirstOrDefault(screen => screen.DeviceName != cashierScreen.DeviceName)");
     expect(main).toContain("SyncCustomerDisplayAsync");
     expect(customerWindow).toContain("/customer-display/v2/native");
     expect(customerWindow).toContain("NavigationStarting");
