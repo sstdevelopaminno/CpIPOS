@@ -3,7 +3,6 @@ import { assertPosMenuPageAllowed, getTenantPosMenuOverrides, isTenantCustomPosP
 import { PrintersModule } from "@/components/backoffice/printers-module";
 import { PosSettingsWorkspace } from "@/components/pos-preview/pos-settings-workspace";
 import { PosPersonalSettings } from "@/components/pos-preview/pos-personal-settings";
-import { TableQrSettingsMenuPortal } from "@/components/pos-preview/table-qr-settings-menu-portal";
 import { loadRestaurantQrKitchenFlagsForScope } from "@/lib/services/restaurant-qr-kitchen-profile-service";
 import { getCurrentLanguage } from "@/lib/i18n";
 import { isCustomPosMenuVisible, isPosMenuEnabled } from "@/lib/pos-menu-policy";
@@ -59,10 +58,7 @@ export default async function PosLanguageSettingsPage() {
   });
   const role = String(scope.session.role ?? "").trim().toLowerCase();
   const canManageTableQr = role === "owner" || role === "manager";
-  const isCustom = canManageTableQr && await isTenantCustomPosPackage(scope.session.tenant_id);
-  const settingsMenuPolicy = canManageTableQr
-    ? await getTenantPosMenuOverrides(scope.session.tenant_id)
-    : {};
+  const isCustom = await isTenantCustomPosPackage(scope.session.tenant_id);
   const timelineEnabled = canManageTableQr && (await loadRestaurantQrKitchenFlagsForScope({
     tenantId: scope.session.tenant_id,
     branchId: scope.session.branch_id
@@ -70,8 +66,7 @@ export default async function PosLanguageSettingsPage() {
 
   return (
     <div className="h-full min-h-0 flex-1 bg-slate-50">
-      <PosSettingsWorkspace lang={lang} initialData={initialData} canManageReceiptLayout={canManageTableQr&&isCustom} canManageRecyclingCashierDate={canManageTableQr&&isCustom&&await isAuthorizedRecyclingTenant(scope.session.tenant_id)}/>
-      {canManageTableQr ? <TableQrSettingsMenuPortal lang={lang} timelineEnabled={timelineEnabled} menuPolicy={settingsMenuPolicy} isCustom={isCustom} /> : null}
+      <PosSettingsWorkspace lang={lang} initialData={initialData} initialIsCustom={isCustom} canManageTableQr={canManageTableQr} timelineEnabled={timelineEnabled} canManageReceiptLayout={canManageTableQr&&isCustom} canManageRecyclingCashierDate={canManageTableQr&&isCustom&&await isAuthorizedRecyclingTenant(scope.session.tenant_id)}/>
     </div>
   );
 }
