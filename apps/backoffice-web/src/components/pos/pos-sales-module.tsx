@@ -52,6 +52,7 @@ import { beginPosActionTrace, clearPosTraceEvents, endPosActionTrace, readPosTra
 import { naturalCompareTableCode } from "@/lib/table-management";
 import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-snapshot";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
+import { isCashBillConflict, canRecoverCashBill } from "./features/cash-payment-recovery";
 import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
 
 const EXTRA_LAO_SALES_LABELS: Record<string,string> = {
@@ -549,6 +550,9 @@ type TableBillOrderPayload = {
   channel?: string | null;
   external_order_code?: string | null;
   total_amount?: number;
+  subtotal?: number | null;
+  discount_amount?: number | null;
+  gp_amount?: number | null;
   tax_total?: number | null;
   metadata?: Record<string, unknown> | null;
   status: string;
@@ -8200,6 +8204,51 @@ export function PosSalesModule({
       );
 
       if (!response.ok || body.error) {
+        if (response.status === 409 || response.status === 422) {
+          if (isCashBillConflict(body.error?.code) && cashReviewOrder.table_id) {
+            // Discard the stale payment modal. Fetch the same table/order, never
+            // replay a payment or carry the entered cash into a new confirmation.
+            const tableId = cashReviewOrder.table_id;
+            const contextVersion = tableContextVersionRef.current;
+            setReceiptSession(null);
+            setReceiptSaved(false);
+            setCashReceivedInput("");
+            setCashReviewOrder(null);
+            setReviewOrder(null);
+            invalidateTableBillCache(tableId);
+            const blocked = localSaleLabel("ยังไม่สามารถยืนยันยอดบิลได้ กรุณาตรวจสอบบิลและให้ผู้จัดการตรวจสอบก่อนรับเงินอีกครั้ง", "Bill could not be verified. Review the bill with a manager before accepting payment again.");
+            try {
+              const fresh = await fetchJsonWithTimeout<TableBillResponseBody>(
+                buildTableBillContextUrl(tableId, { refresh: true }), { cache: "no-store" }, 12000, 0
+              );
+              const payload = fresh.body.data;
+              if (receiptModalClosedRef.current || contextVersion !== tableContextVersionRef.current ||
+                  selectedTableRef.current?.id !== tableId) return;
+              if (!fresh.response.ok || fresh.body.error || !payload ||
+                  !canRecoverCashBill(payload, cashReviewOrder.order_id, tableId, fresh.response.headers.get("x-pos-table-bill-cache")) ||
+                  !payload.order) {
+                pushSubmitMessage(blocked);
+                return;
+              }
+              const order = payload.order;
+              const items = payload.items.filter(item => Number(item.quantity) > 0 && !isCancelledTableBillItemPayload(item)).map(item => ({
+                product_id: item.product_id, name: getTableBillItemName(item), quantity: Number(item.quantity),
+                price: Number(item.unit_price), notes: item.notes
+              }));
+              const review = buildReviewOrder({
+                order, fallbackOrderType: "dine_in", fallbackTableId: tableId,
+                fallbackTotal: Number(order.total_amount), items,
+                discountAmount: Number(order.discount_amount ?? 0), taxTotal: Number(order.tax_total ?? 0),
+                taxLines: normalizeTaxLineSnapshots(order.metadata?.tax_lines)
+              });
+              setReviewOrder(review);
+              pushSubmitMessage(localSaleLabel("โหลดบิลล่าสุดแล้ว กรุณาตรวจสอบรายการและยอดเงินใหม่ก่อนเลือกชำระ", "Latest bill loaded. Review the items and total before selecting payment again."));
+            } catch {
+              pushSubmitMessage(blocked);
+            }
+            return;
+          }
+        }
         throw new Error(body.error?.message ?? "Failed to complete payment.");
       }
 
