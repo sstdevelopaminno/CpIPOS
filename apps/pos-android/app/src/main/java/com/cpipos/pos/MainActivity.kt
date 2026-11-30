@@ -260,6 +260,7 @@ class MainActivity : ComponentActivity() {
     private fun startDualScreenSupport() {
         if (!isDualScreenEnabled()) return
         val manager = getSystemService(DisplayManager::class.java) ?: return
+        if (displayManager == manager) { syncDualScreenPresentation(); return }
         displayManager = manager
         manager.registerDisplayListener(dualScreenDisplayListener, Handler(Looper.getMainLooper()))
         syncDualScreenPresentation()
@@ -281,7 +282,7 @@ class MainActivity : ComponentActivity() {
         val manager = displayManager ?: return
         val primaryDisplayId = if (::webView.isInitialized) webView.display?.displayId ?: Display.DEFAULT_DISPLAY else Display.DEFAULT_DISPLAY
         val presentationDisplay = manager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-            .firstOrNull { it.displayId != primaryDisplayId && it.state != Display.STATE_OFF }
+            .firstOrNull { it.isValid && it.displayId != primaryDisplayId && it.state != Display.STATE_OFF }
         val secondaryDisplay = presentationDisplay ?: manager.displays
             .firstOrNull { it.displayId != primaryDisplayId && it.state != Display.STATE_OFF }
 
@@ -325,10 +326,12 @@ class MainActivity : ComponentActivity() {
         if (!::webView.isInitialized) return
         val enabled = isDualScreenEnabled() && activeSecondaryDisplayId != null
         val value = if (enabled) "1" else "0"
+        val active = enabled && dualScreenPresentation?.isShowing == true
         val script = """
             (function(){
               try {
                 localStorage.setItem('pos_customer_display_v2_enabled_v001', '$value');
+                window.CpIPOSDisplayStatus = {active: $active};
               } catch (_) {}
             })();
         """.trimIndent()

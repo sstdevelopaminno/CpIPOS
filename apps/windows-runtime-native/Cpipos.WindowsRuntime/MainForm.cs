@@ -21,7 +21,7 @@ internal sealed class MainForm : Form
     private CustomerDisplayWindow? _customerDisplayWindow;
     private string? _customerDisplayMonitor;
     private bool _syncingCustomerDisplay;
-    private readonly System.Windows.Forms.Timer _displaySyncTimer = new() { Interval = 12000 };
+    private readonly System.Windows.Forms.Timer _displaySyncTimer = new() { Interval = 2000 };
 
     public MainForm(RuntimeOptions options, LocalPrintBridge bridge)
     {
@@ -166,9 +166,14 @@ internal sealed class MainForm : Form
         _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
         _webView.CoreWebView2.Settings.IsZoomControlEnabled = true;
 
-        _webView.CoreWebView2.WebMessageReceived += (_, eventArgs) =>
+        _webView.CoreWebView2.WebMessageReceived += async (_, eventArgs) =>
         {
             var message = eventArgs.TryGetWebMessageAsString();
+            if (message == "customer-display-rescan" && IsCashierOrigin(eventArgs.Source))
+            {
+                await SyncCustomerDisplayAsync();
+                return;
+            }
             if (string.Equals(message, "retry", StringComparison.OrdinalIgnoreCase))
             {
                 NavigateToApp();
@@ -193,6 +198,26 @@ internal sealed class MainForm : Form
         NavigateToApp();
     }
 
+    private bool IsCashierOrigin(string? source)
+    {
+        return Uri.TryCreate(source, UriKind.Absolute, out var from) &&
+            Uri.TryCreate(_options.AppUrl, UriKind.Absolute, out var app) &&
+            string.Equals(from.GetLeftPart(UriPartial.Authority), app.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task PublishDisplayStatusAsync()
+    {
+        if (IsDisposed || _webView.CoreWebView2 == null || !IsCashierOrigin(_webView.Source?.ToString())) return;
+        var cashierScreen = Screen.FromControl(this);
+        var status = JsonSerializer.Serialize(new {
+            count = Screen.AllScreens.Length,
+            available = Screen.AllScreens.Any(screen => screen.DeviceName != cashierScreen.DeviceName),
+            active = _customerDisplayWindow is { IsDisposed: false, Visible: true }
+        });
+        try { await _webView.CoreWebView2.ExecuteScriptAsync("window.CpIPOSDisplayStatus = " + status + ";"); }
+        catch { /* WebView is navigating or closing; next scan retries. */ }
+    }
+
     private async Task SyncCustomerDisplayAsync()
     {
         if (!_options.UseLegacyWebPos || _syncingCustomerDisplay || IsDisposed) return;
@@ -204,7 +229,8 @@ internal sealed class MainForm : Form
         {
             // Mirrored desktop modes expose only one Screen. Never attempt
             // to open a second cashier surface on an unverified monitor.
-            var externalScreen = Screen.AllScreens.FirstOrDefault(screen => !screen.Primary);
+            var cashierScreen = Screen.FromControl(this);
+            var externalScreen = Screen.AllScreens.FirstOrDefault(screen => screen.DeviceName != cashierScreen.DeviceName);
             if (externalScreen == null)
             {
                 _customerDisplayWindow?.Close();
@@ -246,7 +272,7 @@ internal sealed class MainForm : Form
                 System.Diagnostics.Debug.WriteLine("Customer Display V2 unavailable: " + error.Message);
             }
         }
-        finally { _syncingCustomerDisplay = false; }
+        finally { _syncingCustomerDisplay = false; await PublishDisplayStatusAsync(); }
     }
 
     private static async Task<T> WithTimeoutAsync<T>(Task<T> task, int timeoutMs)

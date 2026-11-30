@@ -278,7 +278,7 @@ jobs:
         run: |
           $main = Get-Content "apps/windows-runtime-native/Cpipos.WindowsRuntime/MainForm.cs" -Raw
           $display = Get-Content "apps/windows-runtime-native/Cpipos.WindowsRuntime/CustomerDisplayWindow.cs" -Raw
-          if (-not $main.Contains("Screen.AllScreens.FirstOrDefault(screen => !screen.Primary)")) { throw "Windows secondary monitor detection missing" }
+          if (-not $main.Contains("Screen.AllScreens.FirstOrDefault(screen => screen.DeviceName != cashierScreen.DeviceName)")) { throw "Windows secondary monitor detection missing" }
           if (-not $main.Contains("SyncCustomerDisplayAsync()")) { throw "Windows customer display startup missing" }
           if (-not $display.Contains("/customer-display/v2/native")) { throw "Customer Display V2 URL missing" }
           if (-not $display.Contains("CoreWebView2Environment environment")) { throw "Shared authenticated WebView2 environment missing" }

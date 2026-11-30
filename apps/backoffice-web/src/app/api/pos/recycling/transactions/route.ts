@@ -138,7 +138,7 @@ export async function POST(request: Request) {
       return fail("recycling_post_failed",
         "บันทึกใบรับซื้อ–ขายออกไม่สำเร็จ กรุณาตรวจสอบกะ ยอดเงินสด และแจ้งฝ่าย IT พร้อมรหัส recycling_post_failed โดยยังไม่มีการบันทึกบิล", 500);
     }
-    return ok({ transaction: data });
+    return ok({ transaction: data, display_confirmed_at: new Date().toISOString() });
   } catch (error) {
     if (error instanceof PosGuardError || error instanceof FeatureGateError) {
       return fail(error.code, error.message, error.status);

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { PosCustomerDisplayV2Screen, type CustomerDisplayV2ScreenState } from "@/components/pos/pos-customer-display-v2-screen";
-import type { CustomerDisplayV2Payload } from "@/lib/customer-display-v2";
+import { isCustomerDisplayPayloadFresh, type CustomerDisplayV2Payload } from "@/lib/customer-display-v2";
 import type { Language } from "@/lib/i18n";
 
 const DEVICE_TOKEN_KEY = "pos_customer_display_v2_device_token_v001";
@@ -29,6 +29,8 @@ function toScreenState(payload: CustomerDisplayV2Payload): CustomerDisplayV2Scre
 
   return {
     phase: forcedIdle ? "idle" : payload.phase,
+    transaction_kind: payload.transaction_kind,
+    tax_amount: payload.tax_amount,
     store_name: payload.store_name || "CpIPOS",
     store_logo_url: payload.store_logo_url,
     branch_name: payload.branch_name,
@@ -142,7 +144,7 @@ export function PosCustomerDisplayV2Live({ lang }: { lang: Language }) {
         if (!response.ok) return;
         const body = (await response.json()) as DisplayApiResponse;
         const next = body.data?.data?.payload as CustomerDisplayV2Payload | undefined;
-        if (!next || next.version !== 2) return;
+        if (!next || next.version !== 2 || !isCustomerDisplayPayloadFresh(next)) { if (!disposed) setPayload(null); return; }
         if (!disposed) setPayload(next);
       } catch {
         // Keep the most recent state on transient connectivity issues.
@@ -159,7 +161,9 @@ export function PosCustomerDisplayV2Live({ lang }: { lang: Language }) {
     };
   }, [channel, deviceToken, lang]);
 
-  const screenState = useMemo(() => (payload ? toScreenState(payload) : emptyIdleState()), [payload]);
+  const [clock,setClock]=useState(0);
+  useEffect(()=>{ const timer=window.setInterval(()=>setClock(Date.now()),1000);return()=>window.clearInterval(timer); },[]);
+  const screenState = useMemo(() => (payload && isCustomerDisplayPayloadFresh(payload,clock) ? toScreenState(payload) : emptyIdleState()), [payload,clock]);
   const hideCashRowsForTransferPaid = payload?.phase === "paid" && payload.payment_method === "bank_transfer";
 
   if (!deviceToken) {

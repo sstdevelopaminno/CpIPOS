@@ -57,7 +57,12 @@ function normalizePayload(raw: unknown): CustomerDisplayV2Payload | null {
     name: String(item?.name ?? "").trim().slice(0, 240),
     quantity: normalizeMoney(item?.quantity),
     price: normalizeMoney(item?.price),
-    notes: normalizeText(item?.notes, 500)
+    notes: normalizeText(item?.notes, 500),
+    ...(input.transaction_kind === "recycling_buy" || input.transaction_kind === "recycling_sell" ? {
+      quantity_label: normalizeText(item.quantity_label, 64) ?? undefined,
+      price_unit_label: normalizeText(item.price_unit_label, 32) ?? undefined,
+      line_total: normalizeMoney(item.line_total)
+    } : {})
   }));
   const mediaUrls = Array.isArray(input.media_urls)
     ? input.media_urls
@@ -68,6 +73,7 @@ function normalizePayload(raw: unknown): CustomerDisplayV2Payload | null {
 
   return {
     version: 2,
+    ...(input.transaction_kind === "recycling_buy" || input.transaction_kind === "recycling_sell" ? { transaction_kind: input.transaction_kind, tax_amount: normalizeMoney(input.tax_amount) } : {}),
     phase: input.phase,
     store_name: String(input.store_name ?? "CpIPOS").trim().slice(0, 240) || "CpIPOS",
     store_logo_url: normalizeImageSource(input.store_logo_url),
@@ -100,7 +106,7 @@ export async function POST(req: Request) {
       "customer_facing_display"
     );
 
-    const body = (await req.json().catch(() => null)) as { payload?: unknown } | null;
+    const body = (await req.json().catch(() => null)) as { payload?: unknown; recycling_scope?: { tenant_id?: string; branch_id?: string; device_code?: string|null } } | null;
     const payload = normalizePayload(body?.payload);
     if (!payload) {
       const response = fail("invalid_customer_display_v2_payload", "A valid Customer Display V2 payload is required.", 422);
@@ -115,6 +121,10 @@ export async function POST(req: Request) {
       response.headers.set("x-pos-customer-display-v2-ms", String(Date.now() - startedAt));
       return response;
     }
+
+    if (payload.transaction_kind && (!body?.recycling_scope || body.recycling_scope.tenant_id !== scope.session.tenant_id ||
+      body.recycling_scope.branch_id !== scope.session.branch_id || body.recycling_scope.device_code !== deviceCode))
+      return fail("customer_display_scope_mismatch", "POS scope changed. Reload the cashier.", 409);
 
     const channel = buildCustomerDisplayV2Channel({ id: deviceId, code: deviceCode });
     const stampedPayload: CustomerDisplayV2Payload = {

@@ -17,6 +17,7 @@ import { formatRecyclingUnitPriceDisplay } from "@/lib/recycling-money-display";
 import { recyclingVatBlockerMessage } from "@/lib/recycling-vat-readiness";
 import type { RecyclingCatalogItem, RecyclingUnit } from "@/lib/server/recycling-pos-service";
 import { RecyclingSalesModeSwitcher } from "@/components/pos/recycling-sales-mode-switcher";
+import { RecyclingCustomerDisplayPublisher } from "@/components/pos/recycling-customer-display-publisher";
 import { RecyclingReceiptDialog } from "@/components/pos/recycling-receipt-dialog";
 
 type Direction = "buy" | "sell";
@@ -139,7 +140,7 @@ export function RecyclingPosWorkspace({ products, tenantId, branchId, mediaByPro
     rate_pct:number;mode:string;reason:string|null;blockers?:string[];
   }|null>(null);
   const [vatQuoteLoading,setVatQuoteLoading]=useState(false);
-  const [posted, setPosted] = useState<{ id: string; receipt_no?: string; total_minor: number; printRequestId: string } | null>(null);
+  const [posted, setPosted] = useState<{ id: string; receipt_no?: string; total_minor: number; printRequestId: string; direction:Direction; confirmedAt:number } | null>(null);
   const [receiptDialogOpen,setReceiptDialogOpen]=useState(false);
   const requestIdRef = useRef("");
   const nextKey = useRef(0);
@@ -569,7 +570,7 @@ export function RecyclingPosWorkspace({ products, tenantId, branchId, mediaByPro
         })
       });
       const body = await response.json().catch(() => null) as {
-        data?: { transaction?: { id?: string; receipt_no?: string; total_minor?: number } };
+        data?: { transaction?: { id?: string; receipt_no?: string; total_minor?: number }; display_confirmed_at?: string };
         error?: { code?: string; message?: string };
       } | null;
       if (!response.ok || !body?.data?.transaction?.id) {
@@ -599,11 +600,13 @@ export function RecyclingPosWorkspace({ products, tenantId, branchId, mediaByPro
         return;
       }
       const committedId = body.data.transaction.id;
+      const confirmedAt = Date.parse(body.data.display_confirmed_at ?? "");
       setPosted({
         id: committedId,
         receipt_no: body.data.transaction.receipt_no,
         total_minor: Number(body.data.transaction.total_minor ?? 0),
-        printRequestId: currentRequestId
+        printRequestId: currentRequestId,
+        direction, confirmedAt
       });
       requestIdRef.current = "";
       setDocumentOverride(null);
@@ -873,6 +876,16 @@ export function RecyclingPosWorkspace({ products, tenantId, branchId, mediaByPro
 
   return <main className="recycling-pos-layout flex h-full min-h-0 w-full flex-col overflow-hidden bg-white"
     data-testid="recycling-custom-pos" onKeyDown={onWorkspaceKeyDown} onKeyUp={onWorkspaceKeyUp}>
+    <RecyclingCustomerDisplayPublisher tenantId={tenantId} branchId={branchId} input={{
+      storeName,branchName,deviceCode,direction,
+      ready:canUseShift && (receiptDialogOpen && posted ? true : saleVatReady && !vatQuoteLoading),
+      lines:visibleLines.map(line=>({product_id:line.product.id,name:line.product.name,quantity:line.basisQuantity,
+        quantity_label:line.quantity.toLocaleString("th-TH")+" "+recyclingUnitLabel(line.unit),
+        price:line.unitPrice,price_unit_label:line.product.priceBasis==="kg"?"กก.":priceUnitLabel(line.product.priceUnit),line_total:line.total})),
+      subtotalMinor:baseMinor,vatMinor:vatPreviewMinor,
+      confirmed:receiptDialogOpen&&posted?{direction:posted.direction,receiptNo:posted.receipt_no??null,totalMinor:posted.total_minor,confirmedAt:posted.confirmedAt}:null
+    }}/>
+
     <RecyclingSalesModeSwitcher storeName={storeName} branchName={branchName}
       deviceCode={deviceCode} sellerName={sellerName} shiftStatus={canUseShift?"เปิดกะแล้ว":shiftGate==="checking"?"กำลังตรวจสอบกะ":"ยังไม่เปิดกะ"}
       generalSaleEnabled={generalSaleEnabled} direction={direction}
