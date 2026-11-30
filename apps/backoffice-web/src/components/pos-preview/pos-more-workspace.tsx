@@ -80,7 +80,7 @@ export function PosMoreWorkspace({ lang, role }: { lang: Language; role: PosRole
       try {
         const response = await fetch("/api/pos/features?refresh=1", { cache: "no-store" });
         const body = (await response.json().catch(() => null)) as { data?: { features?: Record<string, boolean>; menu_policy?: Record<string, boolean>; is_custom?: boolean; optical_more_access?: Record<string, boolean> } | null } | null;
-        if (!response.ok || !body?.data?.features || !body.data.menu_policy) {
+        if (!response.ok || !body?.data?.features || !body.data.menu_policy || typeof body.data.is_custom !== "boolean") {
           throw new Error("Failed to load POS menu policy");
         }
         if (!cancelled) {
@@ -101,7 +101,7 @@ export function PosMoreWorkspace({ lang, role }: { lang: Language; role: PosRole
     }
     // IT edits the shared Supabase table from another app. Refresh only when POS
     // regains focus; no per-second polling or long-lived Vercel connections.
-    let lastRefresh = Date.now();
+    let lastRefresh = 0;
     function onFocus() {
       if (Date.now() - lastRefresh < 5_000) return;
       lastRefresh = Date.now();
