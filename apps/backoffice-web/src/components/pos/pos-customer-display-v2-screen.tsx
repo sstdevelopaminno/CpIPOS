@@ -38,13 +38,12 @@ export type CustomerDisplayV2ScreenState = {
 
 const SYSTEM_SYMBOL_URL = "/brand/cpipos-symbol-transparent.png";
 
+const moneyFormatters = {
+  th: new Intl.NumberFormat("th-TH", {style:"currency",currency:"THB",minimumFractionDigits:2,maximumFractionDigits:2}),
+  en: new Intl.NumberFormat("en-US", {style:"currency",currency:"THB",minimumFractionDigits:2,maximumFractionDigits:2})
+};
 function formatMoney(value: number, lang: Language) {
-  return new Intl.NumberFormat(lang === "th" ? "th-TH" : "en-US", {
-    style: "currency",
-    currency: "THB",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  }).format(Number.isFinite(value) ? value : 0);
+  return moneyFormatters[lang === "th" ? "th" : "en"].format(Number.isFinite(value) ? value : 0);
 }
 
 function SystemBrand() {

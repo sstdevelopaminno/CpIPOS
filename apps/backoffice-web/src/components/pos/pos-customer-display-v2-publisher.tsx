@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import {
   buildCustomerDisplayV2Channel,
+  signalCustomerDisplayUpdate,
   CUSTOMER_DISPLAY_V2_ENABLED_KEY,
   isIntegratedWindowsWebPos,
   CUSTOMER_DISPLAY_V2_IDLE_TIMEOUT_MS,
@@ -175,6 +176,7 @@ export function PosCustomerDisplayV2Publisher() {
 
   useEffect(() => {
     let disposed = false;
+    let activeController: AbortController | null = null;
 
     const publish = (payload: CustomerDisplayV2Payload, signature: string) => {
       if (disposed) return;
@@ -191,16 +193,18 @@ export function PosCustomerDisplayV2Publisher() {
       inFlightRef.current = true;
       publishedSignatureRef.current = signature;
       const controller = new AbortController();
+      activeController = controller;
       const timeoutId = window.setTimeout(() => controller.abort(), 4000);
       void fetch("/api/pos/customer-display/v2/publish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ payload }),
-        keepalive: true,
         signal: controller.signal
       })
-        .then((response) => {
+        .then(async (response) => {
           if (!response.ok) throw new Error(`customer_display_v2_publish_${response.status}`);
+          const result = await response.json() as { data?: { channel?: string } };
+          if (!disposed) signalCustomerDisplayUpdate(result.data?.channel);
           publishFailureCountRef.current = 0;
           publishRetryNotBeforeRef.current = 0;
         })
@@ -214,6 +218,7 @@ export function PosCustomerDisplayV2Publisher() {
         })
         .finally(() => {
           window.clearTimeout(timeoutId);
+          activeController = null;
           inFlightRef.current = false;
           const pending = pendingRef.current;
           pendingRef.current = null;
@@ -331,8 +336,8 @@ export function PosCustomerDisplayV2Publisher() {
     };
 
     const schedule = (delay = 120) => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      timerRef.current = window.setTimeout(buildAndPublish, delay);
+      if (timerRef.current !== null) return;
+      timerRef.current = window.setTimeout(() => { timerRef.current = null; buildAndPublish(); }, delay);
     };
 
     const onStorage = (event: StorageEvent) => {
@@ -364,6 +369,17 @@ export function PosCustomerDisplayV2Publisher() {
 
     window.addEventListener("storage", onStorage);
     window.addEventListener(CUSTOMER_DISPLAY_V2_PAYMENT_EVENT, onPayment as EventListener);
+    const onSaleInteraction = () => schedule(0);
+    const summaryObserver = new MutationObserver((records) => {
+      if (records.some(({target, addedNodes}) => {
+        const element = target instanceof Element ? target : target.parentElement;
+        return !!element?.closest('.posui-bill-summary-card') || Array.from(addedNodes).some(node => node instanceof Element && (node.matches('.posui-bill-summary-card') || node.querySelector('.posui-bill-summary-card')));
+      })) schedule(0);
+    });
+    summaryObserver.observe(document.body, {subtree:true, childList:true, characterData:true});
+    document.addEventListener('input', onSaleInteraction);
+    document.addEventListener('change', onSaleInteraction);
+    document.addEventListener('click', onSaleInteraction);
     schedule(0);
 
     // Same-tab localStorage writes do not emit `storage`. Scan small local transaction
@@ -373,7 +389,13 @@ export function PosCustomerDisplayV2Publisher() {
 
     return () => {
       disposed = true;
+      activeController?.abort();
+      summaryObserver.disconnect();
+      document.removeEventListener('input', onSaleInteraction);
+      document.removeEventListener('change', onSaleInteraction);
+      document.removeEventListener('click', onSaleInteraction);
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = null;
       window.clearInterval(stateScanTimer);
       window.removeEventListener("storage", onStorage);
       window.removeEventListener(CUSTOMER_DISPLAY_V2_PAYMENT_EVENT, onPayment as EventListener);

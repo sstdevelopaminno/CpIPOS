@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { PosCustomerDisplayV2Screen, type CustomerDisplayV2ScreenState } from "@/components/pos/pos-customer-display-v2-screen";
-import { isCustomerDisplayPayloadFresh, type CustomerDisplayV2Payload } from "@/lib/customer-display-v2";
+import { isCustomerDisplayPayloadFresh, subscribeCustomerDisplayUpdates, RECYCLING_DISPLAY_LEASE_MS, type CustomerDisplayV2Payload } from "@/lib/customer-display-v2";
 import { CustomerDisplayOrientationFrame } from "@/components/pos/customer-display-orientation-frame";
 import { parseCustomerDisplayOrientation,type CustomerDisplayOrientation } from "@/lib/customer-display-orientation";
 import type { Language } from "@/lib/i18n";
@@ -11,6 +11,7 @@ import { shouldDisableNativeCustomerDisplayForDiagnostics, type NativeDisplayDia
 type NativeStateResponse = {
   data?: {
     orientation?:unknown;
+    channel?: string;
     data?: {
       payload?: CustomerDisplayV2Payload | Record<string, unknown>;
       updated_at?: string;
@@ -29,7 +30,7 @@ declare global {
 }
 
 const NATIVE_STATE_CLIENT_TIMEOUT_MS = 4_000;
-const HEALTHY_POLL_MS = 2_500;
+const HEALTHY_POLL_MS = 1_000;
 const DEVICE_STATE_BACKOFF_MS = 10_000;
 const AUTH_BACKOFF_MS = 30_000;
 const MAX_TRANSIENT_BACKOFF_MS = 30_000;
@@ -105,6 +106,21 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
     let inFlight = false;
     let timerId: number | null = null;
     let transientBackoffMs = HEALTHY_POLL_MS;
+    let channel: string | undefined;
+    let wakePending = false;
+    let activeController: AbortController | null = null;
+    let lastConfirmedAt = 0;
+    let clearTimer: number | null = null;
+    const clearOnFailure = () => {
+      if (disposed) return;
+      const remaining = Math.max(0, 5_000 - (Date.now() - lastConfirmedAt));
+      setPayload(previous => previous?.phase === 'cart' && remaining > 0 ? previous : null);
+      if (clearTimer === null && remaining > 0) clearTimer = window.setTimeout(() => {
+        clearTimer = null;
+        if (!disposed) setPayload(null);
+      }, remaining);
+    };
+    const clearFailureTimer = () => { if (clearTimer !== null) window.clearTimeout(clearTimer); clearTimer = null; };
 
     const schedule = (delayMs: number) => {
       if (disposed) return;
@@ -113,7 +129,8 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
     };
 
     const sync = async () => {
-      if (disposed || inFlight) return;
+      if (disposed) return;
+      if (inFlight) { wakePending = true; return; }
       if (document.visibilityState !== "visible") {
         schedule(DEVICE_STATE_BACKOFF_MS);
         return;
@@ -122,6 +139,7 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
       inFlight = true;
       let nextDelayMs = HEALTHY_POLL_MS;
       const controller = new AbortController();
+      activeController = controller;
       const timeoutId = window.setTimeout(() => controller.abort(), NATIVE_STATE_CLIENT_TIMEOUT_MS);
       try {
         const response = await fetch("/api/pos/customer-display/v2/native-state", {
@@ -143,13 +161,18 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
           return;
         }
         if (!response.ok) {
-          if (!disposed) setPayload(null);
+          clearOnFailure();
           transientBackoffMs = Math.min(MAX_TRANSIENT_BACKOFF_MS, Math.max(2_000, transientBackoffMs * 2));
           nextDelayMs = transientBackoffMs;
           return;
         }
 
         const body = (await response.json()) as NativeStateResponse;
+        if (disposed) return;
+        channel = body.data?.channel;
+        if (response.headers.get('x-pos-customer-display-cache') === 'stale') { clearOnFailure(); return; }
+        clearFailureTimer();
+        lastConfirmedAt = Date.now();
         if(!disposed)setOrientation(parseCustomerDisplayOrientation(body.data?.orientation));
         const next = body.data?.data?.payload as CustomerDisplayV2Payload | undefined;
         transientBackoffMs = HEALTHY_POLL_MS;
@@ -157,30 +180,40 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
           if (!disposed) setPayload(null);
           return;
         }
-        if (!disposed) setPayload(next);
+        if (!disposed) setPayload(previous => previous?.updated_at === next.updated_at && previous.device_id === next.device_id && previous.device_code === next.device_code ? previous : next);
       } catch {
-        if (!disposed) setPayload(null);
+        clearOnFailure();
         transientBackoffMs = Math.min(MAX_TRANSIENT_BACKOFF_MS, Math.max(2_000, transientBackoffMs * 2));
         nextDelayMs = transientBackoffMs;
       } finally {
         window.clearTimeout(timeoutId);
+        activeController = null;
         inFlight = false;
-        schedule(nextDelayMs);
+        const immediate = wakePending && nextDelayMs === HEALTHY_POLL_MS;
+        wakePending = false;
+        schedule(immediate ? 0 : nextDelayMs);
       }
     };
 
     const resumeImmediately = () => {
       if (disposed || document.visibilityState !== "visible") return;
       transientBackoffMs = HEALTHY_POLL_MS;
-      schedule(0);
+      if (inFlight) wakePending = true;
+      else schedule(0);
     };
 
+    const unsubscribe = subscribeCustomerDisplayUpdates(updatedChannel => {
+      if (channel && updatedChannel === channel) resumeImmediately();
+    });
     schedule(0);
     document.addEventListener("visibilitychange", resumeImmediately);
     window.addEventListener("focus", resumeImmediately);
     window.addEventListener("online", resumeImmediately);
     return () => {
       disposed = true;
+      unsubscribe();
+      clearFailureTimer();
+      activeController?.abort();
       if (timerId !== null) window.clearTimeout(timerId);
       document.removeEventListener("visibilitychange", resumeImmediately);
       window.removeEventListener("focus", resumeImmediately);
@@ -188,9 +221,15 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
     };
   }, []);
 
-  const [clock,setClock]=useState(0);
-  useEffect(()=>{ const timer=window.setInterval(()=>setClock(Date.now()),1000);return()=>window.clearInterval(timer); },[]);
-  const screenState = useMemo(() => (payload && isCustomerDisplayPayloadFresh(payload,clock) ? toScreenState(payload) : emptyIdleState()), [payload,clock]);
+  // Only the Recycling lease needs a clock; expire once instead of re-rendering
+  // every item on every second, even when the cashier has made no changes.
+  useEffect(() => {
+    if (!payload?.transaction_kind) return;
+    const remaining = Math.max(0, Date.parse(payload.updated_at) + RECYCLING_DISPLAY_LEASE_MS - Date.now() + 1);
+    const timer = window.setTimeout(() => setPayload(previous => previous === payload ? null : previous), remaining);
+    return () => window.clearTimeout(timer);
+  }, [payload]);
+  const screenState = useMemo(() => (payload && isCustomerDisplayPayloadFresh(payload) ? toScreenState(payload) : emptyIdleState()), [payload]);
   const hideCashRowsForTransferPaid = payload?.phase === "paid" && payload.payment_method === "bank_transfer";
 
   if (disabledForNativeDevice) {

@@ -124,3 +124,43 @@ export function isCustomerDisplayPayloadFresh(payload: CustomerDisplayV2Payload,
   const stamp = Date.parse(payload.updated_at);
   return Number.isFinite(stamp) && now - stamp <= RECYCLING_DISPLAY_LEASE_MS && stamp - now <= RECYCLING_DISPLAY_LEASE_MS;
 }
+
+
+// Wake hints carry no cart, payment data or credentials. The receiver still
+// reads the authoritative state through its own authenticated device endpoint.
+export const CUSTOMER_DISPLAY_WAKE_KEY = "pos_customer_display_v2_wake_v001";
+export function signalCustomerDisplayUpdate(channel: unknown) {
+  if (typeof window === "undefined" || typeof channel !== "string" || !channel) return;
+  const message = JSON.stringify({ channel, nonce: Math.random(), at: Date.now() });
+  try { window.localStorage.setItem(CUSTOMER_DISPLAY_WAKE_KEY, message); } catch { /* storage may be unavailable */ }
+  try {
+    const bus = new BroadcastChannel(CUSTOMER_DISPLAY_WAKE_KEY);
+    bus.postMessage(message);
+    bus.close();
+  } catch { /* older WebView: storage event or polling fallback */ }
+}
+export function subscribeCustomerDisplayUpdates(onWake: (channel: string) => void) {
+  let previous = "";
+  const receive = (raw: unknown) => {
+    if (typeof raw !== "string" || raw === previous) return;
+    try {
+      const message = JSON.parse(raw) as { channel?: unknown };
+      if (typeof message.channel !== "string" || !message.channel) return;
+      previous = raw;
+      onWake(message.channel);
+    } catch { /* malformed or unrelated notification */ }
+  };
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === CUSTOMER_DISPLAY_WAKE_KEY) receive(event.newValue);
+  };
+  window.addEventListener("storage", onStorage);
+  let bus: BroadcastChannel | null = null;
+  try {
+    bus = new BroadcastChannel(CUSTOMER_DISPLAY_WAKE_KEY);
+    bus.onmessage = (event) => receive(event.data);
+  } catch { /* polling remains available */ }
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    bus?.close();
+  };
+}
