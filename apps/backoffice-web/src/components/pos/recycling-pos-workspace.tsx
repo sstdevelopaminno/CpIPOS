@@ -570,7 +570,7 @@ export function RecyclingPosWorkspace({ products, tenantId, branchId, mediaByPro
         })
       });
       const body = await response.json().catch(() => null) as {
-        data?: { transaction?: { id?: string; receipt_no?: string; total_minor?: number } };
+        data?: { transaction?: { id?: string; receipt_no?: string; total_minor?: number }; display_confirmed_at?: string };
         error?: { code?: string; message?: string };
       } | null;
       if (!response.ok || !body?.data?.transaction?.id) {
@@ -600,7 +600,7 @@ export function RecyclingPosWorkspace({ products, tenantId, branchId, mediaByPro
         return;
       }
       const committedId = body.data.transaction.id;
-      const confirmedAt = Date.now();
+      const confirmedAt = Date.parse(body.data.display_confirmed_at ?? "");
       setPosted({
         id: committedId,
         receipt_no: body.data.transaction.receipt_no,
