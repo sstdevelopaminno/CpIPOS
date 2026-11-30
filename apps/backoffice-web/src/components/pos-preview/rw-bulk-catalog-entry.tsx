@@ -1,5 +1,5 @@
 "use client";
-import {useRef,useState} from "react";
+import {useRef,useState,useTransition} from "react";
 import {useRouter} from "next/navigation";
 import {MAX_RW_BULK_ROWS,parseRwBulkCatalog,RwBulkCatalogError,type RwBulkRow} from "@/lib/retail-wholesale/bulk-catalog-command";
 import {mergeCategoryNames,normalizeCategoryKey,normalizeCategoryName} from "@/lib/pos/category-normalization";
@@ -7,21 +7,30 @@ type Draft=RwBulkRow&{key:number};
 type Saved={id:string;sku:string;updated_at:string};
 const blank=(key:number):Draft=>({key,skuMode:"auto",sku:"",name:"",category:"",storePrice:"",onlinePrice:"",specialPrice:"",wholesalePrice:"",recommended:false});
 const input="min-h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 disabled:bg-slate-100";
-export function RwBulkCatalogEntry({th,branchId,branchName,categories,enabled,canManage}:{th:boolean;branchId:string;branchName:string;categories:{name:string;productCount:number}[];enabled:boolean;canManage:boolean}){
+type BranchOption={id:string;name:string;code:string|null};
+export function RwBulkCatalogEntry({th,branchId,branchName,branchOptions,canSelectBranch,sessionBranchId,categories,enabled,canManage}:{th:boolean;branchId:string;branchName:string;branchOptions:BranchOption[];canSelectBranch:boolean;sessionBranchId:string;categories:{name:string;productCount:number}[];enabled:boolean;canManage:boolean}){
  const t=(a:string,b:string)=>th?a:b;
  const router=useRouter(),next=useRef(2),running=useRef(false);
+ const [branchPending,startBranchTransition]=useTransition();
+ const [nextBranchId,setNextBranchId]=useState(branchId);
  const [rows,setRows]=useState<Draft[]>([blank(1)]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[errorRow,setErrorRow]=useState(0),[saved,setSaved]=useState<Saved[]|null>(null),[uncertain,setUncertain]=useState(false);
  const [newCategory,setNewCategory]=useState(""),[localCategories,setLocalCategories]=useState<string[]>([]),[defaultMode,setDefaultMode]=useState<RwBulkRow["skuMode"]>("auto");
  const options=mergeCategoryNames([...categories.map(c=>c.name),...localCategories],th?"th":"en");
- const locked=busy||!!saved||uncertain||!canManage;
- const changed=rows.some(r=>r.name||r.category||r.sku||r.storePrice||r.onlinePrice||r.specialPrice||r.wholesalePrice||r.recommended||r.skuMode!=="auto");
+ const locked=busy||branchPending||!!saved||uncertain||!canManage;
+ const changed=rows.some(r=>r.name||r.category||r.sku||r.storePrice||r.onlinePrice||r.specialPrice||r.wholesalePrice||r.recommended||r.skuMode!=="auto")||localCategories.length>0||!!newCategory.trim();
+ function switchBranch(){
+  if(!canSelectBranch||busy||running.current||branchPending||uncertain||nextBranchId===branchId||!branchOptions.some(b=>b.id===nextBranchId))return;
+  if(changed&&!saved&&!window.confirm(t("เปลี่ยนสาขาและล้างรายการที่ยังไม่ได้บันทึกหรือไม่?","Change branch and discard unsaved rows?")))return;
+  const query=new URLSearchParams({branch_id:nextBranchId,view:"bulk-add"});
+  startBranchTransition(()=>router.replace("/preview/pos/stock?"+query.toString()));
+ }
  const update=(key:number,patch:Partial<RwBulkRow>)=>{if(locked)return;setRows(old=>old.map(r=>r.key===key?{...r,...patch}:r));setError("");setErrorRow(0);};
  function add(count:number){if(locked)return;setRows(old=>[...old,...Array.from({length:Math.min(count,MAX_RW_BULK_ROWS-old.length)},()=>({...blank(next.current++),skuMode:defaultMode}))]);}
  function remove(key:number){if(locked)return;setRows(old=>old.length===1?[blank(next.current++)]:old.filter(r=>r.key!==key));setError("");setErrorRow(0);}
  function addCategory(){const name=normalizeCategoryName(newCategory);if(!name||name.length>80||locked)return;const existing=options.find(n=>normalizeCategoryKey(n)===normalizeCategoryKey(name));if(!existing)setLocalCategories(old=>mergeCategoryNames([...old,name],th?"th":"en"));setNewCategory("");}
- function back(){if(busy)return;if(changed&&!saved&&!window.confirm(t("กลับหน้าจัดการสินค้าโดยไม่เก็บรายการที่กรอกไว้หรือไม่?","Leave without keeping this draft?")))return;router.push("/preview/pos/stock?branch_id="+encodeURIComponent(branchId));}
+ function back(){if(busy||branchPending)return;if(changed&&!saved&&!window.confirm(t("กลับหน้าจัดการสินค้าโดยไม่เก็บรายการที่กรอกไว้หรือไม่?","Leave without keeping this draft?")))return;router.push("/preview/pos/stock?branch_id="+encodeURIComponent(branchId));}
  async function save(){
-  if(running.current||locked||!enabled)return;
+  if(running.current||locked||!enabled||branchId!==sessionBranchId||nextBranchId!==branchId)return;
   setError("");setErrorRow(0);
   const payload={branchId,rows:rows.map(({key:_key,...r})=>r)};
   let index=0;
@@ -43,11 +52,10 @@ export function RwBulkCatalogEntry({th,branchId,branchName,categories,enabled,ca
  const prices=[["storePrice",t("ราคาขายหน้าร้าน","Store price")],["onlinePrice",t("ราคาขายออนไลน์","Online price")],["specialPrice",t("ราคาพิเศษ","Special price")],["wholesalePrice",t("ราคาขายส่ง","Wholesale price")]] as const;
  return <section className="rw-stock-layout flex h-full min-h-0 w-full flex-col overflow-y-auto bg-white text-slate-900">
  <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-4">
- <div><button type="button" disabled={busy} onClick={back} className="mb-2 min-h-10 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800">{t("‹ กลับหน้าจัดการสินค้า","‹ Back to inventory")}</button><h2 className="text-xl font-extrabold">{t("เพิ่มสินค้าหลายรายการ · ค้าปลีก–ค้าส่ง","Bulk add products · Retail & wholesale")}</h2><p className="text-sm text-slate-600">{t("สาขา","Branch")}: {branchName}</p></div>
- <div className="flex items-center gap-2"><span className="text-sm font-semibold tabular-nums">{rows.length} / {MAX_RW_BULK_ROWS} {t("รายการ","rows")}</span><button type="button" disabled={locked||!enabled} onClick={()=>void save()} className="min-h-11 rounded-xl bg-blue-700 px-4 text-sm font-bold text-white disabled:opacity-50" style={{color:"#fff",backgroundColor:"#1d4ed8"}}>{busy?t("กำลังบันทึก...","Saving..."):t("บันทึกทั้งหมด","Save all")}</button></div>
+ <div><button type="button" disabled={busy||branchPending} onClick={back} className="mb-2 min-h-10 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800">{t("‹ กลับหน้าจัดการสินค้า","‹ Back to inventory")}</button><h2 className="text-xl font-extrabold">{t("เพิ่มสินค้าหลายรายการ · ค้าปลีก–ค้าส่ง","Bulk add products · Retail & wholesale")}</h2><p className="text-sm text-slate-600">{t("สาขา","Branch")}: {branchName}</p></div>
+ <div className="flex flex-wrap items-end gap-2"><label className="grid gap-1 text-xs font-bold text-slate-700">{t("เลือกสาขา","Select branch")}<select aria-label={t("เลือกสาขา","Select branch")} value={nextBranchId} onChange={e=>setNextBranchId(e.target.value)} disabled={!canSelectBranch||busy||branchPending||uncertain} className={input+" min-w-[160px]"}>{branchOptions.map(b=><option key={b.id} value={b.id}>{b.name}{b.code?` (${b.code})`:""}</option>)}</select></label><button type="button" disabled={!canSelectBranch||busy||branchPending||uncertain||nextBranchId===branchId} onClick={switchBranch} className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-800 disabled:opacity-50">{branchPending?t("กำลังเปลี่ยน...","Switching..."):t("เลือกสาขา","Select")}</button><span className="self-center text-sm font-semibold tabular-nums">{rows.length} / {MAX_RW_BULK_ROWS} {t("รายการ","rows")}</span><button type="button" disabled={locked||!enabled||branchId!==sessionBranchId||nextBranchId!==branchId} title={branchId!==sessionBranchId?t("กรุณาเข้าสู่ระบบ POS ของสาขาที่เลือกก่อนบันทึก","Sign in to POS for the selected branch before saving."):!enabled?t("ยังไม่มีสิทธิ์บันทึกสินค้า","Product saving is not enabled."):undefined} onClick={()=>void save()} className="min-h-11 rounded-xl bg-blue-700 px-4 text-sm font-bold text-white disabled:opacity-50" style={{color:"#fff",backgroundColor:"#1d4ed8"}}>{busy?t("กำลังบันทึก...","Saving..."):t("บันทึกทั้งหมด","Save all")}</button></div>
  </header>
  <main className="space-y-3 p-3 sm:p-4">
- {!enabled&&<p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">{t("ยังไม่ได้เปิดสิทธิ์บันทึกสินค้าหลายรายการของสาขานี้","Bulk product saving is not enabled for this branch.")}</p>}
  <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
  <label className="grid gap-1 text-xs font-bold">{t("ค่าเริ่มต้น SKU สำหรับแถวใหม่","Default SKU mode for new rows")}<select disabled={locked} value={defaultMode} onChange={e=>setDefaultMode(e.target.value as RwBulkRow["skuMode"])} className={input}><option value="auto">{t("รันอัตโนมัติ","Auto")}</option><option value="manual">{t("ใส่เอง","Manual")}</option><option value="both">{t("ทั้ง 2 แบบ","Both")}</option></select></label>
  <button type="button" disabled={locked} onClick={()=>{setRows(old=>old.map(r=>({...r,skuMode:defaultMode})));setError("");setErrorRow(0);}} className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold">{t("ใช้โหมดกับทุกแถว","Apply mode to all")}</button>
