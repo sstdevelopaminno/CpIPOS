@@ -46,12 +46,12 @@ export async function POST(req: Request) {
     }
 
     let channel = normalizeDisplayChannel(body.channel ?? "main");
-    if (body.mode === "v2_device") {
+    if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.display"))
+      return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
+    if (body.mode === "v2_device" || /^pos-.*-display$/.test(channel)) {
       const scope = await requirePosSession();
       if (scope.session.tenant_id !== auth.tenantId || scope.session.branch_id !== auth.branchId || scope.session.user_id !== auth.userId)
         return fail("customer_display_scope_mismatch", "POS session scope changed.", 403);
-      if (!await isPosManagementMenuAllowed(auth.tenantId, "settings.display"))
-        return fail("pos_menu_disabled", "Menu disabled by IT.", 403);
       await requirePosApiFeature(auth, "customer_facing_display");
       if (!scope.session.device_id && !scope.session.device_code)
         return fail("customer_display_v2_device_required", "Register a POS device first.", 409);
