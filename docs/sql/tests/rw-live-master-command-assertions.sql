@@ -38,10 +38,14 @@ create trigger trg_stock_adjustment_guard before insert on public.stock_movement
 \ir ../rw-live-transfer-movement-guard-candidate.sql
 \ir ../rw-live-transfer-execution-candidate.sql
 \ir ../rw-live-inventory-reconcile-candidate.sql
+alter table public.products add column if not exists name text not null default 'Synthetic product';
+\ir ../rw-live-warehouse-inventory-candidate.sql
 set local role service_role;
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';w uuid:='00000000-0000-0000-0000-000000000951';r jsonb;
 begin
+ begin perform public.rw_live_warehouse_inventory_v1(t,b,a,0,'');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_NOT_ENROLLED' then raise;end if;end;
+ if has_function_privilege('authenticated','public.rw_live_warehouse_inventory_v1(uuid,uuid,uuid,integer,text)','EXECUTE') or has_function_privilege('anon','public.rw_live_warehouse_inventory_v1(uuid,uuid,uuid,integer,text)','EXECUTE') then raise exception 'RW_INVENTORY_BROWSER_GRANTED';end if;
  r:=public.rw_live_warehouse_summary_v1(t,b,a);
  if r->>'enrolled'<>'false' or r->'warehouses'<>'null'::jsonb then raise exception 'RW_READINESS_LEAK';end if;
  begin perform public.rw_live_master_command_v1(t,b,a,'create_warehouse',w,'MAIN','Test Warehouse');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_MASTER_NOT_ENABLED' then raise;end if;end;
@@ -149,6 +153,14 @@ begin
  r:=public.rw_live_dispatch_v1(t,b,tr,a,ds);
  if r->>'status'<>'in_transit' or public.rw_live_dispatch_v1(t,b,tr,a,ds) is distinct from r then raise exception 'RW_DISPATCH_REPLAY';end if;
  if (select quantity from public.rw_warehouse_balances where tenant_id=t and warehouse_id=w and sku='A')<>1 then raise exception 'RW_DISPATCH_BALANCE';end if;
+ r:=public.rw_live_warehouse_inventory_v1(t,b,a,0,'A');
+ if r->>'warehouse_count'<>'1' or r->>'quantity'<>'1' or r->>'carrying_minor'<>'125' or r->>'transit_quantity'<>'1' or r->>'filtered_count'<>'1' or r->'rows'->0->>'sku'<>'A' or r->'rows'->0->>'transit_quantity'<>'1' then raise exception 'RW_INVENTORY_SNAPSHOT';end if;
+ r:=public.rw_live_warehouse_inventory_v1(t,b,a,0,'NOT_FOUND');
+ if r->>'quantity'<>'1' or r->>'filtered_count'<>'0' or jsonb_array_length(r->'rows')<>0 then raise exception 'RW_INVENTORY_SEARCH';end if;
+ r:=public.rw_live_warehouse_inventory_v1(t,b,a,1,'');
+ if jsonb_array_length(r->'rows')<>0 then raise exception 'RW_INVENTORY_PAGE';end if;
+ begin perform public.rw_live_warehouse_inventory_v1(t,b,m,0,'');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+
  select destination_ingredient_id into strict ing from public.rw_warehouse_transfer_lines where tenant_id=t and transfer_id=tr;
  select quantity_on_hand,round(quantity_on_hand*avg_unit_cost*100) into before_qty,before_cost from public.ingredients where id=ing;
  r:=public.rw_live_branch_receive_v1(t,b,tr,m,rc,'A',1);
