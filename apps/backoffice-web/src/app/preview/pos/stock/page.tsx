@@ -268,7 +268,9 @@ export default async function PosStockPage({
       if(registry.error)throw new Error("Failed to load bulk catalogue categories.");
       const bulkCategories=mergeCategoryCountItems((registry.data??[]).map(r=>({name:String(r.name??""),productCount:0})),th?"th":"en");
       const manage=canManageCatalog&&selectedBranchId===auth.branchId&&(!requestedBranchId||requestedBranchId===selectedBranchId);
-      return <RwBulkCatalogEntry th={th} branchId={selectedBranchId} branchName={selectedBranchName} categories={bulkCategories} canManage={manage} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
+      // A branch change remounts the draft; never carry rows or new categories to another branch.
+      const bulkBranchOptions=allBranches.filter(branch=>(membershipRows??[]).some(row=>row.branch_id===branch.id&&(row.role==="owner"||row.role==="manager")));
+      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
     }
     // The inactive warehouse workspace has no branch stock query or branch totals.
     if (warehouseView) return (
