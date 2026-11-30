@@ -18,8 +18,8 @@ import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { RwWarehouseWorkspace } from "@/components/pos-preview/rw-warehouse-workspace";
-import { RwLiveTransferDraft } from "@/components/pos-preview/rw-live-transfer-draft";
-import { RwLiveWarehouseSummary } from "@/components/pos-preview/rw-live-warehouse-summary";
+
+import { RwWarehouseLiveWorkspace } from "@/components/pos-preview/rw-warehouse-live-workspace";
 import { rwLiveReadinessAllowed } from "@/lib/retail-wholesale/live-readiness-policy";
 import { RwProcurementWorkspace } from "@/components/pos-preview/rw-procurement-workspace";
 import { RwApWorkspace } from "@/components/pos-preview/rw-ap-workspace";
@@ -273,6 +273,13 @@ export default async function PosStockPage({
       return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
     }
     // The inactive warehouse workspace has no branch stock query or branch totals.
+    let liveWarehouseGate:{stage:string;master_data_enabled:boolean;purchasing_enabled:boolean;goods_receipt_enabled:boolean;transfer_draft_enabled:boolean}|null=null;
+    const liveWarehouseAllowed=warehouseView&&!rwAtomicUat&&(scope.session.role==="owner"||scope.session.role==="manager")&&selectedBranchId===scope.session.branch_id&&rwLiveReadinessAllowed({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED});
+    if(liveWarehouseAllowed){
+      const gate=await supabase.from("rw_live_branch_release").select("stage,master_data_enabled,purchasing_enabled,goods_receipt_enabled,transfer_draft_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",selectedBranchId).maybeSingle();
+      if(!gate.error&&gate.data?.stage==="readiness")liveWarehouseGate=gate.data;
+    }
+    const masterPurchasing=process.env.RW_LIVE_MASTER_PURCHASING_ENABLED==="true";
     if (warehouseView) return (
       <section className="rw-stock-layout flex h-full min-h-0 w-full flex-col overflow-y-auto bg-white">
         <header className="border-b border-slate-200 bg-slate-50 p-4">
@@ -283,7 +290,7 @@ export default async function PosStockPage({
             <span aria-current="page" style={{color:"#fff",backgroundColor:"#1d4ed8"}} className="rounded-lg border border-blue-600 bg-blue-600 px-4 py-2 text-sm font-bold text-white">{th?"สต๊อกคลังสินค้า":"Warehouse stock"}</span>
           </nav>
         </header>
-        {rwAtomicUat ? <><RwWarehouseWorkspace th={th} verifiedPurchasing={process.env.RW_PROCUREMENT_UAT_ENABLED==="true"}/>{process.env.RW_PROCUREMENT_UAT_ENABLED==="true"&&selectedBranchId===scope.session.branch_id&&<><RwProcurementWorkspace th={th}/>{process.env.RW_AP_UAT_ENABLED==="true"&&scope.session.role==="owner"&&<RwApWorkspace th={th}/>}</>}</> : (scope.session.role==="owner"||scope.session.role==="manager")&&selectedBranchId===scope.session.branch_id&&rwLiveReadinessAllowed({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED}) ? <>{scope.session.role==="owner"&&<RwLiveWarehouseSummary th={th}/>} {process.env.RW_LIVE_MASTER_PURCHASING_ENABLED==="true"&&<RwProcurementWorkspace th={th} live/>}{process.env.RW_LIVE_TRANSFER_DRAFT_ENABLED==="true"&&<RwLiveTransferDraft th={th}/>}</> : <RwWarehouseLockedWorkspace th={th}/> }
+        {rwAtomicUat ? <><RwWarehouseWorkspace th={th} verifiedPurchasing={process.env.RW_PROCUREMENT_UAT_ENABLED==="true"}/>{process.env.RW_PROCUREMENT_UAT_ENABLED==="true"&&selectedBranchId===scope.session.branch_id&&<><RwProcurementWorkspace th={th}/>{process.env.RW_AP_UAT_ENABLED==="true"&&scope.session.role==="owner"&&<RwApWorkspace th={th}/>}</>}</> : <RwWarehouseLiveWorkspace th={th} canRead={!!liveWarehouseGate&&scope.session.role==="owner"} master={!!liveWarehouseGate?.master_data_enabled&&masterPurchasing&&scope.session.role==="owner"} purchasing={!!liveWarehouseGate?.purchasing_enabled&&masterPurchasing} receipt={!!liveWarehouseGate?.purchasing_enabled&&!!liveWarehouseGate?.goods_receipt_enabled&&masterPurchasing&&process.env.RW_LIVE_GOODS_RECEIPT_ENABLED==="true"&&scope.session.role==="owner"} transfer={!!liveWarehouseGate?.transfer_draft_enabled&&process.env.RW_LIVE_TRANSFER_DRAFT_ENABLED==="true"}/> }
       </section>
     );
 
@@ -666,11 +673,7 @@ export default async function PosStockPage({
         /> : null}
       </div>
 
-      {warehouseView ? <section className="m-4 rounded-lg border border-amber-200 bg-amber-50 p-5" data-testid="rw-warehouse-not-active">
-        <h3 className="font-extrabold text-slate-900">{th?"คลังสินค้ากลาง · ยังไม่เปิดรับ/โอนสินค้าจริง":"Central warehouse · transactions not enabled"}</h3>
-        <p className="mt-2 text-sm text-slate-700">{th?"คลังกลางแยกจากยอดสาขา ระบบยังไม่เปิดให้รับสินค้า ออกใบโอน หรือยืนยันรับปลายทาง จึงไม่มีการแสดงยอดสมมติ":"Warehouse inventory is separate from branch stock. Receiving, transfer and destination receipt are not enabled; no estimated balances are displayed."}</p>
-        <p className="mt-2 text-xs text-slate-600">{th?"ขั้นตอนที่เตรียมไว้: รับเข้าคลัง → จอง/จัดส่ง → สินค้าระหว่างทาง → สาขาตรวจรับ":"Planned flow: warehouse receipt → reserve/dispatch → in transit → branch receipt"}</p>
-      </section> : <div className={retailWholesale?"min-w-0 flex-1 px-2 py-2":"grid gap-3 px-4 py-3 lg:px-6 lg:py-3"}>
+      {warehouseView ? <RwWarehouseLockedWorkspace th={th}/> : <div className={retailWholesale?"min-w-0 flex-1 px-2 py-2":"grid gap-3 px-4 py-3 lg:px-6 lg:py-3"}>
         {rwDataWarning ? <p role="alert" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{rwDataWarning}</p>:null}
         <div id="stock-products-table-area">
           <StockProductsTable
