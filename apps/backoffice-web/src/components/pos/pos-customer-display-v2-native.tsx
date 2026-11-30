@@ -136,6 +136,7 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
           return;
         }
         if (!response.ok) {
+          if (!disposed) setPayload(null);
           transientBackoffMs = Math.min(MAX_TRANSIENT_BACKOFF_MS, Math.max(2_000, transientBackoffMs * 2));
           nextDelayMs = transientBackoffMs;
           return;
@@ -150,6 +151,7 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
         }
         if (!disposed) setPayload(next);
       } catch {
+        if (!disposed) setPayload(null);
         transientBackoffMs = Math.min(MAX_TRANSIENT_BACKOFF_MS, Math.max(2_000, transientBackoffMs * 2));
         nextDelayMs = transientBackoffMs;
       } finally {
