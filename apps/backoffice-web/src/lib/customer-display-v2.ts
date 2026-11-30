@@ -2,7 +2,7 @@ export type CustomerDisplayV2Phase = "idle" | "cart" | "cash" | "qr" | "paid";
 export type CustomerDisplayV2PaymentMethod = "cash" | "bank_transfer" | null;
 
 export const CUSTOMER_DISPLAY_V2_IDLE_TIMEOUT_MS = 5 * 60_000;
-export const CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS = 12_000;
+export const CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS = 500;
 export const CUSTOMER_DISPLAY_V2_ENABLED_KEY = "pos_customer_display_v2_enabled_v001";
 
 /**
@@ -20,6 +20,7 @@ export function isIntegratedWindowsWebPos(): boolean {
   return runtime?.runtime === "windows_native_webview2";
 }
 
+export const CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT = "pos:customer-display-v2-sale-state";
 export const CUSTOMER_DISPLAY_V2_PAYMENT_EVENT = "pos:customer-display-v2-payment";
 export const CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY = "pos_customer_display_v2_payment_v001";
 export const CUSTOMER_DISPLAY_V2_LAST_ACTIVITY_KEY = "pos_customer_display_v2_last_activity_v001";
@@ -119,6 +120,16 @@ export function readCustomerDisplayV2PaymentState(raw: string | null): CustomerD
 }
 
 export const RECYCLING_DISPLAY_LEASE_MS = 20_000;
+// Expire confirmed success locally even if the cashier has not yet sent idle.
+export function expireCustomerDisplayPaidState(payload: CustomerDisplayV2Payload, now = Date.now()): CustomerDisplayV2Payload {
+  if (payload.phase !== "paid") return payload;
+  const stamp = Date.parse(payload.updated_at);
+  if (Number.isFinite(stamp) && now - stamp < CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS) return payload;
+  return { ...payload, phase: "idle", order_no: null, items: [], subtotal_amount: 0,
+    discount_amount: 0, tax_amount: 0, total_amount: 0, cash_received: null,
+    change_amount: null, payment_method: null, payment_qr_url: null };
+}
+
 export function isCustomerDisplayPayloadFresh(payload: CustomerDisplayV2Payload, now = Date.now()): boolean {
   if (!payload.transaction_kind) return true;
   const stamp = Date.parse(payload.updated_at);

@@ -5,7 +5,6 @@ import { shouldDisableNativeCustomerDisplayForDiagnostics, type NativeDisplayDia
 import {
   CUSTOMER_DISPLAY_V2_ENABLED_KEY,
   isIntegratedWindowsWebPos,
-  CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS,
   CUSTOMER_DISPLAY_V2_PAYMENT_EVENT,
   CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY,
   readCustomerDisplayV2PaymentState,
@@ -53,6 +52,7 @@ export function PosCustomerDisplayV2PaymentObserver() {
     let disposed = false;
     let timer: number | null = null;
     let observer: MutationObserver | null = null;
+    let lastConfirmedReceipt = '';
 
     const inspect = () => {
       timer = null;
@@ -64,7 +64,11 @@ export function PosCustomerDisplayV2PaymentObserver() {
       const cash = document.querySelector<HTMLElement>(".posui-payment-modal--cash");
       let next: CustomerDisplayV2PaymentState | null = null;
 
-      if (receipt) {
+      if (!receipt) lastConfirmedReceipt = '';
+      if (receipt && receipt.dataset.cdv2ReceiptSaved === "1") {
+        const receiptId = receipt.dataset.cdv2ReceiptOrder || "";
+        if (receiptId && receiptId === lastConfirmedReceipt) return;
+        lastConfirmedReceipt = receiptId;
         const existing = readExistingPaymentState();
         const receiptText = receipt.textContent?.toLowerCase() ?? "";
         const method = receiptText.includes("เงินสด") || receiptText.includes("cash")
@@ -76,15 +80,15 @@ export function PosCustomerDisplayV2PaymentObserver() {
         const totalRow = rows.find((row) => /ยอดชำระ|total due|amount due/i.test(row.textContent ?? ""));
         next = {
           phase: "paid",
-          order_no: existing?.order_no ?? null,
+          order_no: receiptId || existing?.order_no || null,
           total_amount: parseMoneyText(totalRow?.querySelector("strong")?.textContent) ?? existing?.total_amount ?? null,
           cash_received: parseMoneyText(receivedRow?.querySelector("strong")?.textContent) ?? existing?.cash_received ?? null,
           change_amount: parseMoneyText(changeRow?.querySelector("strong")?.textContent) ?? existing?.change_amount ?? null,
           payment_method: method,
-          payment_qr_url: existing?.payment_qr_url ?? null,
+          payment_qr_url: null,
           updated_at: nowIso
         };
-      } else if (transfer) {
+      } else if (!receipt && transfer) {
         const qr = transfer.querySelector<HTMLImageElement>("img.posui-transfer-qr-image");
         const amount = parseMoneyText(transfer.querySelector<HTMLElement>(".posui-transfer-amount-card strong")?.textContent);
         next = {
@@ -97,7 +101,7 @@ export function PosCustomerDisplayV2PaymentObserver() {
           payment_qr_url: qr?.currentSrc || qr?.src || null,
           updated_at: nowIso
         };
-      } else if (cash) {
+      } else if (!receipt && cash) {
         const due = parseMoneyText(cash.querySelector<HTMLElement>(".posui-cash-summary-row--due strong")?.textContent);
         const received = parseMoneyText(cash.querySelector<HTMLElement>(".posui-cash-summary-row--received strong")?.textContent);
         const accent = cash.querySelector<HTMLElement>(".posui-cash-summary-row--accent");
@@ -117,27 +121,17 @@ export function PosCustomerDisplayV2PaymentObserver() {
         };
       }
 
-      if (!next) {
-        const existing = readExistingPaymentState();
-        if (existing?.phase === "paid") {
-          const paidAtMs = new Date(existing.updated_at).getTime();
-          if (Number.isFinite(paidAtMs) && nowMs - paidAtMs < CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS) {
-            return;
-          }
-        }
-      }
-
       const signature = next
         ? JSON.stringify({ ...next, updated_at: undefined })
         : "none";
-      if (signature === lastSignatureRef.current) return;
+      if (signature === lastSignatureRef.current && (next || !readExistingPaymentState())) return;
       lastSignatureRef.current = signature;
       emitPaymentState(next);
     };
 
     const schedule = () => {
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(inspect, 40);
+      if (timer !== null) return;
+      timer = window.setTimeout(inspect, 0);
     };
 
     const startObserverIfEnabled = () => {
@@ -148,7 +142,7 @@ export function PosCustomerDisplayV2PaymentObserver() {
         childList: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ["src"]
+        attributeFilter: ["src", "data-cdv2-receipt-saved", "data-cdv2-receipt-order"]
       });
       schedule();
     };

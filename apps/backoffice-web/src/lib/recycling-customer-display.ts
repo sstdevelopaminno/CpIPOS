@@ -1,4 +1,4 @@
-import type { CustomerDisplayV2ItemPayload, CustomerDisplayV2Payload } from "./customer-display-v2";
+import { CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS, type CustomerDisplayV2ItemPayload, type CustomerDisplayV2Payload } from "./customer-display-v2";
 export type RecyclingDisplayInput = {
   storeName:string; branchName:string; deviceCode:string|null; direction:"buy"|"sell";
   lines:CustomerDisplayV2ItemPayload[]; subtotalMinor:number; vatMinor:number;
@@ -6,7 +6,7 @@ export type RecyclingDisplayInput = {
 };
 export function buildRecyclingDisplay(input:RecyclingDisplayInput,now:number):CustomerDisplayV2Payload {
   const stamp=new Date(now).toISOString();
-  const committed=input.ready && input.confirmed && now>=input.confirmed.confirmedAt && now-input.confirmed.confirmedAt<12000 && Number.isSafeInteger(input.confirmed.totalMinor) && input.confirmed.totalMinor>=0 ? input.confirmed : null;
+  const committed=input.ready && input.confirmed && now>=input.confirmed.confirmedAt && now-input.confirmed.confirmedAt<CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS && Number.isSafeInteger(input.confirmed.totalMinor) && input.confirmed.totalMinor>=0 ? input.confirmed : null;
   const validDraft=input.ready && !committed && input.lines.length>0 && Number.isSafeInteger(input.subtotalMinor) && input.subtotalMinor>=0 && Number.isSafeInteger(input.vatMinor) && input.vatMinor>=0 && Number.isSafeInteger(input.subtotalMinor+input.vatMinor);
   return {
     version:2,phase:committed?"paid":validDraft?"cart":"idle",

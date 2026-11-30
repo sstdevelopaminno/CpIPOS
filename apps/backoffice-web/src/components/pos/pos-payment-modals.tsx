@@ -643,7 +643,7 @@ export function PosPaymentModals({
 
       {receiptSession ? (
         <div className="posui-payment-modal-backdrop" role="dialog" aria-modal="true" aria-label={text.receiptTitle}>
-          <section className="posui-payment-modal posui-payment-modal--receipt posui-payment-modal--receipt-final" onClick={(event) => event.stopPropagation()}>
+          <section className="posui-payment-modal posui-payment-modal--receipt posui-payment-modal--receipt-final" data-cdv2-receipt-saved={receiptSaved ? "1" : "0"} data-cdv2-receipt-order={receiptSession.order_no} onClick={(event) => event.stopPropagation()}>
             <header className="posui-payment-modal__header">
               <div className="posui-payment-modal__title-wrap">
                 <h3>{receiptSession.payment_method === "cash" ? (lang === "th" ? "สรุปชำระเงินสดสำเร็จ" : "Cash payment complete") : text.receiptTitle}</h3>

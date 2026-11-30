@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { PosCustomerDisplayV2Screen, type CustomerDisplayV2ScreenState } from "@/components/pos/pos-customer-display-v2-screen";
-import { isCustomerDisplayPayloadFresh, subscribeCustomerDisplayUpdates, RECYCLING_DISPLAY_LEASE_MS, type CustomerDisplayV2Payload } from "@/lib/customer-display-v2";
+import { isCustomerDisplayPayloadFresh, subscribeCustomerDisplayUpdates, RECYCLING_DISPLAY_LEASE_MS, CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS, expireCustomerDisplayPaidState, type CustomerDisplayV2Payload } from "@/lib/customer-display-v2";
 import { CustomerDisplayOrientationFrame } from "@/components/pos/customer-display-orientation-frame";
 import { parseCustomerDisplayOrientation,type CustomerDisplayOrientation } from "@/lib/customer-display-orientation";
 import type { Language } from "@/lib/i18n";
@@ -180,7 +180,8 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
           if (!disposed) setPayload(null);
           return;
         }
-        if (!disposed) setPayload(previous => previous?.updated_at === next.updated_at && previous.device_id === next.device_id && previous.device_code === next.device_code ? previous : next);
+        const visible = expireCustomerDisplayPaidState(next);
+        if (!disposed) setPayload(previous => previous?.updated_at === visible.updated_at && previous.phase === visible.phase && previous.device_id === visible.device_id && previous.device_code === visible.device_code ? previous : visible);
       } catch {
         clearOnFailure();
         transientBackoffMs = Math.min(MAX_TRANSIENT_BACKOFF_MS, Math.max(2_000, transientBackoffMs * 2));
@@ -221,12 +222,14 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
     };
   }, []);
 
-  // Only the Recycling lease needs a clock; expire once instead of re-rendering
-  // every item on every second, even when the cashier has made no changes.
+  // Never hold the previous paid bill while the cashier is ready for the next.
+  // Keep the existing store identity when locally reverting to idle.
   useEffect(() => {
-    if (!payload?.transaction_kind) return;
-    const remaining = Math.max(0, Date.parse(payload.updated_at) + RECYCLING_DISPLAY_LEASE_MS - Date.now() + 1);
-    const timer = window.setTimeout(() => setPayload(previous => previous === payload ? null : previous), remaining);
+    if (!payload || (payload.phase !== "paid" && !payload.transaction_kind)) return;
+    const duration = payload.phase === "paid" ? CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS : RECYCLING_DISPLAY_LEASE_MS;
+    const remaining = Math.max(0, Date.parse(payload.updated_at) + duration - Date.now() + 1);
+    const timer = window.setTimeout(() => setPayload(previous =>
+      previous === payload ? (payload.phase === "paid" ? expireCustomerDisplayPaidState(payload) : null) : previous), remaining);
     return () => window.clearTimeout(timer);
   }, [payload]);
   const screenState = useMemo(() => (payload && isCustomerDisplayPayloadFresh(payload) ? toScreenState(payload) : emptyIdleState()), [payload]);

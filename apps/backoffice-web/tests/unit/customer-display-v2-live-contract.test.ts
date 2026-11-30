@@ -89,8 +89,8 @@ describe("Customer Display V2 live integration contract", () => {
   it("publishes the POS live discount and net amount instead of recomputing a second billing formula", () => {
     expect(publisher).toContain('document.querySelector<HTMLElement>(".posui-bill-summary-card")');
     expect(publisher).toContain('row.classList.contains("is-total")');
-    expect(publisher).toContain("discount_amount: pricing.discount_amount");
-    expect(publisher).toContain("subtotal_amount: pricing.subtotal_amount");
+    expect(publisher).toContain("discount_amount: idle ? 0 : pricing.discount_amount");
+    expect(publisher).toContain("subtotal_amount: idle ? 0 : pricing.subtotal_amount");
     expect(publisher).toContain("cartSubtotal + signedTaxTotal - totalAmount");
     expect(publisher).toContain("paymentState?.total_amount != null");
     expect(publishRoute).toContain("subtotal_amount: normalizeOptionalMoney(input.subtotal_amount)");
