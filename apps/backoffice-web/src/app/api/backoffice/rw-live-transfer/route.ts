@@ -19,18 +19,23 @@ async function scope(){
  const gate=await db.from("rw_live_branch_release").select("stage,transfer_draft_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
  if(gate.error)throw new Gate("RW_TRANSFER_UNAVAILABLE",503);
  if(gate.data?.stage!=="readiness"||gate.data.transfer_draft_enabled!==true)throw new Gate("RW_TRANSFER_DRAFT_DISABLED",403);
- return {db,common};
+ let executionEnabled=false;
+ if(process.env.RW_LIVE_TRANSFER_EXECUTION_ENABLED==="true"){
+  const execution=await db.from("rw_live_branch_release").select("transfer_execution_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
+  executionEnabled=!execution.error&&execution.data?.transfer_execution_enabled===true;
+ }
+ return {db,common,owner:a.branchRole==="owner",executionEnabled};
 }
 function error(e:unknown){if(e instanceof Gate)return nc(fail(e.code,"Transfer unavailable.",e.status));if(e instanceof PosGuardError)return nc(fail(e.code,"Access denied.",e.status));return nc(featureGateFail(e)??fail("RW_TRANSFER_UNAVAILABLE","Transfer unavailable.",503));}
 export async function GET(req:Request){
  try{
- const {db,common}=await scope();
+ const {db,common,owner,executionEnabled}=await scope();
  if(new URL(req.url).search)return nc(fail("RW_INVALID_SCOPE","Use current session.",422));
  const [warehouses,transfers]=await Promise.all([
  db.from("rw_warehouses").select("id,code,name",{count:"exact"}).eq("tenant_id",common.p_tenant).eq("active",true).order("code").limit(100),
- db.from("rw_warehouse_transfers").select("id,warehouse_id,status,created_at,rw_warehouse_transfer_lines(sku,quantity,received)",{count:"exact"}).eq("tenant_id",common.p_tenant).eq("destination_branch_id",common.p_branch).order("created_at",{ascending:false}).order("id").limit(100)]);
+ db.from("rw_warehouse_transfers").select("id,warehouse_id,status,created_at,created_by,rw_warehouse_transfer_lines(sku,quantity,received)",{count:"exact"}).eq("tenant_id",common.p_tenant).eq("destination_branch_id",common.p_branch).order("created_at",{ascending:false}).order("id").limit(100)]);
  if(warehouses.error||transfers.error)return nc(fail("RW_TRANSFER_UNAVAILABLE","Transfer unavailable.",503));
- return nc(ok({warehouses:warehouses.data??[],transfers:transfers.data??[],limited:(warehouses.count??0)>100||(transfers.count??0)>100,executionEnabled:false}));
+ return nc(ok({warehouses:warehouses.data??[],transfers:(transfers.data??[]).map(({created_by,...row})=>({...row,canApprove:executionEnabled&&owner&&row.status==="draft"&&created_by!==common.p_actor,canDispatch:executionEnabled&&owner&&row.status==="approved"})),limited:(warehouses.count??0)>100||(transfers.count??0)>100,executionEnabled}));
  }catch(e){return error(e);}
 }
 export async function POST(req:Request){
