@@ -43,6 +43,7 @@ function toScreenState(payload: CustomerDisplayV2Payload): CustomerDisplayV2Scre
     cash_received: payload.cash_received,
     change_amount: payload.change_amount,
     payment_qr_url: payload.payment_qr_url,
+    payment_method: payload.payment_method,
     media_urls: Array.isArray(payload.media_urls) ? payload.media_urls : []
   };
 }
