@@ -41,10 +41,15 @@ export type CustomerDisplayV2ItemPayload = {
   quantity: number;
   price: number;
   notes?: string | null;
+  line_total?: number;
+  quantity_label?: string;
+  price_unit_label?: string;
 };
 
 export type CustomerDisplayV2Payload = {
   version: 2;
+  transaction_kind?: "recycling_buy" | "recycling_sell";
+  tax_amount?: number;
   phase: CustomerDisplayV2Phase;
   store_name: string;
   store_logo_url: string | null;
@@ -111,4 +116,11 @@ export function readCustomerDisplayV2PaymentState(raw: string | null): CustomerD
   } catch {
     return null;
   }
+}
+
+export const RECYCLING_DISPLAY_LEASE_MS = 20_000;
+export function isCustomerDisplayPayloadFresh(payload: CustomerDisplayV2Payload, now = Date.now()): boolean {
+  if (!payload.transaction_kind) return true;
+  const stamp = Date.parse(payload.updated_at);
+  return Number.isFinite(stamp) && now - stamp <= RECYCLING_DISPLAY_LEASE_MS && stamp - now <= RECYCLING_DISPLAY_LEASE_MS;
 }
