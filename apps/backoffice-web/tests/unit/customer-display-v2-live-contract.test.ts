@@ -46,11 +46,12 @@ describe("Customer Display V2 live integration contract", () => {
     })).toBe("cart");
   });
 
-  it("keeps native dual-screen empty cart payloads idle and landscape layout pinned to the real viewport", () => {
+  it("keeps native dual-screen empty cart payloads idle and the total pinned to the real viewport", () => {
     expect(nativeDisplay).toContain('payload.phase === "cart" && items.length === 0');
-    expect(nativeDisplay).toContain('@media (orientation: landscape)');
+    expect(nativeDisplay).toContain('CustomerDisplayOrientationFrame');
     expect(nativeDisplay).toContain('data-cdv2-native="1"');
-    expect(nativeDisplay).toContain('grid-template-columns: minmax(0, 1.55fr) minmax(180px, .75fr) !important;');
+    expect(screen).toContain('grid-template-rows:auto minmax(0,1fr) auto');
+    expect(screen).toContain('position:sticky;bottom:0');
     expect(nativeDisplay).toContain('overscrollBehavior: "none"');
   });
 
@@ -138,13 +139,14 @@ describe("Customer Display V2 live integration contract", () => {
     expect(publisher).toContain("if (!response.ok) throw new Error");
   });
 
-  it("uses the existing transparent system asset as the no-logo fallback and enlarges only the media-side system brand", () => {
+  it("uses the existing transparent system asset only on the idle screen", () => {
     expect(screen).toContain('/brand/cpipos-symbol-transparent.png');
     expect(screen).not.toContain('/brand/cpipos-logo.png');
     expect(screen).toContain("SystemBrand");
     expect(screen).toContain("background: transparent");
-    expect(screen).toContain(".cdv2-media .cdv2-system-symbol { width: min(52%,260px); max-height: 58%; }");
-    expect(screen).toContain(".cdv2-media .cdv2-system-wordmark { font-size: clamp(42px,5vw,78px); }");
+    expect(screen).toContain("{idle ? (");
+    expect(screen).not.toContain("MediaSurface");
+    expect(screen).not.toContain("cdv2-media-brand");
   });
 
   it("has no manual customer-facing phase controls in the live renderer", () => {
