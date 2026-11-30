@@ -11,7 +11,7 @@ const field="min-h-10 rounded-lg border border-slate-300 bg-white px-3 py-2 text
 const primary="rounded-lg bg-blue-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50";
 const money=(v:number)=>new Intl.NumberFormat("th-TH",{style:"currency",currency:"THB"}).format(v/100);
 const blank=():DraftLine=>({sku:"",quantity:"1",price:""});
-export function RwProcurementWorkspace({th,live=false}:{th:boolean;live?:boolean}){
+export function RwProcurementWorkspace({th,live=false,mode="all",onChanged}:{th:boolean;live?:boolean;mode?:"all"|"master"|"purchase"|"receive";onChanged?:()=>void}){
  const endpoint=live?"/api/backoffice/rw-live-purchasing":"/api/backoffice/rw-procurement";
  const [warehouseCode,setWarehouseCode]=useState(""),[warehouseName,setWarehouseName]=useState(""),[skuWarehouse,setSkuWarehouse]=useState(""),[sku,setSku]=useState("");
  const tr=(a:string,b:string)=>th?a:b;
@@ -46,6 +46,7 @@ export function RwProcurementWorkspace({th,live=false}:{th:boolean;live?:boolean
    if(action==="create_warehouse"){setWarehouseCode("");setWarehouseName("");}
    if(action==="register_sku")setSku("");
    setNotice(live?(th?"บันทึกข้อมูลจริงสำเร็จ":"Saved live record"):(th?"บันทึกสำเร็จ (UAT)":"Saved (UAT)"));
+   onChanged?.();
    await refresh(page).catch(()=>setError(th?"บันทึกแล้ว แต่โหลดข้อมูลใหม่ไม่สำเร็จ":"Saved, but refresh failed"));
   }catch(e){setRetry(!!pending.current);setError(e instanceof Error?e.message:"PROCUREMENT_UNAVAILABLE");}
   finally{locked.current=false;setBusy(false);}
@@ -65,7 +66,7 @@ export function RwProcurementWorkspace({th,live=false}:{th:boolean;live?:boolean
   {!data&&!error&&<p>{tr("กำลังโหลด","Loading")}</p>}
   {data&&<>
   <fieldset disabled={disabled} className="space-y-4 disabled:opacity-60">
-   {live&&data.masterEnabled&&<div className="space-y-3 rounded-xl border bg-white p-4">
+   {(mode==="all"||mode==="master")&&live&&data.masterEnabled&&<div className="space-y-3 rounded-xl border bg-white p-4">
     <h3 className="font-bold">{tr("ทะเบียนคลังสินค้าและ SKU","Warehouse and SKU registry")}</h3>
     <form className="grid gap-2 sm:grid-cols-3" onSubmit={e=>{e.preventDefault();void send({action:"create_warehouse",requestId:crypto.randomUUID(),code:warehouseCode,name:warehouseName});}}>
      <label className="grid gap-1 text-sm">{tr("รหัสคลัง","Warehouse code")}<input className={field} required maxLength={40} value={warehouseCode} onChange={e=>setWarehouseCode(e.target.value)}/></label>
@@ -78,15 +79,15 @@ export function RwProcurementWorkspace({th,live=false}:{th:boolean;live?:boolean
      <button className={primary} type="submit">{tr("ลงทะเบียน SKU (ยอดเริ่มต้น 0)","Register SKU (zero opening balance)")}</button>
     </form>
    </div>}
-   <div className="rounded-xl border bg-white p-4"><h3 className="mb-3 font-bold">{tr("ซัพพลายเออร์","Suppliers")}</h3>
+   {(mode==="all"||mode==="purchase"||mode==="master")&&<div className="rounded-xl border bg-white p-4"><h3 className="mb-3 font-bold">{tr("ซัพพลายเออร์","Suppliers")}</h3>
     <ul className="mb-3 max-h-40 space-y-1 overflow-auto text-sm">{data.suppliers.map(s=><li key={s.id}>{s.code} · {s.name}</li>)}</ul>
     {data.owner&&(!live||data.masterEnabled)&&<form className="grid gap-2 sm:grid-cols-3" onSubmit={e=>{e.preventDefault();void send({action:"create_supplier",requestId:crypto.randomUUID(),code,name});}}>
      <label className="grid gap-1 text-sm">{tr("รหัส","Code")}<input className={field} required maxLength={40} value={code} onChange={e=>setCode(e.target.value)}/></label>
      <label className="grid gap-1 text-sm">{tr("ชื่อผู้จำหน่าย","Supplier name")}<input className={field} required maxLength={200} value={name} onChange={e=>setName(e.target.value)}/></label>
      <button className={primary} type="submit">{tr("เพิ่มซัพพลายเออร์","Add supplier")}</button>
     </form>}
-   </div>
-   {(!live||data.purchasingEnabled)&&<form className="space-y-3 rounded-xl border bg-white p-4" onSubmit={e=>{e.preventDefault();createOrder();}}>
+   </div>}
+   {(mode==="all"||mode==="purchase")&&(!live||data.purchasingEnabled)&&<form className="space-y-3 rounded-xl border bg-white p-4" onSubmit={e=>{e.preventDefault();createOrder();}}>
     <h3 className="font-bold">{tr("สร้างใบสั่งซื้อ (ร่าง)","Create purchase order (draft)")}</h3>
     <div className="grid gap-2 sm:grid-cols-3">
      <label className="grid gap-1 text-sm">{tr("เลขที่ PO","PO number")}<input className={field} required maxLength={90} value={orderNo} onChange={e=>setOrderNo(e.target.value)}/></label>
@@ -102,14 +103,14 @@ export function RwProcurementWorkspace({th,live=false}:{th:boolean;live?:boolean
     <div className="flex flex-wrap gap-2"><button type="button" className={field} disabled={lines.length>=100} onClick={()=>setLines(old=>[...old,blank()])}>{tr("เพิ่มสินค้า","Add line")}</button><button type="submit" className={primary}>{tr("บันทึกร่าง PO","Save draft PO")}</button></div>
     <p className="text-xs text-slate-500">{tr("เจ้าของคนอื่นต้องอนุมัติ · ราคาก่อน VAT · ยังไม่รับสินค้า","Independent owner approval · net of VAT · no stock receipt yet")}</p>
    </form>}
-   <div className="space-y-3 rounded-xl border bg-white p-4"><h3 className="font-bold">{tr("ใบสั่งซื้อสาขาปัจจุบัน","Current branch purchase orders")}</h3>
+   {mode!=="master"&&<div className="space-y-3 rounded-xl border bg-white p-4"><h3 className="font-bold">{tr("ใบสั่งซื้อสาขาปัจจุบัน","Current branch purchase orders")}</h3>
     {!data.orders.length&&<p className="text-sm text-slate-500">{tr("ยังไม่มีใบสั่งซื้อ","No purchase orders")}</p>}
     {data.orders.map(o=><article key={o.id} className="space-y-2 rounded-lg border p-3">
      <div className="flex flex-wrap items-center justify-between gap-2"><strong>{o.order_no} · {o.supplier_name}</strong><span>{money(o.net_minor)} · {o.status==="approved"?tr("อนุมัติแล้ว","Approved"):tr("ร่าง","Draft")}</span></div>
-     {o.canApprove&&<button type="button" className={primary} onClick={()=>void send({action:"approve_order",orderId:o.id})}>{tr("อนุมัติใบสั่งซื้อ","Approve PO")}</button>}
+     {mode!=="receive"&&o.canApprove&&<button type="button" className={primary} onClick={()=>void send({action:"approve_order",orderId:o.id})}>{tr("อนุมัติใบสั่งซื้อ","Approve PO")}</button>}
      {o.lines.map(l=><div className="flex flex-wrap items-center gap-2 border-t pt-2 text-sm" key={l.id}>
       <span className="min-w-40 flex-1">{l.sku} · {l.received_quantity??0}/{l.quantity} · {money(l.net_minor)}</span>
-      {(!live||data.receiptEnabled)&&data.owner&&o.status==="approved"&&l.received_quantity!==null&&l.received_quantity<l.quantity&&<form className="flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();void send({action:"receive_line",requestId:crypto.randomUUID(),orderId:o.id,lineId:l.id,quantity:Number(quantities[l.id]??"1"),...(live?{evidenceRef:evidence[l.id]??""}:{})});}}>
+      {(mode==="all"||mode==="receive")&&(!live||data.receiptEnabled)&&data.owner&&o.status==="approved"&&l.received_quantity!==null&&l.received_quantity<l.quantity&&<form className="flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();void send({action:"receive_line",requestId:crypto.randomUUID(),orderId:o.id,lineId:l.id,quantity:Number(quantities[l.id]??"1"),...(live?{evidenceRef:evidence[l.id]??""}:{})});}}>
        <label className="flex items-center gap-1">{tr("รับ","Receive")}<input className={field+" w-24"} required type="number" min="1" max={l.quantity-l.received_quantity} step="1" value={quantities[l.id]??"1"} onChange={e=>setQuantities(old=>({...old,[l.id]:e.target.value}))}/></label>
        {live&&<label className="grid gap-1">{tr("เลขอ้างอิงใบส่งสินค้า/หลักฐาน","Delivery evidence reference")}<input className={field} required minLength={8} maxLength={120} value={evidence[l.id]??""} onChange={e=>setEvidence(old=>({...old,[l.id]:e.target.value}))}/></label>}
        <button className={primary} type="submit">{tr("รับเข้าคลัง","Receive to warehouse")}</button>
@@ -118,7 +119,7 @@ export function RwProcurementWorkspace({th,live=false}:{th:boolean;live?:boolean
     </article>)}
     <div className="flex flex-wrap gap-2"><button type="button" className={field} disabled={page===0} onClick={()=>setPage(p=>p-1)}>{tr("ก่อนหน้า","Previous")}</button><button type="button" className={field} disabled={!data.hasNext||page!==data.page} onClick={()=>setPage(p=>p+1)}>{tr("ถัดไป","Next")}</button><button type="button" className={field} onClick={()=>void refresh(page).catch(e=>setError(e instanceof Error?e.message:"PROCUREMENT_UNAVAILABLE"))}>{tr("รีเฟรช","Refresh")}</button></div>
     <p className="text-xs text-slate-500">{tr("แสดง PO ทีละ 10 ฉบับ · รายชื่อผู้จำหน่าย/คลังไม่เกิน 100 และ SKU 500 รายการ","10 POs per page · limits: 100 suppliers/warehouses, 500 SKUs")}</p>
-   </div>
+   </div>}
   </fieldset></>}
  </section>;
 }
