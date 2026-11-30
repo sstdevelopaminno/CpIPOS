@@ -19,6 +19,8 @@ const validateManagerPin = vi.fn();
 const appendAuditLog = vi.fn();
 const requirePosApiFeature = vi.fn(async () => undefined);
 
+const menuAllowed = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/server/pos-menu-policy-service", () => ({ isPosManagementMenuAllowed: menuAllowed }));
 vi.mock("@/lib/audit-log", () => ({ appendAuditLog }));
 vi.mock("@/lib/auth-context", () => ({ getAuthContext }));
 vi.mock("@/lib/pos-api-auth", () => ({ getPosApiAuthContext }));
@@ -71,6 +73,7 @@ function createChainableQuery<T>(
 describe("POS users auth fallback", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    menuAllowed.mockResolvedValue(true);
   });
 
   it("loads POS users through branch auth context when POS session is missing", async () => {
