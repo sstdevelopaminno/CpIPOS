@@ -3,11 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { PosCustomerDisplayV2Screen, type CustomerDisplayV2ScreenState } from "@/components/pos/pos-customer-display-v2-screen";
 import { isCustomerDisplayPayloadFresh, type CustomerDisplayV2Payload } from "@/lib/customer-display-v2";
+import { CustomerDisplayOrientationFrame } from "@/components/pos/customer-display-orientation-frame";
+import { parseCustomerDisplayOrientation,type CustomerDisplayOrientation } from "@/lib/customer-display-orientation";
 import type { Language } from "@/lib/i18n";
 import { shouldDisableNativeCustomerDisplayForDiagnostics, type NativeDisplayDiagnostics } from "@/lib/android-pos/native-device-policy";
 
 type NativeStateResponse = {
   data?: {
+    orientation?:unknown;
     data?: {
       payload?: CustomerDisplayV2Payload | Record<string, unknown>;
       updated_at?: string;
@@ -86,6 +89,7 @@ function toScreenState(payload: CustomerDisplayV2Payload): CustomerDisplayV2Scre
 }
 
 export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
+  const [orientation,setOrientation]=useState<CustomerDisplayOrientation>("auto");
   const [payload, setPayload] = useState<CustomerDisplayV2Payload | null>(null);
   const [disabledForNativeDevice, setDisabledForNativeDevice] = useState(false);
 
@@ -145,6 +149,7 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
         }
 
         const body = (await response.json()) as NativeStateResponse;
+        if(!disposed)setOrientation(parseCustomerDisplayOrientation(body.data?.orientation));
         const next = body.data?.data?.payload as CustomerDisplayV2Payload | undefined;
         transientBackoffMs = HEALTHY_POLL_MS;
         if (!next || next.version !== 2 || !isCustomerDisplayPayloadFresh(next)) {
@@ -250,7 +255,7 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
       {hideCashRowsForTransferPaid ? (
         <style>{`[data-cdv2-transfer-paid="1"] .cdv2-cash-detail { display: none; }`}</style>
       ) : null}
-      <PosCustomerDisplayV2Screen lang={lang} state={screenState} />
+      <CustomerDisplayOrientationFrame orientation={orientation}><PosCustomerDisplayV2Screen lang={lang} state={screenState} /></CustomerDisplayOrientationFrame>
     </div>
   );
 }
