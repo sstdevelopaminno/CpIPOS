@@ -77,8 +77,9 @@ class DualScreenPresentation(
     }
 
     private fun isAllowedCustomerDisplayUri(uri: Uri): Boolean {
-        val scheme = uri.scheme?.lowercase()
-        if (scheme != "http" && scheme != "https") return false
-        return uri.host.equals(BuildConfig.CPIPOS_ANDROID_POS_ALLOWED_HOST, ignoreCase = true)
+        val target = Uri.parse(customerDisplayUrl)
+        return uri.scheme.equals(target.scheme, ignoreCase = true) &&
+            uri.host.equals(target.host, ignoreCase = true) && uri.port == target.port &&
+            uri.path == target.path && uri.userInfo == null
     }
 }
