@@ -9,6 +9,7 @@ import { EditProductPopupButton } from "@/components/pos-preview/edit-product-po
 import { StockSettingsPopupButton } from "@/components/pos-preview/stock-settings-popup-button";
 import { StockRowActionIcons } from "@/components/pos-preview/stock-row-action-icons";
 import { RwBranchStockAdjustment } from "@/components/pos-preview/rw-branch-stock-adjustment";
+import { RwCatalogArchive } from "@/components/pos-preview/rw-catalog-archive";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { StockSkuReveal } from "@/components/pos-preview/stock-sku-reveal";
 import { RwBarcodePrint } from "@/components/pos-preview/rw-barcode-print";
@@ -94,6 +95,7 @@ type Props = {
   rwCatalogEnabled?: boolean;
   rwDataIncomplete?: boolean;
   rwBranchStockEnabled?: boolean;
+  rwArchiveEnabled?: boolean;
 };
 
 type ApiEnvelope<T> = {
@@ -176,7 +178,8 @@ export function StockProductsTable({
   rwAtomicUat = false,
   rwCatalogEnabled = false,
   rwDataIncomplete = false,
-  rwBranchStockEnabled = false
+  rwBranchStockEnabled = false,
+  rwArchiveEnabled = false
 }: Props) {
   const PAGE_SIZE = retailWholesale ? 25 : 10;
   const router = useRouter();
@@ -857,6 +860,10 @@ const headerTools = (
     {modeTabs}
     <div className="flex flex-wrap items-center justify-end gap-2">
       <BestSellersPopupButton th={th} branchId={branchId} branchOptions={branchOptions} canViewAllBranches={canManageCatalog && branchOptions.length > 1} />
+      {retailWholesale&&!rwAtomicUat&&canManageCatalog&&<>
+        <RwBranchStockAdjustment key={branchId} th={th} branchId={branchId} products={products} enabled={rwBranchStockEnabled&&!rwDataIncomplete}/>
+        <RwCatalogArchive key={branchId+":bulk-archive"} th={th} branchId={branchId} items={selectedProductIds.length?products.filter(p=>selectedProductIds.includes(p.id)):products} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={selectedProductIds.length?(th?`ลบที่เลือก (${products.filter(p=>selectedProductIds.includes(p.id)).length})`:`Delete selected (${products.filter(p=>selectedProductIds.includes(p.id)).length})`):(th?`ลบสินค้าทั้งหมด (${products.length})`:`Delete all products (${products.length})`)} onSuccess={()=>setSelectedProductIds([])}/>
+      </>}
       {retailWholesale&&<RwBarcodePrint th={th} products={filteredProducts.filter(p=>selectedFilteredProductIds.includes(p.id))}/> }
       <button
         type="button"
@@ -904,7 +911,7 @@ const headerTools = (
         </p>
       ) : null}
 
-      {canManageCatalog && (modeFilter === "ingredients" ? selectedFilteredIngredientIds.length > 0 : selectedFilteredProductIds.length > 0) ? (
+      {!retailWholesale && canManageCatalog && (modeFilter === "ingredients" ? selectedFilteredIngredientIds.length > 0 : selectedFilteredProductIds.length > 0) ? (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
           <p className="text-xs font-bold text-slate-600">
             {modeFilter === "ingredients"
@@ -1068,8 +1075,7 @@ const headerTools = (
                   <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = retailWholesale&&item.stock_on_hand_units==null&&item.is_active?{label:th?"รอตรวจสอบ":"Unverified",className:"border-slate-300 bg-slate-100 text-slate-700"}:getSellableStockStatus(item.stock_on_hand_units, item.is_active, th); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
                   <td className="sticky right-0 z-10 min-w-[132px] border-b border-l border-slate-100 bg-white px-3 py-3 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"><div className="flex flex-nowrap items-center gap-1.5">
                     {retailWholesale?<RwProductPopup th={th} branchId={branchId} categories={categoryList} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
-                    {retailWholesale&&!rwAtomicUat&&canManageCatalog&&<RwBranchStockAdjustment th={th} branchId={branchId} productId={item.id} name={item.name} stock={item.stock_on_hand_units??null} unitCost={item.rw_cost??null} enabled={rwBranchStockEnabled&&!rwDataIncomplete&&item.is_active}/>}
-                    {!retailWholesale||rwAtomicUat?<StockRowActionIcons th={th} busy={busyProductId === item.id} onDelete={() => openDeactivateProductPopup(item)} onStock={() => openStockPopup(item)} disabled={!canManageCatalog}/>:<button type="button" disabled={!canManageCatalog||busyProductId===item.id} onClick={()=>openDeactivateProductPopup(item)} className="min-h-8 rounded-lg border border-red-200 px-2 text-xs font-bold text-red-700 disabled:opacity-50">{th?"ปิดการขาย":"Deactivate"}</button>}
+                    {!retailWholesale||rwAtomicUat?<StockRowActionIcons th={th} busy={busyProductId === item.id} onDelete={() => openDeactivateProductPopup(item)} onStock={() => openStockPopup(item)} disabled={!canManageCatalog}/>:canManageCatalog?<RwCatalogArchive th={th} branchId={branchId} items={[item]} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?"ลบสินค้า":"Delete"}/>:null}
                   </div></td>
                 </tr>
               ))}
