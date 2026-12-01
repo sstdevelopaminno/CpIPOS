@@ -4428,6 +4428,8 @@ export function PosSalesModule({
             : current
         );
         if (body.data.status === "paid") {
+          wakeNativePrintAgent();
+          if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
           setInetQrStatus("paid");
           setActiveOrder((current) => (current?.id === transferReviewOrder.order_id ? null : current));
           setCart([]);
