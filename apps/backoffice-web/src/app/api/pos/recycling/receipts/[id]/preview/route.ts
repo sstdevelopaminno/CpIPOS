@@ -1,3 +1,4 @@
+import { getCurrentLanguage } from "@/lib/i18n";
 import {recyclingBrowserThermalCss} from "@/lib/printing/recycling-browser-thermal-css";
 import type { AuthContext } from "@/lib/auth-context";
 import { PosGuardError, requirePermission, requirePosSession } from "@/lib/pos-session-guard";
@@ -81,7 +82,9 @@ export async function GET(request:Request,{params}:{params:Promise<{id:string}>}
       }catch{ /* preview remains available even without a local printer */ }
     }
     const visibility=await resolveCustomReceiptVisibility(tenantId,branchId,profile?.metadata,"recycling");
+    const languageCode=await getCurrentLanguage();
     const html=renderRecyclingSharedReceipt({
+      languageCode,
       visibility,
       width,shop:tenant.data?.display_name||tenant.data?.name||
         profile?.display_name||profile?.name||"ร้านค้าวัสดุรีไซเคิล",
@@ -94,7 +97,7 @@ export async function GET(request:Request,{params}:{params:Promise<{id:string}>}
       logoUrl:profile?.logo_url??null,
       taxNotice:tx.data.tax_state==="vat_recorded"
         ?"บันทึก VAT 7% ตามยอดที่บันทึกจริง · ไม่ใช่ใบกำกับภาษี"
-        :recyclingReceiptTaxNotice(taxSettings)
+        :recyclingReceiptTaxNotice(taxSettings,languageCode)
     });
     // A4/A5 use the same stored receipt data and item rows, while the browser
     // printer driver selects a sheet printer. Never force silent USB

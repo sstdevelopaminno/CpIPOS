@@ -13,7 +13,7 @@ import {
   withPosSessionCookie
 } from "@/lib/pos-session-guard";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
-import { calculateShiftSalesSummary } from "@/lib/pos-shift-sales-summary";
+import { calculateShiftSalesSummary, shiftCompletedOrderIds } from "@/lib/pos-shift-sales-summary";
 import { getRecyclingShiftReconciliation, type RecyclingShiftSettlement } from "@/lib/server/recycling-shift-reconciliation";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
 
@@ -663,10 +663,10 @@ export async function POST(request: Request) {
     });
 
     // A print failure must not turn a committed shift into a failed mutation.
-    const rwPrintStatus = process.env.RW_THERMAL_SHIFT_PRINT_ENABLED === "true" ? await (async () => {
+    const rwPrintStatus = !recyclingShiftMode && !opticalPolicy.enabled ? await (async () => {
       try {
         const { queueRwShiftTransition } = await import("@/lib/printing/routed-print-service");
-        return await queueRwShiftTransition({auth:{tenantId:sessionScope.tenantId,branchId:sessionScope.branchId,userId:sessionScope.userId,branchRole:sessionScope.role as "owner"|"manager"|"staff"|"accountant",platformRole:"tenant_user"},shiftId:shift.id,runtimeDeviceCode:scope.session.device_code,kind:"close",operator:scope.user.full_name,closeSummary:{order_count:orderCount,cancelled_order_count:cancelledOrderCount,sales_total:salesTotal,cash_total:cashTotal,transfer_total:transferTotal,cutoffAt:shiftSummaryEndAt.toISOString()}});
+        return await queueRwShiftTransition({auth:{tenantId:sessionScope.tenantId,branchId:sessionScope.branchId,userId:sessionScope.userId,branchRole:sessionScope.role as "owner"|"manager"|"staff"|"accountant",platformRole:"tenant_user"},shiftId:shift.id,runtimeDeviceCode:scope.session.device_code,kind:"close",operator:scope.user.full_name,allowMain:true,closeSummary:{order_count:orderCount,cancelled_order_count:cancelledOrderCount,sales_total:salesTotal,cash_total:cashTotal,transfer_total:transferTotal,cutoffAt:shiftSummaryEndAt.toISOString()},completedOrderIds:shiftCompletedOrderIds(orders,shift.opened_at,shiftSummaryEndAt)});
       } catch { return "unknown"; }
     })() : "not_enabled";
     const response = NextResponse.json({

@@ -10,6 +10,8 @@ export type PaymentNoticeItem = {
 
 export type PaymentNoticeHtmlInput = {
   paperWidthMm: 58 | 80;
+  languageCode?: "th" | "en" | "lo";
+  currencyCode?: "THB" | "LAK";
   storeName: string;
   branchName: string;
   storeAddress?: string | null;
@@ -55,13 +57,16 @@ function qty(value: unknown) {
   return Number.isInteger(number) ? String(number) : number.toFixed(2);
 }
 
-function dateTime(value: string) {
+function dateTime(value: string, lang: "th"|"en"|"lo" = "th") {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return value;
-  return new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok" }).format(parsed);
+  return new Intl.DateTimeFormat(lang==="en"?"en-US":lang==="lo"?"lo-LA":"th-TH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok" }).format(parsed);
 }
 
 export function renderPaymentNoticeHtml(input: PaymentNoticeHtmlInput) {
+  const lang=input.languageCode??"th";
+  const L=(th:string,en:string,lo:string)=>lang==="en"?en:lang==="lo"?lo:th;
+  const symbol=input.currencyCode==="LAK"?"₭":"฿";
   const paper = input.paperWidthMm;
   // Match the standard receipt safe ink width and left offset. A centered
   // full-width notice can exceed the Windows thermal driver's printable area.
@@ -80,10 +85,10 @@ export function renderPaymentNoticeHtml(input: PaymentNoticeHtmlInput) {
       <td class="col-total">${escapeHtml(money(item.lineTotal))}</td>
     </tr>`).join("");
   const tax = Number(input.taxAmount ?? 0);
-  const taxLine = Math.abs(tax) >= 0.005 ? `<div class="summary-line"><span>ภาษี</span><strong>฿${escapeHtml(money(tax))}</strong></div>` : "";
+  const taxLine = Math.abs(tax) >= 0.005 ? `<div class="summary-line"><span>${L("ภาษี","Tax","ພາສີ")}</span><strong>${symbol}${escapeHtml(money(tax))}</strong></div>` : "";
 
   return `<!doctype html>
-<html lang="th">
+<html lang="${lang}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -126,26 +131,26 @@ export function renderPaymentNoticeHtml(input: PaymentNoticeHtmlInput) {
     ${input.storeAddress ? `<div class="center muted">${escapeHtml(input.storeAddress)}</div>` : ""}
     ${input.storePhone ? `<div class="center muted">${escapeHtml(input.storePhone)}</div>` : ""}
     <div class="center muted">${escapeHtml(input.branchName)}</div>
-    <div class="center title"><div>ใบแจ้งชำระเงิน</div><div>PAYMENT NOTICE / รอชำระ</div></div>
-    <div class="meta"><span>ผู้ขาย</span><strong>${escapeHtml(input.sellerName)}</strong></div>
-    ${tableLabel ? `<div class="meta"><span>โต๊ะ</span><strong>${escapeHtml(tableLabel)}</strong></div>` : ""}
-    <div class="meta"><span>เลขที่บิล</span><strong>${escapeHtml(input.orderNo)}</strong></div>
-    <div class="meta"><span>วันที่</span><strong>${escapeHtml(dateTime(input.createdAtIso))}</strong></div>
+    <div class="center title"><div>${L("ใบแจ้งชำระเงิน","Payment notice","ໃບແຈ້ງຊຳລະເງິນ")}</div><div>${L("PAYMENT NOTICE / รอชำระ","Awaiting payment","ລໍຖ້າຊຳລະ")}</div></div>
+    <div class="meta"><span>${L("ผู้ขาย","Seller","ຜູ້ຂາຍ")}</span><strong>${escapeHtml(input.sellerName)}</strong></div>
+    ${tableLabel ? `<div class="meta"><span>${L("โต๊ะ","Table","ໂຕະ")}</span><strong>${escapeHtml(tableLabel)}</strong></div>` : ""}
+    <div class="meta"><span>${L("เลขที่บิล","Bill no.","ເລກໃບບິນ")}</span><strong>${escapeHtml(input.orderNo)}</strong></div>
+    <div class="meta"><span>${L("วันที่","Date","ວັນທີ")}</span><strong>${escapeHtml(dateTime(input.createdAtIso,lang))}</strong></div>
     <div class="hr"></div>
-    <table><thead><tr><th class="col-name">รายการ</th><th class="col-qty">จำนวน</th><th class="col-total">รวม</th></tr></thead><tbody>${itemRows}</tbody></table>
+    <table><thead><tr><th class="col-name">${L("รายการ","Items","ລາຍການ")}</th><th class="col-qty">${L("จำนวน","Qty","ຈຳນວນ")}</th><th class="col-total">${L("รวม","Total","ລວມ")}</th></tr></thead><tbody>${itemRows}</tbody></table>
     <div class="hr"></div>
-    <div class="summary-line"><span>ยอดรวมก่อนส่วนลด</span><strong>฿${escapeHtml(money(subtotal))}</strong></div>
-    <div class="summary-line"><span>ส่วนลด</span><strong>฿${escapeHtml(money(input.discountAmount))}</strong></div>
+    <div class="summary-line"><span>${L("ยอดรวมก่อนส่วนลด","Subtotal","ຍອດກ່ອນຫຼຸດ")}</span><strong>${symbol}${escapeHtml(money(subtotal))}</strong></div>
+    <div class="summary-line"><span>${L("ส่วนลด","Discount","ສ່ວນຫຼຸດ")}</span><strong>${symbol}${escapeHtml(money(input.discountAmount))}</strong></div>
     ${taxLine}
-    <div class="summary-line"><span>สถานะ</span><strong>ยังไม่ชำระ</strong></div>
-    <div class="summary-line due due-before-qr"><span>ยอดที่ต้องชำระ</span><strong>฿${escapeHtml(money(input.totalAmount))}</strong></div>
+    <div class="summary-line"><span>${L("สถานะ","Status","ສະຖານະ")}</span><strong>${L("ยังไม่ชำระ","Unpaid","ຍັງບໍ່ຊຳລະ")}</strong></div>
+    <div class="summary-line due due-before-qr"><span>${L("ยอดที่ต้องชำระ","Amount due","ຍອດທີ່ຕ້ອງຊຳລະ")}</span><strong>${symbol}${escapeHtml(money(input.totalAmount))}</strong></div>
     ${qrDataUri ? `<div class="center qr-wrap"><img class="qr" src="${escapeHtml(qrDataUri)}" alt="Payment QR" /></div>
-    <div class="center scan">สแกน QR เพื่อชำระเงิน</div>` : `<div class="center scan">กรุณาชำระเงินกับพนักงาน · ไม่มี QR ในใบแจ้งนี้</div>`}
-    <div class="center due">฿${escapeHtml(money(input.totalAmount))}</div>
+    <div class="center scan">${L("สแกน QR เพื่อชำระเงิน","Scan QR to pay","ສະແກນ QR ເພື່ອຊຳລະ")}</div>` : `<div class="center scan">${L("กรุณาชำระเงินกับพนักงาน · ไม่มี QR ในใบแจ้งนี้","Pay the cashier · No QR on this notice","ກະລຸນາຊຳລະກັບພະນັກງານ · ບໍ່ມີ QR")}</div>`}
+    <div class="center due">${symbol}${escapeHtml(money(input.totalAmount))}</div>
     <div class="hr"></div>
-    <div class="center foot">ใบแจ้งนี้ใช้สำหรับชำระเงินเท่านั้น</div>
-    <div class="center foot">ยังไม่ใช่ใบเสร็จรับเงิน</div>
-    <div class="center foot">กรุณารอพนักงานยืนยันการชำระเงิน</div>
+    <div class="center foot">${L("ใบแจ้งนี้ใช้สำหรับชำระเงินเท่านั้น","Payment notice only","ໃບແຈ້ງສຳລັບຊຳລະເງິນເທົ່ານັ້ນ")}</div>
+    <div class="center foot">${L("ยังไม่ใช่ใบเสร็จรับเงิน","Not a receipt","ບໍ່ແມ່ນໃບຮັບເງິນ")}</div>
+    <div class="center foot">${L("กรุณารอพนักงานยืนยันการชำระเงิน","Wait for cashier confirmation","ກະລຸນາລໍຖ້າພະນັກງານຢືນຢັນ")}</div>
   </main>
 </body>
 </html>`;

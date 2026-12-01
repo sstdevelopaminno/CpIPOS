@@ -1,6 +1,7 @@
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { PaymentMethod } from "@pos/shared-types";
 import { after } from "next/server";
+import { getCurrentLanguage } from "@/lib/i18n";
 import { appendAuditLog } from "@/lib/audit-log";
 import { filterBillingDocumentItems } from "@/lib/billing-document-policy";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
@@ -10,7 +11,7 @@ import { fail, ok } from "@/lib/http";
 import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
 import { appendPosDeadLetter, POS_GUARDS } from "@/lib/pos-resilience";
 import { openCashDrawerController } from "@/lib/printing/cash-drawer-controller-service";
-import { queueRoutedSalesReceipt } from "@/lib/printing/routed-print-service";
+import { prepareRoutedSalesReceiptContext, queueRoutedSalesReceipt } from "@/lib/printing/routed-print-service";
 import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-list-service";
 import { executeCompletePosPaymentTransaction } from "@/lib/services/pos-sales-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
@@ -97,6 +98,8 @@ export async function POST(req: Request) {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "receipts:view" });
     const supabase = getSupabaseServiceClient();
     const body = (await req.json()) as CompletePaymentPayload;
+    // Capture before the mutation, so deferred printing cannot lose request language.
+    const receiptLanguage = await getCurrentLanguage().catch(()=>"th" as const);
     if (hasUnreleasedRwCheckout(body)) return fail("rw_canonical_checkout_not_released", "RW unit/credit extension is not released; use existing POS checkout.", 409);
 
     if (!body.order_id) {
@@ -280,6 +283,7 @@ export async function POST(req: Request) {
       // The promise is consumed inside `after()`, so payment response latency stays decoupled
       // while the receipt queue no longer waits for these independent reads to start.
       const deferredPrintPreflight = Promise.all([
+      prepareRoutedSalesReceiptContext({auth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage}).then(context=>({context,error:null}),error=>({context:null,error})),
       supabase
         .from("print_jobs")
         .select("id", { count: "exact", head: true })
@@ -301,10 +305,12 @@ export async function POST(req: Request) {
         .eq("order_id", body.order_id)
     ]);
 
-      after(async () => {
+      // Begin the committed receipt task now, not after the response has been sent.
+      // after() owns its lifetime so the payment response need not wait for printing.
+      const committedPrintTask = (async () => {
       let skipPrintEnqueue = false;
       try {
-        const [printQueueResult, orderResult, itemResult] = await deferredPrintPreflight;
+        const [preparedReceipt, printQueueResult, orderResult, itemResult] = await deferredPrintPreflight;
         const { count: printQueueDepth, error: printQueueDepthError } = printQueueResult;
         if (printQueueDepthError) throw new Error(`print_queue_depth_query_failed: ${printQueueDepthError.message}`);
         if ((printQueueDepth ?? 0) >= POS_GUARDS.printQueueHardLimit) {
@@ -313,8 +319,8 @@ export async function POST(req: Request) {
           appendPosDeadLetter({ auth, channel: "print", targetTable: "print_jobs", targetId: body.order_id, reason: "print_queue_overloaded", metadata: { queue_depth: printQueueDepth ?? 0, queue_limit: POS_GUARDS.printQueueHardLimit, detail: warning, deferred: true } });
         }
         if (!skipPrintEnqueue) {
-          const drawerTask = hasCash
-            ? (async () => {
+          const queueDrawer = async () => {
+            if (!hasCash) return;
                 try {
                   const drawerJob = await openCashDrawerController(auth, {
                     triggerSource: "cash_payment",
@@ -333,10 +339,10 @@ export async function POST(req: Request) {
                 } catch (drawerError) {
                   appendPosDeadLetter({ auth, channel: "print", targetTable: "cash_drawer_events", targetId: body.order_id, reason: "cash_drawer_auto_open_failed", metadata: { detail: drawerError instanceof Error ? drawerError.message : "cash_drawer_auto_open_failed", deferred: true } });
                 }
-              })()
-            : Promise.resolve();
+          };
 
           const receiptTask = (async () => {
+            if(!preparedReceipt.context)throw preparedReceipt.error??new Error("receipt_preflight_failed");
             const { data: orderRow, error: orderError } = orderResult;
             const { data: rawItemRows, error: itemError } = itemResult;
             if (orderError) throw new Error(orderError.message);
@@ -350,7 +356,9 @@ export async function POST(req: Request) {
               order: { id: orderRow.id, order_no: orderRow.order_no, total_amount: Number(orderRow.total_amount), discount_amount: Number(orderRow.discount_amount ?? 0), notes: orderRow.notes, cash_received: receivedAmount, change_amount: changeAmount },
               items: (itemRows ?? []).map((row) => ({ product_name: ((row.products as { name?: string } | null)?.name ?? "Item").toString(), quantity: Number(row.quantity), unit_price: Number(row.unit_price), line_total: Number(row.line_total), note: row.notes })),
               paymentMethod,
-              sellerName: scope.user.full_name ?? null
+              sellerName: scope.user.full_name ?? null,
+              languageCode: receiptLanguage,
+              preparedContext: preparedReceipt.context
             });
             console.info("[pos-payment] receipt_print_queued", { order_id: body.order_id, request_group_id: requestGroupId, print_jobs_queued: receiptJobs.length });
 
@@ -361,13 +369,17 @@ export async function POST(req: Request) {
             appendPosDeadLetter({ auth, channel: "print", targetTable: "print_jobs", targetId: body.order_id, reason: "print_queue_failed", metadata: { detail: warning, runtime_device_code: scope.session.device_code, deferred: true } });
           });
 
-          await Promise.all([drawerTask, receiptTask]);
+          // Persist the receipt first. A drawer failure cannot block receipt enqueue,
+          // and a receipt failure still permits the authorized cash drawer command.
+          await receiptTask;
+          await queueDrawer();
         }
       } catch (printError) {
         const warning = printError instanceof Error ? printError.message : "print_queue_failed";
         appendPosDeadLetter({ auth, channel: "print", targetTable: "print_jobs", targetId: body.order_id, reason: "print_queue_failed", metadata: { detail: warning, runtime_device_code: scope.session.device_code, deferred: true } });
       }
-      });
+      })();
+      after(async () => { await committedPrintTask; });
     } else {
       console.info("[pos-payment] duplicate_payment_replay", { order_id: body.order_id, request_group_id: requestGroupId, payment_method: paymentMethod });
     }

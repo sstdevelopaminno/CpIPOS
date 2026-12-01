@@ -1,8 +1,10 @@
 "use client";
+import { wakeNativePrintAgent } from "@/lib/native-print-wake";
 import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
+import { calibratedWindowsThermalLayout, type WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml, prewarmWindowsHtmlRenderer, selectedWindowsPrinterName } from "@/lib/printing/windows-local-printer-test";
 import type { ReactNode } from "react";
 import { PosBackButton } from "@/components/pos-preview/pos-back-button";
 import type { Language } from "@/lib/i18n";
@@ -279,6 +281,7 @@ function buildReceiptPrintHtml(args: {
   autoPrint?: boolean;
   paperWidthMm?: 58 | 80;
   retailWholesale?: boolean;
+  windowsThermalProfile?:WindowsThermalProfile|null;
 }) {
   const { record, branchName, lang, autoPrint = false } = args;
   const currencySymbol = record.currencyCode === "LAK" ? "₭" : record.currencyCode === "THB" ? "฿" : record.currencyCode === "USD" ? "$" : "";
@@ -332,10 +335,10 @@ function buildReceiptPrintHtml(args: {
           cashReceived: "Cash received",
           change: "Change"
         };
-  const pageHeightMm = Math.min(700, Math.max(120, 78 + record.items.length * 10));
   const paperWidthMm = args.paperWidthMm ?? (hasLocalWindowsPrintBridge() ? 80 : 58);
   // XP-80T 80mm stock has a smaller printable area; preserve right-side safe space.
-  const rwLayout = args.retailWholesale ? rwThermalLayout(paperWidthMm) : null;
+  const calibrated=calibratedWindowsThermalLayout(paperWidthMm,args.windowsThermalProfile,selectedWindowsPrinterName());
+  const rwLayout = calibrated ?? (args.retailWholesale && !hasLocalWindowsPrintBridge() ? rwThermalLayout(paperWidthMm) : null);
   const printableWidthMm = rwLayout?.width ?? (paperWidthMm === 80 ? 56 : 45);
   const printableLeftMm = rwLayout?.left ?? 1;
   const itemRows = record.items
@@ -387,10 +390,10 @@ function buildReceiptPrintHtml(args: {
   <meta charset="utf-8" />
   <title>${escapeHtml(storeName)} - ${escapeHtml(record.orderNo)}</title>
   <style>
-    @page { size: ${paperWidthMm}mm ${pageHeightMm}mm; margin: 0; }
-    html, body { margin: 0; padding: 0; width: ${paperWidthMm}mm !important; min-height: ${pageHeightMm}mm; background: #fff; color: #000; font-family: "Noto Sans Lao", "Noto Sans Thai", "Tahoma", "Segoe UI", sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    @page { size: ${paperWidthMm}mm auto; margin: 0; }
+    html, body { margin: 0; padding: 0; width: ${paperWidthMm}mm !important; background: #fff; color: #000; font-family: "Noto Sans Lao", "Noto Sans Thai", "Tahoma", "Segoe UI", sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     * { box-sizing: border-box; }
-    .receipt58 { width: ${printableWidthMm}mm; margin: 0 0 0 ${printableLeftMm}mm; padding: 1.2mm 0 1.8mm; min-height: ${Math.max(90, pageHeightMm - 4)}mm; font-size: 11px; line-height: 1.28; }
+    .receipt58 { width: ${printableWidthMm}mm; margin: 0 0 0 ${printableLeftMm}mm; padding: 1.2mm 0 1.8mm; font-size: 11px; line-height: 1.28; }
     .logo-wrap { text-align: center; margin-bottom: 0.8mm; }
     .logo-wrap img { max-width: 28mm; max-height: 9mm; object-fit: contain; }
     .head-title { font-weight: 900; font-size: 14px; margin-bottom: 0.6mm; text-align: center; }
@@ -403,7 +406,7 @@ function buildReceiptPrintHtml(args: {
     th, td { padding: 0.6mm 0; vertical-align: top; }
     .col-qty { width: 8mm; text-align: center; }
     .col-total { width: 16mm; text-align: right; overflow-wrap: anywhere; word-break: break-word; }
-    .name { font-weight: 700; line-height: 1.25; }
+    .name { font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; word-break: break-word; }
     .unit { font-size: 10px; color: #333; line-height: 1.2; }
     .choice, .note { margin-top: 0.4mm; padding-left: 1.5mm; color: #111; font-size: 9.4px; line-height: 1.18; }
     .note { color: #333; font-style: italic; }
@@ -420,7 +423,7 @@ function buildReceiptPrintHtml(args: {
     .summary-line.grand strong { font-size: 14.5px; line-height: 1; }
     .foot { margin-top: 1.5mm; font-size: 10px; text-align: center; }
     @media print {
-      html, body { width: ${paperWidthMm}mm !important; margin: 0 !important; padding: 0 !important; overflow: hidden; }
+      html, body { width: ${paperWidthMm}mm !important; margin: 0 !important; padding: 0 !important; overflow: visible; }
       .receipt58 { width: ${printableWidthMm}mm; margin: 0 0 0 ${printableLeftMm}mm; }
     }
   </style>
@@ -484,7 +487,7 @@ function buildQuery(params: {
   return search.toString();
 }
 
-export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesale = false }: { lang: Language; opticalMode?: boolean; retailWholesale?: boolean }) {
+export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesale = false, windowsThermalProfile = null }: { lang: Language; opticalMode?: boolean; retailWholesale?: boolean; windowsThermalProfile?: WindowsThermalProfile|null }) {
   const today = useMemo(() => getBangkokToday(), []);
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const [mode, setMode] = useState<DateMode>("day");
@@ -657,7 +660,7 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
 
   function openBrowserReceiptPrint(record: ReceiptRecord, width?: 58 | 80) {
     const receiptHtml = buildReceiptPrintHtml({
-        retailWholesale,
+        retailWholesale,windowsThermalProfile,
       record,
       branchName: payload?.branch.name ?? "-",
       storeProfile: payload?.branch.store_profile ?? null,
@@ -676,9 +679,19 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
     printWindow.document.close();
   }
 
+  const reprintDialogOpen=Boolean(reprint);
+  useEffect(()=>{
+    if(reprintDialogOpen&&windowsThermalProfile?.prewarm&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName())){
+      void prewarmWindowsHtmlRenderer();
+    }
+  },[reprintDialogOpen,windowsThermalProfile]);
+
   async function submitReprint() {
     if (!reprint || reprint.status === "printing") return;
     const officePaper = reprint.paper === "A5" || reprint.paper === "A4" ? reprint.paper : null;
+    if(!officePaper&&windowsThermalProfile&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName())&&Number(reprint.paper)!==windowsThermalProfile.paper){
+      setReprint({...reprint,status:"failed",message:lang==="th"?"เลือกขนาดกระดาษให้ตรงกับเครื่องพิมพ์":lang==="lo"?"ເລືອກຂະໜາດເຈ້ຍໃຫ້ກົງກັບເຄື່ອງພິມ":"Select the configured printer paper size."});return;
+    }
     // Office printing is an explicitly requested reprint, not another payment or an
     // automatic cash-drawer/thermal print job. Open the blank window on the click.
     const officeWindow = officePaper ? window.open("", "_blank", "width=900,height=900") : null;
@@ -692,7 +705,7 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
     setReprint({ ...reprint, status: "printing", message: null });
     try {
       const receiptHtml = officePaper ? null : buildReceiptPrintHtml({
-        retailWholesale,
+        retailWholesale,windowsThermalProfile,
         record: reprint.order,
         branchName: payload?.branch.name ?? "-",
         storeProfile: payload?.branch.store_profile ?? null,
@@ -701,6 +714,8 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
         paperWidthMm: reprint.paper === "80" ? 80 : 58
       });
       const nativeWindows = !officePaper && hasLocalWindowsPrintBridge();
+      if(nativeWindows&&windowsThermalProfile?.prewarm&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName()))void prewarmWindowsHtmlRenderer();
+      window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const response = await fetch(`/api/pos/receipts/${reprint.order.id}/reprint`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -750,6 +765,8 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
         });
         return;
       }
+      window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+      wakeNativePrintAgent();
       if (body?.data?.fallback_to_browser_print) openBrowserReceiptPrint(reprint.order, reprint.paper === "80" ? 80 : 58);
       setReprint({ ...reprint, status: "printed", message: copy.printed, pin: "" });
     } catch (printError) {
@@ -971,7 +988,7 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
                 <iframe
                   title={`${copy.detail} ${selected.orderNo}`}
                   srcDoc={buildReceiptPrintHtml({
-        retailWholesale,
+        retailWholesale,windowsThermalProfile,
                     record: selected,
                     branchName: payload?.branch.name ?? "-",
                     storeProfile: payload?.branch.store_profile ?? null,
@@ -986,7 +1003,7 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
             <footer className="border-t border-slate-200 p-4">
               <button
                 type="button"
-                onClick={() => setReprint({ order: selected, pin: "", note: "", paper: hasLocalWindowsPrintBridge() ? "80" : "58", status: "idle", message: null })}
+                onClick={() => setReprint({ order: selected, pin: "", note: "", paper: hasLocalWindowsPrintBridge() ? (windowsThermalProfile?.paper===58&&calibratedWindowsThermalLayout(58,windowsThermalProfile,selectedWindowsPrinterName())?"58":"80") : "58", status: "idle", message: null })}
                 className="h-11 w-full rounded-lg bg-blue-600 px-4 text-sm font-black text-white shadow-sm hover:bg-blue-700"
               >
                 {copy.print}

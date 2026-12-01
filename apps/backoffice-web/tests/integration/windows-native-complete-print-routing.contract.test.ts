@@ -21,7 +21,11 @@ describe("Windows local POS printing: sale, reprint, kitchen, shift, notices and
     for (const source of [sale, history]) {
       expect(source).toContain("paperWidthMm === 80 ? 56 : 45");
       expect(source).toContain("const printableLeftMm = rwLayout?.left ?? 1;");
-      expect(source).toContain("retailWholesale ? rwThermalLayout(paperWidthMm) : null");
+      if(source===sale)expect(source).toContain("retailWholesale ? rwThermalLayout(paperWidthMm) : null");
+      else {
+        expect(source).toContain("calibratedWindowsThermalLayout(paperWidthMm,args.windowsThermalProfile,selectedWindowsPrinterName())");
+        expect(source).toContain("calibrated ?? (args.retailWholesale && !hasLocalWindowsPrintBridge() ? rwThermalLayout(paperWidthMm) : null)");
+      }
       expect(source).toContain("overflow-wrap: anywhere");
       expect(source).toContain("table-layout: fixed");
       expect(source).not.toContain("width: 16mm; text-align: right; white-space: nowrap");

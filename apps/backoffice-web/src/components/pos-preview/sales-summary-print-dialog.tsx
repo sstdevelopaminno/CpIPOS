@@ -1,11 +1,13 @@
 "use client";
+import { wakeNativePrintAgent } from "@/lib/native-print-wake";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { calibratedWindowsThermalLayout, calibrateSalesReportHtml, type WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 import { salesReportText, salesPrintError } from "@/lib/sales-report-i18n";
 import type { Language } from "@/lib/i18n";
 import type { PosSalesSummaryPayload } from "@/lib/services/pos-sales-summary-service";
 import type { SalesPrintKind } from "@/lib/printing/sales-summary-report-html";
-import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml, selectedWindowsPrinterName, prewarmWindowsHtmlRenderer } from "@/lib/printing/windows-local-printer-test";
 
 export type SalesPrintTarget = { kind: SalesPrintKind; rowId?: string | null };
 type Period = "filtered" | "day" | "month" | "year" | "range";
@@ -20,9 +22,9 @@ const selectClass = "w-full rounded-lg border border-slate-300 bg-white px-3 py-
 const smallLabel = "mb-1 block text-xs font-bold text-slate-600";
 
 export function SalesSummaryPrintDialog({
-  target,payload,lang,onClose
+  target,payload,lang,onClose,windowsThermalProfile=null
 }:{
-  target:SalesPrintTarget;payload:PosSalesSummaryPayload;lang:Language;onClose:()=>void;
+  target:SalesPrintTarget;payload:PosSalesSummaryPayload;lang:Language;onClose:()=>void;windowsThermalProfile?:WindowsThermalProfile|null;
 }) {
   const [kind,setKind]=useState<SalesPrintKind>(target.kind);
   const [period,setPeriod]=useState<Period>("filtered");
@@ -31,7 +33,10 @@ export function SalesSummaryPrintDialog({
   const [year,setYear]=useState(payload.filters.dateTo.slice(0,4));
   const [rangeFrom,setRangeFrom]=useState(payload.filters.dateFrom);
   const [rangeTo,setRangeTo]=useState(payload.filters.dateTo);
-  const [paper,setPaper]=useState<58|80>(80);
+  const [paper,setPaper]=useState<58|80>(windowsThermalProfile?.paper??80);
+  useEffect(()=>{
+    if(windowsThermalProfile?.prewarm&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName()))void prewarmWindowsHtmlRenderer();
+  },[windowsThermalProfile]);
   const [html,setHtml]=useState("");
   const [preparedSignature,setPreparedSignature]=useState("");
   const [previewHash,setPreviewHash]=useState("");
@@ -79,7 +84,7 @@ export function SalesSummaryPrintDialog({
       });
       const json=await response.json().catch(()=>null) as ApiReply|null;
       if(!response.ok||!json?.data?.html||!json.data.previewHash)throw new Error(json?.error?.code??"sales_print_failed");
-      setHtml(json.data.html);
+      setHtml(calibrateSalesReportHtml(json.data.html,paper,windowsThermalProfile,selectedWindowsPrinterName()));
       setPreviewHash(json.data.previewHash);
       setPreparedSignature(current);
     }catch(e){setError(salesPrintError(lang,e instanceof Error?e.message:undefined,"preview"))}
@@ -87,14 +92,17 @@ export function SalesSummaryPrintDialog({
   }
   async function confirm() {
     if(!html||!previewHash||preparedSignature!==signature||busy||attempted)return;
+    if(windowsThermalProfile&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName())&&paper!==windowsThermalProfile.paper){setError(t("เลือกขนาดกระดาษให้ตรงกับเครื่องพิมพ์","Select the configured printer paper size.","ເລືອກຂະໜາດເຈ້ຍໃຫ້ກົງກັບເຄື່ອງພິມ"));return;}
     setBusy(true);setAttempted(true);setError("");setNotice("");
     try{
       if(hasLocalWindowsPrintBridge()){
+        if(windowsThermalProfile?.prewarm&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName()))void prewarmWindowsHtmlRenderer();
         // Explicit manual action only; local Windows spool acceptance is not proof of paper output.
         const result=await printWindowsReceiptHtml(html,{reprint:true});
         setNotice(t("Windows รับงานพิมพ์แล้ว","Windows accepted the print job","Windows ຮັບວຽກພິມແລ້ວ")+" ("+result.printer+") "+t("โปรดตรวจใบกระดาษจริง","Check physical output.","ກະລຸນາກວດຜົນພິມ"));
       }else{
         // Android / browser print agents must have a branch/device-scoped printer route.
+        window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
         const response=await fetch("/api/pos/sales-summary/print",{
           method:"POST",credentials:"same-origin",cache:"no-store",
           headers:{"Content-Type":"application/json"},
@@ -106,6 +114,8 @@ export function SalesSummaryPrintDialog({
         });
         const json=await response.json().catch(()=>null) as ApiReply|null;
         if(!response.ok||json?.data?.queued!==true)throw new Error(json?.error?.code??"sales_print_failed");
+        window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+        wakeNativePrintAgent();
         setNotice(salesReportText(lang,"ส่งเข้าคิวพิมพ์ Android/Print Agent แล้ว โปรดตรวจงานที่เครื่องพิมพ์"));
       }
     }catch(e){

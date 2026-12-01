@@ -29,9 +29,16 @@ function windowsRuntime(): Runtime | null {
 // acknowledged a non-printing warmup. Reset when the authorized agent changes.
 let warmedRuntimeToken: string | null = null;
 let warmupGeneration = 0;
+let warming: {token:string;generation:number;promise:Promise<void>}|null=null;
 export function resetWindowsHtmlWarmup(): void {
   warmedRuntimeToken = null;
   warmupGeneration += 1;
+  warming=null;
+}
+
+export function selectedWindowsPrinterName(): string | null {
+  const runtime=windowsRuntime() as (Runtime & {windows_printer?:string}) | null;
+  return typeof runtime?.windows_printer==="string" && runtime.windows_printer.trim() ? runtime.windows_printer.trim() : null;
 }
 
 export function hasLocalWindowsPrintBridge(): boolean {
@@ -289,26 +296,33 @@ export async function prewarmWindowsHtmlRenderer(): Promise<void> {
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" ||
       url.port !== "3210" || url.pathname !== "/health" ||
       url.username || url.password || url.search || url.hash) return;
+  const token=runtime.bridge_token;
   const generation = warmupGeneration;
+  if(warmedRuntimeToken===token)return;
+  if(warming?.token===token&&warming.generation===generation)return warming.promise;
+  const task=(async()=>{
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 22_000);
   try {
     const response = await fetch("http://127.0.0.1:3210/print/prewarm", {
       method: "POST", cache: "no-store", signal: controller.signal,
-      headers: { "X-CpIPOS-Bridge-Token": runtime.bridge_token,
+      headers: { "X-CpIPOS-Bridge-Token": token,
         "Content-Type": "application/json" },
       body: "{}"
     });
     const result = await response.json().catch(() => null) as BridgeResponse<{ warmed?: boolean }> | null;
     if (response.ok && result?.ok === true && result.data?.warmed === true &&
-        generation === warmupGeneration && windowsRuntime()?.bridge_token === runtime.bridge_token) {
-      warmedRuntimeToken = runtime.bridge_token;
+        generation === warmupGeneration && windowsRuntime()?.bridge_token === token) {
+      warmedRuntimeToken = token;
     }
   } catch {
     // A warmup failure does not queue or retry a physical print.
   } finally {
     window.clearTimeout(timer);
   }
+  })();
+  warming={token,generation,promise:task};
+  try{await task;}finally{if(warming?.promise===task)warming=null;}
 }
 
 /**

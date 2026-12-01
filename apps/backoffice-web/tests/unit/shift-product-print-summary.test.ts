@@ -52,4 +52,29 @@ describe("shift close product report", () => {
     expect(agent).toContain("resetWindowsHtmlWarmup()");
 
   });
+  it("auto prints only newly committed eligible main package or RW shifts, preserves specialist isolation",()=>{
+    const src=(path:string)=>readFileSync(new URL("../../src/"+path,import.meta.url),"utf8");
+    const open=src("app/api/pos/shifts/open/route.ts"),close=src("app/api/pos/shifts/close/route.ts");
+    const routed=src("lib/printing/routed-print-service.ts");
+    expect(open).toContain("!recyclingRequested && !opticalShift.enabled");
+    expect(close).toContain("!recyclingShiftMode && !opticalPolicy.enabled");
+    expect(routed).toContain('String(pkg.code).toLowerCase()!=="custom"');
+    expect(routed).toContain("active.length===1");
+    expect(routed).toContain("if(!rwEnabled&&!mainAuto)return");
+    expect(routed).toContain("auto-first-${args.kind}-v1");
+    expect(open.indexOf("await bindSessionToShift(createdShift.id)")).toBeLessThan(open.indexOf("await queueRwShiftTransition("));
+    expect(close.indexOf("if (closeTotalsUpdate.error)")).toBeLessThan(close.indexOf("await queueRwShiftTransition("));
+    expect(close).toContain("completedOrderIds:shiftCompletedOrderIds(orders,shift.opened_at,shiftSummaryEndAt)");
+    expect(routed).toContain("completedOrderIds ? Promise.resolve({data:[],error:null})");
+    expect(routed).toContain("completedOrderIds ?? shiftCompletedOrderIds");
+    expect(routed).toContain("quantityText(row.quantity)");
+    expect(routed).toContain("quantityText(totalQuantity)");
+    expect(routed).toContain("break-inside:avoid");
+    expect(routed).toContain("escapeProduct(skuLabel)");
+    for(const path of ["components/pos/pos-shift-history-module.tsx","components/pos/pos-shift-cycle-guard-core.tsx"]){
+      expect(src(path)).toContain('new Event("cpi-windows-fast-print-prime")');
+      expect(src(path)).toContain('new Event("cpi-windows-print-agent-wake")');
+    }
+  });
+
 });

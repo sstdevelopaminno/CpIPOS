@@ -1,5 +1,6 @@
 import "server-only";
 import type { AuthContext } from "@/lib/auth-context";
+import { getCurrentLanguage } from "@/lib/i18n";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { resolvePrinterRoutes } from "@/lib/printing/printer-routing-service";
 import { enqueuePrintJob } from "@/lib/printing/print-service";
@@ -58,14 +59,16 @@ export async function queueRoutedRecyclingShiftOpenSlip(args:{
  const branch=await db.from("branches").select("name").eq("id",branchId)
   .eq("tenant_id",tenantId).maybeSingle<{name:string|null}>();
  if(branch.error)throw new Error("recycling_shift_open_branch_unavailable");
- const opened=new Intl.DateTimeFormat("th-TH",{
+ const lang=await getCurrentLanguage().catch(()=>"th" as const);
+ const L=(th:string,en:string,lo:string)=>lang==="en"?en:lang==="lo"?lo:th;
+ const opened=new Intl.DateTimeFormat(lang==="en"?"en-US":lang==="lo"?"lo-LA":"th-TH",{
   dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Bangkok"
  }).format(new Date(shift.data.opened_at));
  const openingCash=Number(shift.data.opening_cash??0);
  if(!Number.isFinite(openingCash)||openingCash<0)throw new Error("recycling_shift_open_cash_invalid");
  const cash=openingCash.toLocaleString("th-TH",{minimumFractionDigits:2,maximumFractionDigits:2});
  const branchName=branch.data?.name??"สาขาหลัก";
- const html='<!doctype html><html lang="th"><head><meta charset="utf-8"/>'+
+ const html='<!doctype html><html lang="'+lang+'"><head><meta charset="utf-8"/>'+
   '<style>@page{size:'+paper+'mm auto;margin:0}*{box-sizing:border-box}'+
   'html,body{margin:0;padding:0;width:'+paper+'mm;background:#fff;color:#000;'+
   'font:12px/1.35 Tahoma,"Noto Sans Thai",sans-serif}'+
@@ -75,13 +78,13 @@ export async function queueRoutedRecyclingShiftOpenSlip(args:{
   '.r>span{min-width:0;overflow-wrap:anywhere}.r strong{white-space:nowrap}'+
   'hr{border:0;border-top:1px dashed #000;margin:2mm 0}'+
   '.note{text-align:center;font-size:10px;margin:3mm 0}</style></head>'+
-  '<body><main><h1>ใบยืนยันเปิดกะ · CUSTOM Recycling</h1>'+
-  '<p>สาขา: '+esc(branchName)+'</p>'+
-  '<p>เครื่อง POS: '+esc(code)+'</p>'+
-  '<p>เวลาเปิดกะ: '+esc(opened)+'</p>'+
-  '<p>รหัสกะ: '+esc(shift.data.id.slice(0,12))+'</p><hr/>'+
-  '<div class="r"><span>เงินสดต้นกะที่ยืนยัน</span><strong>'+esc(cash)+' บาท</strong></div>'+
-  '<hr/><p class="note">เอกสารยืนยันเปิดกะ ไม่ใช่ใบเสร็จรับเงินหรือใบกำกับภาษี</p>'+
+  '<body><main><h1>'+L("ใบยืนยันเปิดกะ · CUSTOM Recycling","Shift opening confirmation · CUSTOM Recycling","ໃບຢືນຢັນເປີດກະ · CUSTOM Recycling")+'</h1>'+
+  '<p>'+L("สาขา: ","Branch: ","ສາຂາ: ")+''+esc(branchName)+'</p>'+
+  '<p>'+L("เครื่อง POS: ","POS terminal: ","ເຄື່ອງ POS: ")+''+esc(code)+'</p>'+
+  '<p>'+L("เวลาเปิดกะ: ","Opened: ","ເວລາເປີດກະ: ")+''+esc(opened)+'</p>'+
+  '<p>'+L("รหัสกะ: ","Shift no.: ","ເລກກະ: ")+''+esc(shift.data.id.slice(0,12))+'</p><hr/>'+
+  '<div class="r"><span>'+L("เงินสดต้นกะที่ยืนยัน","Confirmed opening cash","ເງິນສົດຕົ້ນກະທີ່ຢືນຢັນ")+'</span><strong>'+esc(cash)+' '+L("บาท","THB","ບາດ")+'</strong></div>'+
+  '<hr/><p class="note">'+L("เอกสารยืนยันเปิดกะ ไม่ใช่ใบเสร็จรับเงินหรือใบกำกับภาษี","Shift confirmation, not a receipt or tax invoice","ເອກະສານຢືນຢັນເປີດກະ ບໍ່ແມ່ນໃບຮັບເງິນຫຼືໃບກຳກັບພາສີ")+'</p>'+
   '</main></body></html>';
  const idempotencyKey="recycling-shift-open:"+shift.data.id+":"+code+":auto-first-v1";
  const existing=await db.from("print_jobs").select("id,status,printed_at,last_error")
@@ -95,8 +98,7 @@ export async function queueRoutedRecyclingShiftOpenSlip(args:{
    auth:args.auth,printer:route.printer,orderId:null,
    printerRole:route.printer.printer_role,
    idempotencyKey,
-   payloadText:"เปิดกะ CUSTOM Recycling\n"+branchName+"\n"+opened+
-    "\nเงินสดต้นกะ "+cash+" บาท\nไม่ใช่ใบเสร็จหรือใบกำกับภาษี",
+   payloadText:L("เปิดกะ CUSTOM Recycling","Open shift CUSTOM Recycling","ເປີດກະ CUSTOM Recycling")+"\n"+branchName+"\n"+opened+"\n"+L("เงินสดต้นกะ","Opening cash","ເງິນຕົ້ນກະ")+" "+cash+" "+L("บาท","THB","ບາດ")+"\n"+L("ไม่ใช่ใบเสร็จหรือใบกำกับภาษี","Not a receipt or tax invoice","ບໍ່ແມ່ນໃບຮັບເງິນຫຼືໃບກຳກັບພາສີ"),
    payloadJson:{shift_id:shift.data.id,document_type:"recycling_shift_open_slip"},
    metadata:{
     request_source:"recycling_shift_open",

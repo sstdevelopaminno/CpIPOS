@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+import {readFileSync} from "node:fs";
+import {calibratedWindowsThermalLayout,calibrateSalesReportHtml,profileLayout,type WindowsThermalProfile} from "@/lib/printing/windows-thermal-profile";
+
+const p:WindowsThermalProfile={printerName:"XP-80",paper:80,...profileLayout(80,62,-6),prewarm:true};
+describe("receipt history and report thermal safe area",()=>{
+ it("uses the exact device calibration and preserves physical paper width",()=>{
+   expect(calibratedWindowsThermalLayout(80,p,"xp-80")).toEqual({width:62,left:3});
+   const body='<html><head><style>@page{size:80mm auto;margin:0}</style></head><body><main class="receipt">฿123,456.78</main></body></html>';
+   const html=calibrateSalesReportHtml(body,80,p,"XP-80");
+   expect(html).toContain("width:62mm;margin:0 0 0 3mm");
+   expect(html).toContain("padding:2mm 1mm 3mm");
+   expect(html).toContain("word-break:break-word");
+   expect(html).toContain("@page{size:80mm auto;margin:0}");
+   expect(html).toContain('<main class="receipt">฿123,456.78</main>');
+   expect(calibrateSalesReportHtml(body,80,p,"Other printer")).toBe(body);
+   expect(calibrateSalesReportHtml(body,58,p,"XP-80")).toBe(body);
+ });
+ it("never applies foreign, unknown or overflowing printer calibration",()=>{
+   expect(calibratedWindowsThermalLayout(80,p,null)).toBeNull();
+   expect(calibratedWindowsThermalLayout(58,p,"XP-80")).toBeNull();
+   expect(calibratedWindowsThermalLayout(80,{...p,width:70,left:15},"XP-80")).toBeNull();
+   expect(profileLayout(80,undefined,undefined)).toEqual({width:56,left:1});
+   expect(profileLayout(80,999,99)).toEqual({width:56,left:1});
+   expect(profileLayout(58,62,-6)).toEqual({width:45,left:1});
+ });
+ it("prepares renderer ahead of print, retains single confirmation and PIN approval",()=>{
+   const read=(path:string)=>readFileSync(new URL("../../src/"+path,import.meta.url),"utf8");
+   const scope=read("lib/printing/windows-thermal-profile-service.ts");
+   for(const condition of ['.eq("tenant_id",session.tenant_id)', '.eq("branch_id",session.branch_id)', '.eq("enabled",true)', '.eq("metadata->>target_runtime","windows_native")', '.eq("metadata->>windows_device_code",session.device_code)', "candidates.length!==1"])expect(scope).toContain(condition);
+   const receipts=read("components/pos-preview/pos-receipts-workspace.tsx");
+   expect(receipts).toContain('@page { size: ${paperWidthMm}mm auto; margin: 0; }');
+   expect(receipts).not.toContain("Math.max(90, pageHeightMm - 4)");
+   expect(receipts).toContain("calibratedWindowsThermalLayout(paperWidthMm,args.windowsThermalProfile,selectedWindowsPrinterName())");
+   expect(receipts).toContain("manager_pin: reprint.pin");
+   expect(receipts.indexOf('body?.data?.mode !== "windows_local_authorized"')).toBeLessThan(receipts.indexOf("await printWindowsReceiptHtml(receiptHtml!"));
+   const summary=read("components/pos-preview/sales-summary-print-dialog.tsx");
+   expect(summary).toContain("calibrateSalesReportHtml(json.data.html,paper,windowsThermalProfile,selectedWindowsPrinterName())");
+   expect(summary).toContain("setPreviewHash(json.data.previewHash)");
+   expect(summary).toContain("printWindowsReceiptHtml(html,{reprint:true})");
+   expect(summary).toContain("if(!html||!previewHash||preparedSignature!==signature||busy||attempted)return;");
+   const bridge=read("lib/printing/windows-local-printer-test.ts");
+   expect(bridge).toContain("if(warmedRuntimeToken===token)return;");
+   expect(bridge).toContain("return warming.promise;");
+   expect(bridge).toContain("generation === warmupGeneration");
+ });
+});

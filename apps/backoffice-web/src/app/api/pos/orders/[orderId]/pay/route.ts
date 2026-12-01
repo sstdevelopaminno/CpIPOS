@@ -1,9 +1,10 @@
 import crypto from "node:crypto";
 import { after, NextResponse } from "next/server";
+import { getCurrentLanguage } from "@/lib/i18n";
 import type { BranchRole } from "@pos/shared-types";
 import { appendAuditLog } from "@/lib/audit-log";
 import { FeatureGateError, requireTenantFeature } from "@/lib/feature-gate";
-import { queueRoutedSalesReceipt } from "@/lib/printing/routed-print-service";
+import { prepareRoutedSalesReceiptContext, queueRoutedSalesReceipt } from "@/lib/printing/routed-print-service";
 import {
   PosGuardError,
   requireActiveShift,
@@ -41,6 +42,7 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
     }
 
     const body = (await request.json().catch(() => null)) as PayOrderPayload | null;
+    const receiptLanguage=await getCurrentLanguage().catch(()=>"th" as const);
     const method = normalizePaymentMethod(body?.method ?? "cash");
     if (!method) {
       return NextResponse.json({ data: null, error: { code: "invalid_payment_method", message: "Supported methods: cash, bank_transfer." } }, { status: 422 });
@@ -225,17 +227,17 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
       }
     });
 
-    const { items } = await hydrateOrderItems({
+    const itemsTask = hydrateOrderItems({
       tenantId: scope.session.tenant_id,
       branchId: scope.session.branch_id,
       orderId: orderRow.id
     });
-    const { payments } = await hydrateOrderPayments({
+    const paymentsTask = hydrateOrderPayments({
       tenantId: scope.session.tenant_id,
       branchId: scope.session.branch_id,
       orderId: orderRow.id
     });
-    const storeProfile = await loadReceiptStoreProfile(scope.session.tenant_id);
+    const storeProfileTask = loadReceiptStoreProfile(scope.session.tenant_id);
 
     // Native takeaway uses this compact pay endpoint. Queue the same routed
     // receipt used by /api/pos/payments, without coupling payment success to
@@ -247,8 +249,10 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
       branchId: scope.session.branch_id,
       branchRole: scope.session.role as BranchRole
     };
-    after(async () => {
+    if(paymentResult?.duplicate_request!==true){
+      const committedPrintTask=(async()=>{
       try {
+        const [{items},preparedContext]=await Promise.all([itemsTask,prepareRoutedSalesReceiptContext({auth:printAuth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage})]);
         await queueRoutedSalesReceipt({
           auth: printAuth,
           runtimeDeviceCode: scope.session.device_code,
@@ -270,7 +274,8 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
             note: null
           })),
           paymentMethod: method === "bank_transfer" ? "bank_transfer" : "cash",
-          sellerName: scope.user.full_name ?? null
+          sellerName: scope.user.full_name ?? null,
+          languageCode:receiptLanguage,preparedContext
         });
       } catch (printError) {
         console.warn("[native-takeaway-print] receipt queue failed", {
@@ -278,7 +283,10 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
           message: printError instanceof Error ? printError.message : "unknown"
         });
       }
-    });
+      })();
+      after(async () => {await committedPrintTask;});
+    }
+    const [{items},{payments},storeProfile]=await Promise.all([itemsTask,paymentsTask,storeProfileTask]);
 
     const response = NextResponse.json({
       data: {

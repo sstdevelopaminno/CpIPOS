@@ -471,6 +471,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
   const closeShift = useCallback(
     async (closingCashValue: number | null, approvalPin = "", clearOpenBills = true) => {
       if (!shift) return;
+      window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const { response, body } = await fetchJsonWithTimeout(
         "/api/pos/shifts/close",
         {
@@ -488,11 +489,13 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
       if (!response.ok) {
         throw new ShiftGuardApiError(body?.error?.code, body?.error?.message ?? copy.unknownError, body?.error?.blockers);
       }
+      if ((body?.data as {rw_shift_print_status?:string}|null)?.rw_shift_print_status==="queued") window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
     },
     [copy.unknownError, shift]
   );
 
   const openNextShift = useCallback(async () => {
+    window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
     const { response, body } = await fetchJsonWithTimeout(
       "/api/pos/shifts/open",
       {
@@ -505,6 +508,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     if (!response.ok) {
       throw new ShiftGuardApiError(body?.error?.code, body?.error?.message ?? copy.unknownError);
     }
+    if ((body?.data as {rw_shift_print_status?:string}|null)?.rw_shift_print_status==="queued") window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
   }, [copy.unknownError]);
 
   const resetShiftBlocker = useCallback(() => {

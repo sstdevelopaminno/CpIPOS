@@ -63,7 +63,7 @@ describe("Windows print agent device and receipt safety", () => {
     expect(report).not.toContain('printerRole:"report"');
   });
 
-  it("wakes only explicitly scoped Recycling Windows profiles after sale commit or reprint", () => {
+  it("keeps Recycling pre-enqueue wake scoped and permits post-enqueue wake without weakening claim authorization", () => {
     const service = source("src/lib/printing/recycling-receipt-print-service.ts");
     const loader = source("src/components/pos/recycling-sales-content.tsx");
     const checkout = source("src/components/pos/recycling-pos-workspace.tsx");
@@ -76,7 +76,17 @@ describe("Windows print agent device and receipt safety", () => {
     expect(loader).toContain('meta.windows_receipt_fast_wake === true');
     expect(loader).toContain('meta.windows_device_code === deviceCode');
     expect(checkout).toContain('if (fastWindowsReceiptEnabled)');
-    expect(checkout).toContain('jobs.some(job=>job.fast_wake===true)');
+    expect(checkout).not.toContain('if (fastWindowsReceiptEnabled || hasLocalWindowsPrintBridge())');
+    const queue=checkout.slice(checkout.indexOf("async function queueReceiptPrint"),checkout.indexOf("async function postTransaction"));
+    expect(queue).toContain('if (hasLocalWindowsPrintBridge() || jobs.some(job=>job.fast_wake===true))');
+    expect(queue.indexOf('if (!response.ok || result?.data?.queued !== true)')).toBeLessThan(queue.indexOf('if (hasLocalWindowsPrintBridge() || jobs.some(job=>job.fast_wake===true))'));
+    expect(queue.indexOf('jobs.some(job => job.status === "failed")')).toBeLessThan(queue.indexOf('if (hasLocalWindowsPrintBridge() || jobs.some(job=>job.fast_wake===true))'));
+    const route=source("src/app/api/pos/windows-print/agent/route.ts");
+    expect(route).toContain('agent.device_id !== session.device_id');
+    expect(route).toContain('metadata.target_runtime === "windows_native"');
+    expect(route).toContain('session.device_code!.toUpperCase()');
+    expect(agent).toContain('authenticatedClaimReady && document.visibilityState === "visible"');
+    expect(agent).toContain("authenticatedClaimReady = false;");
     expect(checkout.indexOf('const committedId = body.data.transaction.id'))
       .toBeLessThan(checkout.indexOf('await queueReceiptPrint(committedId, currentRequestId)'));
     expect(manual).toContain('jobs.some(job=>job.fast_wake===true');

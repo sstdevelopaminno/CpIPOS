@@ -77,6 +77,7 @@ export function WindowsNativePrintAgent() {
     // fast wake gets a shorter *idle* safety poll. Other tenants retain the
     // existing 12/30s cadence, and no polling occurs without local bridge.
     let enrolledFastPrinter = false;
+    let authenticatedClaimReady = false;
     let authenticatedFastIdlePollMs: 5000 | null = null;
     // Do not run 5-second polls all day when the cashier station is idle:
     // only accelerate during a short, recently active cashier window.
@@ -96,6 +97,7 @@ export function WindowsNativePrintAgent() {
         const data = await command({ action: "claim" }, abort.signal);
         const response = data as { jobs?: Job[]; prewarm_fast_html?: boolean; fast_wake?: boolean; fast_idle_poll_ms?: number | null; stale_job_held?: boolean; unsupported_job_held?: boolean };
         if (!Array.isArray(response.jobs)) throw new Error("windows_agent_invalid_claim");
+        authenticatedClaimReady = true;
         enrolledFastPrinter = response.prewarm_fast_html === true || response.fast_wake === true;
         authenticatedFastIdlePollMs = response.fast_idle_poll_ms === 5000 ? 5000 : null;
         // Only prewarm when the authenticated claim identifies a printer
@@ -158,6 +160,10 @@ export function WindowsNativePrintAgent() {
                 () => command(ackPayload, abort.signal), abort.signal
               );
               if (acknowledgement.status !== "printed") throw new Error("windows_agent_ack_unconfirmed");
+              // A confirmed spool ACK ends this attempt. Immediately drain the next
+              // queued job (often the receipt following a drawer kick), across packages.
+              // Failed/unknown and empty claims keep the existing backoff.
+              nextMs = 0;
               if (job.kind === "html" && job.sale_receipt && job.order_no) {
                 window.dispatchEvent(new CustomEvent("cpi-windows-print-agent-result", {
                   detail: { orderNo: job.order_no, status: "spooled" }
@@ -198,6 +204,7 @@ export function WindowsNativePrintAgent() {
         }
         priorityPollUntil = 0;
         immediateBurstUntil = 0;
+        authenticatedClaimReady = false;
         nextMs = 15_000;
       } finally {
         inFlight = false;
@@ -210,9 +217,9 @@ export function WindowsNativePrintAgent() {
           // A receipt can be enqueued while an earlier empty claim request
           // is still in flight. Honor the wake after that claim completes;
           // never claim concurrently or replay a prior job.
-          // Only a known fast-wake device gets a bounded 250ms active burst.
-          // No overlapping claims; after three seconds restore the existing cadence.
-          if (enrolledFastPrinter && document.visibilityState === "visible" && Date.now() < immediateBurstUntil)
+          // Explicit print wakes get a bounded burst on any authenticated foreground agent.
+          // Idle acceleration and persistent renderer remain separately device-opt-in.
+          if (authenticatedClaimReady && document.visibilityState === "visible" && Date.now() < immediateBurstUntil)
             nextMs = Math.min(nextMs, 250);
           const waitMs = urgentWakePending ? 0 : nextMs;
           urgentWakePending = false;
@@ -237,7 +244,7 @@ export function WindowsNativePrintAgent() {
       priorityPollUntil = Date.now() + 16_000;
       idlePolls = 0;
       const urgent = event?.type === "cpi-windows-print-agent-wake";
-      if (urgent && enrolledFastPrinter && document.visibilityState === "visible") immediateBurstUntil = Date.now() + 3_000;
+      if (urgent && document.visibilityState === "visible") immediateBurstUntil = Date.now() + 3_000;
       if (inFlight) {
         if (urgent) urgentWakePending = true;
         return;

@@ -6,7 +6,7 @@ describe("support print queue recovery", () => {
   it("loads notice metadata in parallel without changing scoped branch fallback", () => {
     const routes = source("src/lib/printing/routed-print-service.ts");
     const notice = routes.slice(routes.indexOf("export async function queueRoutedPaymentNotice"));
-    expect(notice).toContain("const [storeProfile, sellerName, branchNameValue] = await Promise.all([");
+    expect(notice).toContain("const [storeProfile, sellerName, branchNameValue, language, currencyCode] = await Promise.all([");
     expect(notice).toContain("loadBranchNameValue(args.auth)");
     expect(notice).toContain('branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS"');
     expect(routes).toContain('.eq("tenant_id", auth.tenantId!)');
