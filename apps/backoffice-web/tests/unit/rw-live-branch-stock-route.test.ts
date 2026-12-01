@@ -8,6 +8,7 @@ vi.mock("@/lib/pin-approval",()=>({validateManagerPin:m.pin}));
 vi.mock("@/lib/server/rate-limit",()=>({enforceRateLimit:m.rate}));
 vi.mock("@/lib/supabase-admin",()=>({getPrimarySupabaseServiceClient:()=>({rpc:m.rpc,from:m.from})}));
 import {POST} from "@/app/api/backoffice/rw-live-branch-stock/route";
+import {POST as sessionStock} from "@/app/api/backoffice/rw-live-branch-stock/session/route";
 import {POST as archive} from "@/app/api/backoffice/rw-catalog/archive/route";
 const tenantId="00000000-0000-4000-8000-000000000001";
 const branchId="00000000-0000-4000-8000-000000000011";
@@ -121,5 +122,35 @@ describe("RW catalogue archive route",()=>{
   m.pin.mockResolvedValue({approved:false});
   expect((await archive(req())).status).toBe(403);
   expect(m.rpc.mock.calls.some(([name])=>name==="rw_catalog_archive_v1")).toBe(false);
+ });
+});
+
+describe("RW session-authorized stock count",()=>{
+ const {branchId:b,productId:p,requestId:r,kind,delta,openingUnitCost}=command;
+ const cmd={branchId:b,productId:p,requestId:r,kind,delta,openingUnitCost};
+ const req=(patch:Record<string,unknown>={},origin="https://example.invalid")=>new Request("https://example.invalid/api/backoffice/rw-live-branch-stock/session",{method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify({...cmd,...patch})});
+ it("uses the signed-in actor, records explicit session authorization and never verifies a PIN",async()=>{
+  expect((await sessionStock(req())).status).toBe(200);
+  expect(m.rpc).toHaveBeenCalledWith("rw_live_branch_stock_adjust_v1",{p_tenant:tenantId,p_branch:branchId,p_actor:userId,p_product:productId,p_request:requestId,p_approver:userId,p_kind:"opening_balance",p_delta:5,p_opening_unit_cost:12.5,p_reason:"SESSION_AUTHORIZED_OPENING_BALANCE",p_evidence:"system-request:"+requestId});
+  expect(m.pin).not.toHaveBeenCalled();expect(m.rate).not.toHaveBeenCalled();
+ });
+ it("rejects forged approval, PIN or external evidence and cross-branch request",async()=>{
+  for(const patch of [{approverId:userId},{actorId:userId},{pin:"1234"},{reason:"manual"},{evidence:"fake"},{delta:0},{openingUnitCost:"12.345"}])expect((await sessionStock(req(patch))).status).toBe(422);
+  expect((await sessionStock(req({branchId:"00000000-0000-4000-8000-000000000012"}))).status).toBe(403);
+  expect(m.rpc).not.toHaveBeenCalled();
+ });
+ it("denies foreign origins, other modes and unapproved roles before any write",async()=>{
+  expect((await sessionStock(req({},"https://foreign.invalid"))).status).toBe(403);
+  m.mode.mockResolvedValue("optical");expect((await sessionStock(req())).status).toBe(403);
+  m.mode.mockResolvedValue("retail_wholesale");
+  for(const branchRole of ["staff","accountant","auditor"]){m.auth.mockResolvedValue({tenantId,branchId,userId,branchRole});expect((await sessionStock(req())).status).toBe(403);}
+  expect(m.rpc).not.toHaveBeenCalled();
+ });
+ it("fails closed when branch release or actual live actor eligibility is missing",async()=>{
+  m.maybeSingle.mockResolvedValue({data:null,error:null});
+  expect((await sessionStock(req())).status).toBe(503);
+  m.rpc.mockResolvedValue({error:{message:"FORBIDDEN_PROCUREMENT"}});
+  expect((await sessionStock(req())).status).toBe(403);
+  expect(m.rpc.mock.calls.every(([name])=>name==="rw_require_live_actor_v1")).toBe(true);
  });
 });
