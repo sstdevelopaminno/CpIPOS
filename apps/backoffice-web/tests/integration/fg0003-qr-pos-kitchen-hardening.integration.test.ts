@@ -45,7 +45,10 @@ describe("Restaurant QR to POS to Kitchen hardening", () => {
     expect(posQrRoute).toContain("reviewPendingTableQrOrder");
     expect(qrOrdering).toContain('review_status: "kitchen_confirming"');
     expect(qrOrdering).toContain("submit_table_qr_order_tx");
-    expect(qrOrdering).toContain("queueTableQrKitchenPrints({ context, orderId: row.order_id, requestId: buildQrReviewKitchenConfirmRequestId(args.submissionId) })");
+    expect(qrOrdering).toContain("if (kitchenSent) await queueTableQrKitchenPrints({ context, orderId: row.order_id, requestId: buildQrReviewKitchenConfirmRequestId(args.submissionId),session:args.session })");
+    expect(posQrRoute).toContain("session.tenant_id!==auth.tenantId||session.branch_id!==auth.branchId");
+    expect(posQrRoute).toContain("kitchen_sent: result.kitchen_sent");
+    expect(qrOrdering).toContain("orderId: args.orderId,session:args.session,runtimeDeviceCode:args.session?.device_code");
     expect(qrOrdering).toContain('review_status: "rejected"');
     expect(qrOrdering).toContain('kitchen_status: "not_sent_rejected"');
   });
