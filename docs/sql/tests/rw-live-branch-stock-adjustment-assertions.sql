@@ -21,8 +21,8 @@ create table public.orders(id uuid primary key,tenant_id uuid not null,branch_id
 create table public.order_items(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,order_id uuid not null,product_id uuid not null);
 grant select on public.orders,public.order_items to service_role;
 grant update(status) on public.orders to service_role;
-insert into public.orders values('00000000-0000-4000-8000-000000000081','00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000011','draft');
-insert into public.order_items values('00000000-0000-4000-8000-000000000082','00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000081','00000000-0000-4000-8000-000000000042');
+insert into public.orders values('00000000-0000-0000-0000-000000000081','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','draft');
+insert into public.order_items values('00000000-0000-0000-0000-000000000082','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000081','00000000-0000-0000-0000-000000000042');
 \ir ../rw-catalog-archive-candidate.sql
 -- Mirror the existing production command-ledger INSERT grant in this rollback fixture only.
 grant insert on public.rw_warehouse_commands to service_role;
@@ -99,16 +99,16 @@ begin
 
 end $test$;
 do $archive_test$
-declare t uuid:='00000000-0000-4000-8000-000000000001'; b uuid:='00000000-0000-4000-8000-000000000011'; a uuid:='00000000-0000-4000-8000-000000000031'; staff uuid:='00000000-0000-4000-8000-000000000032'; p uuid:='00000000-0000-4000-8000-000000000041'; p2 uuid:='00000000-0000-4000-8000-000000000042'; i2 uuid:='00000000-0000-4000-8000-000000000052'; req uuid:=gen_random_uuid(); res jsonb;
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000031'; staff uuid:='00000000-0000-0000-0000-000000000032'; p uuid:='00000000-0000-0000-0000-000000000041'; p2 uuid:='00000000-0000-0000-0000-000000000042'; i2 uuid:='00000000-0000-0000-0000-000000000052'; req uuid:=gen_random_uuid(); res jsonb;
 begin
  if has_function_privilege('authenticated','public.rw_catalog_archive_v1(uuid,uuid,uuid,uuid,uuid,uuid[])','EXECUTE') or has_function_privilege('anon','public.rw_catalog_archive_v1(uuid,uuid,uuid,uuid,uuid,uuid[])','EXECUTE') then raise exception 'RW_ARCHIVE_PRIVILEGE';end if;
  begin perform public.rw_catalog_archive_v1(t,b,a,a,gen_random_uuid(),array[p2,p]);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_ARCHIVE_STOCK_REMAINS' then raise;end if;end;
  if (select deleted_at from public.products where id=p2) is not null then raise exception 'RW_ARCHIVE_PARTIAL';end if;
  begin perform public.rw_catalog_archive_v1(t,b,staff,a,gen_random_uuid(),array[p2]);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
  begin perform public.rw_catalog_archive_v1(t,b,a,a,gen_random_uuid(),array[p2,p2]);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_ARCHIVE' then raise;end if;end;
- begin perform public.rw_catalog_archive_v1(t,b,a,a,gen_random_uuid(),array['00000000-0000-4000-8000-000000000099'::uuid]);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_ARCHIVE_PRODUCT_NOT_FOUND' then raise;end if;end;
+ begin perform public.rw_catalog_archive_v1(t,b,a,a,gen_random_uuid(),array['00000000-0000-0000-0000-000000000099'::uuid]);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_ARCHIVE_PRODUCT_NOT_FOUND' then raise;end if;end;
  begin perform public.rw_catalog_archive_v1(t,b,a,a,gen_random_uuid(),array[p2]);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_ARCHIVE_OPEN_ORDER' then raise;end if;end;
- update public.orders set status='completed' where id='00000000-0000-4000-8000-000000000081';
+ update public.orders set status='completed' where id='00000000-0000-0000-0000-000000000081';
  res:=public.rw_catalog_archive_v1(t,b,a,a,req,array[p2]);
  if res->>'archived_count'<>'1' or not exists(select 1 from public.products where id=p2 and deleted_at is not null and not is_active) or not exists(select 1 from public.ingredients where id=i2) or not exists(select 1 from public.recipes where product_id=p2) then raise exception 'RW_ARCHIVE_HISTORY';end if;
  res:=public.rw_catalog_archive_v1(t,b,a,a,req,array[p2]);
