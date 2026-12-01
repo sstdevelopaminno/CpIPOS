@@ -138,7 +138,8 @@ export async function queueRoutedRecyclingReceipt(args: {
 }) {
   if (!args.auth.tenantId || !args.auth.branchId) throw new Error("recycling_printer_scope_required");
   const db = getSupabaseServiceClient();
-  const [tx, lines, tenant, branch, languageCode] = await Promise.all([
+  const storeTask=loadReceiptStoreProfile(args.auth.tenantId).then(async storeProfile=>({storeProfile,visibility:await resolveCustomReceiptVisibility(args.auth.tenantId!,args.auth.branchId!,storeProfile?.metadata,"recycling")}));
+  const [tx, lines, tenant, branch, languageCode, store, taxSettings, routes] = await Promise.all([
     db.from("recycling_transactions")
       .select(process.env.RECYCLING_DIRECT_DATE_EDIT_ENABLED==="1"?"id,receipt_no,direction,settlement,counterparty_name,total_minor,base_minor,vat_minor,tax_state,status,void_reason,created_at:effective_document_at":"id,receipt_no,direction,settlement,counterparty_name,total_minor,base_minor,vat_minor,tax_state,status,void_reason,created_at")
       .eq("id",args.transactionId).eq("tenant_id",args.auth.tenantId).eq("branch_id",args.auth.branchId).maybeSingle(),
@@ -148,7 +149,7 @@ export async function queueRoutedRecyclingReceipt(args: {
       .eq("branch_id",args.auth.branchId).order("line_no"),
     db.from("tenants").select("name,display_name").eq("id",args.auth.tenantId).maybeSingle(),
     db.from("branches").select("name").eq("id",args.auth.branchId)
-      .eq("tenant_id",args.auth.tenantId).maybeSingle(),getCurrentLanguage().catch(()=>"th" as const)
+      .eq("tenant_id",args.auth.tenantId).maybeSingle(),getCurrentLanguage().catch(()=>"th" as const),storeTask,loadTaxSettings(args.auth).catch(()=>null),resolvePrinterRoutes({auth:args.auth,purpose:"receipt",fallbackPurposes:["reprint"],runtimeDeviceCode:args.runtimeDeviceCode,legacyRole:"receipt"})
   ]);
   if (tx.error || !tx.data || !["posted","voided"].includes(tx.data.status)) throw new Error("recycling_receipt_not_found");
   if (lines.error || !lines.data?.length) throw new Error("recycling_receipt_lines_missing");
@@ -160,10 +161,7 @@ export async function queueRoutedRecyclingReceipt(args: {
       (tx.data.direction==="buy"&&vat!==0)) throw new Error("recycling_receipt_total_mismatch");
   if (tenant.error || branch.error) throw new Error("recycling_receipt_shop_unavailable");
 
-  const [storeProfile,taxSettings]=await Promise.all([
-    loadReceiptStoreProfile(args.auth.tenantId),
-    loadTaxSettings(args.auth).catch(()=>null)
-  ]);
+  const {storeProfile,visibility}=store;
   const L=(th:string,en:string,lo:string)=>languageCode==="en"?en:languageCode==="lo"?lo:th;
   const taxNotice=tx.data.tax_state==="vat_recorded"
     ?L("บันทึกภาษีขาย VAT 7% ตามยอดในบิล · ไม่ใช่ใบกำกับภาษี","VAT 7% recorded on original bill · Not a tax invoice","VAT 7% ຕາມບິນເດີມ · ບໍ່ແມ່ນໃບກຳກັບພາສີ")
@@ -174,11 +172,7 @@ export async function queueRoutedRecyclingReceipt(args: {
   const date = new Intl.DateTimeFormat(languageCode==="en"?"en-US":languageCode==="lo"?"lo-LA":"th-TH",{
     timeZone:"Asia/Bangkok",dateStyle:"medium",timeStyle:"short"
   }).format(new Date(tx.data.created_at));
-  const visibility=await resolveCustomReceiptVisibility(args.auth.tenantId!,args.auth.branchId!,storeProfile?.metadata,"recycling");
-  const routes = await resolvePrinterRoutes({
-    auth:args.auth,purpose:"receipt",fallbackPurposes:["reprint"],
-    runtimeDeviceCode:args.runtimeDeviceCode,legacyRole:"receipt"
-  });
+
   if (!routes.length) throw new Error("recycling_receipt_printer_not_configured");
   // Accelerated Windows polling is explicit per printer profile, not enabled
   // for Android, other Windows stores, or unassigned branch/device routes.
