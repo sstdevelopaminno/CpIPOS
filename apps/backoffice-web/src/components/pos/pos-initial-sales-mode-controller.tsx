@@ -144,6 +144,9 @@ export function PosInitialSalesModeController({
       if (cancelled) return;
       if (!scope) return fail("POS-START-SCOPE");
 
+      // Independent authenticated read-only startup requests overlap; features remain the only authorization gate.
+      const profileTask=fetchCurrentProductProfile(scope.tenantId).catch(()=>null);
+      const orderTask=fetch(SALES_MODE_ORDER_API,{method:"GET",credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(8000)}).then(async response=>response.ok?parseModeOrder(await response.json().catch(()=>null)):null).catch(()=>null);
       const payload = await readFreshStartupFeatures(() => cancelled);
       if (cancelled) return;
       if (!payload?.data) return fail("POS-START-FEATURES");
@@ -166,7 +169,7 @@ export function PosInitialSalesModeController({
       };
       let productProfile = readCachedProductProfile(scope.tenantId);
       try {
-        const fetchedProfile = await fetchCurrentProductProfile(scope.tenantId);
+        const fetchedProfile = await profileTask;
         if (fetchedProfile) productProfile = fetchedProfile;
       } catch {
         // A profile lookup cannot grant a disabled CUSTOM mode.
@@ -174,11 +177,8 @@ export function PosInitialSalesModeController({
       if (cancelled) return;
       let order: PosSalesMode[] | null = null;
       try {
-        const response = await fetch(SALES_MODE_ORDER_API, {
-          method: "GET", credentials: "same-origin", cache: "no-store"
-        });
-        if (response.ok) {
-          order = parseModeOrder(await response.json().catch(() => null));
+        order = await orderTask;
+        if (order) {
           if (order) {
             try {
               window.localStorage.setItem(buildPosSalesModeOrderStorageKey(scope), JSON.stringify(order));
