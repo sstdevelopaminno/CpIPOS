@@ -1,4 +1,6 @@
 "use client";
+import { hasLocalWindowsPrintBridge } from "@/lib/printing/windows-local-printer-test";
+import { wakeNativePrintAgent } from "@/lib/native-print-wake";
 
 import Image from "next/image";
 import {bangkokLocalDateTime,parseRecyclingDocumentTime} from "@/lib/recycling-document-time";
@@ -491,7 +493,7 @@ export function RecyclingPosWorkspace({ products, tenantId, branchId, mediaByPro
     setPrintNotice(null);
     // Prime a short claim burst while the server enqueues the receipt.
     // This runs only for an explicitly enrolled Windows test printer.
-    if (fastWindowsReceiptEnabled) {
+    if (fastWindowsReceiptEnabled || hasLocalWindowsPrintBridge()) {
       window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
     }
     try {
@@ -520,9 +522,10 @@ export function RecyclingPosWorkspace({ products, tenantId, branchId, mediaByPro
       }
       // The job now exists; claim it immediately rather than waiting for the
       // agent's normal 12–30 second idle polling interval.
-      if (jobs.some(job=>job.fast_wake===true)) {
+      if (hasLocalWindowsPrintBridge() || jobs.some(job=>job.fast_wake===true)) {
         window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
       }
+      wakeNativePrintAgent();
       const allPrinted = jobs.every(job=>job.status==="printed");
       setPrintNotice({ok:true,message:allPrinted
         ? "เครื่องพิมพ์ยืนยันการพิมพ์แล้ว"
