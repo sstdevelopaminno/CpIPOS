@@ -757,7 +757,8 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
         }
         const sent = await printWindowsReceiptHtml(receiptHtml!, {
           orderNo: reprint.order.orderNo,
-          reprint: true
+          reprint: true,
+          verifiedCoreWarm: windowsThermalProfile?.coreWarm===true&&Boolean(calibratedWindowsThermalLayout(reprint.paper === "80" ? 80 : 58,windowsThermalProfile,selectedWindowsPrinterName()))
         });
         setReprint({
           ...reprint, status: "printed", pin: "",

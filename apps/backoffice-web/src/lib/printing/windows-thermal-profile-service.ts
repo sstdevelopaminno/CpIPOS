@@ -24,5 +24,5 @@ export async function loadWindowsThermalProfile(session:PosSessionRow,purpose:"r
   // The authorized queue profile may be named "Windows Print Agent", not the
   // installed driver. Resolve its physical name from this exact POS session;
   // never use the name of another user's Windows station.
-  return {printerName:core?.selectedPrinter??p.printer_name,paper:p.paper_width_mm,...(core?coreWindowsThermalLayout(p.paper_width_mm,meta.windows_receipt_printable_mm,meta.windows_receipt_offset_mm):profileLayout(p.paper_width_mm,meta.windows_receipt_printable_mm,meta.windows_receipt_offset_mm)),coreWindows:Boolean(core),prewarm:meta.windows_html_fast_renderer===true||(meta.windows_html_fast_renderer!==false&&supportsCoreWindowsWarmRenderer(core?.runtimeVersion))};
+  return {printerName:core?.selectedPrinter??p.printer_name,paper:p.paper_width_mm,...(core?coreWindowsThermalLayout(p.paper_width_mm,meta.windows_receipt_printable_mm,meta.windows_receipt_offset_mm):profileLayout(p.paper_width_mm,meta.windows_receipt_printable_mm,meta.windows_receipt_offset_mm)),coreWindows:Boolean(core),coreWarm:meta.windows_html_fast_renderer!==false&&supportsCoreWindowsWarmRenderer(core?.runtimeVersion),prewarm:meta.windows_html_fast_renderer===true||(meta.windows_html_fast_renderer!==false&&supportsCoreWindowsWarmRenderer(core?.runtimeVersion))};
 }
