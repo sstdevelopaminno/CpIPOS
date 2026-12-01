@@ -29,6 +29,15 @@ function windowsRuntime(): Runtime | null {
 // acknowledged a non-printing warmup. Reset when the authorized agent changes.
 let warmedRuntimeToken: string | null = null;
 let warmupGeneration = 0;
+// UI acceleration hint only, from the authenticated core claim. Never grants permissions.
+let coreAcceleration:{token:string;until:number}|null=null;
+export function setCoreWindowsPrintAcceleration(enabled:boolean){
+  const token=windowsRuntime()?.bridge_token;
+  coreAcceleration=enabled&&token?{token,until:Date.now()+45_000}:null;
+}
+export function hasCoreWindowsPrintAcceleration(){
+  return Boolean(coreAcceleration&&coreAcceleration.token===windowsRuntime()?.bridge_token&&coreAcceleration.until>Date.now());
+}
 let warming: {token:string;generation:number;promise:Promise<void>}|null=null;
 export function resetWindowsHtmlWarmup(): void {
   warmedRuntimeToken = null;
@@ -160,7 +169,7 @@ function reserveUniqueWindowsSaleReceipt(orderNo: string) {
 // The caller owns the user action; unknown outcomes must not be auto-retried.
 export async function printWindowsReceiptHtml(
   receiptHtml: string,
-  options: { orderNo?: string | null; reprint?: boolean; plainText?: string | null; renderMode?: "html" | "native_text"; fastHtml?: boolean } = {}
+  options: { orderNo?: string | null; reprint?: boolean; plainText?: string | null; renderMode?: "html" | "native_text"; fastHtml?: boolean; verifiedCoreWarm?:boolean } = {}
 ): Promise<{ printer: string; spoolJobId: string | null }> {
   const runtime = windowsRuntime();
   if (!runtime?.bridge_token || !runtime.bridge_health_url) {
@@ -225,7 +234,7 @@ export async function printWindowsReceiptHtml(
       body: JSON.stringify({
         ...(nativePrinterName ? { printer_name: nativePrinterName } : {}),
         ...(nativeText ? {} : { html: printableHtml }),
-        ...(nativeText ? {} : { fast_html: options.fastHtml !== false && warmedRuntimeToken === runtime.bridge_token }),
+        ...(nativeText ? {} : { fast_html: options.fastHtml !== false && (options.verifiedCoreWarm === true || warmedRuntimeToken === runtime.bridge_token) }),
         text: textToPrint,
         order_no: options.orderNo ?? null,
         metadata: {
