@@ -1,7 +1,7 @@
 import "server-only";
 import {getSupabaseServiceClient} from "@/lib/supabase-admin";
 import type {PosSessionRow} from "@/lib/pos-session-guard";
-import {loadCoreWindowsPrintScope} from "./windows-core-print-scope";
+import {loadCoreWindowsPrintScope,supportsCoreWindowsWarmRenderer} from "./windows-core-print-scope";
 import {rwThermalLayout} from "./rw-thermal-layout";
 import {profileLayout,type WindowsThermalProfile} from "./windows-thermal-profile";
 
@@ -25,5 +25,5 @@ export async function loadWindowsThermalProfile(session:PosSessionRow,purpose:"r
   // The authorized queue profile may be named "Windows Print Agent", not the
   // installed driver. Resolve its physical name from this exact POS session;
   // never use the name of another user's Windows station.
-  return {printerName:core?.selectedPrinter??p.printer_name,paper:p.paper_width_mm,...(core?rwThermalLayout(p.paper_width_mm,meta.windows_receipt_printable_mm??56,meta.windows_receipt_offset_mm):profileLayout(p.paper_width_mm,meta.windows_receipt_printable_mm,meta.windows_receipt_offset_mm)),prewarm:meta.windows_html_fast_renderer===true};
+  return {printerName:core?.selectedPrinter??p.printer_name,paper:p.paper_width_mm,...(core?rwThermalLayout(p.paper_width_mm,meta.windows_receipt_printable_mm??56,meta.windows_receipt_offset_mm):profileLayout(p.paper_width_mm,meta.windows_receipt_printable_mm,meta.windows_receipt_offset_mm)),prewarm:meta.windows_html_fast_renderer===true||(meta.windows_html_fast_renderer!==false&&supportsCoreWindowsWarmRenderer(core?.runtimeVersion))};
 }
