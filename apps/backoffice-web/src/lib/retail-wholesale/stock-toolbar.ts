@@ -23,3 +23,13 @@ export function parseRwArchiveCommand(value:unknown){
  if(new Set(ids).size!==ids.length)return invalid();
  return {branchId:x.branchId.toLowerCase(),productIds:ids.sort(),requestId:x.requestId.toLowerCase(),pin:x.pin.trim()};
 }
+
+export function parseRwReferenceCost(input:unknown){
+ const invalid=():never=>{throw Error("RW_INVALID_REFERENCE_COST");};
+ if(!input||typeof input!=="object"||Array.isArray(input))return invalid();
+ const x=input as Record<string,unknown>,keys=["branchId","productId","requestId","expectedUpdatedAt","cost"];
+ if(Object.keys(x).length!==keys.length||keys.some(k=>!Object.hasOwn(x,k)))return invalid();
+ const {branchId,productId,requestId,expectedUpdatedAt,cost}=x;
+ if(typeof branchId!=="string"||!uuid.test(branchId)||typeof productId!=="string"||!uuid.test(productId)||typeof requestId!=="string"||!uuid.test(requestId)||typeof expectedUpdatedAt!=="string"||expectedUpdatedAt.length>64||!Number.isFinite(Date.parse(expectedUpdatedAt))||typeof cost!=="string"||!/^\d{1,10}(?:\.\d{1,2})?$/.test(cost))return invalid();
+ return {branchId,productId,requestId,expectedUpdatedAt,cost:Number(cost)};
+}
