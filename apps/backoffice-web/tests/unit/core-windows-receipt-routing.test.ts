@@ -81,8 +81,8 @@ describe("core Windows printer route isolation",()=>{
   expect(core).toContain("140.00");
   const narrow={...input,paperWidthMm:58 as const};
   expect(renderReceiptHtml(narrow)).toContain("width: 45mm; margin: 0 0 0 1mm;");
-  expect(renderReceiptHtml({...narrow,coreWindowsThermal:true})).toContain("width: 45mm; margin: 0 0 0 6.5mm;");
-  expect(renderReceiptHtml({...input,coreWindowsThermal:true})).toContain("width: 56mm; margin: 0 0 0 12mm;");
+  expect(renderReceiptHtml({...narrow,coreWindowsThermal:true})).toContain("width: 48mm; margin: 0 0 0 5mm;");
+  expect(renderReceiptHtml({...input,coreWindowsThermal:true})).toContain("width: 68mm; margin: 0 0 0 6mm;");
   const rw={...input,retailWholesaleThermal:true,thermalPrintableWidthMm:62,thermalOffsetMm:-6};
   expect(renderReceiptHtml({...rw,coreWindowsThermal:true})).toBe(renderReceiptHtml(rw));
   const recycling={...input,compactRecycling:true,centerThermalContent:true,thermalPrintableWidthMm:62,thermalOffsetMm:-6};
