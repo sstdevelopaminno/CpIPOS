@@ -148,19 +148,20 @@ export async function POST(req: Request) {
       // Windows agents authenticate with their device-bound POS session. Refresh
       // the agent heartbeat on every valid claim, including empty polls. Drawer
       // readiness must not depend on an enrollment timestamp from days ago.
-      const { error: heartbeatError } = await db.from("print_agents")
+      const heartbeatTask = Promise.resolve(db.from("print_agents")
         .update({ last_seen_at: new Date().toISOString(), app_version: "windows-native-webpos-0.2.0" })
         .eq("id", agent.id)
         .eq("tenant_id", session.tenant_id)
-        .eq("branch_id", session.branch_id);
-      if (heartbeatError) {
-        console.warn("[windows-print-agent] heartbeat persist failed", { code: "agent_heartbeat_unavailable" });
-      }
-      const jobs = await claimPrintJobsStabilized(agent, {
+        .eq("branch_id", session.branch_id)).then(({error})=>error).catch(()=>({message:"heartbeat unavailable"}));
+      const claimTask = claimPrintJobsStabilized(agent, {
         limit: 1,
         lease_seconds: 120,
         app_version: "windows-native-webpos-0.2.0"
       });
+      const [heartbeatError,jobs]=await Promise.all([heartbeatTask,claimTask]);
+      if (heartbeatError) {
+        console.warn("[windows-print-agent] heartbeat persist failed", { code: "agent_heartbeat_unavailable" });
+      }
       const job = jobs[0] ?? null;
       if (!job) return storeNoCache(ok({ jobs: [], prewarm_fast_html: prewarmFastHtml,
         fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs }));
