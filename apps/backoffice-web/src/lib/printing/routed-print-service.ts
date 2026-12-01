@@ -190,6 +190,26 @@ function storePayload(profile: Awaited<ReturnType<typeof loadReceiptStoreProfile
   };
 }
 
+/** Read-only preparation can run in parallel with loading the committed order/items.
+ * It cannot create a print job or change payment state. */
+export async function prepareRoutedSalesReceiptContext(args: {
+  auth: AuthContext;
+  runtimeDeviceCode?: string | null;
+  sellerName?: string | null;
+  languageCode?: Language;
+}) {
+  const [routes, currencyCode, receiptLanguage, storeProfile, sellerName, branchNameValue, rwThermal] = await Promise.all([
+    resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:args.runtimeDeviceCode,legacyRole:"receipt"}),
+    getTenantPosCurrencyCode(args.auth.tenantId!),
+    args.languageCode ?? getCurrentLanguage(),
+    loadReceiptStoreProfile(args.auth.tenantId!),
+    loadReceiptSellerName(args.auth,args.auth.userId,{seller_name:args.sellerName??null}),
+    loadBranchNameValue(args.auth),
+    rwThermalPrintEnabled(args.auth)
+  ]);
+  return {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal};
+}
+
 export async function queueRoutedSalesReceipt(args: {
   auth: AuthContext;
   runtimeDeviceCode?: string | null;
@@ -207,18 +227,10 @@ export async function queueRoutedSalesReceipt(args: {
   paymentMethod: "cash" | "bank_transfer";
   sellerName?: string | null;
   languageCode?: Language;
+  preparedContext?: Awaited<ReturnType<typeof prepareRoutedSalesReceiptContext>>;
 }) {
-  // The printer route and all receipt header reads are independent. Start them
-  // together so a slow route lookup does not block the other database reads.
-  const [routes, currencyCode, receiptLanguage, storeProfile, sellerName, branchNameValue, rwThermal] = await Promise.all([
-    resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:args.runtimeDeviceCode,legacyRole:"receipt"}),
-    getTenantPosCurrencyCode(args.auth.tenantId!),
-    args.languageCode ?? getCurrentLanguage(),
-    loadReceiptStoreProfile(args.auth.tenantId!),
-    loadReceiptSellerName(args.auth,args.auth.userId,{seller_name:args.sellerName??null}),
-    loadBranchNameValue(args.auth),
-    rwThermalPrintEnabled(args.auth)
-  ]);
+  const {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal} =
+    args.preparedContext ?? await prepareRoutedSalesReceiptContext(args);
   if (routes.length === 0) return [];
 
   const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
