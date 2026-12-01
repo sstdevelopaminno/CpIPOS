@@ -2,7 +2,7 @@
 import {useEffect,useId,useMemo,useRef,useState} from "react";
 import {createPortal} from "react-dom";
 import {rwCatalogProductMatches} from "@/lib/retail-wholesale/catalog-access";
-import {LABEL_PRESETS,labelPrintHtml,planLabels,type LabelProduct,type LabelSettings} from "@/lib/retail-wholesale/label-print";
+import {LABEL_PRESETS,initialLabelSelection,labelPrintHtml,planLabels,type LabelProduct,type LabelSettings} from "@/lib/retail-wholesale/label-print";
 const field="min-h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm text-slate-900";
 const fields=[["paperWidth","กว้างกระดาษ","Paper width"],["paperHeight","สูงกระดาษ / ระยะหนึ่งแถว","Paper height"],["labelWidth","กว้างสติกเกอร์","Label width"],["labelHeight","สูงสติกเกอร์","Label height"],["marginX","ขอบซ้าย/ขวา","Side margin"],["marginY","ขอบบน/ล่าง","Top/bottom margin"],["gapX","ช่องว่างแนวนอน","Horizontal gap"],["gapY","ช่องว่างแนวตั้ง","Vertical gap"],["columns","ดวงต่อแถว (0 = อัตโนมัติ)","Columns (0 = auto)"],["rows","จำนวนแถว (0 = อัตโนมัติ)","Rows (0 = auto)"]] as const;
 export function RwBarcodePrint({th,products,selectedIds=[],compact=false}:{th:boolean;products:LabelProduct[];selectedIds?:string[];compact?:boolean}){
@@ -15,7 +15,7 @@ export function RwBarcodePrint({th,products,selectedIds=[],compact=false}:{th:bo
  const visible=available.slice(0,100);
  const lines=useMemo(()=>chosenProducts.map(p=>({product:p,copies:copies[p.id]??1})),[chosenProducts,copies]);
  useEffect(()=>{if(!open)return;const el=dialog.current;if(el&&!el.open){el.showModal();if(!compact)searchRef.current?.focus();}return()=>{if(el?.open)el.close();};},[open,compact]);
- function begin(){setCopies({});setAllCopies(1);setNotice("");setQuery("");setChosen(compact||products.length===1?products.map(p=>p.id):products.filter(p=>selectedIds.includes(p.id)).map(p=>p.id));setOpen(true);}
+ function begin(){setCopies({});setAllCopies(1);setNotice("");setQuery("");setChosen(initialLabelSelection(products,selectedIds,compact));setOpen(true);}
  function toggle(id:string){setChosen(old=>old.includes(id)?old.filter(x=>x!==id):old.length<500?[...old,id]:old);}
  function selectSearch(){const key=query.normalize("NFKC").trim().toUpperCase();if(!key)return;const exact=available.filter(p=>p.sku?.normalize("NFKC").trim().toUpperCase()===key);const match=exact.length===1?exact[0]:!/^\d+$/.test(key)&&available.length===1?available[0]:null;if(match)setChosen(old=>old.includes(match.id)||old.length>=500?old:[...old,match.id]);}
  const result=useMemo(()=>{if(!open)return null;try{return {plan:planLabels(lines,settings),html:labelPrintHtml(lines,settings,true),error:""};}catch(e){return {plan:null,html:"",error:e instanceof Error?e.message:"LABEL_INVALID_SIZE"};}},[open,lines,settings]);
