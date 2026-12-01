@@ -1,6 +1,6 @@
 import {describe,it,expect} from "vitest";
 import {readFileSync} from "node:fs";
-import {rwStockSearch,parseRwArchiveCommand,MAX_RW_ARCHIVE_PRODUCTS} from "@/lib/retail-wholesale/stock-toolbar";
+import {rwStockSearch,parseRwArchiveCommand,parseRwReferenceCost,MAX_RW_ARCHIVE_PRODUCTS} from "@/lib/retail-wholesale/stock-toolbar";
 const b="00000000-0000-4000-8000-000000000011",p="00000000-0000-4000-8000-000000000041",q="00000000-0000-4000-8000-000000000042",req="00000000-0000-4000-8000-000000000099";
 const items=[{id:p,sku:"000123",name:"สายชาร์จ USB",is_active:true},{id:q,sku:"000124",name:"สายชาร์จ USB-C",is_active:true},{id:"inactive",sku:"000125",name:"inactive",is_active:false}];
 const cmd={branchId:b,productIds:[q,p],requestId:req,pin:"1234"};
@@ -36,5 +36,25 @@ describe("RW stock toolbar",()=>{
   expect(ui).toContain('"/api/backoffice/rw-catalog/archive"');
   expect(ui).not.toContain('"/api/backoffice/catalog"');
   expect(ui).toContain("stock_on_hand_units!==0");
+ });
+});
+
+describe("RW reference unit cost",()=>{
+ it("accepts decimal costs and rejects actor injection, negative and fractional precision overflow",()=>{
+  const c={branchId:b,productId:p,requestId:req,expectedUpdatedAt:"2026-12-01T05:00:00Z",cost:"100.50"};
+  expect(parseRwReferenceCost(c).cost).toBe(100.5);
+  expect(parseRwReferenceCost({...c,cost:"0"}).cost).toBe(0);
+  for(const patch of [{cost:"-1"},{cost:"12.345"},{cost:"1e3"},{cost:""},{cost:12},{expectedUpdatedAt:"bad"},{actorId:"foreign"},{tenantId:"foreign"},{productId:"bad"}])expect(()=>parseRwReferenceCost({...c,...patch})).toThrow();
+ });
+ it("uses an independent cost route and retains scanner and optimistic version checks",()=>{
+  const ui=read("components/pos-preview/rw-reference-cost.tsx");
+  const table=read("components/pos-preview/stock-products-table.tsx");
+  const page=read("app/preview/pos/stock/page.tsx");
+  expect(ui).toContain("/api/backoffice/rw-catalog/reference-cost");
+  expect(ui).toContain("expectedUpdatedAt:selected.updated_at");
+  expect(ui).toContain("costInput.current?.focus()");
+  expect(table).toContain('key={branchId+":cost"}');
+  expect(table).toContain("rw_reference_cost");
+  expect(page).toContain('process.env.RW_REFERENCE_COST_ENABLED==="true"');
  });
 });
