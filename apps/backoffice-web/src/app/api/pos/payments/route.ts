@@ -283,7 +283,7 @@ export async function POST(req: Request) {
       // The promise is consumed inside `after()`, so payment response latency stays decoupled
       // while the receipt queue no longer waits for these independent reads to start.
       const deferredPrintPreflight = Promise.all([
-      prepareRoutedSalesReceiptContext({auth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage}).then(context=>({context,error:null}),error=>({context:null,error})),
+      prepareRoutedSalesReceiptContext({auth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage,session:scope.session}).then(context=>({context,error:null}),error=>({context:null,error})),
       supabase
         .from("print_jobs")
         .select("id", { count: "exact", head: true })
