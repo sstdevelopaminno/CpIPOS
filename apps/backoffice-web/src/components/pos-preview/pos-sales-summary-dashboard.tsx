@@ -1,5 +1,7 @@
 "use client";
 
+import type { WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
+
 import { useEffect, useMemo, useState, useTransition, type ReactNode } from "react";
 import { PosBackButton } from "@/components/pos-preview/pos-back-button";
 import { formatSalesMoney, type SalesCurrencyCode } from "@/lib/pos-money";
@@ -14,6 +16,7 @@ type Props = {
   lang: Language;
   initialPayload: PosSalesSummaryPayload;
   opticalMode?: boolean;
+  windowsThermalProfile?:WindowsThermalProfile|null;
 };
 
 type ApiBody = {
@@ -72,7 +75,7 @@ function paymentLabel(label: string, method?: string, lang: Language = "th"): st
   return salesReportPayment(lang, method ?? "", label);
 }
 
-export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = false }: Props) {
+export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = false, windowsThermalProfile = null }: Props) {
   const ui=(value:string)=>salesReportText(lang,value);
   const [payload, setPayload] = useState(initialPayload);
   const [dateFrom, setDateFrom] = useState(initialPayload.filters.dateFrom);
@@ -372,7 +375,7 @@ export function PosSalesSummaryDashboard({ lang, initialPayload, opticalMode = f
             />
           </Panel>
         </Dialog>
-        {printTarget ? <SalesSummaryPrintDialog key={printTarget.kind + (printTarget.rowId ?? "")} target={printTarget} payload={payload} lang={lang} onClose={() => setPrintTarget(null)} /> : null}
+        {printTarget ? <SalesSummaryPrintDialog key={printTarget.kind + (printTarget.rowId ?? "")} target={printTarget} payload={payload} lang={lang} windowsThermalProfile={windowsThermalProfile} onClose={() => setPrintTarget(null)} /> : null}
       </div>
     </section>
   );
