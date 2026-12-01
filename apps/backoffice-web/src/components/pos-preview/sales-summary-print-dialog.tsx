@@ -1,4 +1,5 @@
 "use client";
+import { wakeNativePrintAgent } from "@/lib/native-print-wake";
 
 import { useEffect, useState } from "react";
 import { calibratedWindowsThermalLayout, calibrateSalesReportHtml, type WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
@@ -91,6 +92,7 @@ export function SalesSummaryPrintDialog({
   }
   async function confirm() {
     if(!html||!previewHash||preparedSignature!==signature||busy||attempted)return;
+    if(windowsThermalProfile&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName())&&paper!==windowsThermalProfile.paper){setError(t("เลือกขนาดกระดาษให้ตรงกับเครื่องพิมพ์","Select the configured printer paper size.","ເລືອກຂະໜາດເຈ້ຍໃຫ້ກົງກັບເຄື່ອງພິມ"));return;}
     setBusy(true);setAttempted(true);setError("");setNotice("");
     try{
       if(hasLocalWindowsPrintBridge()){
@@ -113,6 +115,7 @@ export function SalesSummaryPrintDialog({
         const json=await response.json().catch(()=>null) as ApiReply|null;
         if(!response.ok||json?.data?.queued!==true)throw new Error(json?.error?.code??"sales_print_failed");
         window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+        wakeNativePrintAgent();
         setNotice(salesReportText(lang,"ส่งเข้าคิวพิมพ์ Android/Print Agent แล้ว โปรดตรวจงานที่เครื่องพิมพ์"));
       }
     }catch(e){
