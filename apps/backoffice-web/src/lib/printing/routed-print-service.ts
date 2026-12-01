@@ -837,6 +837,7 @@ export async function queueRoutedShiftReport(args: {
   let productHeading = "";
   let productColumns = "";
   let emptyProducts = "";
+  let unknownProduct = "ไม่พบชื่อสินค้า";
   if (!args.opening && !isRecyclingDaily && shift.opened_at && shift.closed_at) {
     const [orderPage, opticalPolicy, language] = await Promise.all([
       collectPagedShiftRows(async(from,to)=>supabase.from("orders")
@@ -861,17 +862,25 @@ export async function queueRoutedShiftReport(args: {
       .eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!)
       .in("order_id",batch).order("id",{ascending:true}).range(from,to));
     if (lines.error) throw new Error(lines.error.message);
-    productRows = summarizeShiftProducts(lines.data??[],completedIds);
+    const soldLines = lines.data??[];
+    const productIds = [...new Set(soldLines.flatMap(line=>line.product_id ? [line.product_id] : []))];
+    const catalog = await collectShiftRowsForIds(productIds,async(batch,from,to)=>supabase.from("products")
+      .select("id,name,sku").eq("tenant_id",args.auth.tenantId!)
+      .or(`branch_id.eq.${args.auth.branchId!},branch_id.is.null`)
+      .in("id",batch).order("id",{ascending:true}).range(from,to));
+    if (catalog.error) throw new Error(catalog.error.message);
+    productRows = summarizeShiftProducts(soldLines,completedIds,catalog.data??[]);
     productHeading = language==="en" ? "Products sold (line amounts before order discounts)" : language==="lo" ? "ສິນຄ້າທີ່ຂາຍ (ກ່ອນຫັກສ່ວນຫຼຸດບິນ)" : "รายการสินค้าที่ขาย (ก่อนส่วนลดท้ายบิล)";
-    productColumns = language==="en" ? "Qty × Unit price | Amount" : language==="lo" ? "ຈຳນວນ × ລາຄາ | ຍອດລວມ" : "จำนวน × ราคาต่อหน่วย | ยอดรวม";
+    productColumns = language==="en" ? "SKU | Quantity | Sales" : language==="lo" ? "ລະຫັດ | ຈຳນວນ | ຍອດຂາຍ" : "รหัสสินค้า | จำนวนขาย | ยอดขาย";
     emptyProducts = language==="en" ? "No products sold" : language==="lo" ? "ບໍ່ມີສິນຄ້າຂາຍ" : "ไม่มีรายการขายสินค้า";
+    unknownProduct = language==="en" ? "Product name unavailable" : language==="lo" ? "ບໍ່ພົບຊື່ສິນຄ້າ" : "ไม่พบชื่อสินค้า";
   }
   const productMoney = (value:number) => new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}).format(value);
   const escapeProduct = (value:unknown) => String(value).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
   const productText = productRows ? ["",productHeading,productColumns,...(productRows.length
-    ? productRows.flatMap(row=>[row.name,String(row.quantity)+" x "+productMoney(row.unitPrice)+" | "+productMoney(row.total)])
+    ? productRows.flatMap(row=>[row.name||unknownProduct,(row.sku||"—")+" | "+String(row.quantity)+" | "+productMoney(row.total)])
     : [emptyProducts])].join("\n") : "";
-  const productHtml = productRows ? `<section style="margin-top:2mm;border-top:1px dashed #333;padding-top:1mm;overflow-wrap:anywhere"><strong>${escapeProduct(productHeading)}</strong><p style="font-size:10px">${escapeProduct(productColumns)}</p>${productRows.length ? productRows.map(row=>`<div style="border-bottom:1px dotted #aaa;padding:1mm 0"><div style="font-weight:600;overflow-wrap:anywhere">${escapeProduct(row.name)}</div><table style="width:100%;table-layout:fixed;border-collapse:collapse"><tr><td style="width:62%;text-align:left;font-weight:normal;overflow-wrap:anywhere">${escapeProduct(String(row.quantity))} × ${productMoney(row.unitPrice)}</td><td style="width:38%;text-align:right;overflow-wrap:anywhere">${productMoney(row.total)}</td></tr></table></div>`).join("") : `<p>${escapeProduct(emptyProducts)}</p>`}</section>` : "";
+  const productHtml = productRows ? `<section style="margin-top:2mm;border-top:1px dashed #333;padding-top:1mm;overflow-wrap:anywhere"><strong>${escapeProduct(productHeading)}</strong><p style="font-size:10px">${escapeProduct(productColumns)}</p>${productRows.length ? productRows.map(row=>`<div style="border-bottom:1px dotted #aaa;padding:1mm 0"><div style="font-weight:600;overflow-wrap:anywhere">${escapeProduct(row.name)||escapeProduct(unknownProduct)}</div><div style="font-size:10px;overflow-wrap:anywhere">${escapeProduct(row.sku||"—")}</div><table style="width:100%;table-layout:fixed;border-collapse:collapse"><tr><td style="width:42%;text-align:left;font-weight:normal;overflow-wrap:anywhere">${escapeProduct(String(row.quantity))}</td><td style="width:58%;text-align:right;overflow-wrap:anywhere">${productMoney(row.total)}</td></tr></table></div>`).join("") : `<p>${escapeProduct(emptyProducts)}</p>`}</section>` : "";
   const branchName = await loadBranchName(args.auth);
   const rwStore=rwThermal?await loadReceiptStoreProfile(args.auth.tenantId!):null;
   const rwOperator=rwThermal?args.rwOperator??await loadReceiptSellerName(args.auth,String((args.opening?shift.opened_by:shift.closed_by)??args.auth.userId)):null;
@@ -940,7 +949,7 @@ export async function queueRoutedShiftReport(args: {
       orderId: null,
       idempotencyKey: args.idempotencyKey ?? null,
       printerRole: route.printer.printer_role,
-      payloadText: rwThermal&&safeReportHtml ? safeReportHtml.replace(/<head[\s\S]*?<\/head>/i,"").replace(/<\/(?:h1|h2|tr|footer)>/gi,"\n").replace(/<\/(?:th|td)>/gi," ").replace(/<[^>]+>/g,"").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").trim() : payload+productText,
+      payloadText: rwThermal&&baseReportHtml ? baseReportHtml.replace(/<head[\s\S]*?<\/head>/i,"").replace(/<\/(?:h1|h2|tr|footer)>/gi,"\n").replace(/<\/(?:th|td)>/gi," ").replace(/<[^>]+>/g,"").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").trim()+productText : payload+productText,
       payloadJson: {
         shift_id: args.shiftId,
         document_type: "shift_report"

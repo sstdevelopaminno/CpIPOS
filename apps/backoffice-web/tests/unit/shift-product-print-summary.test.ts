@@ -14,15 +14,18 @@ describe("shift close product report", () => {
       order("early","completed","2026-12-01T00:59:59Z")
     ],start,end)).toEqual(["paid"]);
   });
-  it("groups by item and actual unit price; keeps fractional quantities and recorded line totals", () => {
-    const item=(order_id:string,quantity:number,unit_price:number,line_total:number)=>({order_id,product_id:"usb",name:"USB",quantity,unit_price,line_total});
+  it("uses catalog labels when sale snapshots are absent, combines price points and never prints IDs", () => {
+    const id="c8db5532-1ca9-4e20-a62c-85074f25e5469";
+    const item=(order_id:string,quantity:number,unit_price:number,line_total:number,name:string|null=null)=>({order_id,product_id:id,name,quantity,unit_price,line_total});
+    const catalog=[{id,name:"สายชาร์จ USB",sku:"03394128480304"}];
     expect(summarizeShiftProducts([
-      item("a",2,199,398),item("b",1.25,199,248.75),item("b",1,150,150),item("cancel",99,199,19701)
-    ],["a","b"])).toEqual([
-      {name:"USB",quantity:1,unitPrice:150,total:150},
-      {name:"USB",quantity:3.25,unitPrice:199,total:646.75}
+      item("a",2,199,398),item("b",1.25,199,248.75,id),item("b",1,150,150),item("cancel",99,199,19701)
+    ],["a","b"],catalog)).toEqual([
+      {name:"สายชาร์จ USB",sku:"03394128480304",quantity:4.25,total:796.75}
     ]);
-    expect(summarizeShiftProducts([item("a",2,199,390)],["a"])[0]?.total).toBe(390);
+    expect(summarizeShiftProducts([item("a",2,199,390)],["a"],catalog)[0]?.total).toBe(390);
+    expect(summarizeShiftProducts([item("a",1,199,199,id)],["a"])).toEqual([{name:"",sku:"",quantity:1,total:199}]);
+    expect(summarizeShiftProducts([item("a",1,199,199,"USB snapshot")],["a"],catalog)[0]?.name).toBe("USB snapshot");
     expect(summarizeShiftProducts([],[])).toEqual([]);
   });
   it("preserves scope, recycling isolation and print safety", () => {
@@ -32,6 +35,10 @@ describe("shift close product report", () => {
     expect(routed).toContain("shiftCompletedOrderIds(orderPage.data??[],shift.opened_at,endAt)");
     expect(routed).toContain("collectShiftRowsForIds(completedIds");
     expect(routed).toContain("escapeProduct(row.name)");
+    expect(routed).toContain('select("id,name,sku").eq("tenant_id",args.auth.tenantId!)');
+    expect(routed).toContain("summarizeShiftProducts(soldLines,completedIds,catalog.data??[])");
+    expect(routed).toContain('escapeProduct(row.sku||"—")');
+    expect(routed).not.toContain("row.unitPrice");
     expect(routed).toContain("payload+productText");
     const agent=src("components/printing/windows-native-print-agent.tsx");
     expect(agent).toContain("Date.now() < immediateBurstUntil");
