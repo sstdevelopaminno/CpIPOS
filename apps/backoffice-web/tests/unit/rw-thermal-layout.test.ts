@@ -12,6 +12,21 @@ describe("CUSTOM RW thermal layout and auto-shift contract",()=>{
   expect(rwThermalLayout(80,90,999)).toEqual({width:70,left:10});
   expect(rwThermalLayout(80,Number.NaN,Number.NaN)).toEqual({width:68,left:6});
  });
+ it("uses a safe calibrated ink area on the 80mm RW receipt and shift slips",()=>{
+  expect(rwThermalLayout(80,62,-6)).toEqual({width:62,left:3});
+  expect(renderRwShiftSlip({...sample,width:62,offset:-6})).toContain("width:62mm;margin:0 0 0 3mm");
+  expect(renderReceiptHtml({...receipt,retailWholesaleThermal:true,thermalPrintableWidthMm:62,thermalOffsetMm:-6})).toContain("width: 62mm; margin: 0 0 0 3mm");
+ });
+ it("uses scoped Windows calibration for manual shift reports, preserving other devices",()=>{
+  const page=src("app/preview/pos/shift/page.tsx"),history=src("components/pos/pos-shift-history-module.tsx");
+  expect(page).toContain("await rwThermalPrintEnabled(");
+  expect(page).toContain('.eq("metadata->>windows_device_code", session.device_code)');
+  expect(page).toContain('rwThermalLayout(80, metadata?.windows_receipt_printable_mm, metadata?.windows_receipt_offset_mm)');
+  expect(history).toContain('args.rwWindowsLayout ? "80mm" : "58mm"');
+  expect(history).toContain('!viaBluetooth && hasLocalWindowsPrintBridge() ? rwWindowsLayout : null');
+  expect(history).toContain('printWindowsReceiptHtml(receiptHtml, { reprint: true })');
+  expect(history).toContain('printInFlightRef.current = true');
+ });
  it("prints opening float only on open slip and authoritative reconciled fields on close",()=>{
   const open=renderRwShiftSlip({...sample,kind:"open"});
   expect(open).toContain("ใบเปิดกะ");
