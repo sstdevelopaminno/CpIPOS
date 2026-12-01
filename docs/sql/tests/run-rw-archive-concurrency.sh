@@ -20,7 +20,7 @@ insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,
 -- A and B must both be zero-stock for the two lock orderings.
 update public.ingredients set quantity_on_hand=0 where id='00000000-0000-0000-0000-000000000051';
 SQL
-"${PSQL[@]}" -f docs/sql/rw-catalog-archive-candidate.sql
+"${PSQL[@]}" -1 -f supabase/migrations/20261201060951_rw_catalog_archive_v1_guarded.sql
 tmp=$(mktemp -d)
 pid=""
 trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi; rm -rf "$tmp"' EXIT
