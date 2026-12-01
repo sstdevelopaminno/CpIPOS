@@ -30,14 +30,17 @@ describe("RW staged branch stock policy",()=>{
   expect(page).toContain("rwBranchStockEnabled={rwBranchStockEnabled&&!rwDataWarning}");
   expect(page).toContain("branch_stock_adjustment_enabled");
  });
- it("keeps bulk form non-writable while the branch is disabled and explains why",()=>{
+ it("keeps write fences while removing persistent rollout warnings from customer UI",()=>{
   const bulk=read("components/pos-preview/rw-bulk-catalog-entry.tsx");
   const page=read("app/preview/pos/stock/page.tsx");
   expect(bulk).toContain("||!canManage||!enabled||branchId!==sessionBranchId");
-  expect(bulk).toContain('id="rw-bulk-save-blocked"');
-  expect(bulk).toContain('disabledReason||');
+  expect(bulk).not.toContain('id="rw-bulk-save-blocked"');
+  expect(bulk).not.toContain("โดยไม่ข้ามสิทธิ์ของสาขา");
+  expect(bulk).toContain('title={blockedReason||undefined}');
+  const table=read("components/pos-preview/stock-products-table.tsx");
+  expect(table).not.toContain("ระบบยอดยกมาและปรับเพิ่ม/ตัดสต๊อกของสาขานี้ยังไม่ได้รับอนุมัติ");
   expect(bulk).toContain('if(running.current||locked||!enabled||branchId!==sessionBranchId||nextBranchId!==branchId)return;');
-  expect(page).toContain("disabledReason={bulkDisabledReason}");
+  expect(page).not.toContain("bulkDisabledReason");
   expect(page).toContain('enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}');
  });
  it("preserves exact retry command, blocks repeated submissions and clears PIN",()=>{
