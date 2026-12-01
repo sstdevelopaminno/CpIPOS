@@ -14,6 +14,7 @@ PSQL=(psql -X -v ON_ERROR_STOP=1)
 "${PSQL[@]}" -f docs/sql/tests/rw-retention-lifecycle-assertions.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-catalog-save-assertions.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-live-branch-stock-adjustment-assertions.sql
+bash docs/sql/tests/run-rw-archive-concurrency.sh
 "${PSQL[@]}" -f docs/sql/tests/rw-live-inventory-write-fence-assertions.sql
 "${PSQL[@]}" -c 'drop function public.rw_live_warehouse_summary_v1(uuid,uuid,uuid)'
 "${PSQL[@]}" -f docs/sql/tests/rw-live-warehouse-schema-assertions.sql
