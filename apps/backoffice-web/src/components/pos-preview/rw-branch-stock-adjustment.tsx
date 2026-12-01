@@ -46,7 +46,7 @@ export function RwBranchStockAdjustment({th,branchId,productId,name,stock,unitCo
    }
    const code=body?.error?.code;
    const messages:Record<string,string>={
-    RW_BRANCH_STOCK_NOT_ENABLED:t("สาขานี้ยังไม่ได้เปิดสิทธิ์ปรับสต๊อก","Branch stock adjustment is not enabled."),
+    RW_BRANCH_STOCK_NOT_ENABLED:t("ยังไม่สามารถปรับสต๊อกได้ในขณะนี้","Stock adjustment is currently unavailable."),
     RW_STOCK_PIN_REJECTED:t("PIN ไม่ถูกต้องหรือไม่มีสิทธิ์","PIN rejected."),
     RW_STOCK_RATE_LIMIT:t("ยืนยัน PIN บ่อยเกินไป กรุณาลองใหม่ภายหลัง","Too many attempts. Try again later."),
     RW_STOCK_PIN_UNAVAILABLE:t("ไม่สามารถตรวจสอบ PIN ได้","PIN verification unavailable."),
@@ -67,7 +67,7 @@ export function RwBranchStockAdjustment({th,branchId,productId,name,stock,unitCo
   finally{running.current=false;setBusy(false);setPin("");}
  }
  return <div className="grid gap-1">
-  <button type="button" disabled={!canAdjust} onClick={begin} title={!enabled?t("ยังไม่ได้อนุมัติระบบปรับสต๊อกสาขา","Branch stock release not enabled."):!canAdjust?t("ต้องตรวจสอบการผูก SKU หรือต้นทุนก่อน","Verify mapping or cost first."):undefined} className="min-h-8 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-2 text-xs font-bold text-blue-800 disabled:opacity-50">{t("เพิ่ม/ตัดสต๊อก","Adjust stock")}</button>
+  <button type="button" disabled={!canAdjust} onClick={begin} title={!enabled?t("ยังไม่สามารถปรับสต๊อกได้ในขณะนี้","Stock adjustment is currently unavailable."):!canAdjust?t("ต้องตรวจสอบการผูก SKU หรือต้นทุนก่อน","Verify mapping or cost first."):undefined} className="min-h-8 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-2 text-xs font-bold text-blue-800 disabled:opacity-50">{t("เพิ่ม/ตัดสต๊อก","Adjust stock")}</button>
   {notice&&<span role="status" className="text-[10px] text-emerald-700">{notice}</span>}
   {open&&createPortal(<dialog ref={dialog} aria-labelledby={id} onCancel={e=>{e.preventDefault();close();}} className="m-auto w-[calc(100%-1rem)] max-w-lg rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-900/50"><form onSubmit={save} className="flex max-h-[92dvh] min-h-0 flex-col">
    <header className="shrink-0 border-b p-4"><h3 id={id} className="text-lg font-extrabold">{t("ปรับสต๊อกสินค้า","Branch stock adjustment")}</h3><p className="text-sm">{name}</p><p className="mt-1 text-xs text-slate-600">{t("คงเหลือ","Current balance")}: {stock??"—"} · {t("ต้นทุนเฉลี่ย","Average cost")}: {unitCost??"—"}</p></header>
