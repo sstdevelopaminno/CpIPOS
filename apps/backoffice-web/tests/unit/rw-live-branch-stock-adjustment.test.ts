@@ -47,11 +47,12 @@ describe("RW staged branch stock policy",()=>{
   expect(page).not.toContain("bulkDisabledReason");
   expect(page).toContain('enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}');
  });
- it("preserves exact retry command, blocks repeated submissions and clears PIN",()=>{
+ it("preserves exact retry command, blocks repeated submissions without client PIN",()=>{
   const s=read("components/pos-preview/rw-branch-stock-adjustment.tsx");
   expect(s).toContain("uncertain&&request.current?.fingerprint!==fingerprint");
   expect(s).toContain("request.current={id:crypto.randomUUID(),fingerprint}");
   expect(s).toContain("requestId:pending.id");
-  expect(s).toContain("finally{running.current=false;setBusy(false);setPin(\"\");}");
+  expect(s).toContain("finally{running.current=false;setBusy(false);}");
+  expect(s).not.toContain("Owner/manager PIN");
  });
 });
