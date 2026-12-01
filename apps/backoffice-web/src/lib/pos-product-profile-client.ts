@@ -51,11 +51,13 @@ export async function fetchCurrentProductProfile(tenantId: string | null | undef
   if (inFlight) return inFlight;
 
   const request = (async (): Promise<ProductProfileCode | null> => {
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),8000);
     try {
       const response = await fetch("/api/pos/product-profile", {
         credentials: "include",
         cache: "no-store",
-        headers: { Accept: "application/json" }
+        headers: { Accept: "application/json" },signal:controller.signal
       });
       const body = (await response.json().catch(() => null)) as ProfileBody | null;
       if (!response.ok) {
@@ -76,6 +78,7 @@ export async function fetchCurrentProductProfile(tenantId: string | null | undef
       profileRetryAfter.set(id, Date.now() + PROFILE_REQUEST_RETRY_COOLDOWN_MS);
       return cachedProfile;
     } finally {
+      clearTimeout(timer);
       inFlightProfileRequests.delete(id);
     }
   })();
