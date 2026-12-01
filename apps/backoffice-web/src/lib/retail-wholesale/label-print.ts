@@ -15,6 +15,10 @@ const patterns=[
 
 
 export type LabelProduct={id:string;sku:string|null;name:string;price:number};
+// Selection is always limited to products already loaded for the current branch.
+export function initialLabelSelection(products:readonly LabelProduct[],selectedIds:readonly string[],compact=false):string[]{
+ return compact||products.length===1?products.map(p=>p.id):products.filter(p=>selectedIds.includes(p.id)).map(p=>p.id);
+}
 export type LabelLine={product:LabelProduct;copies:number};
 export type LabelSettings={paperWidth:number;paperHeight:number;labelWidth:number;labelHeight:number;marginX:number;marginY:number;gapX:number;gapY:number;columns:number;rows:number;dpi:203|300;showName:boolean;showPrice:boolean};
 export const LABEL_PRESETS:Record<string,LabelSettings>={

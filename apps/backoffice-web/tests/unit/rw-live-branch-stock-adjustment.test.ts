@@ -26,7 +26,9 @@ describe("RW staged branch stock policy",()=>{
  it("keeps staged stock controls out of every non-RW mode and preserves legacy UAT routing",()=>{
   const table=read("components/pos-preview/stock-products-table.tsx");
   const page=read("app/preview/pos/stock/page.tsx");
-  expect(table).toContain("retailWholesale&&!rwAtomicUat&&canManageCatalog&&<RwBranchStockAdjustment");
+  expect(table).toContain("retailWholesale&&!rwAtomicUat&&canManageCatalog&&<>");
+  expect(table).toContain("<RwBranchStockAdjustment key={branchId}");
+  expect(table).not.toContain("<RwBranchStockAdjustment th={th} branchId={branchId} productId={item.id}");
   expect(table).toContain("!retailWholesale||rwAtomicUat?<StockRowActionIcons");
   expect(page).toContain("rwBranchStockEnabled=false");
   expect(page).toContain("rwBranchStockEnabled={rwBranchStockEnabled&&!rwDataWarning}");

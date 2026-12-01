@@ -8,6 +8,7 @@ vi.mock("@/lib/pin-approval",()=>({validateManagerPin:m.pin}));
 vi.mock("@/lib/server/rate-limit",()=>({enforceRateLimit:m.rate}));
 vi.mock("@/lib/supabase-admin",()=>({getPrimarySupabaseServiceClient:()=>({rpc:m.rpc,from:m.from})}));
 import {POST} from "@/app/api/backoffice/rw-live-branch-stock/route";
+import {POST as archive} from "@/app/api/backoffice/rw-catalog/archive/route";
 const tenantId="00000000-0000-4000-8000-000000000001";
 const branchId="00000000-0000-4000-8000-000000000011";
 const userId="00000000-0000-4000-8000-000000000031";
@@ -91,5 +92,34 @@ describe("RW branch stock route (mocked server dependencies)",()=>{
   expect(response.status).toBe(200);
   expect(response.headers.get("Cache-Control")).toContain("no-store");
   expect(m.rpc).toHaveBeenCalledWith("rw_live_branch_stock_adjust_v1",{p_tenant:tenantId,p_branch:branchId,p_actor:userId,p_product:productId,p_request:requestId,p_approver:userId,p_kind:"opening_balance",p_delta:5,p_opening_unit_cost:12.5,p_reason:"opening count",p_evidence:"COUNT-01"});
+ });
+});
+
+describe("RW catalogue archive route",()=>{
+ const req=(patch:Record<string,unknown>={},origin="https://example.invalid")=>new Request("https://example.invalid/api/backoffice/rw-catalog/archive",{method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify({branchId,productIds:[productId],requestId,pin:"synthetic-pin",...patch})});
+ const enable=()=>{vi.stubEnv("RW_CATALOG_ARCHIVE_ENABLED","true");vi.stubEnv("RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED","true");m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:name==="rw_branch_stock_pin_limit_v1"?{data:{ok:true,retry_after_seconds:0},error:null}:{data:{archived_count:1},error:null});};
+ it("requires opt-in, same origin, current branch, and CUSTOM RW role",async()=>{
+  vi.stubEnv("RW_CATALOG_ARCHIVE_ENABLED","false");
+  expect((await archive(req())).status).toBe(503);
+  enable();
+  expect((await archive(req({},"https://foreign.invalid"))).status).toBe(403);
+  expect((await archive(req({branchId:"00000000-0000-4000-8000-000000000012"}))).status).toBe(403);
+  m.mode.mockResolvedValue("optical");
+  expect((await archive(req())).status).toBe(403);
+  expect(m.rpc).not.toHaveBeenCalled();
+ });
+ it("passes server-derived actor and verified approver only after branch gate and distributed PIN checks",async()=>{
+  enable();
+  expect((await archive(req())).status).toBe(200);
+  expect(m.rpc).toHaveBeenCalledWith("rw_catalog_archive_v1",{p_tenant:tenantId,p_branch:branchId,p_actor:userId,p_products:[productId],p_request:requestId,p_approver:userId});
+  expect(m.rate).not.toHaveBeenCalled();
+ });
+ it("rejects absent release or invalid PIN without archive RPC",async()=>{
+  enable();m.maybeSingle.mockResolvedValue({data:null,error:null});
+  expect((await archive(req())).status).toBe(503);
+  m.maybeSingle.mockResolvedValue({data:{stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:true},error:null});
+  m.pin.mockResolvedValue({approved:false});
+  expect((await archive(req())).status).toBe(403);
+  expect(m.rpc.mock.calls.some(([name])=>name==="rw_catalog_archive_v1")).toBe(false);
  });
 });
