@@ -1,5 +1,5 @@
 import {receiptDateText,type ReceiptVisibility} from "@/lib/printing/custom-receipt-layout";
-import { coreWindowsThermalLayout } from "@/lib/printing/windows-thermal-profile";
+import { coreWindowsThermalLayout, coreWindowsReceiptFitCss } from "@/lib/printing/windows-thermal-profile";
 import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 import { parsePosItemNotes } from "@/lib/pos-item-notes";
 
@@ -243,6 +243,7 @@ export function renderReceiptHtml(input: ReceiptHtmlInput) {
     .summary-line.grand span, .summary-line.grand strong { font-weight: 900; }
     .note-block { font-size: ${layout.unitPx}px; }
     .foot { margin-top: 1.5mm; font-size: ${layout.footerPx}px; text-align: center; }
+    ${coreLayout ? coreWindowsReceiptFitCss() : ""}
     ${input.compactRecycling ? `
     /* CUSTOM Recycling thermal-only: keep 58/80mm values and labels legible.
        Ordinary POS receipts never load this stylesheet. */

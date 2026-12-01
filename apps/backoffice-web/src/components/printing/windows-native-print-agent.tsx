@@ -2,8 +2,9 @@
 
 import { useEffect } from "react";
 import { withWindowsAgentDeadline } from "@/lib/printing/windows-agent-request";
+import type { WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 import { confirmWindowsSpoolAck } from "@/lib/printing/windows-spool-ack-recovery";
-import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup, setCoreWindowsPrintAcceleration } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup, setCoreWindowsPrintAcceleration, prepareCoreWindowsReceiptLogo } from "@/lib/printing/windows-local-printer-test";
 
 type Job = {
   id: string;
@@ -98,12 +99,13 @@ export function WindowsNativePrintAgent() {
         const claimStarted=performance.now();
         const data = await command({ action: "claim" }, abort.signal);
         const claimMs=performance.now()-claimStarted;
-        const response = data as { jobs?: Job[]; prewarm_fast_html?: boolean; core_warm_renderer?: boolean; fast_wake?: boolean; fast_idle_poll_ms?: number | null; stale_job_held?: boolean; unsupported_job_held?: boolean };
+        const response = data as { jobs?: Job[]; prewarm_fast_html?: boolean; core_warm_renderer?: boolean; core_receipt_profile?: WindowsThermalProfile|null; fast_wake?: boolean; fast_idle_poll_ms?: number | null; stale_job_held?: boolean; unsupported_job_held?: boolean };
         if (!Array.isArray(response.jobs)) throw new Error("windows_agent_invalid_claim");
         authenticatedClaimReady = true;
         enrolledFastPrinter = response.prewarm_fast_html === true || response.fast_wake === true;
         authenticatedCoreWarmRenderer = response.core_warm_renderer === true && response.prewarm_fast_html === true;
-        setCoreWindowsPrintAcceleration(authenticatedCoreWarmRenderer);
+        setCoreWindowsPrintAcceleration(authenticatedCoreWarmRenderer,response.core_receipt_profile);
+        if(authenticatedCoreWarmRenderer)prepareCoreWindowsReceiptLogo();
         authenticatedFastIdlePollMs = response.fast_idle_poll_ms === 5000 ? 5000 : null;
         // Only prewarm when the authenticated claim identifies a printer
         // enrolled in fast HTML mode for this exact Windows POS session.

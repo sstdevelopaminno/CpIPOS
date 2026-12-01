@@ -79,6 +79,10 @@ describe("core Windows printer route isolation",()=>{
   expect(core).toContain("width: 62mm; margin: 0 0 0 3mm;");
   expect(normal).toContain("width: 56mm; margin: 0 0 0 1mm;");
   expect(core).toContain("140.00");
+  expect(core).toContain("padding-inline:1.5mm");
+  expect(core).toContain("grid-template-columns:minmax(0,44%) minmax(0,1fr)");
+  expect(normal).not.toContain("padding-inline:1.5mm");
+  expect(renderReceiptHtml({...input,coreWindowsThermal:true,thermalPrintableWidthMm:68,thermalOffsetMm:-6})).toContain("width: 68mm; margin: 0 0 0 0mm;");
   const narrow={...input,paperWidthMm:58 as const};
   expect(renderReceiptHtml(narrow)).toContain("width: 45mm; margin: 0 0 0 1mm;");
   expect(renderReceiptHtml({...narrow,coreWindowsThermal:true})).toContain("width: 48mm; margin: 0 0 0 5mm;");

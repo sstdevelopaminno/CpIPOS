@@ -14,7 +14,9 @@ describe("canonical receipt rich print contract", () => {
   });
 
   it("sends the actual canonical HTML to the Windows native bridge", () => {
-    expect(windowsClient).toContain("html: printableHtml");
+    expect(windowsClient).toContain("html: optimizedHtml");
+    expect(windowsClient).toContain("options.verifiedCoreWarm===true&&coreLogoData");
+    expect(windowsClient).toContain(": printableHtml;");
     expect(windowsClient).toContain("const printableHtml = appOrigin");
     expect(windowsClient).toContain('"native_webview2_html_receipt"');
     expect(windowsClient).toContain('"native_winforms_html_receipt"');

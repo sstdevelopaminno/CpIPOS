@@ -9,6 +9,8 @@
  * A successful response means Windows accepted a spool job, NOT proof that
  * paper was physically printed. Do not retry automatically.
  */
+import {calibratedWindowsThermalLayout,type WindowsThermalProfile} from "./windows-thermal-profile";
+
 type Runtime = {
   bridge_health_url?: string;
   bridge_token?: string;
@@ -31,12 +33,42 @@ let warmedRuntimeToken: string | null = null;
 let warmupGeneration = 0;
 // UI acceleration hint only, from the authenticated core claim. Never grants permissions.
 let coreAcceleration:{token:string;until:number}|null=null;
-export function setCoreWindowsPrintAcceleration(enabled:boolean){
+let coreReceiptProfile:WindowsThermalProfile|null=null;
+export function setCoreWindowsPrintAcceleration(enabled:boolean,profile?:WindowsThermalProfile|null){
   const token=windowsRuntime()?.bridge_token;
   coreAcceleration=enabled&&token?{token,until:Date.now()+45_000}:null;
+  coreReceiptProfile=coreAcceleration&&profile?.coreWindows===true&&calibratedWindowsThermalLayout(profile.paper,profile,selectedWindowsPrinterName())?profile:null;
 }
 export function hasCoreWindowsPrintAcceleration(){
   return Boolean(coreAcceleration&&coreAcceleration.token===windowsRuntime()?.bridge_token&&coreAcceleration.until>Date.now());
+}
+export function getCoreWindowsReceiptProfile(){
+  if(!hasCoreWindowsPrintAcceleration()||!coreReceiptProfile||!calibratedWindowsThermalLayout(coreReceiptProfile.paper,coreReceiptProfile,selectedWindowsPrinterName()))return null;
+  return coreReceiptProfile;
+}
+// Preload only the bundled default logo, once per page. A small embedded
+// bitmap avoids a remote image download in each separate native WebView.
+let coreLogoData:string|null=null;
+let coreLogoLoading=false;
+export function prepareCoreWindowsReceiptLogo(){
+  if(!hasCoreWindowsPrintAcceleration()||coreLogoData||coreLogoLoading||typeof Image==="undefined")return;
+  coreLogoLoading=true;
+  const image=new Image();
+  image.onload=()=>{
+    try{
+      if(!image.naturalWidth||!image.naturalHeight)return;
+      const scale=Math.min(1,320/Math.max(image.naturalWidth,image.naturalHeight));
+      const canvas=document.createElement("canvas");
+      canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));
+      canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
+      const ctx=canvas.getContext("2d");
+      if(!ctx)return;
+      ctx.drawImage(image,0,0,canvas.width,canvas.height);
+      const data=canvas.toDataURL("image/png");
+      if(data.length<=80_000&&data.startsWith("data:image/png;base64,"))coreLogoData=data;
+    }catch{/* preserve original logo on failure */}
+  };
+  image.src="/brand/cpipos-logo.png";
 }
 let warming: {token:string;generation:number;promise:Promise<void>}|null=null;
 export function resetWindowsHtmlWarmup(): void {
@@ -203,7 +235,12 @@ export async function printWindowsReceiptHtml(
   const printableHtml = appOrigin && /<img\b[^>]+src=["']\//i.test(content)
     ? content.replace(/<head([^>]*)>/i, `<head$1><base href="${appOrigin}/" />`)
     : content;
-  if (printableHtml.length > 250_000) throw new Error("Windows receipt HTML exceeds the print bridge limit.");
+  const candidateHtml=options.verifiedCoreWarm===true&&coreLogoData
+    ? printableHtml.replace(/(<img\b[^>]*?\bsrc=["'])\/brand\/cpipos-logo\.png(["'])/gi,(_match,prefix,suffix)=>prefix+coreLogoData+suffix)
+    : printableHtml;
+  // An optional image optimization must never make an otherwise valid receipt unprintable.
+  const optimizedHtml=candidateHtml.length<=250_000?candidateHtml:printableHtml;
+  if (optimizedHtml.length > 250_000) throw new Error("Windows receipt HTML exceeds the print bridge limit.");
   // The native bridge already validates the configured, installed printer.
   // The separate GET /printers preflight caused an extra failure point before
   // a single receipt could ever reach POST /print.
@@ -233,7 +270,7 @@ export async function printWindowsReceiptHtml(
       signal: controller.signal,
       body: JSON.stringify({
         ...(nativePrinterName ? { printer_name: nativePrinterName } : {}),
-        ...(nativeText ? {} : { html: printableHtml }),
+        ...(nativeText ? {} : { html: optimizedHtml }),
         ...(nativeText ? {} : { fast_html: options.fastHtml !== false && (options.verifiedCoreWarm === true || warmedRuntimeToken === runtime.bridge_token) }),
         text: textToPrint,
         order_no: options.orderNo ?? null,

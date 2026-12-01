@@ -1,3 +1,4 @@
+import {coreWindowsThermalLayout} from "@/lib/printing/windows-thermal-profile";
 import {coreWindowsRendererHint,supportsCoreWindowsWarmRenderer} from "@/lib/printing/windows-core-print-scope";
 import { createHash, randomBytes } from "node:crypto";
 import { fail, ok } from "@/lib/http";
@@ -72,7 +73,7 @@ export async function POST(req: Request) {
         .limit(1)
         .maybeSingle(),
       db.from("printer_profiles")
-        .select("id,metadata")
+        .select("id,metadata,printer_role,paper_width_mm")
         .eq("tenant_id", session.tenant_id)
         .eq("branch_id", session.branch_id)
         .eq("enabled", true)
@@ -97,6 +98,15 @@ export async function POST(req: Request) {
       supportsCoreWindowsWarmRenderer(health.data?.runtime_version)&&
       profiles.some(profile=>asRecord(profile.metadata).windows_html_fast_renderer!==false)&&
       await coreWindowsRendererHint(session.tenant_id);
+    const receiptProfiles=coreWarmRenderer?profiles.filter(profile=>profile.printer_role==="receipt"):[];
+    const receiptProfile=receiptProfiles.length===1?receiptProfiles[0]:null;
+    const paper=receiptProfile?.paper_width_mm;
+    const receiptMeta=asRecord(receiptProfile?.metadata);
+    const coreReceiptProfile=receiptProfile&&(paper===58||paper===80)?{
+      printerName:String(connectedPrinter.selected_printer).trim(),paper,
+      ...coreWindowsThermalLayout(paper,receiptMeta.windows_receipt_printable_mm,receiptMeta.windows_receipt_offset_mm),
+      coreWindows:true,coreWarm:true,prewarm:true
+    }:null;
     const profileAllowsWarm=(profile:{metadata:unknown})=>{
       const meta=asRecord(profile.metadata);
       return meta.windows_html_fast_renderer === true || (coreWarmRenderer&&meta.windows_html_fast_renderer!==false);
@@ -172,7 +182,7 @@ export async function POST(req: Request) {
         console.warn("[windows-print-agent] heartbeat persist failed", { code: "agent_heartbeat_unavailable" });
       }
       const job = jobs[0] ?? null;
-      if (!job) return storeNoCache(ok({ jobs: [], prewarm_fast_html: prewarmFastHtml, core_warm_renderer: coreWarmRenderer,
+      if (!job) return storeNoCache(ok({ jobs: [], prewarm_fast_html: prewarmFastHtml, core_warm_renderer: coreWarmRenderer, core_receipt_profile: coreReceiptProfile,
         fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs }));
       // Never reprint a sale completed while this Windows station was offline.
       // The leased stale job is explicitly parked as failed, not replayed.
@@ -184,7 +194,7 @@ export async function POST(req: Request) {
           error_code: "windows_receipt_stale_manual_review_required",
           error_message: "Windows was unavailable; print manually after verifying physical receipts."
         });
-        return storeNoCache(ok({ jobs: [], stale_job_held: true, prewarm_fast_html: prewarmFastHtml, core_warm_renderer: coreWarmRenderer, fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs }));
+        return storeNoCache(ok({ jobs: [], stale_job_held: true, prewarm_fast_html: prewarmFastHtml, core_warm_renderer: coreWarmRenderer, core_receipt_profile: coreReceiptProfile, fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs }));
       }
       const metadata = asRecord(job.metadata);
       const html = typeof metadata.payload_html === "string" ? metadata.payload_html : "";
@@ -202,13 +212,13 @@ export async function POST(req: Request) {
           error_code: "windows_receipt_unsupported_payload",
           error_message: "Windows job is not an assigned HTML document or an authorized printer-kick drawer command."
         });
-        return storeNoCache(ok({ jobs: [], unsupported_job_held: true, prewarm_fast_html: prewarmFastHtml, core_warm_renderer: coreWarmRenderer, fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs }));
+        return storeNoCache(ok({ jobs: [], unsupported_job_held: true, prewarm_fast_html: prewarmFastHtml, core_warm_renderer: coreWarmRenderer, core_receipt_profile: coreReceiptProfile, fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs }));
       }
       const orderNo = typeof asRecord(job.payload_json).order_no === "string"
         ? String(asRecord(job.payload_json).order_no)
         : typeof metadata.order_no === "string" ? metadata.order_no : null;
       return storeNoCache(ok({
-        prewarm_fast_html: prewarmFastHtml, core_warm_renderer: coreWarmRenderer,
+        prewarm_fast_html: prewarmFastHtml, core_warm_renderer: coreWarmRenderer, core_receipt_profile: coreReceiptProfile,
         fast_wake: fastWake, fast_idle_poll_ms: fastIdlePollMs,
         jobs: [{
           id: job.id,

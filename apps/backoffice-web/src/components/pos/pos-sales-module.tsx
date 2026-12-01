@@ -1,9 +1,10 @@
 "use client";
+import { coreWindowsReceiptFitCss } from "@/lib/printing/windows-thermal-profile";
 import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT } from "@/lib/customer-display-v2";
-import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration, getCoreWindowsReceiptProfile } from "@/lib/printing/windows-local-printer-test";
 import Image from "next/image";
 import type { OrderType } from "@pos/shared-types";
 import { ErrorState, LoadingState } from "@/components/backoffice/list-state";
@@ -2549,6 +2550,7 @@ export function PosSalesModule({
   const tableQrOrderPollInFlightRef = useRef(false);
   const tableQrReviewTerminalRef = useRef<Set<string>>(new Set());
   const tableQrOrderAbortRef = useRef<AbortController | null>(null);
+  const tableQrPollNowRef = useRef<(() => void) | null>(null);
   const tableQrLatestEventByTableRef = useRef<Map<string, string>>(new Map());
   const tableQrAudioContextRef = useRef<AudioContext | null>(null);
   const loadTableBillContextRef = useRef<(table: DiningTableItem, options?: { lite?: boolean }) => Promise<void>>(async () => {
@@ -3001,17 +3003,20 @@ export function PosSalesModule({
     }
 
     let disposed = false;
+    let localQrController: AbortController | null = null;
+    let pendingCoreQrRefresh = false;
     tableQrOrderSeenRef.current.clear();
     tableQrOrderPollCursorRef.current = buildTableQrOrderPollCursor(table.qr_activity?.latest_event_at);
 
-    const pollTableQrOrders = async () => {
+    const pollTableQrOrders = async (forceRefresh = false) => {
       if (disposed || tableQrOrderPollInFlightRef.current || document.visibilityState !== "visible") return;
       tableQrOrderPollInFlightRef.current = true;
       try {
         const after = encodeURIComponent(tableQrOrderPollCursorRef.current);
         const controller = new AbortController();
         tableQrOrderAbortRef.current = controller;
-        const response = await fetch(`/api/pos/tables/${table.id}/qr-orders?after=${after}`, { cache: "no-store", signal: controller.signal });
+        localQrController = controller;
+        const response = await fetch(`/api/pos/tables/${table.id}/qr-orders?after=${after}${forceRefresh?"&refresh=1":""}`, { cache: "no-store", signal: controller.signal });
         const body = (await response.json()) as {
           data?: {
             items?: Array<{
@@ -3056,7 +3061,10 @@ export function PosSalesModule({
         const orderItemCount = orderEvents.reduce((sum, entry) => sum + Math.max(0, Number(entry.item_count ?? 0)), 0);
         const latestOrderEvent = orderEvents[orderEvents.length - 1];
         notifyTableQrServiceRequest({ id: latestOrderEvent.id, type: "order", tableCode: table.table_code, itemCount: orderItemCount || null });
-        const reviewItems = (latestOrderEvent.payload?.items ?? []).flatMap((item, index) => {
+        // Keep existing server FIFO policy; for core Windows preserve every actionable review in a batch.
+        const reviewEvents = hasCoreWindowsPrintAcceleration() ? orderEvents.filter(entry => (entry.review_status ?? entry.payload?.review_status) === "pending_pos_review") : [latestOrderEvent];
+        for (const reviewEvent of reviewEvents) {
+        const reviewItems = (reviewEvent.payload?.items ?? []).flatMap((item, index) => {
           const productId = String(item.product_id ?? "");
           if (!productId) return [];
           return [{
@@ -3069,7 +3077,7 @@ export function PosSalesModule({
         });
         if (reviewItems.length > 0) {
           const nextReview = {
-            submissionId: latestOrderEvent.id,
+            submissionId: reviewEvent.id,
             tableId: table.id,
             tableCode: table.table_code,
             items: reviewItems,
@@ -3086,6 +3094,7 @@ export function PosSalesModule({
             });
           }
         }
+        }
         invalidateTableBillCache(table.id);
         pushSubmitMessageRef.current(`${text.tableQrOrderReceived}: ${table.table_code}`);
         void loadTableBillContextRef.current(table).catch(() => undefined);
@@ -3093,14 +3102,31 @@ export function PosSalesModule({
       } catch {
         // QR polling is best-effort; normal table bill loading remains available.
       } finally {
-        tableQrOrderPollInFlightRef.current = false;
+        if (!disposed) {
+          tableQrOrderPollInFlightRef.current = false;
+          if (pendingCoreQrRefresh) {
+            pendingCoreQrRefresh = false;
+            void pollTableQrOrders(true);
+          }
+        }
       }
     };
-
-    const firstPoll = window.setTimeout(() => void pollTableQrOrders(), 2500);
+    const refreshCoreQr = () => {
+      if (disposed || !hasCoreWindowsPrintAcceleration() || document.visibilityState !== "visible") return;
+      if (tableQrOrderPollInFlightRef.current) { pendingCoreQrRefresh = true; return; }
+      void pollTableQrOrders(true);
+    };
+    tableQrPollNowRef.current = refreshCoreQr;
+    window.addEventListener("focus", refreshCoreQr);
+    document.addEventListener("visibilitychange", refreshCoreQr);
+    const firstPoll = window.setTimeout(() => void pollTableQrOrders(), hasCoreWindowsPrintAcceleration() ? 0 : 2500);
     const interval = window.setInterval(() => void pollTableQrOrders(), 10000);
     return () => {
       disposed = true;
+      localQrController?.abort();
+      window.removeEventListener("focus", refreshCoreQr);
+      document.removeEventListener("visibilitychange", refreshCoreQr);
+      if (tableQrPollNowRef.current === refreshCoreQr) tableQrPollNowRef.current = null;
       window.clearTimeout(firstPoll);
       window.clearInterval(interval);
       tableQrOrderPollInFlightRef.current = false;
@@ -3210,6 +3236,7 @@ export function PosSalesModule({
         return tables.find((table) => table.id === current.id) ?? null;
       });
       if (changedSelectedQrTable && orderType === "dine_in" && !tableBrowserOpen) {
+        tableQrPollNowRef.current?.();
         void loadTableBillContextRef.current(changedSelectedQrTable).catch(() => undefined);
       }
       // Avoid aggressive background prefetch storms after table list loads.
@@ -5276,6 +5303,8 @@ export function PosSalesModule({
   }, [heldBillPool, normalizedHeldBillSearch]);
   useEffect(() => {
     if (!receiptSession) return;
+    // The native agent owns automatic core receipt printing; avoid a second hidden renderer during payment.
+    if (hasCoreWindowsPrintAcceleration()) return;
     void primeReceiptPrintFrameRef.current(receiptSession).catch(() => undefined);
   }, [receiptSession, lang, sellerName, shift?.status, quickMode, receiptLogoPath, receiptBranchLabel, receiptStoreName, receiptStoreAddress, receiptStorePhone]);
 
@@ -6987,6 +7016,10 @@ export function PosSalesModule({
       const rawMessage = autoSendError instanceof Error ? autoSendError.message : "Kitchen auto-send failed";
       pushSubmitMessage(localizeApiMessage(rawMessage));
     } finally {
+      if (hasCoreWindowsPrintAcceleration()) {
+        // Dismiss the non-modal sending notice when the request settles, not after a fixed hold.
+        setDineInKitchenSendingNotice(current => current?.tableCode === job.table.table_code ? null : current);
+      }
       dineInAutoSendInFlightRef.current.delete(tableId);
       const latestJob = dineInAutoSendJobsRef.current.get(tableId);
       if (!latestJob || latestJob.cashierMutationVersion <= job.cashierMutationVersion) {
@@ -7041,6 +7074,7 @@ export function PosSalesModule({
       if(action==="accept"&&hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
       pushSubmitMessage(action === "accept" ? (body?.data?.kitchen_sent===true ? `รับรายการ QR เข้าครัวแล้ว: ${review.tableCode}` : `รับรายการ QR แล้ว แต่ยังยืนยันส่งครัวไม่ได้: ${review.tableCode} — ตรวจสอบคิวครัว`) : `ปฏิเสธรายการ QR แล้ว: ${review.tableCode}`);
       tableQrReviewTerminalRef.current.add(review.submissionId);
+      tableQrPollNowRef.current?.();
       setTableQrReviewQueue((queue) => {
         const remaining = queue.filter((item) => item.submissionId !== review.submissionId && !tableQrReviewTerminalRef.current.has(item.submissionId));
         const [next, ...rest] = remaining;
@@ -8891,10 +8925,11 @@ export function PosSalesModule({
 
   function buildReceiptPrintHtml(session: ReceiptSession) {
     const pageHeightMm = Math.min(700, Math.max(120, 78 + session.items.length * 10));
-    const paperWidthMm = hasLocalWindowsPrintBridge() ? 80 : 58;
+    const coreReceipt=retailWholesale?null:getCoreWindowsReceiptProfile();
+    const paperWidthMm = coreReceipt?.paper ?? (hasLocalWindowsPrintBridge() ? 80 : 58);
     // Field photo: XP-80T 80mm Windows printer still crops the rightmost totals at 64mm.
     // Reserve driver-offset headroom without shrinking Thai/Latin font sizes.
-    const rwLayout = retailWholesale ? rwThermalLayout(paperWidthMm) : null;
+    const rwLayout = coreReceipt ?? (retailWholesale ? rwThermalLayout(paperWidthMm) : null);
     const printableWidthMm = rwLayout?.width ?? (paperWidthMm === 80 ? 56 : 45);
     const printableLeftMm = rwLayout?.left ?? 1;
     const logoUrl = getAbsoluteAssetUrl(receiptLogoPath);
@@ -8953,7 +8988,7 @@ export function PosSalesModule({
   <meta charset="utf-8" />
   <title>${escapeHtml(receiptStoreName)} - ${escapeHtml(session.order_no)}</title>
   <style>
-    @page { size: ${paperWidthMm}mm ${pageHeightMm}mm; margin: 0; }
+    @page { size: ${paperWidthMm}mm ${coreReceipt?"auto":pageHeightMm+"mm"}; margin: 0; }
     html, body { margin: 0; padding: 0; width: ${paperWidthMm}mm !important; min-height: ${pageHeightMm}mm; background: #fff; color: #000; font-family: "Noto Sans Thai", "Tahoma", "Segoe UI", sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     * { box-sizing: border-box; }
     .receipt58 { width: ${printableWidthMm}mm; margin: 0 0 0 ${printableLeftMm}mm; padding: 1.2mm 0 1.8mm; min-height: ${Math.max(90, pageHeightMm - 4)}mm; font-size: 11px; line-height: 1.28; }
@@ -8999,8 +9034,9 @@ export function PosSalesModule({
     .summary-line.grand strong { font-weight: 900; }
     .summary-line.grand strong { font-size: 14.5px; line-height: 1; }
     .foot { margin-top: 1.5mm; font-size: 10px; text-align: center; }
+    ${coreReceipt ? coreWindowsReceiptFitCss() : ""}
     @media print {
-      html, body { width: ${paperWidthMm}mm !important; margin: 0 !important; padding: 0 !important; overflow: hidden; }
+      html, body { width: ${paperWidthMm}mm !important; margin: 0 !important; padding: 0 !important; overflow: ${coreReceipt?"visible":"hidden"}; }
       .receipt58 { width: ${printableWidthMm}mm; margin: 0 0 0 ${printableLeftMm}mm; }
     }
   </style>
@@ -10725,7 +10761,7 @@ export function PosSalesModule({
             {tableQrReview.error ? <p className="posui-payment-modal__error">{tableQrReview.error}</p> : null}
             <div className="posui-payment-modal__actions">
               <button type="button" className="posui-btn posui-btn--ghost" onClick={() => void submitTableQrReview("reject")} disabled={tableQrReview.busy}>ปฏิเสธทั้งหมด</button>
-              <button type="button" className="posui-btn posui-btn--primary" onClick={() => void submitTableQrReview("accept")} disabled={tableQrReview.busy || tableQrReview.acceptedIndexes.length === 0}>ส่งที่เลือกเข้าครัว</button>
+              <button type="button" className="posui-btn posui-btn--primary" onClick={() => void submitTableQrReview("accept")} disabled={tableQrReview.busy || tableQrReview.acceptedIndexes.length === 0}>{tableQrReview.busy && hasCoreWindowsPrintAcceleration() ? "กำลังยืนยัน..." : "ส่งที่เลือกเข้าครัว"}</button>
             </div>
           </section>
         </div>
