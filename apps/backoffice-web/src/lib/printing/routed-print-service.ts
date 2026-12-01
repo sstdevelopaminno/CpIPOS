@@ -931,7 +931,7 @@ export async function queueRoutedShiftReport(args: {
     const recycled= isRecyclingDaily ? {
       id:shift.id,branchName,openedAt:shift.opened_at,closedAt:shift.closed_at,
       openingCash:shift.opening_cash,expectedCash:shift.expected_cash,actualCash:shift.actual_cash,
-      metadata:recyclingMeta
+      metadata:recyclingMeta,languageCode:language
     } : null;
     const payload = args.opening ? ["CpIPOS",branchName,"SHIFT OPEN REPORT",args.shiftId,"Opening cash: "+money(Number(shift.opening_cash??0))].join("\n") : recycled
       ? recyclingDailyShiftCloseText(recycled)
