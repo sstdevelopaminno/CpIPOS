@@ -1,7 +1,7 @@
 import { rwThermalLayout } from "./rw-thermal-layout";
 
 export type WindowsThermalProfile = {
-  printerName:string; paper:58|80; width:number; left:number; prewarm:boolean; coreWindows?:boolean;
+  printerName:string; paper:58|80; width:number; left:number; prewarm:boolean; coreWindows?:boolean; coreWarm?:boolean;
 };
 
 export function calibratedWindowsThermalLayout(paper:58|80,profile:WindowsThermalProfile|null|undefined,selectedPrinter:string|null){
