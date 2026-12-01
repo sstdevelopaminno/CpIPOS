@@ -29,3 +29,17 @@ export function parseRwBranchStockAdjustment(input:unknown){
  }else if(openingUnitCost!==null)return invalid();
  return {branchId,productId,requestId,kind,delta,openingUnitCost:cost,reason:reason.trim(),evidence:evidence.trim(),pin:pin.trim()};
 }
+
+/** Session-authorized count: accept no client actor, approval, reason, evidence or PIN.
+ * The existing atomic RPC receives server-generated audit fields, never invented
+ * physical evidence or a claim that a PIN was verified.
+ */
+export function parseRwSessionStockAdjustment(input:unknown){
+ if(!input||typeof input!=="object"||Array.isArray(input))throw Error("RW_INVALID_STOCK_ADJUSTMENT");
+ const x=input as Record<string,unknown>;
+ const keys=["branchId","productId","requestId","kind","delta","openingUnitCost"];
+ if(Object.keys(x).length!==keys.length||keys.some(k=>!Object.hasOwn(x,k)))throw Error("RW_INVALID_STOCK_ADJUSTMENT");
+ // Reuse the exact numeric/cost validation of the existing stock contract.
+ const c=parseRwBranchStockAdjustment({...x,reason:"SESSION_AUTHORIZED_STOCK_COUNT",evidence:"system-request:"+String(x.requestId),pin:"internal-validation-only"});
+ return {branchId:c.branchId,productId:c.productId,requestId:c.requestId,kind:c.kind,delta:c.delta,openingUnitCost:c.openingUnitCost};
+}
