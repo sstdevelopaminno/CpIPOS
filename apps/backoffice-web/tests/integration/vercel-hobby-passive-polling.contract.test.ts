@@ -26,7 +26,11 @@ describe("Vercel Hobby CPU: safe passive POS request reductions", () => {
   });
 
   it("leaves live kitchen/payment order channels on their existing paths", () => {
-    expect(sales).toContain("const pollTableQrOrders = async () =>");
+    expect(sales).toContain("const pollTableQrOrders = async (forceRefresh = false) =>");
+    expect(sales).toContain("const interval = window.setInterval(() => void pollTableQrOrders(), 10000)");
+    expect(sales).toContain('if (disposed || !hasCoreWindowsPrintAcceleration() || document.visibilityState !== "visible") return;');
+    expect(sales).toContain("if (tableQrOrderPollInFlightRef.current) { pendingCoreQrRefresh = true; return; }");
+    expect(sales).toContain("void pollTableQrOrders(true)");
     expect(sales).toContain("const pollStatus = async () =>");
     expect(sales).toContain("const interval = window.setInterval(refreshActiveTableBill, ACTIVE_TABLE_BILL_SYNC_INTERVAL_MS)");
   });
