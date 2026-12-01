@@ -85,7 +85,9 @@ describe("CUSTOM Recycling receipt after atomic purchase/sale",()=>{
     expect(autoPrint).toContain("documentNotice:isTaxRecorded");
     expect(autoPrint).toContain("taxAmount:vat/100");
     expect(preview).toContain('tx.data.tax_state==="vat_recorded"');
-    expect(preview).toContain('recyclingReceiptTaxNotice(taxSettings)');
+    expect(preview).toContain('recyclingReceiptTaxNotice(taxSettings,languageCode)');
+    expect(recyclingReceiptTaxNotice(configured,"en")).toContain("Tax is not separately itemized");
+    expect(recyclingReceiptTaxNotice(configured,"lo")).toContain("ບໍ່ໄດ້ແຍກພາສີ");
     expect(autoPrint).not.toContain("calculateTaxBreakdown(");
     expect(preview).not.toContain("calculateTaxBreakdown(");
   });
