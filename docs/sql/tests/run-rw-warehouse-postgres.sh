@@ -13,6 +13,7 @@ PSQL=(psql -X -v ON_ERROR_STOP=1)
 "${PSQL[@]}" -f docs/sql/tests/rw-live-master-command-assertions.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-retention-lifecycle-assertions.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-catalog-save-assertions.sql
+"${PSQL[@]}" -f docs/sql/tests/rw-live-branch-stock-adjustment-assertions.sql
 "${PSQL[@]}" -c 'drop function public.rw_live_warehouse_summary_v1(uuid,uuid,uuid)'
 "${PSQL[@]}" -f docs/sql/tests/rw-live-warehouse-schema-assertions.sql
 for file in rw-warehouse-schema rw-branch-adjustment rw-warehouse-inbound rw-warehouse-draft rw-warehouse-transfer-approval rw-warehouse-pin-adapter rw-warehouse-dispatch rw-warehouse-receive rw-warehouse-finance-intents; do
