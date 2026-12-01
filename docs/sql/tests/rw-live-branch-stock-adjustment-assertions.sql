@@ -14,6 +14,8 @@ end $$;
 create trigger rw_stock_approval_fixture before insert on public.stock_movements for each row execute function public.rw_stock_approval_fixture();
 alter table public.rw_live_branch_release add column catalog_enabled boolean not null default false;
 \ir ../rw-live-branch-stock-adjustment-candidate.sql
+-- Mirror the existing production command-ledger INSERT grant in this rollback fixture only.
+grant insert on public.rw_warehouse_commands to service_role;
 insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref,catalog_enabled)
  values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','readiness','00000000-0000-0000-0000-000000000031','synthetic opening stock gate',true);
 do $$begin
@@ -51,6 +53,12 @@ begin
  begin perform public.rw_live_branch_stock_adjust_v1('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012',p,a,gen_random_uuid(),a,'count_adjustment',1,null,'count','fixture');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
  if (select count(*) from public.stock_movements where request_id like 'rw-live-adjust:%')<>3 or
  (select count(*) from public.stock_movements m join public.manager_pin_approvals a on a.id=m.approval_id and a.target_id=m.id and a.target_table='stock_movements' and a.consumed_at is not null where m.request_id like 'rw-live-adjust:%')<>3 then raise exception 'RW_STOCK_AUDIT';end if;
+ -- Simulate sales retention of a movement without touching the durable RW command ledger.
+ delete from public.stock_movements where id=(res->>'movement_id')::uuid;
+ retry:=public.rw_live_branch_stock_adjust_v1(t,b,p,a,req,a,'count_adjustment',3,null,'count correction','fixture');
+ if retry->>'duplicate_request'<>'true' or retry->>'movement_id'<>res->>'movement_id'
+   or (select quantity_on_hand from public.ingredients where id=i)<>9 then raise exception 'RW_STOCK_RETENTION_REPLAY';end if;
+ if (select count(*) from public.rw_warehouse_commands where tenant_id=t and payload->>'operation'='branch_stock_adjustment')<>3 then raise exception 'RW_STOCK_COMMAND_LEDGER';end if;
 end $test$;
 reset role;
 rollback;
