@@ -2,7 +2,7 @@ import {describe,expect,it,vi} from "vitest";
 import {readFileSync} from "node:fs";
 vi.mock("server-only",()=>({}));
 vi.mock("@/lib/supabase-admin",()=>({getPrimarySupabaseServiceClient:vi.fn(),getSupabaseServiceClient:vi.fn()}));
-import {selectCoreWindowsReceiptRoute} from "@/lib/printing/windows-core-print-scope";
+import {selectCoreWindowsReceiptRoute,mapCoreWindowsKitchenRoutes,isCoreWindowsLocalAlias} from "@/lib/printing/windows-core-print-scope";
 import type {ResolvedPrinterRoute} from "@/lib/printing/printer-routing-service";
 import {renderReceiptHtml} from "@/lib/printing/receipt-html-template";
 const scope={deviceCode:"POS001",selectedPrinter:"Xprinter XP-80(Copy 2)"};
@@ -18,6 +18,36 @@ describe("core Windows printer route isolation",()=>{
   expect(()=>selectCoreWindowsReceiptRoute([unbound],scope)).toThrow("windows_core_receipt_route_unassigned");
   expect(()=>selectCoreWindowsReceiptRoute([route("other",{target_runtime:"windows_native",windows_device_code:"POS002"})],scope)).toThrow("windows_core_receipt_route_unassigned");
   expect(()=>selectCoreWindowsReceiptRoute([bound,route("second",{target_runtime:"windows_native",windows_device_code:"POS001"})],scope)).toThrow("windows_core_receipt_route_ambiguous");
+ });
+ it("maps a kitchen zone only when the local assignment names the exact selected printer",()=>{
+  const local={...unbound,purpose:"kitchen" as const,zoneKey:"K1",printer:{...unbound.printer,printer_name:scope.selectedPrinter,connection_type:"LOCAL_BRIDGE" as const}};
+  expect(isCoreWindowsLocalAlias(local,scope)).toBe(true);
+  const result=mapCoreWindowsKitchenRoutes([local],scope,[bound]);
+  expect(result).toHaveLength(1);
+  expect(result[0].printer.id).toBe(bound.printer.id);
+  expect(result[0].purpose).toBe("kitchen");
+  expect(result[0].zoneKey).toBe("K1");
+  expect(result[0].runtimeDeviceCode).toBe("POS001");
+  const wrong={...local,printer:{...local.printer,printer_name:"Other printer"}};
+  expect(()=>mapCoreWindowsKitchenRoutes([wrong],scope,[bound])).toThrow("windows_core_kitchen_route_unassigned");
+ });
+ it("preserves explicitly routed network kitchen stations",()=>{
+  const network={...unbound,purpose:"kitchen" as const,zoneKey:"K2",printer:{...unbound.printer,connection_type:"NETWORK_ESC_POS" as ResolvedPrinterRoute["printer"]["connection_type"]}};
+  expect(mapCoreWindowsKitchenRoutes([network],scope,[bound])).toEqual([network]);
+ });
+ it("validates session-scoped QR route, job metadata and wake order",()=>{
+  const read=(path:string)=>readFileSync(new URL("../../src/"+path,import.meta.url),"utf8");
+  const service=read("lib/printing/print-service.ts");
+  expect(service).toContain("selectCoreWindowsReceiptRoute(routes,input.windowsCore)");
+  expect(service).toContain("html_paper_width_mm: paper");
+  expect(service).toContain("input.windowsCore?printer.paper_width_mm:58");
+  const api=read("app/api/pos/receipts/bluetooth/route.ts");
+  expect(api).toContain("loadCoreWindowsPrintScope(session)");
+  const ui=read("components/pos/table-qr-order-modal.tsx");
+  expect(ui.indexOf("if (nativePrintAccepted)")).toBeLessThan(ui.indexOf('new Event("cpi-windows-print-agent-wake")'));
+  const payment=read("app/api/pos/payments/route.ts");
+  expect(payment).toContain("paid_at_iso:orderRow.payment_completed_at");
+  expect(payment).toContain("row.name?.trim()");
  });
  it("keeps explicitly configured copies on the verified target",()=>{
   const configured=route("one",{target_runtime:"windows_native",windows_device_code:"POS001"},2);
