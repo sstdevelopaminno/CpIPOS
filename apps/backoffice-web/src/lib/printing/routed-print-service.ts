@@ -4,7 +4,7 @@ import type { PaymentMethod } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
 import type { PosSessionRow } from "@/lib/pos-session-guard";
 import {loadCoreWindowsPrintScope,selectCoreWindowsReceiptRoute,isCoreWindowsLocalAlias,mapCoreWindowsKitchenRoutes,selectCoreWindowsShiftRoute} from "./windows-core-print-scope";
-import {rwThermalLayout} from "./rw-thermal-layout";
+import {coreWindowsThermalLayout} from "./windows-thermal-profile";
 import { readEnv } from "@/lib/env";
 import { enqueuePrintJob, loadReceiptSellerName, processPrintJob, renderKitchenTicketTemplate } from "@/lib/printing/print-service";
 import { renderLocalizedReceiptText } from "@/lib/printing/receipt-text-localized";
@@ -382,7 +382,7 @@ export async function queueRoutedPaymentNotice(args: {
     });
     if(windowsCore&&asRecord(route.printer.metadata).target_runtime==="windows_native"){
       const calibration=rwRouteCalibration(route,windowsCore.deviceCode);
-      const layout=rwThermalLayout(route.printer.paper_width_mm,calibration.thermalPrintableWidthMm??56,calibration.thermalOffsetMm);
+      const layout=coreWindowsThermalLayout(route.printer.paper_width_mm,calibration.thermalPrintableWidthMm,calibration.thermalOffsetMm);
       html=html.replace("</head>",`<style>.notice{width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:1.2mm 0 2mm}</style></head>`);
     }
     jobs.push(...await queueOnRoute({
@@ -538,7 +538,7 @@ export async function queueRoutedKitchenTicketPrint(args: {
     });
     if(windowsCore&&asRecord(route.printer.metadata).target_runtime==="windows_native"){
       const calibration=rwRouteCalibration(route,windowsCore.deviceCode);
-      const layout=rwThermalLayout(paperWidth,calibration.thermalPrintableWidthMm??56,calibration.thermalOffsetMm);
+      const layout=coreWindowsThermalLayout(paperWidth,calibration.thermalPrintableWidthMm,calibration.thermalOffsetMm);
       html=html.replace("</head>",`<style>.ticket{width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:2mm 1mm;overflow-wrap:anywhere}</style></head>`);
     }
     printJobs.push(...await queueOnRoute({
@@ -996,9 +996,11 @@ export async function queueRoutedShiftReport(args: {
       ? renderRecyclingDailyShiftCloseHtml(recycled,paper,
           printableWidthMm === undefined ? undefined : {printableWidthMm,offsetMm})
       : thermalShift ? renderRwShiftSlip({paper,languageCode:language,currencyCode,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm??(windowsCore&&windowsBound?56:undefined),offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
-    const safeReportHtml = baseReportHtml && productHtml
-      ? (/<\/main>/i.test(baseReportHtml) ? baseReportHtml.replace(/<\/main>/i,()=>productHtml+"</main>") : baseReportHtml.replace(/<\/body>/i,()=>productHtml+"</body>"))
-      : baseReportHtml;
+    const coreReportLayout=windowsCore&&windowsBound?coreWindowsThermalLayout(paper,rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm):null;
+    const calibratedReportHtml=baseReportHtml&&coreReportLayout?baseReportHtml.replace("</head>",`<style>main{width:${coreReportLayout.width}mm;margin:0 0 0 ${coreReportLayout.left}mm;box-sizing:border-box}</style></head>`):baseReportHtml;
+    const safeReportHtml = calibratedReportHtml && productHtml
+      ? (/<\/main>/i.test(calibratedReportHtml) ? calibratedReportHtml.replace(/<\/main>/i,()=>productHtml+"</main>") : calibratedReportHtml.replace(/<\/body>/i,()=>productHtml+"</body>"))
+      : calibratedReportHtml;
     if (safeReportHtml && safeReportHtml.length > 250_000) throw new Error("shift_report_html_too_large");
     jobs.push(...await queueOnRoute({
       auth: args.auth,
