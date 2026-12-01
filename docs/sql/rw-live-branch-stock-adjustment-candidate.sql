@@ -10,8 +10,7 @@ create function public.rw_live_branch_stock_adjust_v1(
 ) returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $rw$
 declare
  v_ingredient public.ingredients%rowtype;
- v_prior public.stock_movements%rowtype;
- v_approval public.manager_pin_approvals%rowtype;
+ v_prior public.rw_warehouse_commands%rowtype;
  v_movement_id uuid:=gen_random_uuid();
  v_approval_id uuid:=gen_random_uuid();
  v_request text:='rw-live-adjust:'||p_request::text;
@@ -35,21 +34,18 @@ begin
    raise exception 'RW_INVALID_STOCK_ADJUSTMENT';
   end if;
  elsif p_opening_unit_cost is not null then raise exception 'RW_INVALID_STOCK_ADJUSTMENT';end if;
- v_command:=jsonb_build_object('kind',p_kind,'product',p_product,'delta',p_delta,'opening_unit_cost',p_opening_unit_cost,'reason',btrim(p_reason),'evidence',btrim(p_evidence));
- perform pg_advisory_xact_lock(hashtextextended(p_tenant::text||':'||p_branch::text||':'||v_request,0));
- select * into v_prior from public.stock_movements where tenant_id=p_tenant and branch_id=p_branch and request_id=v_request;
+ v_command:=jsonb_build_object('operation','branch_stock_adjustment','branch',p_branch,'approver',p_approver,'kind',p_kind,'product',p_product,'delta',p_delta,'opening_unit_cost',p_opening_unit_cost,'reason',btrim(p_reason),'evidence',btrim(p_evidence));
+ -- Reuse the tenant-wide append-only RW command ledger and its request lock.
+ -- A generic sales-retention purge of stock_movements must not permit replay.
+ perform pg_advisory_xact_lock(hashtextextended(p_tenant::text||':'||p_request::text,0));
+ select * into v_prior from public.rw_warehouse_commands where tenant_id=p_tenant and request_id=p_request;
  if found then
-  select * into v_approval from public.manager_pin_approvals where id=v_prior.approval_id and tenant_id=p_tenant and branch_id=p_branch;
-  if not found or v_prior.movement_type<>'manual_adjustment' or v_prior.ref_table is distinct from 'products'
-    or v_prior.ref_id is distinct from p_product or v_prior.created_by is distinct from p_actor
-    or v_prior.quantity_delta is distinct from p_delta::numeric or v_approval.approved_by is distinct from p_approver
-    or v_approval.requested_by is distinct from p_actor or v_approval.action<>'stock_adjustment'
-    or v_approval.target_table is distinct from 'stock_movements' or v_approval.target_id is distinct from v_prior.id
-    or v_approval.consumed_at is null or (v_approval.note::jsonb->'command') is distinct from v_command
-    or jsonb_typeof(v_approval.note::jsonb->'result') is distinct from 'object'
-  then raise exception 'RW_STOCK_REQUEST_CONFLICT';end if;
-  return (v_approval.note::jsonb->'result')||jsonb_build_object('duplicate_request',true);
+  if v_prior.actor_id is distinct from p_actor or v_prior.payload is distinct from v_command
+    or jsonb_typeof(v_prior.result) is distinct from 'object' then raise exception 'RW_STOCK_REQUEST_CONFLICT';end if;
+  return v_prior.result||jsonb_build_object('duplicate_request',true);
  end if;
+ if exists(select 1 from public.stock_movements where tenant_id=p_tenant and branch_id=p_branch and request_id=v_request)
+ then raise exception 'RW_STOCK_REQUEST_CONFLICT';end if;
  perform 1 from public.products where id=p_product and tenant_id=p_tenant and branch_id=p_branch and is_active and deleted_at is null and stock_deduction_mode='recipe_deduction' for update;
  if not found then raise exception 'RW_STOCK_PRODUCT_NOT_FOUND';end if;
  if (select count(*) from public.recipes where product_id=p_product)<>1 then raise exception 'RW_STOCK_MAPPING_REVIEW';end if;
@@ -89,6 +85,7 @@ begin
  insert into public.stock_movements(id,tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,ref_table,ref_id,approval_id,created_by,request_id)
  values(v_movement_id,p_tenant,p_branch,v_ingredient.id,'manual_adjustment',p_delta,btrim(p_reason),'products',p_product,v_approval_id,p_actor,v_request);
  update public.manager_pin_approvals set consumed_at=clock_timestamp() where id=v_approval_id;
+ insert into public.rw_warehouse_commands(tenant_id,request_id,actor_id,payload,result) values(p_tenant,p_request,p_actor,v_command,v_result);
  return v_result;
 end $rw$;
 revoke all on function public.rw_live_branch_stock_adjust_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,integer,numeric,text,text) from public,anon,authenticated;
