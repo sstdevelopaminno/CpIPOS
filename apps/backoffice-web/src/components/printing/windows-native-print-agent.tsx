@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { withWindowsAgentDeadline } from "@/lib/printing/windows-agent-request";
 import { confirmWindowsSpoolAck } from "@/lib/printing/windows-spool-ack-recovery";
-import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup } from "@/lib/printing/windows-local-printer-test";
 
 type Job = {
   id: string;
@@ -100,6 +100,10 @@ export function WindowsNativePrintAgent() {
         authenticatedFastIdlePollMs = response.fast_idle_poll_ms === 5000 ? 5000 : null;
         // Only prewarm when the authenticated claim identifies a printer
         // enrolled in fast HTML mode for this exact Windows POS session.
+        if (response.prewarm_fast_html !== true && warmRequested) {
+          resetWindowsHtmlWarmup();
+          warmRequested = false;
+        }
         if (response.prewarm_fast_html === true && !warmRequested) {
           warmRequested = true;
           void prewarmWindowsHtmlRenderer();
@@ -272,6 +276,7 @@ export function WindowsNativePrintAgent() {
     void poll();
     return () => {
       stopped = true;
+      resetWindowsHtmlWarmup();
       window.removeEventListener("pointerdown", onCashierActivity);
       window.removeEventListener("keydown", onCashierActivity);
       window.removeEventListener("cpi-windows-fast-print-prime", primeFastPrint);
