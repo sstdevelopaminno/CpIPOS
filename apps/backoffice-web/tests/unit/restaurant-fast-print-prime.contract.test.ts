@@ -21,7 +21,12 @@ describe("restaurant checkout fast print prime", () => {
     expect(route).toContain('metadata.target_runtime === "windows_native"');
     expect(agent).toContain("enrolledFastPrinter = response.prewarm_fast_html === true || response.fast_wake === true;");
     expect(agent).toContain("if (response.prewarm_fast_html === true && !warmRequested)");
-    expect(route).toContain("asRecord(assignedProfile?.metadata).windows_html_fast_renderer === true");
+    expect(route).toContain("meta.windows_html_fast_renderer === true || (coreWarmRenderer&&meta.windows_html_fast_renderer!==false)");
+    expect(route).toContain("supportsCoreWindowsWarmRenderer(health.data?.runtime_version)");
+    expect(route).toContain("health.data?.pos_session_id===session.id");
+    expect(route).toContain("Boolean(assignedProfile&&profileAllowsWarm(assignedProfile))");
+    const capability = readFileSync(resolve(process.cwd(), "src/lib/printing/windows-core-print-scope.ts"), "utf8");
+    expect(capability).toContain('return version==="cpipos-windows-native-bridge-0.2.6"');
   });
   it("preserves authenticated opt-in, visible cashier and serial claim guards", () => {
     expect(agent).toContain("!enrolledFastPrinter || authenticatedFastIdlePollMs !== 5000");
