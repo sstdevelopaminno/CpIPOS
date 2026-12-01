@@ -14,7 +14,7 @@ end $$;
 create trigger rw_stock_approval_fixture before insert on public.stock_movements for each row execute function public.rw_stock_approval_fixture();
 alter table public.rw_live_branch_release add column catalog_enabled boolean not null default false;
 \ir ../../../supabase/migrations/20261201035250_rw_live_branch_stock_adjust_v1_default_off.sql
-\ir ../rw-branch-stock-pin-throttle-candidate.sql
+\ir ../../../supabase/migrations/20261201042432_rw_branch_stock_pin_throttle_default_off.sql
 -- Mirror the existing production command-ledger INSERT grant in this rollback fixture only.
 grant insert on public.rw_warehouse_commands to service_role;
 insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref,catalog_enabled)
