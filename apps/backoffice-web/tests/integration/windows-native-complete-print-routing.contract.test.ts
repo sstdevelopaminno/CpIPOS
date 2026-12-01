@@ -14,7 +14,7 @@ describe("Windows local POS printing: sale, reprint, kitchen, shift, notices and
 
     expect(canonical).toContain("printableMm: 56");
     expect(canonical).toContain("const printableLeftMm = rwLayout ? rwLayout.left : coreLayout ? coreLayout.left : input.compactRecycling && input.centerThermalContent");
-    expect(canonical).toContain("input.coreWindowsThermal && !input.compactRecycling && !rwLayout ? rwThermalLayout");
+    expect(canonical).toContain("input.coreWindowsThermal && !input.compactRecycling && !rwLayout ? coreWindowsThermalLayout");
     expect(canonical).toContain("input.retailWholesaleThermal && !input.compactRecycling ? rwThermalLayout");
     expect(canonical).toContain("Math.max(0, (paper - layout.printableMm) / 2 + thermalOffsetMm) : 1;");
     // Uncalibrated non-Windows POS retains the 1mm offset; scoped Windows core, RW and Recycling can center content.
