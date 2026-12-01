@@ -34,7 +34,7 @@ export async function POST(req:Request){
   if(result.error){
    const code=result.error.message?.split("\n")[0]??"";
    if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED"].includes(code))return nc(fail("RW_FORBIDDEN","Access denied.",403));
-   if(["RW_ARCHIVE_REQUEST_CONFLICT","RW_ARCHIVE_PRODUCT_NOT_FOUND","RW_ARCHIVE_STOCK_REMAINS","RW_STOCK_MAPPING_REVIEW"].includes(code))return nc(fail(code,"Product deletion rejected.",409));
+   if(["RW_ARCHIVE_REQUEST_CONFLICT","RW_ARCHIVE_PRODUCT_NOT_FOUND","RW_ARCHIVE_STOCK_REMAINS","RW_ARCHIVE_OPEN_ORDER","RW_STOCK_MAPPING_REVIEW"].includes(code))return nc(fail(code,"Product deletion rejected.",409));
    if(code==="RW_INVALID_ARCHIVE")return nc(fail(code,"Invalid product selection.",422));
    return unavailable();
   }
