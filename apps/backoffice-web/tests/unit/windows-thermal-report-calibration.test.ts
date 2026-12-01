@@ -37,7 +37,9 @@ describe("receipt history and report thermal safe area",()=>{
    const summary=read("components/pos-preview/sales-summary-print-dialog.tsx");
    expect(summary).toContain("calibrateSalesReportHtml(json.data.html,paper,windowsThermalProfile,selectedWindowsPrinterName())");
    expect(summary).toContain("setPreviewHash(json.data.previewHash)");
-   expect(summary).toContain("printWindowsReceiptHtml(html,{reprint:true})");
+   expect(summary).toContain("windowsThermalProfile?.coreWarm===true");
+   expect(receipts).toContain("windowsThermalProfile?.coreWarm===true");
+   expect(summary).toContain("printWindowsReceiptHtml(html,{reprint:true,verifiedCoreWarm:");
    expect(summary).toContain("if(!html||!previewHash||preparedSignature!==signature||busy||attempted)return;");
    const bridge=read("lib/printing/windows-local-printer-test.ts");
    expect(bridge).toContain("if(warmedRuntimeToken===token)return;");
