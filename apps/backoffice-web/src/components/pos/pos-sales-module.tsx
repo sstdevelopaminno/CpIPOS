@@ -1756,9 +1756,11 @@ async function fetchJsonWithTimeout<TBody extends ApiErrorBody>(
         if (
           requestUrl.includes("/api/pos/payments") ||
           requestUrl.includes("/api/pos/payment-notice") ||
-          requestUrl.includes("/api/pos/cash-drawer/open")
+          requestUrl.includes("/api/pos/cash-drawer/open") ||
+          requestUrl.includes("/api/pos/sales") || requestUrl.includes("/kitchen-dispatch")
         ) {
           wakeNativePrintAgent();
+          if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
         }
       }
       return { response, body };
@@ -7034,10 +7036,10 @@ export function PosSalesModule({
           accepted_item_indexes: action === "accept" ? review.acceptedIndexes : null
         })
       });
-      const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+      const body = (await response.json().catch(() => null)) as { data?:{kitchen_sent?:boolean;kitchen_error?:string|null;kitchen_auto_print_enabled?:boolean};error?: { message?: string } } | null;
       if (!response.ok) throw new Error(body?.error?.message || "QR review failed");
       if(action==="accept"&&hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
-      pushSubmitMessage(action === "accept" ? `ส่งรายการ QR เข้าครัวแล้ว: ${review.tableCode}` : `ปฏิเสธรายการ QR แล้ว: ${review.tableCode}`);
+      pushSubmitMessage(action === "accept" ? (body?.data?.kitchen_sent===true ? `รับรายการ QR เข้าครัวแล้ว: ${review.tableCode}` : `รับรายการ QR แล้ว แต่ยังยืนยันส่งครัวไม่ได้: ${review.tableCode} — ตรวจสอบคิวครัว`) : `ปฏิเสธรายการ QR แล้ว: ${review.tableCode}`);
       tableQrReviewTerminalRef.current.add(review.submissionId);
       setTableQrReviewQueue((queue) => {
         const remaining = queue.filter((item) => item.submissionId !== review.submissionId && !tableQrReviewTerminalRef.current.has(item.submissionId));
