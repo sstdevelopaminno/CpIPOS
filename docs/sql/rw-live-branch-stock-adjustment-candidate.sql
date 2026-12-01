@@ -63,6 +63,7 @@ begin
   -- Only a zero, uncosted SKU without prior movements. Verified opening evidence is mandatory.
   if v_ingredient.quantity_on_hand<>0 or v_ingredient.avg_unit_cost<>0
     or exists(select 1 from public.stock_movements where tenant_id=p_tenant and branch_id=p_branch and ingredient_id=v_ingredient.id)
+    or exists(select 1 from public.rw_warehouse_commands where tenant_id=p_tenant and payload->>'operation'='branch_stock_adjustment' and payload->>'branch'=p_branch::text and payload->>'product'=p_product::text)
   then raise exception 'RW_OPENING_BALANCE_NOT_ALLOWED';end if;
   v_next_cost:=p_opening_unit_cost;
  else
