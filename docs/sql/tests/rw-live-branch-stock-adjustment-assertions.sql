@@ -17,6 +17,7 @@ alter table public.rw_live_branch_release add column catalog_enabled boolean not
 \ir ../../../supabase/migrations/20261201042432_rw_branch_stock_pin_throttle_default_off.sql
 -- Production archive columns and order references, isolated to this rollback fixture.
 alter table public.products add column updated_at timestamptz not null default now();
+alter table public.products add column metadata jsonb not null default '{}'::jsonb;
 create table public.orders(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,status text not null);
 create table public.order_items(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,order_id uuid not null,product_id uuid not null);
 grant select on public.orders,public.order_items to service_role;
@@ -26,6 +27,7 @@ insert into public.orders values('00000000-0000-0000-0000-000000000081','0000000
 insert into public.order_items values('00000000-0000-0000-0000-000000000082','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000081','00000000-0000-0000-0000-000000000042');
 create schema if not exists app;
 \ir ../rw-catalog-archive-candidate.sql
+\ir ../rw-reference-cost-candidate.sql
 -- Mirror the existing production command-ledger INSERT grant in this rollback fixture only.
 grant insert on public.rw_warehouse_commands to service_role;
 insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref,catalog_enabled)
@@ -100,6 +102,21 @@ begin
  begin perform public.rw_live_branch_stock_adjust_v1(t,b,p2,a,gen_random_uuid(),a,'opening_balance',5,12.50,'repeat opening','fixture');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_BALANCE_NOT_ALLOWED' then raise;end if;end;
 
 end $test$;
+do $cost_test$
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000031'; staff uuid:='00000000-0000-0000-0000-000000000032'; p uuid:='00000000-0000-0000-0000-000000000041'; i uuid:='00000000-0000-0000-0000-000000000051'; req uuid:=gen_random_uuid(); ver timestamptz; res jsonb; v_qty numeric; v_cost numeric;
+begin
+ select updated_at into ver from public.products where id=p;
+ select quantity_on_hand,avg_unit_cost into v_qty,v_cost from public.ingredients where id=i;
+ if has_function_privilege('authenticated','public.rw_reference_cost_set_v1(uuid,uuid,uuid,uuid,uuid,timestamptz,numeric)','EXECUTE') or has_function_privilege('anon','public.rw_reference_cost_set_v1(uuid,uuid,uuid,uuid,uuid,timestamptz,numeric)','EXECUTE') then raise exception 'RW_COST_PRIVILEGE';end if;
+ begin perform public.rw_reference_cost_set_v1(t,b,staff,p,gen_random_uuid(),ver,100);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ begin perform public.rw_reference_cost_set_v1(t,b,a,p,gen_random_uuid(),ver,-1);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_REFERENCE_COST' then raise;end if;end;
+ res:=public.rw_reference_cost_set_v1(t,b,a,p,req,ver,100.50);
+ if (res->>'reference_cost')::numeric<>100.50 or (select (metadata->>'rw_reference_unit_cost')::numeric from public.products where id=p)<>100.50 or not exists(select 1 from public.ingredients where id=i and quantity_on_hand is not distinct from v_qty and avg_unit_cost is not distinct from v_cost) then raise exception 'RW_REFERENCE_COST_VALUATION_ISOLATION';end if;
+ res:=public.rw_reference_cost_set_v1(t,b,a,p,req,ver,100.50);
+ if res->>'duplicate_request'<>'true' then raise exception 'RW_COST_REPLAY';end if;
+ begin perform public.rw_reference_cost_set_v1(t,b,a,p,gen_random_uuid(),ver,200);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_COST_PRODUCT_CONFLICT' then raise;end if;end;
+end $cost_test$;
+select 'RW REFERENCE COST ASSERTIONS PASSED';
 do $archive_test$
 declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000031'; staff uuid:='00000000-0000-0000-0000-000000000032'; p uuid:='00000000-0000-0000-0000-000000000041'; p2 uuid:='00000000-0000-0000-0000-000000000042'; i2 uuid:='00000000-0000-0000-0000-000000000052'; req uuid:=gen_random_uuid(); res jsonb;
 begin
