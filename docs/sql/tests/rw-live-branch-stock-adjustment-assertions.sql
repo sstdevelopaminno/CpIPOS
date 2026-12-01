@@ -59,6 +59,12 @@ begin
  if retry->>'duplicate_request'<>'true' or retry->>'movement_id'<>res->>'movement_id'
    or (select quantity_on_hand from public.ingredients where id=i)<>9 then raise exception 'RW_STOCK_RETENTION_REPLAY';end if;
  if (select count(*) from public.rw_warehouse_commands where tenant_id=t and payload->>'operation'='branch_stock_adjustment')<>3 then raise exception 'RW_STOCK_COMMAND_LEDGER';end if;
+ -- Simulate a historic movement purge and an externally reconciled zero balance.
+ -- A new request cannot masquerade as an initial opening on the same SKU.
+ delete from public.stock_movements where id=(opening->>'movement_id')::uuid;
+ update public.ingredients set quantity_on_hand=0,avg_unit_cost=0 where id=i2;
+ begin perform public.rw_live_branch_stock_adjust_v1(t,b,p2,a,gen_random_uuid(),a,'opening_balance',5,12.50,'repeat opening','fixture');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_BALANCE_NOT_ALLOWED' then raise;end if;end;
+
 end $test$;
 reset role;
 rollback;
