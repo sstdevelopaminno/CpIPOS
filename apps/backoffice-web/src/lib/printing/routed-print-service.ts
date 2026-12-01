@@ -327,15 +327,16 @@ export async function queueRoutedPaymentNotice(args: {
   });
   if (routes.length === 0) return [];
 
-  const [storeProfile, sellerName, branchNameValue] = await Promise.all([
+  const [storeProfile, sellerName, branchNameValue, language, currencyCode] = await Promise.all([
     loadReceiptStoreProfile(args.auth.tenantId!),
     loadReceiptSellerName(args.auth, args.auth.userId, { seller_name: args.sellerName ?? null }),
-    loadBranchNameValue(args.auth)
+    loadBranchNameValue(args.auth),getCurrentLanguage(),getTenantPosCurrencyCode(args.auth.tenantId!)
   ]);
   const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
   const jobs = [];
   for (const route of routes) {
     const html = renderPaymentNoticeHtml({
+      languageCode:language,currencyCode,
       paperWidthMm: route.printer.paper_width_mm,
       storeName: String(storeProfile?.display_name ?? storeProfile?.name ?? branchName),
       branchName,
@@ -359,7 +360,7 @@ export async function queueRoutedPaymentNotice(args: {
       route,
       orderId: args.order.id,
       printerRole: "receipt",
-      payloadText: `PAYMENT NOTICE\n${args.order.order_no}\n${args.order.total_amount.toFixed(2)}`,
+      payloadText: `${language==="en"?"PAYMENT NOTICE":language==="lo"?"ໃບແຈ້ງຊຳລະເງິນ":"ใบแจ้งชำระเงิน"}\n${args.order.order_no}\n${args.order.total_amount.toFixed(2)}`,
       payloadJson: {
         ...storePayload(storeProfile),
         branch_name: branchName,
@@ -372,6 +373,7 @@ export async function queueRoutedPaymentNotice(args: {
       },
       metadata: {
         request_source: "pos_payment_notice",
+        language_code:language,
         document_type: "payment_notice",
         payment_status: "pending",
         payload_format: "payment_notice_html_v1",
@@ -460,9 +462,9 @@ export async function queueRoutedKitchenTicketPrint(args: {
   });
   if (routes.length === 0) return [];
 
-  const [branchName, storeProfile] = await Promise.all([
+  const [branchName, storeProfile, language] = await Promise.all([
     loadBranchName(args.auth),
-    loadReceiptStoreProfile(args.auth.tenantId!)
+    loadReceiptStoreProfile(args.auth.tenantId!),getCurrentLanguage()
   ]);
   const storeName = String(storeProfile?.display_name ?? storeProfile?.name ?? "CpIPOS");
   const row = ticket as unknown as {
@@ -483,6 +485,7 @@ export async function queueRoutedKitchenTicketPrint(args: {
   for (const route of routes) {
     const paperWidth = route.printer.paper_width_mm === 80 ? 80 : 58;
     const html = renderKitchenTicketHtml({
+      languageCode:language,
       storeName,
       branchName,
       zoneName: String(zoneRecord.zone_name ?? zoneCode),
@@ -510,7 +513,7 @@ export async function queueRoutedKitchenTicketPrint(args: {
       kitchenTicketId: row.id,
       idempotencyKey: args.forceReprint ? null : `kitchen:${row.id}:${route.printer.id}`,
       printerRole: "kitchen",
-      payloadText: `[${zoneCode}] ${row.order_no} โต๊ะ ${tableLabel ?? "-"} คิว ${row.queue_no ?? "-"} รอบ ${row.round_no ?? 1}`,
+      payloadText: `[${zoneCode}] ${row.order_no} ${language==="en"?"Table":language==="lo"?"ໂຕະ":"โต๊ะ"} ${tableLabel ?? "-"} ${language==="en"?"Queue":language==="lo"?"ຄິວ":"คิว"} ${row.queue_no ?? "-"} ${language==="en"?"Round":language==="lo"?"ຮອບ":"รอบ"} ${row.round_no ?? 1}`,
       payloadJson: {
         ...storePayload(storeProfile),
         document_type: "kitchen_ticket",
@@ -524,6 +527,7 @@ export async function queueRoutedKitchenTicketPrint(args: {
       },
       metadata: {
         request_source: args.forceReprint ? "kitchen_ticket_reprint" : "kitchen_ticket_dispatch",
+        language_code:language,
         document_type: "kitchen_ticket",
         kitchen_ticket_id: row.id,
         zone_id: row.zone_id,
@@ -888,10 +892,11 @@ export async function queueRoutedShiftReport(args: {
     ? productRows.flatMap((row,i)=>[`${i+1}. ${row.name||unknownProduct}`,skuLabel+": "+(row.sku||"—"),quantityLabel+": "+quantityText(row.quantity)+" | "+totalLabel+": "+productMoney(row.total)])
     : [emptyProducts]),countLabel+": "+quantityText(totalQuantity)].join("\n") : "";
   const productHtml = productRows ? `<section style="margin-top:2mm;border-top:1px dashed #333;padding-top:2mm;overflow-wrap:anywhere"><div style="font-weight:700;text-align:center;font-size:13px">${escapeProduct(productHeading)}</div><div style="font-size:10px;text-align:center;margin:1mm 0">${escapeProduct(quantityLabel)} / ${escapeProduct(totalLabel)}</div>${productRows.length ? productRows.map((row,i)=>`<div style="border-bottom:1px dotted #777;padding:1.5mm 0;break-inside:avoid"><div style="font-weight:700;overflow-wrap:anywhere">${i+1}. ${escapeProduct(row.name)||escapeProduct(unknownProduct)}</div><div style="font-size:10px;overflow-wrap:anywhere">${escapeProduct(skuLabel)}: ${escapeProduct(row.sku||"—")}</div><div style="display:flex;justify-content:space-between;gap:2mm;font-variant-numeric:tabular-nums"><span style="min-width:0;overflow-wrap:anywhere">${escapeProduct(quantityLabel)}: <b>${quantityText(row.quantity)}</b></span><strong style="text-align:right;min-width:0;overflow-wrap:anywhere">${productMoney(row.total)}</strong></div></div>`).join("") : `<p>${escapeProduct(emptyProducts)}</p>`}<div style="display:flex;justify-content:space-between;font-weight:700;padding:1.5mm 0;border-bottom:1px dashed #333"><span>${escapeProduct(countLabel)}</span><span>${quantityText(totalQuantity)}</span></div></section>` : "";
-  const [branchName,rwStore,rwOperator]=await Promise.all([
+  const [branchName,rwStore,rwOperator,currencyCode]=await Promise.all([
     loadBranchName(args.auth),
     thermalShift?loadReceiptStoreProfile(args.auth.tenantId!):Promise.resolve(null),
-    thermalShift?args.rwOperator??loadReceiptSellerName(args.auth,String((args.opening?shift.opened_by:shift.closed_by)??args.auth.userId)):Promise.resolve(null)
+    thermalShift?args.rwOperator??loadReceiptSellerName(args.auth,String((args.opening?shift.opened_by:shift.closed_by)??args.auth.userId)):Promise.resolve(null),
+    thermalShift?getTenantPosCurrencyCode(args.auth.tenantId!):Promise.resolve("THB" as const)
   ]);
 
   let routes = await resolvePrinterRoutes({
@@ -947,7 +952,7 @@ export async function queueRoutedShiftReport(args: {
     const baseReportHtml = recycled
       ? renderRecyclingDailyShiftCloseHtml(recycled,paper,
           printableWidthMm === undefined ? undefined : {printableWidthMm,offsetMm})
-      : thermalShift ? renderRwShiftSlip({paper,languageCode:language,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
+      : thermalShift ? renderRwShiftSlip({paper,languageCode:language,currencyCode,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
     const safeReportHtml = baseReportHtml && productHtml
       ? (/<\/main>/i.test(baseReportHtml) ? baseReportHtml.replace(/<\/main>/i,()=>productHtml+"</main>") : baseReportHtml.replace(/<\/body>/i,()=>productHtml+"</body>"))
       : baseReportHtml;
