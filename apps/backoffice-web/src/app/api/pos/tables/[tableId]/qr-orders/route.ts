@@ -1,5 +1,6 @@
 import { isRestaurantQrInternalReviewSource, resolveRestaurantQrKitchenFlags } from "@/lib/restaurant-qr-profile";
 import { fail, ok } from "@/lib/http";
+import { requirePosSession } from "@/lib/pos-session-guard";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { readThroughRuntimeCache } from "@/lib/route-runtime-cache";
@@ -151,19 +152,23 @@ export async function POST(request: Request, context: { params: Promise<{ tableI
     if (!submissionId) return withTiming(fail("missing_submission_id", "submission_id is required.", 422));
     if (action !== "accept" && action !== "reject") return withTiming(fail("invalid_review_action", "action must be accept or reject.", 422));
 
-    const policy = action === "accept" ? await loadTableQrAutomationPolicy(auth, auth.branchId ?? undefined) : null;
-    const result = await reviewPendingTableQrOrder({
+    const {session}=await requirePosSession();
+    if(session.tenant_id!==auth.tenantId||session.branch_id!==auth.branchId)return withTiming(fail("pos_scope_mismatch","POS session scope mismatch",403));
+    const policyTask=action === "accept" ? loadTableQrAutomationPolicy(auth, auth.branchId ?? undefined) : Promise.resolve(null);
+    const [policy,result] = await Promise.all([policyTask,reviewPendingTableQrOrder({
+      session,
       auth,
       tableId,
       submissionId,
       action,
       requestId,
       acceptedItemIndexes: Array.isArray(body?.accepted_item_indexes) ? body.accepted_item_indexes : null
-    });
+    })]);
     return withTiming(ok({
       ...result,
       ...(policy ? {
-        kitchen_sent: policy.effective.kitchen_auto_send_enabled,
+        // An enabled policy does not prove successful dispatch.
+        kitchen_sent: result.kitchen_sent,
         kitchen_auto_print_enabled: policy.effective.kitchen_auto_print_enabled
       } : {})
     }));
