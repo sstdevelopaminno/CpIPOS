@@ -1,4 +1,5 @@
 "use client";
+import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml } from "@/lib/printing/windows-local-printer-test";
@@ -277,6 +278,7 @@ function buildReceiptPrintHtml(args: {
   lang: Language;
   autoPrint?: boolean;
   paperWidthMm?: 58 | 80;
+  retailWholesale?: boolean;
 }) {
   const { record, branchName, lang, autoPrint = false } = args;
   const currencySymbol = record.currencyCode === "LAK" ? "₭" : record.currencyCode === "THB" ? "฿" : record.currencyCode === "USD" ? "$" : "";
@@ -333,8 +335,9 @@ function buildReceiptPrintHtml(args: {
   const pageHeightMm = Math.min(700, Math.max(120, 78 + record.items.length * 10));
   const paperWidthMm = args.paperWidthMm ?? (hasLocalWindowsPrintBridge() ? 80 : 58);
   // XP-80T 80mm stock has a smaller printable area; preserve right-side safe space.
-  const printableWidthMm = paperWidthMm === 80 ? 56 : 45;
-  const printableLeftMm = 1;
+  const rwLayout = args.retailWholesale ? rwThermalLayout(paperWidthMm) : null;
+  const printableWidthMm = rwLayout?.width ?? (paperWidthMm === 80 ? 56 : 45);
+  const printableLeftMm = rwLayout?.left ?? 1;
   const itemRows = record.items
     .map((item) => {
       const details = parseReceiptItemDetails(item.notes);
@@ -481,7 +484,7 @@ function buildQuery(params: {
   return search.toString();
 }
 
-export function PosReceiptsWorkspace({ lang, opticalMode = false }: { lang: Language; opticalMode?: boolean }) {
+export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesale = false }: { lang: Language; opticalMode?: boolean; retailWholesale?: boolean }) {
   const today = useMemo(() => getBangkokToday(), []);
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const [mode, setMode] = useState<DateMode>("day");
@@ -654,6 +657,7 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false }: { lang: Lang
 
   function openBrowserReceiptPrint(record: ReceiptRecord, width?: 58 | 80) {
     const receiptHtml = buildReceiptPrintHtml({
+        retailWholesale,
       record,
       branchName: payload?.branch.name ?? "-",
       storeProfile: payload?.branch.store_profile ?? null,
@@ -688,6 +692,7 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false }: { lang: Lang
     setReprint({ ...reprint, status: "printing", message: null });
     try {
       const receiptHtml = officePaper ? null : buildReceiptPrintHtml({
+        retailWholesale,
         record: reprint.order,
         branchName: payload?.branch.name ?? "-",
         storeProfile: payload?.branch.store_profile ?? null,
@@ -966,6 +971,7 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false }: { lang: Lang
                 <iframe
                   title={`${copy.detail} ${selected.orderNo}`}
                   srcDoc={buildReceiptPrintHtml({
+        retailWholesale,
                     record: selected,
                     branchName: payload?.branch.name ?? "-",
                     storeProfile: payload?.branch.store_profile ?? null,
