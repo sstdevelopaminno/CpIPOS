@@ -1,7 +1,7 @@
 "use client";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
 import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
-import { calibratedWindowsThermalLayout, type WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
+import { calibratedWindowsThermalLayout, coreWindowsReceiptFitCss, type WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml, prewarmWindowsHtmlRenderer, selectedWindowsPrinterName } from "@/lib/printing/windows-local-printer-test";
@@ -422,6 +422,7 @@ function buildReceiptPrintHtml(args: {
     .summary-line.grand span, .summary-line.grand strong { font-weight: 900; }
     .summary-line.grand strong { font-size: 14.5px; line-height: 1; }
     .foot { margin-top: 1.5mm; font-size: 10px; text-align: center; }
+    ${calibrated && args.windowsThermalProfile?.coreWindows===true ? coreWindowsReceiptFitCss() : ""}
     @media print {
       html, body { width: ${paperWidthMm}mm !important; margin: 0 !important; padding: 0 !important; overflow: visible; }
       .receipt58 { width: ${printableWidthMm}mm; margin: 0 0 0 ${printableLeftMm}mm; }
