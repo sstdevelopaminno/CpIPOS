@@ -8,6 +8,8 @@ import { renderLocalizedReceiptText } from "@/lib/printing/receipt-text-localize
 import { renderPaymentNoticeHtml, type PaymentNoticeItem } from "@/lib/printing/payment-notice-html-template";
 import { renderKitchenTicketHtml } from "@/lib/printing/kitchen-ticket-html-template";
 import { renderReceiptHtml } from "@/lib/printing/receipt-html-template";
+import { calculateShiftSalesSummary } from "@/lib/pos-shift-sales-summary";
+import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
 import { renderRwShiftSlip } from "@/lib/printing/rw-thermal-layout";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
@@ -778,6 +780,7 @@ export async function queueRoutedShiftReport(args: {
   autoFirst?: boolean;
   opening?: boolean;
   rwOperator?: string | null;
+  rwCloseSummary?: ReturnType<typeof calculateShiftSalesSummary> & {cutoffAt:string};
 }) {
   const rwThermal=await rwThermalPrintEnabled(args.auth);
   if(args.opening&&!rwThermal)throw new Error("rw_shift_print_not_enabled");
@@ -786,7 +789,7 @@ export async function queueRoutedShiftReport(args: {
   const supabase = getSupabaseServiceClient();
   const { data: shift, error: shiftError } = await supabase
     .from("shifts")
-    .select("id,status,opening_cash,expected_cash,actual_cash,opened_at,closed_at,metadata")
+    .select("id,status,opening_cash,expected_cash,actual_cash,opened_at,closed_at,metadata,opened_by,closed_by")
     .eq("tenant_id", args.auth.tenantId!)
     .eq("branch_id", args.auth.branchId!)
     .eq("id", args.shiftId)
@@ -796,13 +799,23 @@ export async function queueRoutedShiftReport(args: {
   if(args.opening){if(shift.status!=="open")throw new Error("shift_not_open");}
   else {if (shift.status !== "closed") throw new Error("shift_not_closed");}
 
-  const { data: orders, error: ordersError } = args.opening ? {data:[],error:null} : await supabase
-    .from("orders")
-    .select("id,total_amount,grand_total,status")
-    .eq("tenant_id", args.auth.tenantId!)
-    .eq("branch_id", args.auth.branchId!)
-    .eq("shift_id", args.shiftId);
-  if (ordersError) throw new Error(ordersError.message);
+  // RW close uses exactly the same paged reconciliation as shift close.
+  // The mutation supplies its finalized values; manual reprints re-read only this shift.
+  let rwSummary=args.rwCloseSummary;
+  if(rwThermal&&!args.opening&&!rwSummary){
+    if(!shift.opened_at||!shift.closed_at)throw new Error("rw_shift_time_unavailable");
+    const local=new Date(Date.parse(shift.opened_at)+7*3600000);
+    const dayEnd=Date.UTC(local.getUTCFullYear(),local.getUTCMonth(),local.getUTCDate(),23,59,59,999)-7*3600000;
+    const cutoff=new Date(Math.min(dayEnd,Date.parse(shift.closed_at)));
+    const ordersQuery=await collectPagedShiftRows(async(from,to)=>supabase.from("orders").select("id,status,total_amount,grand_total,created_at").eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!).eq("shift_id",args.shiftId).order("id",{ascending:true}).range(from,to));
+    if(ordersQuery.error)throw new Error(ordersQuery.error.message);
+    const rows=ordersQuery.data??[];
+    const paymentsQuery=await collectShiftRowsForIds(rows.map(row=>row.id),async(batch,from,to)=>supabase.from("payments").select("order_id,method,amount,created_at,status").eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!).in("order_id",batch).order("id",{ascending:true}).range(from,to));
+    if(paymentsQuery.error)throw new Error(paymentsQuery.error.message);
+    rwSummary={...calculateShiftSalesSummary({orders:rows,payments:paymentsQuery.data??[],openedAt:shift.opened_at,endAt:cutoff}),cutoffAt:cutoff.toISOString()};
+  }
+  const {data:orders,error:ordersError}=args.opening||rwThermal?{data:[],error:null}:await supabase.from("orders").select("id,total_amount,grand_total,status").eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!).eq("shift_id",args.shiftId);
+  if(ordersError)throw new Error(ordersError.message);
   const recyclingMeta=(shift.metadata??{}) as Record<string,unknown>;
   const isRecyclingDaily=recyclingMeta.business_shift_mode==="recycling_daily";
   // A Recycling shift must never quietly include regular POS orders in its
@@ -812,6 +825,8 @@ export async function queueRoutedShiftReport(args: {
   const completed = (orders ?? []).filter((order) => order.status === "completed");
   const salesTotal = completed.reduce((sum, order) => sum + Number(order.grand_total ?? order.total_amount ?? 0), 0);
   const branchName = await loadBranchName(args.auth);
+  const rwStore=rwThermal?await loadReceiptStoreProfile(args.auth.tenantId!):null;
+  const rwOperator=rwThermal?args.rwOperator??await loadReceiptSellerName(args.auth,String((args.opening?shift.opened_by:shift.closed_by)??args.auth.userId)):null;
 
   let routes = await resolvePrinterRoutes({
     auth: args.auth,
@@ -866,7 +881,7 @@ export async function queueRoutedShiftReport(args: {
     const safeReportHtml = recycled
       ? renderRecyclingDailyShiftCloseHtml(recycled,paper,
           printableWidthMm === undefined ? undefined : {printableWidthMm,offsetMm})
-      : rwThermal ? renderRwShiftSlip({paper,kind:args.opening?"open":"close",branchName,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:completed.length,salesTotal,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null,operator:args.rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
+      : rwThermal ? renderRwShiftSlip({paper,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
     jobs.push(...await queueOnRoute({
       auth: args.auth,
       route: singleRoute,
@@ -894,11 +909,11 @@ export async function queueRoutedShiftReport(args: {
  * Stable IDs are identical to the existing first-close route. A duplicate means
  * the previous attempt was accepted; never physically replay it automatically.
  */
-export async function queueRwShiftTransition(args:{auth:AuthContext;shiftId:string;runtimeDeviceCode:string|null;kind:"open"|"close";operator?:string|null}):Promise<"not_enabled"|"queued"|"not_configured"|"unknown">{
+export async function queueRwShiftTransition(args:{auth:AuthContext;shiftId:string;runtimeDeviceCode:string|null;kind:"open"|"close";operator?:string|null;closeSummary?:ReturnType<typeof calculateShiftSalesSummary>&{cutoffAt:string}}):Promise<"not_enabled"|"queued"|"not_configured"|"unknown">{
  try{
   if(!await rwThermalPrintEnabled(args.auth))return "not_enabled";
   if(!args.runtimeDeviceCode)return "not_configured";
-  const jobs=await queueRoutedShiftReport({auth:args.auth,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
+  const jobs=await queueRoutedShiftReport({auth:args.auth,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,rwCloseSummary:args.closeSummary,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
   return jobs.length?"queued":"not_configured";
  }catch(error){
   if(error instanceof Error&&/duplicate key|unique constraint/i.test(error.message))return "queued";
