@@ -994,7 +994,7 @@ export async function queueAndProcessBluetoothReceiptHtml(auth: AuthContext, inp
     // Table QR was authored at 58mm. Keep its content and QR intact, adapting
     // only the paper and safe ink area for this verified Windows device.
     const html=input.windowsCore&&!input.orderId&&/^TABLE-.*-QR$/.test(orderNo)
-      ? normalizedHtml.replace("</head>",`<style>@page{size:${paper}mm auto;margin:0}html{width:${paper}mm}body{box-sizing:border-box;width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:3mm 1mm 0}img{max-width:100%;height:auto}</style></head>`)
+      ? normalizedHtml.replace(/@page\s*\{[^}]*\}/gi,"").replace("</head>",`<style>@page{size:${paper}mm auto;margin:0}html{width:${paper}mm}body{box-sizing:border-box;width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:3mm 1mm 0}img{max-width:100%;height:auto}</style></head>`)
       : normalizedHtml;
     const job = await enqueuePrintJob({
       auth,
