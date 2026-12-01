@@ -39,7 +39,14 @@ export function parseRwSessionStockAdjustment(input:unknown){
  const x=input as Record<string,unknown>;
  const keys=["branchId","productId","requestId","kind","delta","openingUnitCost"];
  if(Object.keys(x).length!==keys.length||keys.some(k=>!Object.hasOwn(x,k)))throw Error("RW_INVALID_STOCK_ADJUSTMENT");
- // Reuse the exact numeric/cost validation of the existing stock contract.
- const c=parseRwBranchStockAdjustment({...x,reason:"SESSION_AUTHORIZED_STOCK_COUNT",evidence:"system-request:"+String(x.requestId),pin:"internal-validation-only"});
- return {branchId:c.branchId,productId:c.productId,requestId:c.requestId,kind:c.kind,delta:c.delta,openingUnitCost:c.openingUnitCost};
+ const {branchId,productId,requestId,kind,delta,openingUnitCost}=x;
+ const invalid=():never=>{throw Error("RW_INVALID_STOCK_ADJUSTMENT");};
+ if(typeof branchId!=="string"||!uuid.test(branchId)||typeof productId!=="string"||!uuid.test(productId)||typeof requestId!=="string"||!uuid.test(requestId))return invalid();
+ if((kind!=="opening_balance"&&kind!=="count_adjustment")||typeof delta!=="number"||!Number.isSafeInteger(delta)||delta===0||Math.abs(delta)>999999999)return invalid();
+ let cost:number|null=null;
+ if(kind==="opening_balance"){
+  if(delta<=0||typeof openingUnitCost!=="string"||!/^\d{1,10}(?:\.\d{1,2})?$/.test(openingUnitCost)||Number(openingUnitCost)<=0)return invalid();
+  cost=Number(openingUnitCost);
+ }else if(openingUnitCost!==null)return invalid();
+ return {branchId,productId,requestId,kind,delta,openingUnitCost:cost};
 }
