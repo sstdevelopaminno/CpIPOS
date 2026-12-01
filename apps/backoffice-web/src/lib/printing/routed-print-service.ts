@@ -8,7 +8,9 @@ import { renderLocalizedReceiptText } from "@/lib/printing/receipt-text-localize
 import { renderPaymentNoticeHtml, type PaymentNoticeItem } from "@/lib/printing/payment-notice-html-template";
 import { renderKitchenTicketHtml } from "@/lib/printing/kitchen-ticket-html-template";
 import { renderReceiptHtml } from "@/lib/printing/receipt-html-template";
-import { calculateShiftSalesSummary } from "@/lib/pos-shift-sales-summary";
+import { calculateShiftSalesSummary, shiftCompletedOrderIds, summarizeShiftProducts } from "@/lib/pos-shift-sales-summary";
+import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
+import { nextOpticalMidnightUtc } from "@/lib/pos-optical-daily-shift";
 import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
 import { renderRwShiftSlip } from "@/lib/printing/rw-thermal-layout";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
@@ -825,6 +827,47 @@ export async function queueRoutedShiftReport(args: {
     throw new Error("recycling_mixed_legacy_shift_requires_reconciliation");
   const completed = (orders ?? []).filter((order) => order.status === "completed");
   const salesTotal = completed.reduce((sum, order) => sum + Number(order.grand_total ?? order.total_amount ?? 0), 0);
+  // Read product snapshots only for a finalized ordinary/RW shift. Recycling
+  // uses a separate settlement ledger and must not mix general POS orders.
+  let productRows: ReturnType<typeof summarizeShiftProducts> | null = null;
+  let productHeading = "";
+  let productColumns = "";
+  let emptyProducts = "";
+  if (!args.opening && !isRecyclingDaily && shift.opened_at && shift.closed_at) {
+    const [orderPage, opticalPolicy, language] = await Promise.all([
+      collectPagedShiftRows(async(from,to)=>supabase.from("orders")
+        .select("id,status,total_amount,grand_total,created_at")
+        .eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!)
+        .eq("shift_id",args.shiftId).order("id",{ascending:true}).range(from,to)),
+      getOpticalShiftUiPolicy(args.auth.tenantId!),
+      getCurrentLanguage()
+    ]);
+    if (orderPage.error) throw new Error(orderPage.error.message);
+    const local = new Date(Date.parse(shift.opened_at) + 7*3600000);
+    const bangkokEnd = Date.UTC(local.getUTCFullYear(),local.getUTCMonth(),local.getUTCDate(),23,59,59,999)-7*3600000;
+    const opticalMidnight = opticalPolicy.enabled && opticalPolicy.timeZone
+      ? nextOpticalMidnightUtc(new Date(shift.opened_at),opticalPolicy.timeZone) : null;
+    if (opticalPolicy.enabled && !opticalMidnight) throw new Error("shift_product_cutoff_unavailable");
+    const endAt = new Date(Math.min(Date.parse(shift.closed_at),rwSummary?.cutoffAt
+      ? Date.parse(rwSummary.cutoffAt) : opticalMidnight ? opticalMidnight.getTime()-1 : bangkokEnd));
+    if (!Number.isFinite(endAt.getTime())) throw new Error("shift_product_cutoff_unavailable");
+    const completedIds = shiftCompletedOrderIds(orderPage.data??[],shift.opened_at,endAt);
+    const lines = await collectShiftRowsForIds(completedIds,async(batch,from,to)=>supabase.from("order_items")
+      .select("order_id,product_id,name,quantity,unit_price,line_total")
+      .eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!)
+      .in("order_id",batch).order("id",{ascending:true}).range(from,to));
+    if (lines.error) throw new Error(lines.error.message);
+    productRows = summarizeShiftProducts(lines.data??[],completedIds);
+    productHeading = language==="en" ? "Products sold (line amounts before order discounts)" : language==="lo" ? "ສິນຄ້າທີ່ຂາຍ (ກ່ອນຫັກສ່ວນຫຼຸດບິນ)" : "รายการสินค้าที่ขาย (ก่อนส่วนลดท้ายบิล)";
+    productColumns = language==="en" ? "Qty × Unit price | Amount" : language==="lo" ? "ຈຳນວນ × ລາຄາ | ຍອດລວມ" : "จำนวน × ราคาต่อหน่วย | ยอดรวม";
+    emptyProducts = language==="en" ? "No products sold" : language==="lo" ? "ບໍ່ມີສິນຄ້າຂາຍ" : "ไม่มีรายการขายสินค้า";
+  }
+  const productMoney = (value:number) => new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}).format(value);
+  const escapeProduct = (value:unknown) => String(value).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
+  const productText = productRows ? ["",productHeading,productColumns,...(productRows.length
+    ? productRows.flatMap(row=>[row.name,productMoney(row.quantity).replace(/\\.00$/,"")+" x "+productMoney(row.unitPrice)+" | "+productMoney(row.total)])
+    : [emptyProducts])].join("\\n") : "";
+  const productHtml = productRows ? `<section style="margin-top:2mm;border-top:1px dashed #333;padding-top:1mm;overflow-wrap:anywhere"><strong>${escapeProduct(productHeading)}</strong><p style="font-size:10px">${escapeProduct(productColumns)}</p>${productRows.length ? productRows.map(row=>`<div style="border-bottom:1px dotted #aaa;padding:1mm 0"><div style="font-weight:600;overflow-wrap:anywhere">${escapeProduct(row.name)}</div><table style="width:100%;table-layout:fixed;border-collapse:collapse"><tr><td style="width:62%;text-align:left;font-weight:normal;overflow-wrap:anywhere">${escapeProduct(String(row.quantity))} × ${productMoney(row.unitPrice)}</td><td style="width:38%;text-align:right;overflow-wrap:anywhere">${productMoney(row.total)}</td></tr></table></div>`).join("") : `<p>${escapeProduct(emptyProducts)}</p>`}</section>` : "";
   const branchName = await loadBranchName(args.auth);
   const rwStore=rwThermal?await loadReceiptStoreProfile(args.auth.tenantId!):null;
   const rwOperator=rwThermal?args.rwOperator??await loadReceiptSellerName(args.auth,String((args.opening?shift.opened_by:shift.closed_by)??args.auth.userId)):null;
@@ -879,17 +922,21 @@ export async function queueRoutedShiftReport(args: {
       });
     // Thermal slip is always rendered from the authoritative closed shift,
     // never untrusted client HTML or the normal POS sales total.
-    const safeReportHtml = recycled
+    const baseReportHtml = recycled
       ? renderRecyclingDailyShiftCloseHtml(recycled,paper,
           printableWidthMm === undefined ? undefined : {printableWidthMm,offsetMm})
       : rwThermal ? renderRwShiftSlip({paper,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
+    const safeReportHtml = baseReportHtml && productHtml
+      ? (/<\/main>/i.test(baseReportHtml) ? baseReportHtml.replace(/<\/main>/i,()=>productHtml+"</main>") : baseReportHtml.replace(/<\/body>/i,()=>productHtml+"</body>"))
+      : baseReportHtml;
+    if (safeReportHtml && safeReportHtml.length > 250_000) throw new Error("shift_report_html_too_large");
     jobs.push(...await queueOnRoute({
       auth: args.auth,
       route: singleRoute,
       orderId: null,
       idempotencyKey: args.idempotencyKey ?? null,
       printerRole: route.printer.printer_role,
-      payloadText: rwThermal&&safeReportHtml ? safeReportHtml.replace(/<head[\s\S]*?<\/head>/i,"").replace(/<\/(?:h1|h2|tr|footer)>/gi,"\n").replace(/<\/(?:th|td)>/gi," ").replace(/<[^>]+>/g,"").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").trim() : payload,
+      payloadText: rwThermal&&safeReportHtml ? safeReportHtml.replace(/<head[\s\S]*?<\/head>/i,"").replace(/<\/(?:h1|h2|tr|footer)>/gi,"\n").replace(/<\/(?:th|td)>/gi," ").replace(/<[^>]+>/g,"").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").trim() : payload+productText,
       payloadJson: {
         shift_id: args.shiftId,
         document_type: "shift_report"
