@@ -52,6 +52,7 @@ type ProductRow = {
   stock_on_hand_note?: string;
   has_ingredient_recipe?: boolean;
   rw_cost?: number | null;
+  rw_reference_cost?: number | null;
   rw_online_price?: number | null;
   rw_wholesale_price?: number | null;
   rw_thumbnail?: string | null;
@@ -515,6 +516,7 @@ export default async function PosStockPage({
         price: basePrice,
         ...(retailWholesale ? {
           rw_cost: canManageCatalog && verifiedRwProducts.has(row.id) ? estimateRetailStockCost(rwCostLines.get(row.id) ?? []) : null,
+          rw_reference_cost: canManageCatalog ? explicitRetailPrice(row.metadata?.rw_reference_unit_cost) : null,
           rw_online_price: explicitRetailPrice(row.metadata?.rw_online_price),
           rw_wholesale_price: explicitRetailPrice(row.metadata?.rw_wholesale_price),
           rw_thumbnail: rwMedia.get(row.id) ?? null
@@ -701,6 +703,7 @@ export default async function PosStockPage({
             rwCatalogEnabled={rwCatalogEnabled}
             rwDataIncomplete={!!rwDataWarning}
             rwBranchStockEnabled={rwBranchStockEnabled&&!rwDataWarning}
+             rwReferenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"}
              rwArchiveEnabled={rwCatalogEnabled&&rwBranchStockEnabled&&!rwDataWarning&&process.env.RW_CATALOG_ARCHIVE_ENABLED==="true"&&process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED==="true"}
           />
         </div>
