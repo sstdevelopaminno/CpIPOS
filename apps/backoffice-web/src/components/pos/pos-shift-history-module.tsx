@@ -151,6 +151,7 @@ type ShiftOpenBillBlocker = {
 type CloseShiftResponse = {
   data?: {
     shift_id: string;
+    rw_shift_print_status?: "queued" | "not_configured" | "unknown";
     status: "closed";
     closed_at: string;
     summary_cutoff_at: string;
@@ -1126,10 +1127,12 @@ export function PosShiftHistoryModule({ lang }: { lang: Lang }) {
         body: JSON.stringify({ opening_cash: parsed }),
         signal: controller.signal
       });
-      const body = (await response.json().catch(() => null)) as { error?: { message?: string } | null } | null;
+      const body = (await response.json().catch(() => null)) as { data?: {rw_shift_print_status?:string}; error?: { message?: string } | null } | null;
       if (!response.ok) {
         throw new Error(body?.error?.message ?? "Open shift failed.");
       }
+      if(body?.data?.rw_shift_print_status==="queued")window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+      else if(body?.data?.rw_shift_print_status)window.alert(shiftCaption(lang,"เปิดกะสำเร็จ แต่ยังยืนยันการส่งใบเปิดกะไม่ได้ กรุณาตรวจเครื่องพิมพ์ก่อน","Shift opened. Print submission could not be confirmed; check the printer."));
       setMessage(text.shiftOpened);
       if (typeof window !== "undefined") {
         window.sessionStorage.setItem(POS_SKIP_ENTRY_GATE_SPLASH_KEY, "1");
@@ -1203,7 +1206,13 @@ export function PosShiftHistoryModule({ lang }: { lang: Lang }) {
       openModal("receipt");
       // Once the close API succeeded, dispatch only the first report.
       // Printing must not reopen the shift or change its accounting totals.
-      void printCloseReceipt(closeBody.data, "auto_first");
+      if(closeBody.data.rw_shift_print_status==="queued"){
+        setReceiptPrintStatus("printing");
+        window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+      }else if(closeBody.data.rw_shift_print_status){
+        setReceiptPrintStatus("failed");
+        setReceiptPrintError(shiftCaption(lang,"ปิดกะสำเร็จ แต่ยังยืนยันงานพิมพ์ไม่ได้ กรุณาตรวจเครื่องก่อนพิมพ์ซ้ำ","Shift closed; print submission unconfirmed. Check the printer before reprinting."));
+      }else void printCloseReceipt(closeBody.data, "auto_first");
       await load();
       setClosingCash("");
     } catch (closeError) {
