@@ -9,6 +9,7 @@ import { EditProductPopupButton } from "@/components/pos-preview/edit-product-po
 import { StockSettingsPopupButton } from "@/components/pos-preview/stock-settings-popup-button";
 import { StockRowActionIcons } from "@/components/pos-preview/stock-row-action-icons";
 import { RwBranchStockAdjustment } from "@/components/pos-preview/rw-branch-stock-adjustment";
+import { RwReferenceCost } from "@/components/pos-preview/rw-reference-cost";
 import { RwCatalogArchive } from "@/components/pos-preview/rw-catalog-archive";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { StockSkuReveal } from "@/components/pos-preview/stock-sku-reveal";
@@ -61,6 +62,7 @@ type ProductRow = {
   is_recommended?: boolean;
   special_price?: number | null;
   rw_cost?: number | null;
+  rw_reference_cost?: number | null;
   rw_online_price?: number | null;
   rw_wholesale_price?: number | null;
   rw_thumbnail?: string | null;
@@ -96,6 +98,7 @@ type Props = {
   rwDataIncomplete?: boolean;
   rwBranchStockEnabled?: boolean;
   rwArchiveEnabled?: boolean;
+  rwReferenceCostEnabled?: boolean;
 };
 
 type ApiEnvelope<T> = {
@@ -179,7 +182,8 @@ export function StockProductsTable({
   rwCatalogEnabled = false,
   rwDataIncomplete = false,
   rwBranchStockEnabled = false,
-  rwArchiveEnabled = false
+  rwArchiveEnabled = false,
+  rwReferenceCostEnabled = false
 }: Props) {
   const PAGE_SIZE = retailWholesale ? 25 : 10;
   const router = useRouter();
@@ -861,6 +865,7 @@ const headerTools = (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <BestSellersPopupButton th={th} branchId={branchId} branchOptions={branchOptions} canViewAllBranches={canManageCatalog && branchOptions.length > 1} />
       {retailWholesale&&!rwAtomicUat&&canManageCatalog&&<>
+        <RwReferenceCost key={branchId+":cost"} th={th} branchId={branchId} products={products} enabled={rwReferenceCostEnabled&&!rwDataIncomplete}/>
         <RwBranchStockAdjustment key={branchId} th={th} branchId={branchId} products={products} enabled={rwBranchStockEnabled&&!rwDataIncomplete}/>
         <RwCatalogArchive key={branchId+":all-archive"} th={th} branchId={branchId} items={products} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?`ลบสินค้าทั้งหมด (${products.length})`:`Delete all products (${products.length})`} onSuccess={()=>setSelectedProductIds([])}/>
         {selectedProductIds.length>0&&<RwCatalogArchive key={branchId+":selected-archive"} th={th} branchId={branchId} items={products.filter(p=>selectedProductIds.includes(p.id))} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?`ลบที่เลือก (${products.filter(p=>selectedProductIds.includes(p.id)).length})`:`Delete selected (${products.filter(p=>selectedProductIds.includes(p.id)).length})`} onSuccess={()=>setSelectedProductIds([])}/>}
@@ -906,7 +911,7 @@ const headerTools = (
         <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"หมวดหมู่":"Category"}<select value={productCategoryFilter} onChange={e=>{setProductCategoryFilter(e.target.value);setCurrentPage(1);}} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"><option value="all">{th?"ทุกหมวดหมู่":"All categories"}</option>{productCategoryOptions.map(n=><option key={n} value={n}>{n}</option>)}</select></label>
         <div className="flex flex-wrap items-center justify-between gap-2"><span aria-live="polite" className="text-xs font-semibold tabular-nums text-slate-600">{filteredProducts.length} / {products.length} {th?"รายการที่โหลด":"loaded products"}</span><button type="button" disabled={!productSearchText&&productCategoryFilter==="all"} onClick={()=>{setProductSearchText("");setProductCategoryFilter("all");setCurrentPage(1);}} className="min-h-11 rounded-lg border border-slate-300 px-3 text-xs font-bold text-slate-700 disabled:opacity-50">{th?"ล้าง":"Clear"}</button></div>
       </section>}
-      {retailWholesale?<p className="mb-2 text-xs text-slate-500">{th?"— หมายถึงยังไม่มีข้อมูลที่ยืนยันได้ · จำนวนสต๊อกคือจำนวนที่ขายได้ในสาขา · ต้นทุนจากต้นทุนเฉลี่ยของสต๊อกเดิม · ราคาออนไลน์/ขายส่งยังไม่เชื่อมระบบคิดเงิน":"— means no verified value · stock is branch sellable quantity · cost from existing average inventory cost · online/wholesale pricing is not connected to checkout yet"}</p>:null}
+      {retailWholesale?<p className="mb-2 text-xs text-slate-500">{th?"— หมายถึงยังไม่มีข้อมูลที่ยืนยันได้ · จำนวนสต๊อกคือจำนวนที่ขายได้ในสาขา · ต้นทุนอ้างอิงใช้ประเมินกำไร แยกจากต้นทุนเฉลี่ยสต๊อก · ราคาออนไลน์/ขายส่งยังไม่เชื่อมระบบคิดเงิน":"— means no verified value · stock is branch sellable quantity · reference cost is separate from inventory average cost · online/wholesale pricing is not connected to checkout yet"}</p>:null}
       {!canManageCatalog ? (
         <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">
           {th ? "สิทธิ์พนักงาน: ดูข้อมูลได้ แต่เพิ่ม/แก้ไข/ลบสินค้าไม่ได้" : "Staff role: view only. Add/edit/delete is disabled."}
@@ -1050,7 +1055,7 @@ const headerTools = (
                 <th className="border-b border-slate-200 px-3 py-2 text-left text-xs font-bold text-slate-500">{retailWholesale?(th?"รูปสินค้า":"Image"):(th ? "หมวดหมู่" : "Category")}</th>
                 <th className="border-b border-slate-200 px-3 py-2 text-left text-xs font-bold text-slate-500">{retailWholesale?(th?"ชื่อสินค้า":"Product name"):(th ? "สินค้า" : "Product")}</th>
                 <th className="border-b border-slate-200 px-3 py-2 text-left text-xs font-bold text-slate-500">{retailWholesale?(th?"จำนวนสต๊อก":"Stock quantity"):(th ? "คงเหลือขายได้" : "Sellable Stock")}</th>
-                {retailWholesale&&canManageCatalog?<th className="border-b border-slate-200 px-3 py-2 text-right text-xs font-bold text-slate-500">{th?"ราคาต้นทุน":"Unit cost"}</th>:null}
+                {retailWholesale&&canManageCatalog?<th className="border-b border-slate-200 px-3 py-2 text-right text-xs font-bold text-slate-500">{th?"ต้นทุนสินค้า":"Product cost"}</th>:null}
                 <th className="border-b border-slate-200 px-3 py-2 text-right text-xs font-bold text-slate-500">{th ? (retailWholesale?"ราคาขายหน้าร้าน":"ราคาหน้าร้าน") : "Store Price"}</th>
                 {retailWholesale?<th className="border-b border-slate-200 px-3 py-2 text-right text-xs font-bold text-slate-500">{th?"ราคาขายออนไลน์":"Online price"}</th>:null}
                 <th className="border-b border-slate-200 px-3 py-2 text-right text-xs font-bold text-amber-700">{th ? "ราคาพิเศษ" : "Special Price"}</th>
@@ -1067,7 +1072,7 @@ const headerTools = (
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-700">{retailWholesale ? (item.rw_thumbnail ? <img src={item.rw_thumbnail} alt={item.name} loading="lazy" className="h-12 w-12 rounded border border-slate-200 object-contain"/> : <span className="grid h-12 w-12 place-items-center rounded bg-slate-100 text-[10px] text-slate-500">{th?"ไม่มีรูป":"No image"}</span>) : item.category ?? (th ? "ไม่ระบุหมวดหมู่" : "Uncategorized")}</td>
                   <td className="border-b border-slate-100 px-3 py-3"><p className="text-sm font-bold text-slate-900">{item.name}</p>{retailWholesale&&item.category?<p className="text-xs text-slate-500">{item.category}</p>:null}</td>
                   <td className="border-b border-slate-100 px-3 py-3">{item.stock_on_hand_units === null ? <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-600">-</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div> : <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-900">{item.stock_on_hand_units}</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div>}</td>
-                  {retailWholesale&&canManageCatalog?<td className="border-b border-slate-100 px-3 py-3 text-right text-sm tabular-nums">{item.rw_cost==null?"—":formatMoney(item.rw_cost)}</td>:null}
+                  {retailWholesale&&canManageCatalog?<td className="border-b border-slate-100 px-3 py-3 text-right text-sm tabular-nums"><div>{item.rw_reference_cost==null?(item.rw_cost==null?"—":formatMoney(item.rw_cost)):formatMoney(item.rw_reference_cost)}</div>{item.rw_reference_cost!=null&&<div className="text-[10px] text-slate-500">{th?"เฉลี่ยสต๊อก":"Avg. stock"}: {item.rw_cost==null?"—":formatMoney(item.rw_cost)}</div>}</td>:null}
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-slate-800">{formatMoney(item.price)}</td>
                   {retailWholesale?<td className="border-b border-slate-100 px-3 py-3 text-right text-sm tabular-nums">{item.rw_online_price==null?"—":formatMoney(item.rw_online_price)}</td>:null}
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-amber-700">
