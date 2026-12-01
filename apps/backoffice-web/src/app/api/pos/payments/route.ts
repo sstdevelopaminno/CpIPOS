@@ -98,6 +98,8 @@ export async function POST(req: Request) {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "receipts:view" });
     const supabase = getSupabaseServiceClient();
     const body = (await req.json()) as CompletePaymentPayload;
+    // Capture before the mutation, so deferred printing cannot lose request language.
+    const receiptLanguage = await getCurrentLanguage().catch(()=>"th" as const);
     if (hasUnreleasedRwCheckout(body)) return fail("rw_canonical_checkout_not_released", "RW unit/credit extension is not released; use existing POS checkout.", 409);
 
     if (!body.order_id) {
@@ -277,8 +279,6 @@ export async function POST(req: Request) {
     console.info("[pos-payment] payment_saved", { order_id: body.order_id, request_group_id: requestGroupId, payment_method: paymentMethod });
 
     if (!duplicatePaymentReplay) {
-      // Capture the authenticated request UI language before Next.js after().
-      const receiptLanguage = await getCurrentLanguage();
       // Start the read-only print preflight immediately after the payment has been persisted.
       // The promise is consumed inside `after()`, so payment response latency stays decoupled
       // while the receipt queue no longer waits for these independent reads to start.
