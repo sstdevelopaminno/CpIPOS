@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { withWindowsAgentDeadline } from "@/lib/printing/windows-agent-request";
 import { confirmWindowsSpoolAck } from "@/lib/printing/windows-spool-ack-recovery";
-import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup } from "@/lib/printing/windows-local-printer-test";
 
 type Job = {
   id: string;
@@ -70,6 +70,7 @@ export function WindowsNativePrintAgent() {
     let inFlight = false;
     let idlePolls = 0;
     let priorityPollUntil = 0;
+    let immediateBurstUntil = 0;
     let urgentWakePending = false;
     let warmRequested = false;
     // Only an authenticated Windows POS profile opted into fast HTML or
@@ -99,6 +100,10 @@ export function WindowsNativePrintAgent() {
         authenticatedFastIdlePollMs = response.fast_idle_poll_ms === 5000 ? 5000 : null;
         // Only prewarm when the authenticated claim identifies a printer
         // enrolled in fast HTML mode for this exact Windows POS session.
+        if (response.prewarm_fast_html !== true && warmRequested) {
+          resetWindowsHtmlWarmup();
+          warmRequested = false;
+        }
         if (response.prewarm_fast_html === true && !warmRequested) {
           warmRequested = true;
           void prewarmWindowsHtmlRenderer();
@@ -192,6 +197,7 @@ export function WindowsNativePrintAgent() {
           window.dispatchEvent(new Event("cpi-windows-print-health-recovery"));
         }
         priorityPollUntil = 0;
+        immediateBurstUntil = 0;
         nextMs = 15_000;
       } finally {
         inFlight = false;
@@ -204,6 +210,10 @@ export function WindowsNativePrintAgent() {
           // A receipt can be enqueued while an earlier empty claim request
           // is still in flight. Honor the wake after that claim completes;
           // never claim concurrently or replay a prior job.
+          // Only a known fast-wake device gets a bounded 250ms active burst.
+          // No overlapping claims; after three seconds restore the existing cadence.
+          if (enrolledFastPrinter && document.visibilityState === "visible" && Date.now() < immediateBurstUntil)
+            nextMs = Math.min(nextMs, 250);
           const waitMs = urgentWakePending ? 0 : nextMs;
           urgentWakePending = false;
           if (timer) clearTimeout(timer);
@@ -227,6 +237,7 @@ export function WindowsNativePrintAgent() {
       priorityPollUntil = Date.now() + 16_000;
       idlePolls = 0;
       const urgent = event?.type === "cpi-windows-print-agent-wake";
+      if (urgent && enrolledFastPrinter && document.visibilityState === "visible") immediateBurstUntil = Date.now() + 3_000;
       if (inFlight) {
         if (urgent) urgentWakePending = true;
         return;
@@ -265,6 +276,7 @@ export function WindowsNativePrintAgent() {
     void poll();
     return () => {
       stopped = true;
+      resetWindowsHtmlWarmup();
       window.removeEventListener("pointerdown", onCashierActivity);
       window.removeEventListener("keydown", onCashierActivity);
       window.removeEventListener("cpi-windows-fast-print-prime", primeFastPrint);
