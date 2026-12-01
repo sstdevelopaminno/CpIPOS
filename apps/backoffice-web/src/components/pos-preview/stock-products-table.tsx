@@ -866,7 +866,7 @@ const headerTools = (
         {selectedProductIds.length>0&&<RwCatalogArchive key={branchId+":selected-archive"} th={th} branchId={branchId} items={products.filter(p=>selectedProductIds.includes(p.id))} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?`ลบที่เลือก (${products.filter(p=>selectedProductIds.includes(p.id)).length})`:`Delete selected (${products.filter(p=>selectedProductIds.includes(p.id)).length})`} onSuccess={()=>setSelectedProductIds([])}/>}
 
       </>}
-      {retailWholesale&&<RwBarcodePrint th={th} products={filteredProducts.filter(p=>selectedFilteredProductIds.includes(p.id))}/> }
+      {retailWholesale&&<RwBarcodePrint key={branchId+":barcode"} th={th} products={products} selectedIds={selectedProductIds}/> }
       <button
         type="button"
         onClick={() => setFilterPopupOpen(true)}
