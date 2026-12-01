@@ -8,6 +8,8 @@ import { renderLocalizedReceiptText } from "@/lib/printing/receipt-text-localize
 import { renderPaymentNoticeHtml, type PaymentNoticeItem } from "@/lib/printing/payment-notice-html-template";
 import { renderKitchenTicketHtml } from "@/lib/printing/kitchen-ticket-html-template";
 import { renderReceiptHtml } from "@/lib/printing/receipt-html-template";
+import { renderRwShiftSlip } from "@/lib/printing/rw-thermal-layout";
+import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
 import { getCurrentLanguage } from "@/lib/i18n";
 import { resolvePrinterRoutes, type ResolvedPrinterRoute } from "@/lib/printing/printer-routing-service";
@@ -139,6 +141,20 @@ async function loadBranchName(auth: AuthContext, fallback?: string | null) {
   return String(await loadBranchNameValue(auth) ?? fallback ?? "Branch POS");
 }
 
+/** No additional print behavior for unrelated branches or disabled releases. */
+export async function rwThermalPrintEnabled(auth:AuthContext):Promise<boolean>{
+ if(process.env.RW_THERMAL_SHIFT_PRINT_ENABLED!=="true"||!auth.tenantId||!auth.branchId)return false;
+ try{
+  const registry=await getSupabaseServiceClient().from("rw_live_branch_release").select("stage,catalog_enabled").eq("tenant_id",auth.tenantId).eq("branch_id",auth.branchId).maybeSingle();
+  return !registry.error&&registry.data?.stage==="readiness"&&registry.data.catalog_enabled===true&&await getCustomPosStockUiMode(auth.tenantId,{strictWrite:true})==="retail_wholesale";
+ }catch{return false;}
+}
+function rwRouteCalibration(route:ResolvedPrinterRoute,runtimeDeviceCode?:string|null){
+ const m=asRecord(route.printer.metadata);
+ const bound=!!runtimeDeviceCode&&m.target_runtime==="windows_native"&&m.windows_device_code===runtimeDeviceCode;
+ return {thermalPrintableWidthMm:bound&&typeof m.windows_receipt_printable_mm==="number"?m.windows_receipt_printable_mm:undefined,thermalOffsetMm:bound&&typeof m.windows_receipt_offset_mm==="number"?m.windows_receipt_offset_mm:undefined};
+}
+
 function storeTemplateFields(profile: Awaited<ReturnType<typeof loadReceiptStoreProfile>>) {
   const storeName = profile?.display_name || profile?.name || "CpIPOS";
   return {
@@ -201,6 +217,7 @@ export async function queueRoutedSalesReceipt(args: {
     loadReceiptSellerName(args.auth, args.auth.userId, { seller_name: args.sellerName ?? null })
   ]);
   const branchName = await loadBranchName(args.auth, storeProfile?.display_name ?? storeProfile?.name);
+  const rwThermal=await rwThermalPrintEnabled(args.auth);
   const jobs = [];
   for (const route of routes) {
     const paidAtIso = new Date().toISOString();
@@ -225,6 +242,7 @@ export async function queueRoutedSalesReceipt(args: {
     }, route.printer.paper_width_mm, receiptLanguage, currencyCode);
     const receiptHtml = renderReceiptHtml({
       paperWidthMm: route.printer.paper_width_mm,
+      ...(rwThermal?{retailWholesaleThermal:true,...rwRouteCalibration(route,args.runtimeDeviceCode)}:{}),
       currencyCode,
       languageCode: receiptLanguage,
       storeName: String(storeProfile?.display_name ?? storeProfile?.name ?? branchName),
@@ -644,6 +662,7 @@ export async function queueRoutedReceiptReprint(args: {
   const branchName = String(branchResult.data?.name ?? storeProfile?.display_name ?? "Branch POS");
   const paidAtIso = String(order.payment_completed_at ?? order.created_at ?? new Date().toISOString());
   const sellerName = await loadReceiptSellerName(args.auth, String(order.created_by ?? args.auth.userId));
+  const rwThermal=await rwThermalPrintEnabled(args.auth);
   const jobs = [];
   for (const route of routes) {
     const payload = renderLocalizedReceiptText({
@@ -666,6 +685,7 @@ export async function queueRoutedReceiptReprint(args: {
     }, route.printer.paper_width_mm, receiptLanguage, currencyCode);
     const fallbackHtml = renderReceiptHtml({
       paperWidthMm: route.printer.paper_width_mm,
+      ...(rwThermal?{retailWholesaleThermal:true,...rwRouteCalibration(route,args.runtimeDeviceCode)}:{}),
       currencyCode,
       languageCode: receiptLanguage,
       storeName: String(storeProfile?.display_name ?? storeProfile?.name ?? branchName),
@@ -756,7 +776,11 @@ export async function queueRoutedShiftReport(args: {
   reportHtml?: string | null;
   idempotencyKey?: string | null;
   autoFirst?: boolean;
+  opening?: boolean;
+  rwOperator?: string | null;
 }) {
+  const rwThermal=await rwThermalPrintEnabled(args.auth);
+  if(args.opening&&!rwThermal)throw new Error("rw_shift_print_not_enabled");
   const reportHtml = args.reportHtml?.trim() || null;
   if (reportHtml && reportHtml.length > 250_000) throw new Error("shift_report_html_too_large");
   const supabase = getSupabaseServiceClient();
@@ -769,9 +793,10 @@ export async function queueRoutedShiftReport(args: {
     .maybeSingle();
   if (shiftError) throw new Error(shiftError.message);
   if (!shift) throw new Error("shift_not_found");
-  if (shift.status !== "closed") throw new Error("shift_not_closed");
+  if(args.opening){if(shift.status!=="open")throw new Error("shift_not_open");}
+  else {if (shift.status !== "closed") throw new Error("shift_not_closed");}
 
-  const { data: orders, error: ordersError } = await supabase
+  const { data: orders, error: ordersError } = args.opening ? {data:[],error:null} : await supabase
     .from("orders")
     .select("id,total_amount,grand_total,status")
     .eq("tenant_id", args.auth.tenantId!)
@@ -822,7 +847,7 @@ export async function queueRoutedShiftReport(args: {
       openingCash:shift.opening_cash,expectedCash:shift.expected_cash,actualCash:shift.actual_cash,
       metadata:recyclingMeta
     } : null;
-    const payload = recycled
+    const payload = args.opening ? ["CpIPOS",branchName,"SHIFT OPEN REPORT",args.shiftId,"Opening cash: "+money(Number(shift.opening_cash??0))].join("\n") : recycled
       ? recyclingDailyShiftCloseText(recycled)
       : shiftReportText({
         paperWidthMm: paper,
@@ -841,7 +866,7 @@ export async function queueRoutedShiftReport(args: {
     const safeReportHtml = recycled
       ? renderRecyclingDailyShiftCloseHtml(recycled,paper,
           printableWidthMm === undefined ? undefined : {printableWidthMm,offsetMm})
-      : reportHtml;
+      : rwThermal ? renderRwShiftSlip({paper,kind:args.opening?"open":"close",branchName,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:completed.length,salesTotal,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null,operator:args.rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
     jobs.push(...await queueOnRoute({
       auth: args.auth,
       route: singleRoute,
@@ -854,7 +879,7 @@ export async function queueRoutedShiftReport(args: {
         document_type: "shift_report"
       },
       metadata: {
-        request_source: "shift_close",
+        request_source: args.opening?"shift_open":"shift_close",
         shift_id: args.shiftId,
         document_type: "shift_report",
         paper_width_mm: route.printer.paper_width_mm,
