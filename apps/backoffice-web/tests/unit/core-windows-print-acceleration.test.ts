@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { hasCoreWindowsPrintAcceleration, setCoreWindowsPrintAcceleration } from "@/lib/printing/windows-local-printer-test";
+import { hasCoreWindowsPrintAcceleration, setCoreWindowsPrintAcceleration, getCoreWindowsReceiptProfile } from "@/lib/printing/windows-local-printer-test";
 
 afterEach(()=>{
   setCoreWindowsPrintAcceleration(false);
@@ -27,6 +27,24 @@ describe("Core Windows print acceleration",()=>{
     expect(hasCoreWindowsPrintAcceleration()).toBe(false);
     setCoreWindowsPrintAcceleration(false);
     expect(hasCoreWindowsPrintAcceleration()).toBe(false);
+  });
+  it("accepts only the current authenticated core printer and its configured width",()=>{
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const runtime={bridge_token:"test-core-token",windows_printer:"XP-80"};
+    vi.stubGlobal("window",{CpIPOSWindowsRuntime:runtime});
+    const profile={printerName:"XP-80",paper:80 as const,width:68,left:0,prewarm:true,coreWindows:true,coreWarm:true};
+    setCoreWindowsPrintAcceleration(false,profile);
+    expect(getCoreWindowsReceiptProfile()).toBeNull();
+    setCoreWindowsPrintAcceleration(true,{...profile,coreWindows:false});
+    expect(getCoreWindowsReceiptProfile()).toBeNull();
+    setCoreWindowsPrintAcceleration(true,profile);
+    expect(getCoreWindowsReceiptProfile()).toEqual(profile);
+    runtime.windows_printer="other";
+    expect(getCoreWindowsReceiptProfile()).toBeNull();
+    runtime.windows_printer="XP-80";
+    vi.setSystemTime(45001);
+    expect(getCoreWindowsReceiptProfile()).toBeNull();
   });
   it("retains the non-core debounce and serial print guards",()=>{
     const read=(p:string)=>readFileSync(new URL("../../src/"+p,import.meta.url),"utf8");
