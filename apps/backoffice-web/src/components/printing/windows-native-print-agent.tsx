@@ -158,6 +158,10 @@ export function WindowsNativePrintAgent() {
                 () => command(ackPayload, abort.signal), abort.signal
               );
               if (acknowledgement.status !== "printed") throw new Error("windows_agent_ack_unconfirmed");
+              // A confirmed spool ACK ends this attempt. Immediately drain the next
+              // queued job (often the receipt following a drawer kick), across packages.
+              // Failed/unknown and empty claims keep the existing backoff.
+              nextMs = 0;
               if (job.kind === "html" && job.sale_receipt && job.order_no) {
                 window.dispatchEvent(new CustomEvent("cpi-windows-print-agent-result", {
                   detail: { orderNo: job.order_no, status: "spooled" }
