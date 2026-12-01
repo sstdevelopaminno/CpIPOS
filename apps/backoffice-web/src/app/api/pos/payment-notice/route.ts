@@ -55,7 +55,7 @@ export async function POST(req: Request) {
     if (billingItems.length === 0) return fail("payment_notice_items_required", "Payment notice requires at least one payable item.", 422);
 
     const jobs = await queueRoutedPaymentNotice({
-      auth: authFromScope(scope),
+      auth: authFromScope(scope),session:scope.session,
       runtimeDeviceCode: scope.session.device_code,
       order: {
         id: orderId,
