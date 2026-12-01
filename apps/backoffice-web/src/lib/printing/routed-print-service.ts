@@ -227,6 +227,7 @@ export async function queueRoutedSalesReceipt(args: {
     cash_received?: number | null;
     change_amount?: number | null;
     mode_label?: string | null;
+    paid_at_iso?:string|null;
   };
   items: ReceiptSnapshotItem[];
   paymentMethod: "cash" | "bank_transfer";
@@ -241,7 +242,7 @@ export async function queueRoutedSalesReceipt(args: {
   const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
   const jobs = [];
   for (const route of routes) {
-    const paidAtIso = new Date().toISOString();
+    const paidAtIso = args.order.paid_at_iso ?? new Date().toISOString();
     const payload = renderLocalizedReceiptText({
       ...storeTemplateFields(storeProfile),
       order_id: args.order.id,
@@ -319,6 +320,7 @@ export async function queueRoutedSalesReceipt(args: {
 
 export async function queueRoutedPaymentNotice(args: {
   auth: AuthContext;
+  session?:PosSessionRow;
   runtimeDeviceCode?: string | null;
   order: {
     id: string;
@@ -335,13 +337,19 @@ export async function queueRoutedPaymentNotice(args: {
   accountLabel?: string | null;
   promptPayLabel?: string | null;
 }) {
-  const routes = await resolvePrinterRoutes({
+  let routes = await resolvePrinterRoutes({
     auth: args.auth,
     purpose: "payment_slip",
     fallbackPurposes: ["receipt"],
     runtimeDeviceCode: args.runtimeDeviceCode,
     legacyRole: "receipt"
   });
+  const windowsCore=args.session?await loadCoreWindowsPrintScope(args.session):null;
+  if(windowsCore){
+    const receiptRoutes=routes.some(route=>isCoreWindowsLocalAlias(route,windowsCore))?await resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:windowsCore.deviceCode,legacyRole:"receipt"}):[];
+    routes=mapCoreWindowsKitchenRoutes(routes,windowsCore,receiptRoutes);
+    if(routes.length>1)throw new Error("windows_core_payment_notice_route_ambiguous");
+  }
   if (routes.length === 0) return [];
 
   const [storeProfile, sellerName, branchNameValue, language, currencyCode] = await Promise.all([
@@ -352,7 +360,7 @@ export async function queueRoutedPaymentNotice(args: {
   const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
   const jobs = [];
   for (const route of routes) {
-    const html = renderPaymentNoticeHtml({
+    let html = renderPaymentNoticeHtml({
       languageCode:language,currencyCode,
       paperWidthMm: route.printer.paper_width_mm,
       storeName: String(storeProfile?.display_name ?? storeProfile?.name ?? branchName),
@@ -372,6 +380,11 @@ export async function queueRoutedPaymentNotice(args: {
       promptPayLabel: args.promptPayLabel ?? null,
       qrDataUri: args.qrDataUri
     });
+    if(windowsCore&&asRecord(route.printer.metadata).target_runtime==="windows_native"){
+      const calibration=rwRouteCalibration(route,windowsCore.deviceCode);
+      const layout=rwThermalLayout(route.printer.paper_width_mm,calibration.thermalPrintableWidthMm??56,calibration.thermalOffsetMm);
+      html=html.replace("</head>",`<style>.notice{width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:1.2mm 0 2mm}</style></head>`);
+    }
     jobs.push(...await queueOnRoute({
       auth: args.auth,
       route,
