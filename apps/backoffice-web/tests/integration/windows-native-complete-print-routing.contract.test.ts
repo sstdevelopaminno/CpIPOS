@@ -13,14 +13,15 @@ describe("Windows local POS printing: sale, reprint, kitchen, shift, notices and
     const history = read("src/components/pos-preview/pos-receipts-workspace.tsx");
 
     expect(canonical).toContain("printableMm: 56");
-    expect(canonical).toContain("const printableLeftMm = input.compactRecycling && input.centerThermalContent");
+    expect(canonical).toContain("const printableLeftMm = rwLayout ? rwLayout.left : input.compactRecycling && input.centerThermalContent");
+    expect(canonical).toContain("input.retailWholesaleThermal && !input.compactRecycling ? rwThermalLayout");
     expect(canonical).toContain("Math.max(0, (paper - layout.printableMm) / 2 + thermalOffsetMm) : 1;");
-    // The ordinary POS and historical receipt driver offset remains 1mm.
-    // Only explicitly configured Recycling Windows printers can center content.
+    // Ordinary POS retains the 1mm offset; scoped RW and Recycling may center content.
     expect(canonical).toContain("printableMm: 45");
     for (const source of [sale, history]) {
       expect(source).toContain("paperWidthMm === 80 ? 56 : 45");
-      expect(source).toContain("const printableLeftMm = 1;");
+      expect(source).toContain("const printableLeftMm = rwLayout?.left ?? 1;");
+      expect(source).toContain("retailWholesale ? rwThermalLayout(paperWidthMm) : null");
       expect(source).toContain("overflow-wrap: anywhere");
       expect(source).toContain("table-layout: fixed");
       expect(source).not.toContain("width: 16mm; text-align: right; white-space: nowrap");
