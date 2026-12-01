@@ -4,6 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveShiftCycle, slotLabel, slotWindowLabel } from "@/lib/pos-shift-schedule";
 import { resolveOpticalDailyShift } from "@/lib/pos-optical-daily-shift";
 import { loUi } from "@/lib/lao-pos-ui";
+import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml } from "@/lib/printing/windows-local-printer-test";
+
+type RwWindowsLayout = { width: number; left: number };
 
 type Lang = "th" | "en" | "lo";
 const SHIFT_LAO_LABELS: Record<string,string> = {
@@ -547,6 +550,7 @@ td.num,th.num{text-align:right;}
 
 
 function buildShiftPeriodReceiptHtml(args: {
+  rwWindowsLayout?: RwWindowsLayout | null;
   shifts: ShiftHistoryItem[];
   summary: NonNullable<ShiftHistoryResponse["data"]>["summary"];
   period: string;
@@ -574,13 +578,14 @@ function buildShiftPeriodReceiptHtml(args: {
     }).join("");
   return `<!doctype html><html><head><meta charset="utf-8" />
 <style>
-@page{size:58mm auto;margin:2mm}
-html,body{width:58mm;margin:0;padding:0;color:#000;font:11px/1.45 Tahoma,'Noto Sans Thai','Segoe UI',sans-serif}
+@page{size:${args.rwWindowsLayout ? "80mm" : "58mm"} auto;margin:${args.rwWindowsLayout ? "0" : "2mm"}}
+html,body{width:${args.rwWindowsLayout ? "80mm" : "58mm"};margin:0;padding:0;color:#000;font:11px/1.45 Tahoma,'Noto Sans Thai','Segoe UI',sans-serif}
 main{width:54mm;margin:0 auto;padding:0.8mm 0}
+${args.rwWindowsLayout ? `main{box-sizing:border-box;width:${args.rwWindowsLayout.width}mm;margin:0 0 0 ${args.rwWindowsLayout.left}mm;padding:0.8mm 0;overflow-wrap:anywhere}.row strong{white-space:normal;overflow-wrap:anywhere}` : ""}
 h1{font-size:15px;text-align:center;line-height:1.4}
 p{margin:1mm 0;overflow-wrap:anywhere}
 .row{display:flex;justify-content:space-between;gap:1.5mm;align-items:baseline}
-.row span{min-width:0}.row strong{white-space:nowrap;text-align:right}
+.row span{min-width:0}.row strong{white-space:${args.rwWindowsLayout ? "normal" : "nowrap"};text-align:right}
 .break{border-top:1px dashed #000;margin:2mm 0}
 .total{border-top:1px solid #000;border-bottom:1px solid #000;padding:1.4mm 0;font-size:12px}
 </style></head><body><main>
@@ -602,6 +607,7 @@ ${line(th ? "โอน/QR" : "Transfer/QR", money(summary.transfer_total))}
 }
 
 function buildShiftDetailReceiptHtml(args: {
+  rwWindowsLayout?: RwWindowsLayout | null;
   shift: ShiftHistoryItem;
   lang: Lang;
   opticalDaily?: boolean;
@@ -634,9 +640,10 @@ function buildShiftDetailReceiptHtml(args: {
   return `<!doctype html>
 <html><head><meta charset="utf-8"/>
 <style>
-@page{size:58mm auto;margin:2mm;}
-html,body{width:58mm;margin:0;padding:0;color:#000;font:11px/1.35 Tahoma,'Noto Sans Thai','Segoe UI',sans-serif;}
+@page{size:${args.rwWindowsLayout ? "80mm" : "58mm"} auto;margin:${args.rwWindowsLayout ? "0" : "2mm"};}
+html,body{width:${args.rwWindowsLayout ? "80mm" : "58mm"};margin:0;padding:0;color:#000;font:11px/1.35 Tahoma,'Noto Sans Thai','Segoe UI',sans-serif;}
 main{width:54mm;margin:0 auto;padding:0.8mm 0;}
+${args.rwWindowsLayout ? `main{box-sizing:border-box;width:${args.rwWindowsLayout.width}mm;margin:0 0 0 ${args.rwWindowsLayout.left}mm;padding:0.8mm 0;overflow-wrap:anywhere}.summary span,.summary strong{min-width:0;overflow-wrap:anywhere}.summary strong{text-align:right}` : ""}
 h1,p{margin:0;}
 .head{text-align:center;display:grid;gap:0.8mm}
 .divider{border-top:1px dashed #000;margin:1.3mm 0}
@@ -762,7 +769,7 @@ function shiftSlotWindowLabel(slot:Parameters<typeof slotWindowLabel>[0],lang:La
  return slotWindowLabel(slot,lang==="lo"?"th":lang);
 }
 
-export function PosShiftHistoryModule({ lang }: { lang: Lang }) {
+export function PosShiftHistoryModule({ lang, rwWindowsLayout = null }: { lang: Lang; rwWindowsLayout?: RwWindowsLayout | null }) {
   const [days, setDays] = useState(30);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -1224,8 +1231,10 @@ export function PosShiftHistoryModule({ lang }: { lang: Lang }) {
 
 
   async function printPeriodShiftReceipt58(viaBluetooth: boolean) {
-    if (!payload?.shifts.length || !payload.summary.shift_count || busy) return;
+    if (!payload?.shifts.length || !payload.summary.shift_count || busy || printInFlightRef.current) return;
+    const nativeLayout = !viaBluetooth && hasLocalWindowsPrintBridge() ? rwWindowsLayout : null;
     const receiptHtml = buildShiftPeriodReceiptHtml({
+      rwWindowsLayout: nativeLayout,
       shifts: payload.shifts,
       summary: payload.summary,
       period: periodLabel,
@@ -1234,6 +1243,20 @@ export function PosShiftHistoryModule({ lang }: { lang: Lang }) {
       opticalDaily
     });
     setPeriodPrintNotice(null);
+    if (nativeLayout) {
+      printInFlightRef.current = true;
+      setBusy("print");
+      try {
+        await printWindowsReceiptHtml(receiptHtml, { reprint: true });
+        setPeriodPrintNotice(shiftCaption(lang, "พิมพ์ใบสรุปรวมสำเร็จ", "Period receipt printed."));
+      } catch (err) {
+        setPeriodPrintNotice(err instanceof Error ? err.message : "Windows print outcome unknown; check printer before retrying.");
+      } finally {
+        printInFlightRef.current = false;
+        setBusy(null);
+      }
+      return;
+    }
     if (!viaBluetooth) {
       const printWindow = window.open("", "_blank", "width=320,height=640");
       if (!printWindow) {
@@ -1401,9 +1424,11 @@ export function PosShiftHistoryModule({ lang }: { lang: Lang }) {
     }
   }
 
-  function printSelectedShiftDetail58() {
-    if (!selectedShift) return;
+  async function printSelectedShiftDetail58() {
+    if (!selectedShift || printInFlightRef.current || busy) return;
+    const nativeLayout = hasLocalWindowsPrintBridge() ? rwWindowsLayout : null;
     const receiptHtml = buildShiftDetailReceiptHtml({
+      rwWindowsLayout: nativeLayout,
       shift: selectedShift,
       lang,
       opticalDaily,
@@ -1425,6 +1450,19 @@ export function PosShiftHistoryModule({ lang }: { lang: Lang }) {
         expectedCash: text.receiptExpectedCash
       }
     });
+    if (nativeLayout) {
+      printInFlightRef.current = true;
+      setBusy("print");
+      try {
+        await printWindowsReceiptHtml(receiptHtml.replace("<script>window.print();</script>", ""), { reprint: true });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Windows print outcome unknown; check printer before retrying.");
+      } finally {
+        printInFlightRef.current = false;
+        setBusy(null);
+      }
+      return;
+    }
     const printWindow = window.open("", "_blank", "width=320,height=640");
     if (!printWindow) {
       setError(shiftCaption(lang, "ไม่สามารถเปิดหน้าพิมพ์ได้", "Unable to open print window."));
@@ -1790,7 +1828,7 @@ export function PosShiftHistoryModule({ lang }: { lang: Lang }) {
                 <div className="grid grid-cols-2 gap-2">
                   <button type="button" onClick={() => void printPeriodShiftReceipt58(false)} disabled={!payload?.shifts.length || Boolean(busy)}
                     className="min-h-11 rounded-xl border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800 disabled:opacity-50">
-                    {shiftCaption(lang, "พิมพ์ยอดรวม 58mm", "Print totals 58mm")}
+                    {rwWindowsLayout ? shiftCaption(lang, "พิมพ์ยอดรวม 80mm", "Print totals 80mm") : shiftCaption(lang, "พิมพ์ยอดรวม 58mm", "Print totals 58mm")}
                   </button>
                   <button type="button" onClick={() => void printPeriodShiftReceipt58(true)} disabled={!payload?.shifts.length || Boolean(busy)}
                     className="min-h-11 rounded-xl bg-blue-600 px-2 py-2 text-xs font-bold text-white disabled:opacity-50">
@@ -2067,10 +2105,10 @@ export function PosShiftHistoryModule({ lang }: { lang: Lang }) {
                   {modalKind === "details" ? (
                     <button
                       type="button"
-                      onClick={() => printSelectedShiftDetail58()}
+                      onClick={() => void printSelectedShiftDetail58()}
                       className="h-10 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white disabled:opacity-60"
                     >
-                      {shiftCaption(lang, "พิมพ์ 58mm", "Print 58mm")}
+                      {rwWindowsLayout ? shiftCaption(lang, "พิมพ์ 80mm", "Print 80mm") : shiftCaption(lang, "พิมพ์ 58mm", "Print 58mm")}
                     </button>
                   ) : null}
                   {modalKind !== "active" && modalKind !== "details" && modalKind !== "summary" ? (
