@@ -30,6 +30,10 @@ const thaiMoney = (minor: number) => (minor / 100).toLocaleString("th-TH", {
 });
 const unitNames: Record<string,string> = { kg:"กก.",khid:"ขีด",g:"กรัม",ton:"ตัน",stem:"ต้น",piece:"ชิ้น",carton:"ลัง",vehicle:"คัน",set:"ชุด",unit:"ตัว",machine:"เครื่อง",cabinet:"ตู้" };
 
+const enUnits:Record<string,string>={kg:"kg",khid:"100 g",g:"g",ton:"t",stem:"stem",piece:"pc",carton:"carton",vehicle:"vehicle",set:"set",unit:"unit",machine:"machine",cabinet:"cabinet"};
+const loUnits:Record<string,string>={kg:"ກິໂລ",khid:"100 ກຣາມ",g:"ກຣາມ",ton:"ໂຕນ",stem:"ຕົ້ນ",piece:"ອັນ",carton:"ລັງ",vehicle:"ຄັນ",set:"ຊຸດ",unit:"ຕົວ",machine:"ເຄື່ອງ",cabinet:"ຕູ້"};
+const localizedUnit=(unit:string,lang:Language)=>lang==="th"?(unitNames[unit]??priceUnitLabel(unit)):((lang==="en"?enUnits:loUnits)[unit]??unit);
+
 /** The same 58/80mm thermal template as every standard CpiPOS checkout.
  * Only labels, weight units, settlement direction and VOID language differ. */
 export function renderRecyclingSharedReceipt(args: {
@@ -100,9 +104,9 @@ export function renderRecyclingSharedReceipt(args: {
       name:line.name_snapshot,
       sku:line.sku_snapshot,
       quantity:Number(line.original_quantity),
-      quantityDisplay:`${line.original_quantity} ${(unitNames[line.original_unit]??priceUnitLabel(line.original_unit))}`,
+      quantityDisplay:`${line.original_quantity} ${localizedUnit(line.original_unit,lang)}`,
       unitPrice:Number(line.price_per_base),
-      unitPriceSuffix:`/${line.base_unit === "kg" ? "กก." : (unitNames[line.original_unit]??priceUnitLabel(line.original_unit))}`,
+      unitPriceSuffix:`/${line.base_unit === "kg" ? localizedUnit("kg",lang) : localizedUnit(line.original_unit,lang)}`,
       lineTotal:Number(line.amount_minor) / 100
     })),
     discountAmount:0,
@@ -160,13 +164,14 @@ export async function queueRoutedRecyclingReceipt(args: {
     loadReceiptStoreProfile(args.auth.tenantId),
     loadTaxSettings(args.auth).catch(()=>null)
   ]);
+  const L=(th:string,en:string,lo:string)=>languageCode==="en"?en:languageCode==="lo"?lo:th;
   const taxNotice=tx.data.tax_state==="vat_recorded"
-    ?"บันทึกภาษีขาย VAT 7% ตามยอดในบิล · ไม่ใช่ใบกำกับภาษี"
+    ?L("บันทึกภาษีขาย VAT 7% ตามยอดในบิล · ไม่ใช่ใบกำกับภาษี","VAT 7% recorded on original bill · Not a tax invoice","VAT 7% ຕາມບິນເດີມ · ບໍ່ແມ່ນໃບກຳກັບພາສີ")
     :recyclingReceiptTaxNotice(taxSettings,languageCode);
   const shop = tenant.data?.display_name || tenant.data?.name ||
     storeProfile?.display_name || storeProfile?.name || "ร้านวัสดุรีไซเคิล";
   const branchName = branch.data?.name ?? "สาขา";
-  const date = new Intl.DateTimeFormat("th-TH",{
+  const date = new Intl.DateTimeFormat(languageCode==="en"?"en-US":languageCode==="lo"?"lo-LA":"th-TH",{
     timeZone:"Asia/Bangkok",dateStyle:"medium",timeStyle:"short"
   }).format(new Date(tx.data.created_at));
   const visibility=await resolveCustomReceiptVisibility(args.auth.tenantId!,args.auth.branchId!,storeProfile?.metadata,"recycling");
@@ -216,20 +221,20 @@ export async function queueRoutedRecyclingReceipt(args: {
         logoUrl:storeProfile?.logo_url??null,
         taxNotice
       });
-      const when=visibility?receiptDateText(tx.data.created_at,visibility):date;
+      const when=visibility?receiptDateText(tx.data.created_at,visibility,languageCode):date;
       const textReceipt = [...(visibility?.shop===false?[]:[shop]),...(visibility?.branch===false?[]:[branchName]),...(visibility?.number===false?[]:[tx.data.receipt_no]),...(when?[when]:[]),
         ...(tx.data.status==="voided"
-          ? ["ยกเลิก VOID — ห้ามใช้ยืนยันธุรกรรมที่ยังมีผล",tx.data.void_reason??""] : []),
-        tx.data.direction==="buy"?"รับซื้อวัสดุรีไซเคิล":"ขายออกวัสดุรีไซเคิล",
+          ? [L("ยกเลิก VOID — ห้ามใช้ยืนยันธุรกรรมที่ยังมีผล","VOID — Not valid evidence of an active transaction","VOID — ບໍ່ໃຊ້ຢືນຢັນທຸລະກຳ"),tx.data.void_reason??""] : []),
+        tx.data.direction==="buy"?L("รับซื้อวัสดุรีไซเคิล","Recycling purchase","ຮັບຊື້ວັດສະດຸ"):L("ขายออกวัสดุรีไซเคิล","Recycling sale","ຂາຍວັດສະດຸ"),
         tx.data.settlement==="credit"
-          ? "เครดิต/ค้างชำระ — ยังไม่มีการรับหรือจ่ายเงินจริง"
-          : tx.data.settlement==="cash" ? "วิธีชำระเงิน: เงินสด" : "วิธีชำระเงิน: โอนเงิน (ตรวจสอบหลักฐาน)",
-        ...lines.data.map(l=>`${l.name_snapshot} ${l.original_quantity} ${(unitNames[l.original_unit]??priceUnitLabel(l.original_unit))} ${thaiMoney(Number(l.amount_minor))}`),
+          ? L("เครดิต/ค้างชำระ — ยังไม่มีการรับหรือจ่ายเงินจริง","Credit — No money received or paid","ເຊື່ອ — ຍັງບໍ່ໄດ້ຮັບຫຼືຈ່າຍເງິນ")
+          : tx.data.settlement==="cash" ? L("วิธีชำระเงิน: เงินสด","Payment: Cash","ຊຳລະ: ເງິນສົດ") : L("วิธีชำระเงิน: โอนเงิน (ตรวจสอบหลักฐาน)","Payment: Transfer (check evidence)","ຊຳລະ: ໂອນເງິນ (ກວດຫຼັກຖານ)"),
+        ...lines.data.map(l=>`${l.name_snapshot} ${l.original_quantity} ${localizedUnit(l.original_unit,languageCode)} ${thaiMoney(Number(l.amount_minor))}`),
         ...(tx.data.tax_state==="vat_recorded"?[
-          `ยอดก่อน VAT ${thaiMoney(base)} บาท`,
-          `VAT 7% ${thaiMoney(vat)} บาท`
+          `${L("ยอดก่อน VAT","Before VAT","ຍອດກ່ອນ VAT")} ${thaiMoney(base)} THB`,
+          `VAT 7% ${thaiMoney(vat)} THB`
         ]:[]),
-        `รวม ${thaiMoney(Number(tx.data.total_minor))} บาท`,
+        `${L("รวม","Total","ລວມ")} ${thaiMoney(Number(tx.data.total_minor))} ${L("บาท","THB","ບາດ")}`,
         taxNotice].join("\n");
       for (let copy=1;copy<=route.copies;copy+=1) {
       const requestKey=`rcy:${args.transactionId}:${args.requestId}:${route.printer.id}:${copy}`.slice(0,180);
