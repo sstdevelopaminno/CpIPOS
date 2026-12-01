@@ -2,6 +2,8 @@ import "server-only";
 
 import type { PaymentMethod } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
+import type { PosSessionRow } from "@/lib/pos-session-guard";
+import {loadCoreWindowsPrintScope,selectCoreWindowsReceiptRoute} from "./windows-core-print-scope";
 import { readEnv } from "@/lib/env";
 import { enqueuePrintJob, loadReceiptSellerName, processPrintJob, renderKitchenTicketTemplate } from "@/lib/printing/print-service";
 import { renderLocalizedReceiptText } from "@/lib/printing/receipt-text-localized";
@@ -194,20 +196,22 @@ function storePayload(profile: Awaited<ReturnType<typeof loadReceiptStoreProfile
  * It cannot create a print job or change payment state. */
 export async function prepareRoutedSalesReceiptContext(args: {
   auth: AuthContext;
+  session?: PosSessionRow;
   runtimeDeviceCode?: string | null;
   sellerName?: string | null;
   languageCode?: Language;
 }) {
-  const [routes, currencyCode, receiptLanguage, storeProfile, sellerName, branchNameValue, rwThermal] = await Promise.all([
+  const [routes, currencyCode, receiptLanguage, storeProfile, sellerName, branchNameValue, rwThermal, windowsCore] = await Promise.all([
     resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:args.runtimeDeviceCode,legacyRole:"receipt"}),
     getTenantPosCurrencyCode(args.auth.tenantId!),
     args.languageCode ?? getCurrentLanguage(),
     loadReceiptStoreProfile(args.auth.tenantId!),
     loadReceiptSellerName(args.auth,args.auth.userId,{seller_name:args.sellerName??null}),
     loadBranchNameValue(args.auth),
-    rwThermalPrintEnabled(args.auth)
+    rwThermalPrintEnabled(args.auth),
+    args.session?loadCoreWindowsPrintScope(args.session):Promise.resolve(null)
   ]);
-  return {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal};
+  return {routes:windowsCore&&!rwThermal?selectCoreWindowsReceiptRoute(routes,windowsCore):routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore};
 }
 
 export async function queueRoutedSalesReceipt(args: {
@@ -229,7 +233,7 @@ export async function queueRoutedSalesReceipt(args: {
   languageCode?: Language;
   preparedContext?: Awaited<ReturnType<typeof prepareRoutedSalesReceiptContext>>;
 }) {
-  const {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal} =
+  const {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore} =
     args.preparedContext ?? await prepareRoutedSalesReceiptContext(args);
   if (routes.length === 0) return [];
 
@@ -258,7 +262,7 @@ export async function queueRoutedSalesReceipt(args: {
     }, route.printer.paper_width_mm, receiptLanguage, currencyCode);
     const receiptHtml = renderReceiptHtml({
       paperWidthMm: route.printer.paper_width_mm,
-      ...(rwThermal?{retailWholesaleThermal:true,...rwRouteCalibration(route,args.runtimeDeviceCode)}:{}),
+      ...(rwThermal?{retailWholesaleThermal:true,...rwRouteCalibration(route,args.runtimeDeviceCode)}:windowsCore?{coreWindowsThermal:true,...rwRouteCalibration(route,args.runtimeDeviceCode)}:{}),
       currencyCode,
       languageCode: receiptLanguage,
       storeName: String(storeProfile?.display_name ?? storeProfile?.name ?? branchName),
