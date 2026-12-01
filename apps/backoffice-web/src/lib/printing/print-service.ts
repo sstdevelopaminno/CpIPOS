@@ -419,20 +419,21 @@ async function loadReceiptBranchName(auth: AuthContext, fallbackName?: string | 
   return normalizeText(data?.name) ?? fallback;
 }
 
-export function renderKitchenTicketTemplate(template: KitchenTicketTemplate, paperWidthMm: 58 | 80): string {
+export function renderKitchenTicketTemplate(template: KitchenTicketTemplate, paperWidthMm: 58 | 80, lang:Language="en"): string {
+  const L=(th:string,en:string,lo:string)=>lang==="en"?en:lang==="lo"?lo:th;
   const width = paperWidthMm === 58 ? 32 : 42;
   const lines = [
     center(template.branch_name, width),
-    center("KITCHEN TICKET", width),
+    center(L("ใบสั่งอาหารเข้าครัว","KITCHEN TICKET","ໃບສັ່ງອາຫານ"), width),
     line("-", width),
-    row(`Order: ${template.order_no}`, template.ticket_at_iso.slice(11, 19), width),
-    row("Station", template.station, width),
+    row(`${L("ออเดอร์","Order","ອໍເດີ")}: ${template.order_no}`, template.ticket_at_iso.slice(11, 19), width),
+    row(L("จุดพิมพ์","Station","ຈຸດພິມ"), template.station, width),
     line("-", width)
   ];
 
   for (const item of template.items) {
     lines.push(`${item.qty}x ${item.name}`.slice(0, width));
-    const itemNote = formatPosItemNotesForDisplay(item.note, "รายละเอียด");
+    const itemNote = formatPosItemNotesForDisplay(item.note, L("รายละเอียด","Details","ລາຍລະອຽດ"));
     for (const noteLine of itemNote.split("\n").filter(Boolean)) {
       lines.push(`  * ${noteLine}`.slice(0, width));
     }
@@ -1221,6 +1222,7 @@ export async function enqueueOrderPrintJobs(args: {
 }) {
   const { auth, orderId, orderNo, paymentMethod, input, includeKitchenTicket = false } = args;
   const queuedJobs: PrintJobRow[] = [];
+  const receiptLanguage=await getCurrentLanguage().catch(()=>"th" as const);
   const storeProfile = await loadReceiptStoreProfile(auth.tenantId!);
   const visibility=await resolveCustomReceiptVisibility(auth.tenantId!,auth.branchId!,storeProfile?.metadata,"shared");
   const branchName = await loadReceiptBranchName(auth, storeProfile?.display_name ?? storeProfile?.name);
@@ -1251,7 +1253,7 @@ export async function enqueueOrderPrintJobs(args: {
           payment_method: paymentMethod,
           note: input.notes
         },
-        printer.paper_width_mm,visibility
+        printer.paper_width_mm,visibility,receiptLanguage
       );
 
       const job = await enqueuePrintJob({
@@ -1288,7 +1290,7 @@ export async function enqueueOrderPrintJobs(args: {
             note: item.notes
           }))
         },
-        printer.paper_width_mm
+        printer.paper_width_mm,receiptLanguage
       );
 
       const job = await enqueuePrintJob({
