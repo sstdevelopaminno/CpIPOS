@@ -1512,11 +1512,13 @@ export async function enqueuePrintJobsForOrderSnapshot(args: {
   const { auth, order, items, paymentMethod, includeKitchenTicket } = args;
   const receiptLanguage=await getCurrentLanguage().catch(()=>"th" as const);
   const queuedJobs: PrintJobRow[] = [];
-  const storeProfile = await loadReceiptStoreProfile(auth.tenantId!);
-  const visibility=await resolveCustomReceiptVisibility(auth.tenantId!,auth.branchId!,storeProfile?.metadata,"shared");
-  const branchName = await loadReceiptBranchName(auth, storeProfile?.display_name ?? storeProfile?.name);
-  const sellerName = await loadReceiptSellerName(auth);
-  const receiptPrinters = await getEnabledPrintersByRole(auth, "receipt");
+  const [storeProfile,sellerName,receiptPrinters] = await Promise.all([
+    loadReceiptStoreProfile(auth.tenantId!),loadReceiptSellerName(auth),getEnabledPrintersByRole(auth,"receipt")
+  ]);
+  const [visibility,branchName]=await Promise.all([
+    resolveCustomReceiptVisibility(auth.tenantId!,auth.branchId!,storeProfile?.metadata,"shared"),
+    loadReceiptBranchName(auth,storeProfile?.display_name??storeProfile?.name)
+  ]);
 
   for (const printer of receiptPrinters) {
     const receiptPayload = renderReceiptTemplate(
