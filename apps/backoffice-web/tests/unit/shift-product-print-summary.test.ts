@@ -38,5 +38,11 @@ describe("shift close product report", () => {
     expect(agent).toContain("nextMs = Math.min(nextMs, 250)");
     expect(agent).toContain("if (stopped || inFlight) return;");
     expect(agent).toContain("markAttempted(job.id)");
+    const bridge=src("lib/printing/windows-local-printer-test.ts");
+    expect(bridge).toContain("result.data?.warmed === true");
+    expect(bridge).toContain("generation === warmupGeneration");
+    expect(bridge).toContain("options.fastHtml !== false && warmedRuntimeToken === runtime.bridge_token");
+    expect(agent).toContain("resetWindowsHtmlWarmup()");
+
   });
 });
