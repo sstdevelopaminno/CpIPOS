@@ -21,6 +21,7 @@ export type KitchenTicketHtmlInput = {
   eventType: string;
   createdAtIso: string;
   paperWidthMm: 58 | 80;
+  languageCode?: "th" | "en" | "lo";
   items: KitchenTicketHtmlItem[];
 };
 
@@ -33,30 +34,30 @@ function escapeHtml(value: unknown) {
     .replace(/'/g, "&#39;");
 }
 
-function eventLabel(value: string) {
+function eventLabel(value: string,L:(th:string,en:string,lo:string)=>string) {
   const normalized = value.toLowerCase();
-  if (normalized === "add") return "เพิ่มรายการ";
-  if (normalized === "cancel") return "ยกเลิกรายการ";
-  if (normalized === "reprint") return "พิมพ์ซ้ำ";
-  return "รายการใหม่";
+  if (normalized === "add") return L("เพิ่มรายการ","Add items","ເພີ່ມລາຍການ");
+  if (normalized === "cancel") return L("ยกเลิกรายการ","Cancel items","ຍົກເລີກລາຍການ");
+  if (normalized === "reprint") return L("พิมพ์ซ้ำ","Reprint","ພິມຊ້ຳ");
+  return L("รายการใหม่","New items","ລາຍການໃໝ່");
 }
 
 function isCancelAction(value: string | null | undefined) {
   return String(value ?? "").trim().toLowerCase() === "cancel";
 }
 
-function orderTypeLabel(value: string) {
+function orderTypeLabel(value: string,L:(th:string,en:string,lo:string)=>string) {
   const normalized = value.trim().toLowerCase();
-  if (normalized === "dine_in") return "ทานที่ร้าน";
-  if (normalized === "takeaway") return "กลับบ้าน";
-  if (normalized === "delivery_manual") return "เดลิเวอรี";
+  if (normalized === "dine_in") return L("ทานที่ร้าน","Dine-in","ກິນທີ່ຮ້ານ");
+  if (normalized === "takeaway") return L("กลับบ้าน","Takeaway","ເອົາກັບບ້ານ");
+  if (normalized === "delivery_manual") return L("เดลิเวอรี","Delivery","ຈັດສົ່ງ");
   return value || "-";
 }
 
-function thaiDateTime(value: string) {
+function thaiDateTime(value: string,lang:"th"|"en"|"lo") {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("th-TH", {
+  return new Intl.DateTimeFormat(lang==="en"?"en-US":lang==="lo"?"lo-LA":"th-TH", {
     dateStyle: "short",
     timeStyle: "medium",
     timeZone: "Asia/Bangkok"
@@ -64,6 +65,8 @@ function thaiDateTime(value: string) {
 }
 
 export function renderKitchenTicketHtml(input: KitchenTicketHtmlInput) {
+  const lang=input.languageCode??"th";
+  const L=(th:string,en:string,lo:string)=>lang==="en"?en:lang==="lo"?lo:th;
   const width = input.paperWidthMm === 58 ? "58mm" : "80mm";
   const tableLabel = input.tableLabel?.trim() || null;
   const cancelTicket = isCancelAction(input.eventType);
@@ -72,14 +75,14 @@ export function renderKitchenTicketHtml(input: KitchenTicketHtmlInput) {
       const cancelItem = cancelTicket || isCancelAction(item.action);
       const parsedNotes = parsePosItemNotes(item.notes);
       const optionNotes = parsedNotes.optionNotes
-        ? `<div class="notes"><span>ตัวเลือก:</span> ${escapeHtml(parsedNotes.optionNotes)}</div>`
+        ? `<div class="notes"><span>${L("ตัวเลือก:","Options:","ຕົວເລືອກ:")}</span> ${escapeHtml(parsedNotes.optionNotes)}</div>`
         : "";
       const detailNotes = parsedNotes.detailNote
-        ? `<div class="notes detail-notes"><span>รายละเอียด:</span> ${escapeHtml(parsedNotes.detailNote)}</div>`
+        ? `<div class="notes detail-notes"><span>${L("รายละเอียด:","Details:","ລາຍລະອຽດ:")}</span> ${escapeHtml(parsedNotes.detailNote)}</div>`
         : "";
       const notes = optionNotes + detailNotes;
       return `<div class="item${cancelItem ? " item-cancel" : ""}">
-        ${cancelItem ? `<div class="cancel-item-label">*** ยกเลิก ***</div>` : ""}
+        ${cancelItem ? `<div class="cancel-item-label">${L("*** ยกเลิก ***","*** CANCELLED ***","*** ຍົກເລີກ ***")}</div>` : ""}
         <div class="item-main">
           <span class="qty">${escapeHtml(item.quantity)} x</span>
           <span class="name">${escapeHtml(item.name)}</span>
@@ -90,7 +93,7 @@ export function renderKitchenTicketHtml(input: KitchenTicketHtmlInput) {
     .join("");
 
   return `<!doctype html>
-<html lang="th">
+<html lang="${lang}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -163,28 +166,28 @@ export function renderKitchenTicketHtml(input: KitchenTicketHtmlInput) {
 <body>
   <main class="ticket">
     <section class="center">
-      <div class="title${cancelTicket ? " cancel-title" : ""}">${cancelTicket ? "!!! ยกเลิกรายการ !!!" : "ใบสั่งอาหารเข้าครัว"}</div>
-      ${cancelTicket ? `<div class="cancel-notice">หยุดทำ / ยกเลิกรายการด้านล่าง</div>` : ""}
+      <div class="title${cancelTicket ? " cancel-title" : ""}">${cancelTicket ? L("!!! ยกเลิกรายการ !!!","!!! CANCEL ITEMS !!!","!!! ຍົກເລີກລາຍການ !!!") : L("ใบสั่งอาหารเข้าครัว","Kitchen order","ໃບສັ່ງອາຫານ")}</div>
+      ${cancelTicket ? `<div class="cancel-notice">${L("หยุดทำ / ยกเลิกรายการด้านล่าง","Stop / cancel items below","ຢຸດເຮັດ / ຍົກເລີກລາຍການລຸ່ມນີ້")}</div>` : ""}
       <div class="store">${escapeHtml(input.storeName)}</div>
       <div>${escapeHtml(input.branchName)}</div>
       <div class="zone">${escapeHtml(input.zoneName)}</div>
-      <div class="badge">${eventLabel(input.eventType)}</div>
+      <div class="badge">${eventLabel(input.eventType,L)}</div>
     </section>
-    ${tableLabel ? `<section class="table-box"><span>โต๊ะ</span><strong>${escapeHtml(tableLabel)}</strong></section>` : ""}
+    ${tableLabel ? `<section class="table-box"><span>${L("โต๊ะ","Table","ໂຕະ")}</span><strong>${escapeHtml(tableLabel)}</strong></section>` : ""}
     <section class="queue">
-      <div><span>คิว</span><strong>${escapeHtml(input.queueNo)}</strong></div>
-      <div><span>รอบ</span><strong>${escapeHtml(input.roundNo)}</strong></div>
+      <div><span>${L("คิว","Queue","ຄິວ")}</span><strong>${escapeHtml(input.queueNo)}</strong></div>
+      <div><span>${L("รอบ","Round","ຮອບ")}</span><strong>${escapeHtml(input.roundNo)}</strong></div>
     </section>
     <section class="meta">
-      <div class="row"><span>เลขที่ออเดอร์</span><strong>${escapeHtml(input.orderNo)}</strong></div>
-      <div class="row"><span>ประเภท</span><strong>${escapeHtml(orderTypeLabel(input.orderType))}</strong></div>
-      <div class="row"><span>เวลา</span><strong>${escapeHtml(thaiDateTime(input.createdAtIso))}</strong></div>
+      <div class="row"><span>${L("เลขที่ออเดอร์","Order no.","ເລກອໍເດີ")}</span><strong>${escapeHtml(input.orderNo)}</strong></div>
+      <div class="row"><span>${L("ประเภท","Type","ປະເພດ")}</span><strong>${escapeHtml(orderTypeLabel(input.orderType,L))}</strong></div>
+      <div class="row"><span>${L("เวลา","Time","ເວລາ")}</span><strong>${escapeHtml(thaiDateTime(input.createdAtIso,lang))}</strong></div>
     </section>
     <section class="items">${itemRows}</section>
     <section class="footer">
-      <div>เลขที่ใบครัว: ${escapeHtml(input.ticketId)}</div>
-      <div>โซนครัว: ${escapeHtml(input.zoneCode)}</div>
-      <div>เหตุการณ์: ${escapeHtml(eventLabel(input.eventType))}</div>
+      <div>${L("เลขที่ใบครัว:","Kitchen ticket:","ເລກໃບຄົວ:")} ${escapeHtml(input.ticketId)}</div>
+      <div>${L("โซนครัว:","Kitchen zone:","ໂຊນຄົວ:")} ${escapeHtml(input.zoneCode)}</div>
+      <div>${L("เหตุการณ์:","Event:","ເຫດການ:")} ${escapeHtml(eventLabel(input.eventType,L))}</div>
     </section>
   </main>
 </body>
