@@ -38,5 +38,6 @@ export default async function PosShiftPage() {
       rwWindowsLayout = rwThermalLayout(80, metadata?.windows_receipt_printable_mm, metadata?.windows_receipt_offset_mm);
     }
   }
+  if (!rwWindowsLayout) return <PosShiftHistoryModule lang={lang} />;
   return <PosShiftHistoryModule lang={lang} rwWindowsLayout={rwWindowsLayout} />;
 }
