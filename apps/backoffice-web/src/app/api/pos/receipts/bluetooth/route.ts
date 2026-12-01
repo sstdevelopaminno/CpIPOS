@@ -1,3 +1,5 @@
+import { requirePosSession } from "@/lib/pos-session-guard";
+import { loadCoreWindowsPrintScope } from "@/lib/printing/windows-core-print-scope";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { fail, ok } from "@/lib/http";
@@ -20,7 +22,10 @@ export async function POST(req: Request) {
       return fail("invalid_receipt_html", "receipt_html is required.", 422);
     }
 
+    const {session}=await requirePosSession();
+    const windowsCore=await loadCoreWindowsPrintScope(session);
     const jobs = await queueAndProcessBluetoothReceiptHtml(auth, {
+      windowsCore,
       orderId: body.order_id ?? null,
       orderNo: body.order_no ?? null,
       receiptHtml,
