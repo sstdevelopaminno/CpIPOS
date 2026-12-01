@@ -101,7 +101,8 @@ describe("CUSTOM Recycling 58/80mm thermal receipt legibility",()=>{
   });
   it("uses the same compact template for configured Print Agent and preview, without a second title",()=>{
     expect(printer).toContain('compactRecycling:true');
-    expect(printer).toContain('modeLabel:isBuy ? "รับซื้อเข้าร้าน" : "ขายออก"');
+    expect(printer).toContain('modeLabel:isBuy ? L("รับซื้อเข้าร้าน","Purchase","ຮັບຊື້") : L("ขายออก","Sale","ຂາຍອອກ")');
+    expect(printer).toContain("languageCode:lang");
     expect(printer).toContain('renderReceiptHtml({');
     expect(printer).toContain('paperWidthMm:args.width');
     expect(printer).toContain('storeAddress:storeProfile?.company_address??null');
