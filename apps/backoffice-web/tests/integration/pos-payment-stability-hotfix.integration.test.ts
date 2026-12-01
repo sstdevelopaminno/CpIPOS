@@ -219,9 +219,14 @@ describe("POS payment stability hotfix", () => {
   it("cash payment defers drawer and receipt side effects so checkout is not blocked by printer latency", () => {
     const paymentsSource = source("src/app/api/pos/payments/route.ts");
     expect(paymentsSource).toContain("after(async () => {");
-    expect(paymentsSource).toContain("const drawerTask = hasCash");
+    expect(paymentsSource).toContain("const queueDrawer = async () =>");
+    expect(paymentsSource).toContain("if (!hasCash) return;");
+    expect(paymentsSource).toContain("const committedPrintTask = (async () =>");
     expect(paymentsSource).toContain("const receiptTask = (async () =>");
-    expect(paymentsSource).toContain("await Promise.all([drawerTask, receiptTask])");
+    expect(paymentsSource).toContain("await receiptTask;");
+    expect(paymentsSource.indexOf("await receiptTask;")).toBeLessThan(paymentsSource.indexOf("await queueDrawer();"));
+    expect(paymentsSource).toContain("after(async () => { await committedPrintTask; });");
+    expect(paymentsSource.indexOf("if (!duplicatePaymentReplay)")).toBeLessThan(paymentsSource.indexOf("const committedPrintTask"));
     expect(paymentsSource).toContain("print_jobs_deferred: true");
     expect(paymentsSource).toContain("[pos-payment] payment_saved");
     expect(paymentsSource).toContain("[pos-payment] cash_drawer_queued");
