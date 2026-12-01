@@ -1,8 +1,8 @@
 import {describe,it,expect} from "vitest";
 import {readFileSync} from "node:fs";
 import {parseRwBranchStockAdjustment,rwBranchStockEnvironmentAllowed,rwBranchStockReleaseAllowed} from "@/lib/retail-wholesale/branch-stock-adjustment";
-const branchId="00000000-0000-0000-0000-000000000011";
-const productId="00000000-0000-0000-0000-000000000041";
+const branchId="00000000-0000-4000-8000-000000000011";
+const productId="00000000-0000-4000-8000-000000000041";
 const requestId="00000000-0000-4000-8000-000000000099";
 const command={branchId,productId,requestId,kind:"count_adjustment",delta:-3,openingUnitCost:null,reason:"verified count",evidence:"COUNT-01",pin:"synthetic-pin"};
 const env={VERCEL_ENV:"production",NEXT_PUBLIC_SUPABASE_URL:"https://deejlitaivfnsbwqdugy.supabase.co",RW_LIVE_READINESS_ENABLED:"true",RW_CATALOG_ENABLED:"true",RW_LIVE_BRANCH_STOCK_ENABLED:"true",RATE_LIMIT_BACKEND:"upstash",rateLimitConfigured:true};
