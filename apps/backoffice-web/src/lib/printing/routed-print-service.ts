@@ -3,7 +3,8 @@ import "server-only";
 import type { PaymentMethod } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
 import type { PosSessionRow } from "@/lib/pos-session-guard";
-import {loadCoreWindowsPrintScope,selectCoreWindowsReceiptRoute} from "./windows-core-print-scope";
+import {loadCoreWindowsPrintScope,selectCoreWindowsReceiptRoute,isCoreWindowsLocalAlias,mapCoreWindowsKitchenRoutes} from "./windows-core-print-scope";
+import {rwThermalLayout} from "./rw-thermal-layout";
 import { readEnv } from "@/lib/env";
 import { enqueuePrintJob, loadReceiptSellerName, processPrintJob, renderKitchenTicketTemplate } from "@/lib/printing/print-service";
 import { renderLocalizedReceiptText } from "@/lib/printing/receipt-text-localized";
@@ -404,6 +405,7 @@ export async function queueRoutedPaymentNotice(args: {
 export async function queueRoutedKitchenTicketPrint(args: {
   auth: AuthContext;
   kitchenTicketId: string;
+  session?:PosSessionRow;
   runtimeDeviceCode?: string | null;
   forceReprint?: boolean;
 }) {
@@ -428,7 +430,8 @@ export async function queueRoutedKitchenTicketPrint(args: {
     .eq("id", args.kitchenTicketId)
     .maybeSingle();
 
-  const ticketResult = await ticketQuery(KITCHEN_TICKET_PRINT_SELECT_WITH_ROUND);
+  const itemsTask=supabase.from("kitchen_ticket_items").select("id,product_name,quantity,notes,action,metadata").eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!).eq("kitchen_ticket_id",args.kitchenTicketId).order("created_at",{ascending:true});
+  const [ticketResult,{data:items,error:itemsError}]=await Promise.all([ticketQuery(KITCHEN_TICKET_PRINT_SELECT_WITH_ROUND),itemsTask]);
   let ticket = ticketResult.data as Record<string, unknown> | null;
   let ticketError = ticketResult.error;
   if (isMissingRoundNoError(ticketError)) {
@@ -437,13 +440,6 @@ export async function queueRoutedKitchenTicketPrint(args: {
     ticketError = fallback.error;
   }
 
-  const { data: items, error: itemsError } = await supabase
-    .from("kitchen_ticket_items")
-    .select("id,product_name,quantity,notes,action,metadata")
-    .eq("tenant_id", args.auth.tenantId!)
-    .eq("branch_id", args.auth.branchId!)
-    .eq("kitchen_ticket_id", args.kitchenTicketId)
-    .order("created_at", { ascending: true });
   if (ticketError) throw new Error(ticketError.message);
   if (itemsError) throw new Error(itemsError.message);
   if (!ticket) throw new Error("kitchen_ticket_not_found");
@@ -469,13 +465,18 @@ export async function queueRoutedKitchenTicketPrint(args: {
   const zoneCode = String(zoneRecord.zone_code ?? "").trim().toUpperCase();
   if (!zoneCode) throw new Error("kitchen_ticket_zone_missing");
 
-  const routes = await resolvePrinterRoutes({
+  let routes = await resolvePrinterRoutes({
     auth: args.auth,
     purpose: "kitchen",
     zoneKey: zoneCode,
     runtimeDeviceCode: args.runtimeDeviceCode,
     legacyRole: "kitchen"
   });
+  const windowsCore=args.session?await loadCoreWindowsPrintScope(args.session):null;
+  if(windowsCore){
+    const receiptRoutes=routes.some(route=>isCoreWindowsLocalAlias(route,windowsCore))?await resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:windowsCore.deviceCode,legacyRole:"receipt"}):[];
+    routes=mapCoreWindowsKitchenRoutes(routes,windowsCore,receiptRoutes);
+  }
   if (routes.length === 0) return [];
 
   const [branchName, storeProfile, language] = await Promise.all([
@@ -500,7 +501,7 @@ export async function queueRoutedKitchenTicketPrint(args: {
   const printJobs = [];
   for (const route of routes) {
     const paperWidth = route.printer.paper_width_mm === 80 ? 80 : 58;
-    const html = renderKitchenTicketHtml({
+    let html = renderKitchenTicketHtml({
       languageCode:language,
       storeName,
       branchName,
@@ -522,13 +523,18 @@ export async function queueRoutedKitchenTicketPrint(args: {
         action: item.action ? String(item.action) : null
       }))
     });
+    if(windowsCore&&asRecord(route.printer.metadata).target_runtime==="windows_native"){
+      const calibration=rwRouteCalibration(route,windowsCore.deviceCode);
+      const layout=rwThermalLayout(paperWidth,calibration.thermalPrintableWidthMm??56,calibration.thermalOffsetMm);
+      html=html.replace("</head>",`<style>.ticket{width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:2mm 1mm;overflow-wrap:anywhere}</style></head>`);
+    }
     printJobs.push(...await queueOnRoute({
       auth: args.auth,
       route,
       orderId: row.order_id,
       kitchenTicketId: row.id,
       idempotencyKey: args.forceReprint ? null : `kitchen:${row.id}:${route.printer.id}`,
-      printerRole: "kitchen",
+      printerRole: windowsCore&&route.printer.printer_role==="receipt"?"receipt":"kitchen",
       payloadText: `[${zoneCode}] ${row.order_no} ${language==="en"?"Table":language==="lo"?"ໂຕະ":"โต๊ะ"} ${tableLabel ?? "-"} ${language==="en"?"Queue":language==="lo"?"ຄິວ":"คิว"} ${row.queue_no ?? "-"} ${language==="en"?"Round":language==="lo"?"ຮອບ":"รอบ"} ${row.round_no ?? 1}`,
       payloadJson: {
         ...storePayload(storeProfile),
