@@ -1,3 +1,4 @@
+import {coreWindowsRendererHint,supportsCoreWindowsWarmRenderer} from "@/lib/printing/windows-core-print-scope";
 import { createHash, randomBytes } from "node:crypto";
 import { fail, ok } from "@/lib/http";
 import { resolveWindowsAgentJob } from "@/lib/printing/windows-print-job-policy";
@@ -61,7 +62,7 @@ export async function POST(req: Request) {
     const db = getPrimarySupabaseServiceClient();
     const [health, profileResult] = await Promise.all([
       db.from("pos_device_health_latest")
-        .select("last_seen_at,runtime_version,peripheral_health")
+        .select("last_seen_at,runtime_version,peripheral_health,pos_session_id")
         .eq("tenant_id", session.tenant_id)
         .eq("branch_id", session.branch_id)
         .eq("pos_device_id", session.device_id)
@@ -91,8 +92,15 @@ export async function POST(req: Request) {
         String(metadata.windows_device_code ?? "").trim().toUpperCase() === session.device_code!.toUpperCase();
     });
     if (profiles.length === 0) return storeNoCache(fail("windows_printer_not_assigned", "Owner must assign a Windows-native printer profile first.", 409));
-    const prewarmFastHtml = profiles.some(profile =>
-      asRecord(profile.metadata).windows_html_fast_renderer === true);
+    const coreWarmRenderer=body.action==="claim"&&health.data?.pos_session_id===session.id&&
+      supportsCoreWindowsWarmRenderer(health.data?.runtime_version)&&
+      profiles.some(profile=>asRecord(profile.metadata).windows_html_fast_renderer!==false)&&
+      await coreWindowsRendererHint(session.tenant_id);
+    const profileAllowsWarm=(profile:{metadata:unknown})=>{
+      const meta=asRecord(profile.metadata);
+      return meta.windows_html_fast_renderer === true || (coreWarmRenderer&&meta.windows_html_fast_renderer!==false);
+    };
+    const prewarmFastHtml = profiles.some(profileAllowsWarm);
     // Separate opt-in from HTML prewarm so enabling prewarm on another
     // Windows store never silently raises its Vercel polling frequency.
     const fastIdlePollMs = profiles.some(profile =>
@@ -215,8 +223,7 @@ export async function POST(req: Request) {
           render_mode: resolved.kind === "html" &&
             asRecord(assignedProfile?.metadata).windows_print_render_mode === "native_text"
               ? "native_text" : "html",
-          fast_html: resolved.kind === "html" &&
-            asRecord(assignedProfile?.metadata).windows_html_fast_renderer === true,
+          fast_html: resolved.kind === "html" && Boolean(assignedProfile&&profileAllowsWarm(assignedProfile)),
           text: resolved.kind === "html" && typeof job.payload_text === "string" ? job.payload_text.slice(0, 14_000) : null,
           drawer: resolved.kind === "cash_drawer" ? resolved.drawer : null,
           printer_name: connectedPrinter.selected_printer
