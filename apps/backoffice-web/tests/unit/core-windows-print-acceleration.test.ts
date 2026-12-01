@@ -52,6 +52,11 @@ describe("Core Windows print acceleration",()=>{
     const worker=read("components/printing/windows-native-print-agent.tsx");
     const route=read("app/api/pos/windows-print/agent/route.ts");
     expect(sale).toContain("hasCoreWindowsPrintAcceleration() ? 400 : DINE_IN_KITCHEN_AUTO_SEND_DELAY_MS");
+    expect(sale).toContain("tableQrPollNowRef.current?.()");
+    expect(sale).toContain("hasCoreWindowsPrintAcceleration() ? 0 : 2500");
+    expect(sale).toContain("setInterval(() => void pollTableQrOrders(), 10000)");
+    expect(sale).toContain("if (hasCoreWindowsPrintAcceleration()) return;\n    void primeReceiptPrintFrameRef.current".replace("\\n","\n"));
+    expect(read("lib/printing/windows-local-printer-test.ts")).toContain("candidateHtml.length<=250_000?candidateHtml:printableHtml");
     expect(worker).toContain("response.core_warm_renderer === true && response.prewarm_fast_html === true");
     expect(worker).toContain("verifiedCoreWarm: authenticatedCoreWarmRenderer && job.fast_html === true");
     expect(worker).toContain("if (stopped || inFlight) return;");
