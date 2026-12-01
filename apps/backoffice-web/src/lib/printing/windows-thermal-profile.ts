@@ -37,3 +37,20 @@ export function coreWindowsThermalLayout(paper:58|80,requestedWidth?:unknown,req
   const left=Math.max(0,Math.min(paper-width,(paper-width)/2+offset));
   return {width,left};
 }
+
+/** Only use in the authenticated core Windows receipt path. Keep the
+ * configured outer width and calibrated offset; protect the ink edges and
+ * wrap long labels/amounts instead of hiding or truncating them. */
+export function coreWindowsReceiptFitCss(){
+  return `main.receipt,main.receipt58{box-sizing:border-box;padding-inline:1.5mm;overflow-wrap:anywhere}
+main.receipt .meta-line,main.receipt58 .meta-line{display:grid;grid-template-columns:minmax(0,38%) minmax(0,1fr);gap:1mm}
+main.receipt .summary-line,main.receipt58 .summary-line{display:grid;grid-template-columns:minmax(0,44%) minmax(0,1fr);gap:1mm}
+main.receipt .meta-line>span,main.receipt58 .meta-line>span,main.receipt .summary-line>span,main.receipt .summary-line>strong,main.receipt58 .summary-line>span,main.receipt58 .summary-line>strong{display:block;width:auto;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+main.receipt table,main.receipt58 table{width:100%;max-width:100%;table-layout:fixed}
+main.receipt .col-name,main.receipt58 .col-name{width:52%;overflow-wrap:anywhere}
+main.receipt .col-qty,main.receipt58 .col-qty{width:16%;overflow-wrap:anywhere}
+main.receipt .col-total,main.receipt58 .col-total{width:32%;overflow-wrap:anywhere;word-break:break-word;font-variant-numeric:tabular-nums}
+main.receipt img,main.receipt58 img{max-width:100%;height:auto}
+main.receipt .name,main.receipt58 .name,main.receipt .unit,main.receipt58 .unit{overflow-wrap:anywhere;word-break:break-word}
+@media print{main.receipt,main.receipt58{overflow:visible}html,body{overflow:visible!important}}`;
+}
