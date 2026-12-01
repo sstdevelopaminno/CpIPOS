@@ -3,7 +3,7 @@ import "server-only";
 import type { PaymentMethod } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
 import type { PosSessionRow } from "@/lib/pos-session-guard";
-import {loadCoreWindowsPrintScope,selectCoreWindowsReceiptRoute,isCoreWindowsLocalAlias,mapCoreWindowsKitchenRoutes} from "./windows-core-print-scope";
+import {loadCoreWindowsPrintScope,selectCoreWindowsReceiptRoute,isCoreWindowsLocalAlias,mapCoreWindowsKitchenRoutes,selectCoreWindowsShiftRoute} from "./windows-core-print-scope";
 import {rwThermalLayout} from "./rw-thermal-layout";
 import { readEnv } from "@/lib/env";
 import { enqueuePrintJob, loadReceiptSellerName, processPrintJob, renderKitchenTicketTemplate } from "@/lib/printing/print-service";
@@ -815,6 +815,7 @@ function shiftReportText(args: {
 
 export async function queueRoutedShiftReport(args: {
   auth: AuthContext;
+  session?:PosSessionRow;
   shiftId: string;
   runtimeDeviceCode?: string | null;
   reportHtml?: string | null;
@@ -844,6 +845,7 @@ export async function queueRoutedShiftReport(args: {
   if(isRecyclingDaily)rwThermal=false;
   const mainThermal=args.mainAuto===true && !isRecyclingDaily && recyclingMeta.business_shift_mode!=="optical_daily";
   const thermalShift=rwThermal||mainThermal;
+  const windowsCore=!rwThermal&&!isRecyclingDaily&&recyclingMeta.business_shift_mode!=="optical_daily"&&args.session?await loadCoreWindowsPrintScope(args.session):null;
   if(args.opening&&!thermalShift)throw new Error("rw_shift_print_not_enabled");
   if(args.opening){if(shift.status!=="open")throw new Error("shift_not_open");}
   else {if (shift.status !== "closed") throw new Error("shift_not_closed");}
@@ -944,6 +946,12 @@ export async function queueRoutedShiftReport(args: {
   if (routes.length === 0) {
     routes = await resolvePrinterRoutes({ auth: args.auth, purpose: "receipt", runtimeDeviceCode: args.runtimeDeviceCode, legacyRole: "receipt" });
   }
+  if(windowsCore){
+    const bound=selectCoreWindowsShiftRoute(routes,windowsCore);
+    // Fallback only to a receipt target on this exact Windows device.
+    routes=bound.length?bound:selectCoreWindowsShiftRoute(await resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:windowsCore.deviceCode,legacyRole:"receipt"}),windowsCore);
+    if(!routes.length)throw new Error("windows_core_shift_route_unassigned");
+  }
   if (routes.length === 0) return [];
 
   const jobs = [];
@@ -987,7 +995,7 @@ export async function queueRoutedShiftReport(args: {
     const baseReportHtml = recycled
       ? renderRecyclingDailyShiftCloseHtml(recycled,paper,
           printableWidthMm === undefined ? undefined : {printableWidthMm,offsetMm})
-      : thermalShift ? renderRwShiftSlip({paper,languageCode:language,currencyCode,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
+      : thermalShift ? renderRwShiftSlip({paper,languageCode:language,currencyCode,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm??(windowsCore?56:undefined),offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
     const safeReportHtml = baseReportHtml && productHtml
       ? (/<\/main>/i.test(baseReportHtml) ? baseReportHtml.replace(/<\/main>/i,()=>productHtml+"</main>") : baseReportHtml.replace(/<\/body>/i,()=>productHtml+"</body>"))
       : baseReportHtml;
@@ -1020,7 +1028,7 @@ export async function queueRoutedShiftReport(args: {
  * Stable IDs are identical to the existing first-close route. A duplicate means
  * the previous attempt was accepted; never physically replay it automatically.
  */
-export async function queueRwShiftTransition(args:{auth:AuthContext;shiftId:string;runtimeDeviceCode:string|null;kind:"open"|"close";operator?:string|null;closeSummary?:ReturnType<typeof calculateShiftSalesSummary>&{cutoffAt:string};completedOrderIds?:string[];allowMain?:boolean}):Promise<"not_enabled"|"queued"|"not_configured"|"unknown">{
+export async function queueRwShiftTransition(args:{auth:AuthContext;session?:PosSessionRow;shiftId:string;runtimeDeviceCode:string|null;kind:"open"|"close";operator?:string|null;closeSummary?:ReturnType<typeof calculateShiftSalesSummary>&{cutoffAt:string};completedOrderIds?:string[];allowMain?:boolean}):Promise<"not_enabled"|"queued"|"not_configured"|"unknown">{
  try{
   const rwEnabled=await rwThermalPrintEnabled(args.auth);
   let mainAuto=false;
@@ -1037,7 +1045,7 @@ export async function queueRwShiftTransition(args:{auth:AuthContext;shiftId:stri
   }
   if(!rwEnabled&&!mainAuto)return "not_enabled";
   if(!args.runtimeDeviceCode)return "not_configured";
-  const jobs=await queueRoutedShiftReport({auth:args.auth,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,rwCloseSummary:args.closeSummary,completedOrderIds:args.completedOrderIds,mainAuto,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
+  const jobs=await queueRoutedShiftReport({auth:args.auth,session:args.session,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,rwCloseSummary:args.closeSummary,completedOrderIds:args.completedOrderIds,mainAuto,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
   return jobs.length?"queued":"not_configured";
  }catch(error){
   if(error instanceof Error&&/duplicate key|unique constraint/i.test(error.message))return "queued";
