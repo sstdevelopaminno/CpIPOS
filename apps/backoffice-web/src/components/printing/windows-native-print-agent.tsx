@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { withWindowsAgentDeadline } from "@/lib/printing/windows-agent-request";
 import { confirmWindowsSpoolAck } from "@/lib/printing/windows-spool-ack-recovery";
-import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup, setCoreWindowsPrintAcceleration } from "@/lib/printing/windows-local-printer-test";
 
 type Job = {
   id: string;
@@ -103,6 +103,7 @@ export function WindowsNativePrintAgent() {
         authenticatedClaimReady = true;
         enrolledFastPrinter = response.prewarm_fast_html === true || response.fast_wake === true;
         authenticatedCoreWarmRenderer = response.core_warm_renderer === true && response.prewarm_fast_html === true;
+        setCoreWindowsPrintAcceleration(authenticatedCoreWarmRenderer);
         authenticatedFastIdlePollMs = response.fast_idle_poll_ms === 5000 ? 5000 : null;
         // Only prewarm when the authenticated claim identifies a printer
         // enrolled in fast HTML mode for this exact Windows POS session.
@@ -153,7 +154,8 @@ export function WindowsNativePrintAgent() {
                       reprint: job.reprint === true,
                       plainText: job.text ?? null,
                       renderMode: job.render_mode === "native_text" ? "native_text" : "html",
-                      fastHtml: job.fast_html === true
+                      fastHtml: job.fast_html === true,
+                      verifiedCoreWarm: authenticatedCoreWarmRenderer && job.fast_html === true
                     })
                   : (() => { throw new Error("windows_job_payload_invalid"); })();
               spoolAccepted = true;
@@ -161,7 +163,8 @@ export function WindowsNativePrintAgent() {
               const ackStarted=performance.now();
               const ackPayload = {
                 action: "ack", job_id: job.id, agent_attempt_id: job.agent_attempt_id,
-                provider_job_id: spool.spoolJobId
+                provider_job_id: spool.spoolJobId,
+                ...(authenticatedCoreWarmRenderer?{core_print_timing:{claim_ms:Math.round(claimMs),spool_ms:Math.round(spoolMs),warm_requested:job.kind==="html"&&job.fast_html===true}}:{})
               };
               const acknowledgement = await confirmWindowsSpoolAck(
                 () => command(ackPayload, abort.signal), abort.signal
@@ -199,6 +202,7 @@ export function WindowsNativePrintAgent() {
         // Never increase polling against an unhealthy/unreachable endpoint.
         enrolledFastPrinter = false;
         authenticatedCoreWarmRenderer = false;
+        setCoreWindowsPrintAcceleration(false);
         authenticatedFastIdlePollMs = null;
         // No automatic retries of a claimed print; a later poll only claims a
         // different fresh job. On disconnect, the lease expires and server
@@ -293,6 +297,7 @@ export function WindowsNativePrintAgent() {
     void poll();
     return () => {
       stopped = true;
+      setCoreWindowsPrintAcceleration(false);
       resetWindowsHtmlWarmup();
       window.removeEventListener("pointerdown", onCashierActivity);
       window.removeEventListener("keydown", onCashierActivity);
