@@ -11,16 +11,15 @@ export type CoreWindowsPrintScope={deviceCode:string;selectedPrinter:string};
 export async function loadCoreWindowsPrintScope(session:PosSessionRow):Promise<CoreWindowsPrintScope|null>{
   if(!session.device_id||!session.device_code)return null;
   const db=getSupabaseServiceClient(),primary=getPrimarySupabaseServiceClient();
-  const [health,contracts]=await Promise.all([
-    db.from("pos_device_health_latest").select("runtime_version,peripheral_health,last_seen_at")
+  const health=await db.from("pos_device_health_latest").select("runtime_version,peripheral_health,last_seen_at")
       .eq("tenant_id",session.tenant_id).eq("branch_id",session.branch_id)
       .eq("pos_device_id",session.device_id).eq("pos_session_id",session.id)
-      .eq("device_code",session.device_code).order("last_seen_at",{ascending:false}).limit(1).maybeSingle(),
-    primary.from("tenant_subscription_contracts").select("package_id,ended_at")
-      .eq("tenant_id",session.tenant_id).in("status",["active","trial"]).limit(5)
-  ]);
-  if(health.error||contracts.error)throw new Error("windows_core_print_scope_unavailable");
+      .eq("device_code",session.device_code).order("last_seen_at",{ascending:false}).limit(1).maybeSingle();
+  if(health.error)throw new Error("windows_core_print_scope_unavailable");
   if(!String(health.data?.runtime_version??"").startsWith("cpipos-windows-native-bridge-"))return null;
+  const contracts=await primary.from("tenant_subscription_contracts").select("package_id,ended_at")
+      .eq("tenant_id",session.tenant_id).in("status",["active","trial"]).limit(5);
+  if(contracts.error)throw new Error("windows_core_print_scope_unavailable");
   const active=(contracts.data??[]).filter(c=>!c.ended_at||Date.parse(c.ended_at)>Date.now());
   if(active.length!==1)return null;
   const pkg=await primary.from("subscription_packages").select("code").eq("id",active[0].package_id).maybeSingle();
