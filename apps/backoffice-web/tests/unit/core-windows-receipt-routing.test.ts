@@ -2,7 +2,7 @@ import {describe,expect,it,vi} from "vitest";
 import {readFileSync} from "node:fs";
 vi.mock("server-only",()=>({}));
 vi.mock("@/lib/supabase-admin",()=>({getPrimarySupabaseServiceClient:vi.fn(),getSupabaseServiceClient:vi.fn()}));
-import {selectCoreWindowsReceiptRoute,mapCoreWindowsKitchenRoutes,isCoreWindowsLocalAlias} from "@/lib/printing/windows-core-print-scope";
+import {selectCoreWindowsReceiptRoute,mapCoreWindowsKitchenRoutes,isCoreWindowsLocalAlias,selectCoreWindowsShiftRoute} from "@/lib/printing/windows-core-print-scope";
 import type {ResolvedPrinterRoute} from "@/lib/printing/printer-routing-service";
 import {renderReceiptHtml} from "@/lib/printing/receipt-html-template";
 const scope={deviceCode:"POS001",selectedPrinter:"Xprinter XP-80(Copy 2)"};
@@ -48,6 +48,19 @@ describe("core Windows printer route isolation",()=>{
   const payment=read("app/api/pos/payments/route.ts");
   expect(payment).toContain("paid_at_iso:orderRow.payment_completed_at");
   expect(payment).toContain("row.name?.trim()");
+ });
+ it("prefers an explicitly bound shift report target and never picks the first legacy row",()=>{
+  const report={...bound,purpose:"shift_report" as const,printer:{...bound.printer,id:"report",printer_role:"report" as const}};
+  const foreign={...report,printer:{...report.printer,id:"other",metadata:{target_runtime:"windows_native",windows_device_code:"POS002"}}};
+  expect(selectCoreWindowsShiftRoute([unbound,foreign,bound],scope)).toEqual([bound]);
+  expect(selectCoreWindowsShiftRoute([unbound,bound,report],scope)).toEqual([report]);
+  expect(selectCoreWindowsShiftRoute([unbound,foreign],scope)).toEqual([]);
+  expect(()=>selectCoreWindowsShiftRoute([bound,{...bound,printer:{...bound.printer,id:"second"}}],scope)).toThrow("windows_core_shift_route_ambiguous");
+  const read=(path:string)=>readFileSync(new URL("../../src/"+path,import.meta.url),"utf8");
+  const routed=read("lib/printing/routed-print-service.ts");
+  const shift=routed.slice(routed.indexOf("export async function queueRoutedShiftReport("));
+  expect(shift.indexOf("selectCoreWindowsShiftRoute(routes,windowsCore)")).toBeLessThan(shift.indexOf("args.autoFirst ? routes.slice(0, 1) : routes"));
+  for(const route of ["open","close","[shiftId]/print"])expect(read("app/api/pos/shifts/"+route+"/route.ts")).toContain("session:scope.session");
  });
  it("keeps explicitly configured copies on the verified target",()=>{
   const configured=route("one",{target_runtime:"windows_native",windows_device_code:"POS001"},2);
