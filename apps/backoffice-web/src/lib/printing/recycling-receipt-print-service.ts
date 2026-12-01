@@ -2,6 +2,7 @@ import {priceUnitLabel} from "@/lib/recycling-price-units";
 import "server-only";
 
 import type { AuthContext } from "@/lib/auth-context";
+import { getCurrentLanguage, type Language } from "@/lib/i18n";
 import { readEnv } from "@/lib/env";
 import { enqueuePrintJob, processPrintJob } from "@/lib/printing/print-service";
 import { resolvePrinterRoutes } from "@/lib/printing/printer-routing-service";
@@ -33,6 +34,7 @@ const unitNames: Record<string,string> = { kg:"กก.",khid:"ขีด",g:"ก�
  * Only labels, weight units, settlement direction and VOID language differ. */
 export function renderRecyclingSharedReceipt(args: {
   width: 58 | 80;
+  languageCode?: Language;
   visibility?:ReceiptVisibility;
   shop: string;
   branch: string;
@@ -56,9 +58,11 @@ export function renderRecyclingSharedReceipt(args: {
   thermalOffsetMm?: number;
   thermalPrintableWidthMm?: number;
 }) {
+  const lang=args.languageCode??"th";
+  const L=(th:string,en:string,lo:string)=>lang==="en"?en:lang==="lo"?lo:th;
   const isBuy = args.direction === "buy";
   const isCredit = args.settlement === "credit";
-  const heading = isBuy ? "รับซื้อวัสดุรีไซเคิล" : "ขายออกวัสดุรีไซเคิล";
+  const heading = isBuy ? L("รับซื้อวัสดุรีไซเคิล","Recycling purchase","ຮັບຊື້ວັດສະດຸຣີໄຊເຄິນ") : L("ขายออกวัสดุรีไซเคิล","Recycling sale","ຂາຍວັດສະດຸຣີໄຊເຄິນ");
   const isTaxRecorded=!isBuy&&args.taxState==="vat_recorded";
   const base=Number(args.baseMinor ?? args.totalMinor);
   const vat=isTaxRecorded?Number(args.vatMinor ?? 0):0;
@@ -70,8 +74,8 @@ export function renderRecyclingSharedReceipt(args: {
   // Only settled cash or verified transfers receive "ใบเสร็จ". Historical
   // credit documents remain evidence of outstanding payable/receivable.
   const documentTitle = isCredit
-    ? (isBuy ? "หลักฐานรับซื้อวัสดุรีไซเคิล" : "หลักฐานขายออกวัสดุรีไซเคิล")
-    : (isBuy ? "ใบเสร็จรับซื้อวัสดุรีไซเคิล" : "ใบเสร็จขายออกวัสดุรีไซเคิล");
+    ? (isBuy ? L("หลักฐานรับซื้อวัสดุรีไซเคิล","Recycling purchase record","ຫຼັກຖານຮັບຊື້ວັດສະດຸ") : L("หลักฐานขายออกวัสดุรีไซเคิล","Recycling sales record","ຫຼັກຖານຂາຍວັດສະດຸ"))
+    : (isBuy ? L("ใบเสร็จรับซื้อวัสดุรีไซเคิล","Recycling purchase receipt","ໃບຮັບເງິນຮັບຊື້ວັດສະດຸ") : L("ใบเสร็จขายออกวัสดุรีไซเคิล","Recycling sales receipt","ໃບຮັບເງິນຂາຍວັດສະດຸ"));
   return renderReceiptHtml({
     paperWidthMm:args.width,
     visibility:args.visibility,
@@ -80,16 +84,16 @@ export function renderRecyclingSharedReceipt(args: {
     thermalOffsetMm:args.thermalOffsetMm,
     thermalPrintableWidthMm:args.thermalPrintableWidthMm,
     currencyCode:"THB",
-    languageCode:"th",
+    languageCode:lang,
     storeName:args.shop,
     branchName:args.branch,
     storeAddress:args.storeAddress,
     storePhone:args.storePhone,
     logoUrl:args.logoUrl,
     sellerName:args.counterparty,
-    sellerLabel:isBuy ? "ผู้ขายวัสดุ" : "ผู้ซื้อวัสดุ",
+    sellerLabel:isBuy ? L("ผู้ขายวัสดุ","Material seller","ຜູ້ຂາຍວັດສະດຸ") : L("ผู้ซื้อวัสดุ","Material buyer","ຜູ້ຊື້ວັດສະດຸ"),
     orderNo:args.receiptNo,
-    modeLabel:isBuy ? "รับซื้อเข้าร้าน" : "ขายออก",
+    modeLabel:isBuy ? L("รับซื้อเข้าร้าน","Purchase","ຮັບຊື້") : L("ขายออก","Sale","ຂາຍອອກ"),
     documentHeading:documentTitle,
     paidAtIso:args.createdAt,
     items:args.lines.map(line=>({
@@ -108,17 +112,17 @@ export function renderRecyclingSharedReceipt(args: {
     // A Recycling purchase is a cash payout, not cash received/change.
     hideCashTenderBreakdown:isBuy,
     documentNotice:isTaxRecorded
-      ? "VAT 7% บันทึกจากบิลเดิม · ไม่ใช่ใบกำกับภาษี หากต้องการใบกำกับภาษี กรุณาติดต่อฝ่ายบัญชี"
-      : args.taxNotice??RECYCLING_RECEIPT_ACCOUNTING_NOTICE,
+      ? L("VAT 7% บันทึกจากบิลเดิม · ไม่ใช่ใบกำกับภาษี หากต้องการใบกำกับภาษี กรุณาติดต่อฝ่ายบัญชี","VAT 7% recorded on original bill · Not a tax invoice. Contact accounting for a tax invoice.","VAT 7% ຕາມບິນເດີມ · ບໍ່ແມ່ນໃບກຳກັບພາສີ. ຕິດຕໍ່ຝ່າຍບັນຊີ.")
+      : args.taxNotice??(lang==="th"?RECYCLING_RECEIPT_ACCOUNTING_NOTICE:recyclingReceiptTaxNotice(null,lang)),
     voidWarning:args.status === "voided"
-      ? `เอกสารยกเลิก VOID — ไม่ใช้ยืนยันธุรกรรมที่ยังมีผล (${args.voidReason ?? "ยกเลิก"})` : null,
+      ? `${L("เอกสารยกเลิก VOID — ไม่ใช้ยืนยันธุรกรรมที่ยังมีผล","VOID — Not valid evidence of an active transaction","VOID — ບໍ່ໃຊ້ຢືນຢັນທຸລະກຳທີ່ຍັງມີຜົນ")} (${args.voidReason ?? L("ยกเลิก","Cancelled","ຍົກເລີກ")})` : null,
     // Credit records document the receivable/payable, not an actual cash movement.
     paymentHeading:isCredit
-      ? (isBuy ? "ยอดค้างจ่ายผู้ขาย" : "ยอดค้างรับจากผู้ซื้อ")
-      : (isBuy ? "จ่ายเงิน" : "รับชำระเงิน"),
+      ? (isBuy ? L("ยอดค้างจ่ายผู้ขาย","Amount payable to seller","ຍອດຄ້າງຈ່າຍຜູ້ຂາຍ") : L("ยอดค้างรับจากผู้ซื้อ","Amount receivable from buyer","ຍອດຄ້າງຮັບຈາກຜູ້ຊື້"))
+      : (isBuy ? L("จ่ายเงิน","Payment out","ຈ່າຍເງິນ") : L("รับชำระเงิน","Payment received","ຮັບຊຳລະເງິນ")),
     footerText:isCredit
-      ? `${heading} · เครดิต/ค้างชำระ — ยังไม่มีการรับหรือจ่ายเงินจริง · CpiPOS · น้ำหนักตามเครื่องชั่งภายนอก`
-      : `${heading} · CpiPOS · น้ำหนักตามเครื่องชั่งภายนอก`
+      ? `${heading} · ${L("เครดิต/ค้างชำระ — ยังไม่มีการรับหรือจ่ายเงินจริง","Credit — No money received or paid","ເຊື່ອ — ຍັງບໍ່ໄດ້ຮັບຫຼືຈ່າຍເງິນ")} · CpiPOS · ${L("น้ำหนักตามเครื่องชั่งภายนอก","Weight from external scale","ນ້ຳໜັກຈາກເຄື່ອງຊັ່ງພາຍນອກ")}`
+      : `${heading} · CpiPOS · ${L("น้ำหนักตามเครื่องชั่งภายนอก","Weight from external scale","ນ້ຳໜັກຈາກເຄື່ອງຊັ່ງພາຍນອກ")}`
   });
 }
 
@@ -130,7 +134,7 @@ export async function queueRoutedRecyclingReceipt(args: {
 }) {
   if (!args.auth.tenantId || !args.auth.branchId) throw new Error("recycling_printer_scope_required");
   const db = getSupabaseServiceClient();
-  const [tx, lines, tenant, branch] = await Promise.all([
+  const [tx, lines, tenant, branch, languageCode] = await Promise.all([
     db.from("recycling_transactions")
       .select(process.env.RECYCLING_DIRECT_DATE_EDIT_ENABLED==="1"?"id,receipt_no,direction,settlement,counterparty_name,total_minor,base_minor,vat_minor,tax_state,status,void_reason,created_at:effective_document_at":"id,receipt_no,direction,settlement,counterparty_name,total_minor,base_minor,vat_minor,tax_state,status,void_reason,created_at")
       .eq("id",args.transactionId).eq("tenant_id",args.auth.tenantId).eq("branch_id",args.auth.branchId).maybeSingle(),
@@ -140,7 +144,7 @@ export async function queueRoutedRecyclingReceipt(args: {
       .eq("branch_id",args.auth.branchId).order("line_no"),
     db.from("tenants").select("name,display_name").eq("id",args.auth.tenantId).maybeSingle(),
     db.from("branches").select("name").eq("id",args.auth.branchId)
-      .eq("tenant_id",args.auth.tenantId).maybeSingle()
+      .eq("tenant_id",args.auth.tenantId).maybeSingle(),getCurrentLanguage()
   ]);
   if (tx.error || !tx.data || !["posted","voided"].includes(tx.data.status)) throw new Error("recycling_receipt_not_found");
   if (lines.error || !lines.data?.length) throw new Error("recycling_receipt_lines_missing");
@@ -158,7 +162,7 @@ export async function queueRoutedRecyclingReceipt(args: {
   ]);
   const taxNotice=tx.data.tax_state==="vat_recorded"
     ?"บันทึกภาษีขาย VAT 7% ตามยอดในบิล · ไม่ใช่ใบกำกับภาษี"
-    :recyclingReceiptTaxNotice(taxSettings);
+    :recyclingReceiptTaxNotice(taxSettings,languageCode);
   const shop = tenant.data?.display_name || tenant.data?.name ||
     storeProfile?.display_name || storeProfile?.name || "ร้านวัสดุรีไซเคิล";
   const branchName = branch.data?.name ?? "สาขา";
@@ -198,7 +202,7 @@ export async function queueRoutedRecyclingReceipt(args: {
         Number.isFinite(rawPrintable) && rawPrintable>=56 && rawPrintable<=70
           ? rawPrintable : undefined;
       const html=renderRecyclingSharedReceipt({
-        width:route.printer.paper_width_mm,shop,branch:branchName,visibility,
+        width:route.printer.paper_width_mm,shop,branch:branchName,visibility,languageCode,
         centerOnPaper,thermalOffsetMm,thermalPrintableWidthMm,
         receiptNo:tx.data.receipt_no,direction:tx.data.direction,
         status:tx.data.status,voidReason:tx.data.void_reason,
@@ -250,6 +254,7 @@ export async function queueRoutedRecyclingReceipt(args: {
         },
         metadata:{
           request_source:"recycling_receipt_reprint",
+          language_code:languageCode,
           routing_source:route.source,
           routing_purpose:route.purpose,
           routing_printer_device_id:route.printerDeviceId,
