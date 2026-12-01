@@ -1,6 +1,7 @@
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { PaymentMethod } from "@pos/shared-types";
 import { after } from "next/server";
+import { getCurrentLanguage } from "@/lib/i18n";
 import { appendAuditLog } from "@/lib/audit-log";
 import { filterBillingDocumentItems } from "@/lib/billing-document-policy";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
@@ -276,6 +277,8 @@ export async function POST(req: Request) {
     console.info("[pos-payment] payment_saved", { order_id: body.order_id, request_group_id: requestGroupId, payment_method: paymentMethod });
 
     if (!duplicatePaymentReplay) {
+      // Capture the authenticated request UI language before Next.js after().
+      const receiptLanguage = await getCurrentLanguage();
       // Start the read-only print preflight immediately after the payment has been persisted.
       // The promise is consumed inside `after()`, so payment response latency stays decoupled
       // while the receipt queue no longer waits for these independent reads to start.
@@ -350,7 +353,8 @@ export async function POST(req: Request) {
               order: { id: orderRow.id, order_no: orderRow.order_no, total_amount: Number(orderRow.total_amount), discount_amount: Number(orderRow.discount_amount ?? 0), notes: orderRow.notes, cash_received: receivedAmount, change_amount: changeAmount },
               items: (itemRows ?? []).map((row) => ({ product_name: ((row.products as { name?: string } | null)?.name ?? "Item").toString(), quantity: Number(row.quantity), unit_price: Number(row.unit_price), line_total: Number(row.line_total), note: row.notes })),
               paymentMethod,
-              sellerName: scope.user.full_name ?? null
+              sellerName: scope.user.full_name ?? null,
+              languageCode: receiptLanguage
             });
             console.info("[pos-payment] receipt_print_queued", { order_id: body.order_id, request_group_id: requestGroupId, print_jobs_queued: receiptJobs.length });
 
