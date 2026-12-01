@@ -18,13 +18,14 @@ describe("RW stock toolbar",()=>{
   expect(parseRwArchiveCommand(cmd).productIds).toEqual([p,q]);
   for(const patch of [{branchId:"x"},{requestId:"x"},{productIds:[]},{productIds:[p,p]},{productIds:[p,"foreign"]},{productIds:Array(MAX_RW_ARCHIVE_PRODUCTS+1).fill(p)},{pin:""},{tenantId:"foreign"},{actorId:"foreign"}])expect(()=>parseRwArchiveCommand({...cmd,...patch})).toThrow();
  });
- it("keeps scanner Enter separate from submit and preserves the existing PIN workflow",()=>{
+ it("keeps scanner Enter separate from submit and uses session authorization",()=>{
   const s=read("components/pos-preview/rw-branch-stock-adjustment.tsx");
   expect(s).toContain('if(e.key==="Enter"){e.preventDefault()');
   expect(s).toContain("quantityRef.current?.focus()");
   expect(s).toContain('type="submit"');
-  expect(s).toContain("parseRwBranchStockAdjustment(payload)");
-  expect(s).toContain("autoComplete=\"new-password\"");
+  expect(s).toContain("parseRwSessionStockAdjustment(payload)");
+  expect(s).not.toContain("Owner/manager PIN");
+  expect(s).toContain("/api/backoffice/rw-live-branch-stock/session");
  });
  it("keeps delete actions scoped to RW and never calls legacy catalog mutations",()=>{
   const table=read("components/pos-preview/stock-products-table.tsx");
