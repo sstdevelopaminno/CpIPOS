@@ -29,9 +29,16 @@ function windowsRuntime(): Runtime | null {
 // acknowledged a non-printing warmup. Reset when the authorized agent changes.
 let warmedRuntimeToken: string | null = null;
 let warmupGeneration = 0;
+let warming: {token:string;generation:number;promise:Promise<void>}|null=null;
 export function resetWindowsHtmlWarmup(): void {
   warmedRuntimeToken = null;
   warmupGeneration += 1;
+  warming=null;
+}
+
+export function selectedWindowsPrinterName(): string | null {
+  const runtime=windowsRuntime() as (Runtime & {windows_printer?:string}) | null;
+  return typeof runtime?.windows_printer==="string" && runtime.windows_printer.trim() ? runtime.windows_printer.trim() : null;
 }
 
 export function hasLocalWindowsPrintBridge(): boolean {
@@ -290,6 +297,9 @@ export async function prewarmWindowsHtmlRenderer(): Promise<void> {
       url.port !== "3210" || url.pathname !== "/health" ||
       url.username || url.password || url.search || url.hash) return;
   const generation = warmupGeneration;
+  if(warmedRuntimeToken===runtime.bridge_token)return;
+  if(warming?.token===runtime.bridge_token&&warming.generation===generation)return warming.promise;
+  const task=(async()=>{
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 22_000);
   try {
@@ -309,6 +319,9 @@ export async function prewarmWindowsHtmlRenderer(): Promise<void> {
   } finally {
     window.clearTimeout(timer);
   }
+  })();
+  warming={token:runtime.bridge_token,generation,promise:task};
+  try{await task;}finally{if(warming?.promise===task)warming=null;}
 }
 
 /**
