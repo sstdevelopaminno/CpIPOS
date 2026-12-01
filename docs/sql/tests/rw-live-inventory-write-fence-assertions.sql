@@ -25,9 +25,10 @@ do $p$declare tbl text;begin
   execute format('create policy fixture_existing_branch_access on public.%I for all to authenticated using (true) with check (true)',tbl);
  end loop;
 end$p$;
+\ir ../../../supabase/migrations/20261201035650_rw_inventory_write_fence_default_off.sql
 insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref) values
 ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','disabled','00000000-0000-0000-0000-000000000031','synthetic write fence');
-\ir ../rw-live-inventory-write-fence-candidate.sql
+
 set local role authenticated;
 do $test$
 declare tbl text; n integer; t uuid:='00000000-0000-0000-0000-000000000001'; other_t uuid:='00000000-0000-0000-0000-000000000002'; b uuid:='00000000-0000-0000-0000-000000000011'; row_json jsonb;
