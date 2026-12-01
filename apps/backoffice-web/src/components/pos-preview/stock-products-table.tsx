@@ -891,7 +891,6 @@ const headerTools = (
   return (
     <div className="min-w-0">
       {toolbarTarget ? createPortal(headerTools, toolbarTarget) : null}
-      {retailWholesale&&!rwAtomicUat&&canManageCatalog&&!rwBranchStockEnabled&&<p role="status" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{th?"ระบบยอดยกมาและปรับเพิ่ม/ตัดสต๊อกของสาขานี้ยังไม่ได้รับอนุมัติ ไม่สามารถบันทึกได้ กรุณาติดต่อฝ่ายบริการ":"Opening balance and count adjustments are not released for this branch. Contact support."}</p>}
       {rwAtomicUat&&<p role="status" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs">{th?"UAT: ปรับสต๊อกผ่าน PIN เท่านั้น การแก้ไขแค็ตตาล็อกเดิมถูกระงับ":"UAT: PIN stock adjustment only; legacy catalogue edits are blocked."}</p>}
       {retailWholesale&&<section aria-label={th?"ค้นหาสินค้าในสาขา":"Search branch products"} className="mb-3 grid items-end gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-[minmax(0,1fr)_minmax(140px,220px)_auto]">
         <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"ค้นหาชื่อสินค้า / SKU / บาร์โค้ด":"Search name / SKU / barcode"}<input type="search" value={productSearchText} onChange={e=>{setProductSearchText(e.target.value);setCurrentPage(1);}} placeholder={th?"พิมพ์หรือสแกนบาร์โค้ด...":"Type or scan barcode..."} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"/></label>
