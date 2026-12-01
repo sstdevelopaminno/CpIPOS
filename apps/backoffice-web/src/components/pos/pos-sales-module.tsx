@@ -1756,9 +1756,11 @@ async function fetchJsonWithTimeout<TBody extends ApiErrorBody>(
         if (
           requestUrl.includes("/api/pos/payments") ||
           requestUrl.includes("/api/pos/payment-notice") ||
-          requestUrl.includes("/api/pos/cash-drawer/open")
+          requestUrl.includes("/api/pos/cash-drawer/open") ||
+          requestUrl.includes("/api/pos/sales") || requestUrl.includes("/kitchen-dispatch")
         ) {
           wakeNativePrintAgent();
+          if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
         }
       }
       return { response, body };
@@ -2498,6 +2500,7 @@ export function PosSalesModule({
   const dineInAutoSendInFlightRef = useRef<Set<string>>(new Set());
   const dineInAutoSendNoticeTimerRef = useRef<number | null>(null);
   const dineInCashierMutationVersionRef = useRef<Record<string, number>>({});
+  const dineInMutationNamespaceRef = useRef<string|null>(null);
   const dineInCommittedMutationVersionRef = useRef<Record<string, number>>({});
   const cartPersistTimerRef = useRef<number | null>(null);
   const heldPersistTimerRef = useRef<number | null>(null);
@@ -6940,10 +6943,12 @@ export function PosSalesModule({
         return;
       }
 
-      const latestTaxSettings = await refreshTaxSettings();
+      // The server recalculates tax using current settings; avoid a serial network read before each Windows kitchen round.
+      const latestTaxSettings = hasLocalWindowsPrintBridge() ? job.taxSettings : await refreshTaxSettings();
       const effectiveTaxBreakdown = calculateClientTaxBreakdown(job.taxBaseTotal, latestTaxSettings ?? job.taxSettings);
+      dineInMutationNamespaceRef.current ??= crypto.randomUUID();
       const payload = buildCheckoutSubmitPayload({
-        idempotencyKey: `pos-dine-cashier-${tableId}-${encodeURIComponent(job.signature).slice(0, 120)}`,
+        idempotencyKey: `pos-dine-cashier-${tableId}-${dineInMutationNamespaceRef.current}-${job.cashierMutationVersion}`,
         activeOrder: job.activeOrder?.status === "queued" ? job.activeOrder : null,
         shiftId: job.shiftId,
         orderType: "dine_in",
@@ -6956,13 +6961,21 @@ export function PosSalesModule({
       payload.payload.tax_total = effectiveTaxBreakdown.tax_total;
       payload.payload.grand_total = effectiveTaxBreakdown.grand_total;
       payload.payload.tax_lines = effectiveTaxBreakdown.lines;
+      if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const syncedOrder = await submitOrder(payload, { applyUiResult: false });
       if (syncedOrder) {
+        if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
         committedDineInCartByTableIdRef.current = {
           ...committedDineInCartByTableIdRef.current,
           [tableId]: cloneCartItems(job.cart)
         };
-        rememberDineInDraft(tableId, job.cart);
+        const nextJob=dineInAutoSendJobsRef.current.get(tableId);
+        // A later edit made during the request must use the committed order ID,
+        // not a stale pre-create snapshot, and must retain its unsent draft.
+        if(nextJob&&nextJob.cashierMutationVersion>job.cashierMutationVersion){
+          dineInAutoSendJobsRef.current.set(tableId,{...nextJob,activeOrder:syncedOrder});
+          rememberDineInDraft(tableId,nextJob.cart);
+        }else rememberDineInDraft(tableId,job.cart);
         commitDineInCashierMutation(tableId, job.cashierMutationVersion);
         if (selectedTableRef.current?.id === tableId) {
           setActiveOrder(syncedOrder);
@@ -6976,7 +6989,7 @@ export function PosSalesModule({
     } finally {
       dineInAutoSendInFlightRef.current.delete(tableId);
       const latestJob = dineInAutoSendJobsRef.current.get(tableId);
-      if (!latestJob || latestJob.signature === job.signature) {
+      if (!latestJob || latestJob.cashierMutationVersion <= job.cashierMutationVersion) {
         dineInAutoSendJobsRef.current.delete(tableId);
       } else {
         scheduleDineInKitchenAutoSend(latestJob, 250);
@@ -7012,6 +7025,7 @@ export function PosSalesModule({
     }
     setTableQrReview({ ...review, busy: true, error: null });
     try {
+      if(action==="accept"&&hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const response = await fetch(`/api/pos/tables/${review.tableId}/qr-orders`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -7022,9 +7036,10 @@ export function PosSalesModule({
           accepted_item_indexes: action === "accept" ? review.acceptedIndexes : null
         })
       });
-      const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+      const body = (await response.json().catch(() => null)) as { data?:{kitchen_sent?:boolean;kitchen_error?:string|null;kitchen_auto_print_enabled?:boolean};error?: { message?: string } } | null;
       if (!response.ok) throw new Error(body?.error?.message || "QR review failed");
-      pushSubmitMessage(action === "accept" ? `ส่งรายการ QR เข้าครัวแล้ว: ${review.tableCode}` : `ปฏิเสธรายการ QR แล้ว: ${review.tableCode}`);
+      if(action==="accept"&&hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+      pushSubmitMessage(action === "accept" ? (body?.data?.kitchen_sent===true ? `รับรายการ QR เข้าครัวแล้ว: ${review.tableCode}` : `รับรายการ QR แล้ว แต่ยังยืนยันส่งครัวไม่ได้: ${review.tableCode} — ตรวจสอบคิวครัว`) : `ปฏิเสธรายการ QR แล้ว: ${review.tableCode}`);
       tableQrReviewTerminalRef.current.add(review.submissionId);
       setTableQrReviewQueue((queue) => {
         const remaining = queue.filter((item) => item.submissionId !== review.submissionId && !tableQrReviewTerminalRef.current.has(item.submissionId));
@@ -8684,8 +8699,8 @@ export function PosSalesModule({
     }
 
     return (
-      <div className="min-w-0">
-        <div className={opticalRetailActive?"max-w-full overflow-x-auto overscroll-x-contain":"min-w-0"} tabIndex={opticalRetailActive?0:undefined}>
+      <div className="min-w-0 min-h-0 flex flex-col overflow-hidden">
+        <div className={opticalRetailActive?"max-w-full overflow-x-auto overscroll-x-contain min-h-0 flex flex-col overflow-y-auto":"min-w-0 min-h-0 flex flex-col overflow-hidden"} tabIndex={opticalRetailActive?0:undefined}>
           <div className={`posui-cart-items ${cart.length > 5 ? "posui-cart-items--capped" : ""}`}
             style={opticalRetailActive?{minWidth:720}:undefined}>
         {cart.map((item) => {

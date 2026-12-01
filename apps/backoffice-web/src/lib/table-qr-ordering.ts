@@ -2,6 +2,7 @@ import "server-only";
 
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import QRCode from "qrcode";
+import type {PosSessionRow} from "@/lib/pos-session-guard";
 import type { AuthContext } from "@/lib/auth-context";
 import { readRequiredEnv } from "@/lib/env";
 import { isRestaurantQrKitchenHardeningEnabled } from "@/lib/restaurant-qr-profile";
@@ -495,7 +496,7 @@ export async function hasSubmittedFoodOrderForContext(context: QrContext, supaba
   return Boolean(data?.length);
 }
 
-async function queueTableQrKitchenPrints(args: { context: QrContext; orderId: string; requestId: string }) {
+async function queueTableQrKitchenPrints(args: { context: QrContext; orderId: string; requestId: string;session?:PosSessionRow }) {
   try {
     await queueMissingKitchenPrintJobsForOrder({
       auth: {
@@ -505,7 +506,7 @@ async function queueTableQrKitchenPrints(args: { context: QrContext; orderId: st
         branchRole: "staff",
         platformRole: "tenant_user"
       },
-      orderId: args.orderId
+      orderId: args.orderId,session:args.session,runtimeDeviceCode:args.session?.device_code
     });
   } catch (error) {
     console.warn("[table-qr-ordering] kitchen print recovery failed", {
@@ -822,6 +823,7 @@ async function loadAlreadyReviewedQrResult(args: {
   submission: PendingQrSubmissionRow;
   action: ReviewPendingQrOrderAction;
   actorUserId?: string;
+  session?:PosSessionRow;
   supabase: ReturnType<typeof getSupabaseServiceClient>;
 }) {
   if (!isTerminalQrReviewStatus(args.submission.review_status)) throw new Error("QR_REVIEW_CONFIRM_IN_PROGRESS");
@@ -834,7 +836,7 @@ async function loadAlreadyReviewedQrResult(args: {
       eventKey: `qr-review-confirm:${args.submission.id}`,
       action: "new",
       actorUserId: args.actorUserId ?? null,
-      actorRole: "staff"
+      actorRole: "staff",session:args.session
     });
     const kitchenSent = kitchen.ok && kitchen.routedZoneCount > 0;
     const result = await loadOrderTotalsForQrResult({
@@ -879,6 +881,7 @@ export async function reviewPendingTableQrOrder(args: {
   action: ReviewPendingQrOrderAction;
   requestId: string;
   acceptedItemIndexes?: number[] | null;
+  session?:PosSessionRow;
 }) {
   const tenantId = args.auth.tenantId;
   const branchId = args.auth.branchId;
@@ -902,7 +905,7 @@ export async function reviewPendingTableQrOrder(args: {
   }
 
   if (isTerminalQrReviewStatus(submission.review_status)) {
-    return loadAlreadyReviewedQrResult({ context, submission, action: args.action, actorUserId: args.auth.userId, supabase });
+    return loadAlreadyReviewedQrResult({ context, submission, action: args.action, actorUserId: args.auth.userId,session:args.session, supabase });
   }
 
   const payload = submission.payload && typeof submission.payload === "object" ? submission.payload : {};
@@ -923,7 +926,7 @@ export async function reviewPendingTableQrOrder(args: {
       .select("id,qr_session_id,order_id,request_id,review_status,payload,subtotal,kitchen_submission_id")
       .maybeSingle<PendingQrSubmissionRow>();
     if (rejectError) throw new Error(rejectError.message);
-    if (!rejected) return loadAlreadyReviewedQrResult({ context, submission, action: args.action, actorUserId: args.auth.userId, supabase });
+    if (!rejected) return loadAlreadyReviewedQrResult({ context, submission, action: args.action, actorUserId: args.auth.userId,session:args.session, supabase });
     invalidatePosBranchRuntimeCaches({ tenantId, branchId });
     return { submission_id: args.submissionId, review_status: "rejected", kitchen_sent: false, already_reviewed: false, review_conflict: false };
   }
@@ -934,7 +937,7 @@ export async function reviewPendingTableQrOrder(args: {
       eventKey: `qr-review-confirm:${args.submissionId}`,
       action: "new",
       actorUserId: args.auth.userId,
-      actorRole: "staff"
+      actorRole: "staff",session:args.session
     });
     const kitchenSent = kitchen.ok && kitchen.routedZoneCount > 0;
     const result = await loadOrderTotalsForQrResult({ context, submissionId: submission.id, orderId: submission.order_id, duplicateRequest: true, supabase });
@@ -964,7 +967,7 @@ export async function reviewPendingTableQrOrder(args: {
     .select("id")
     .maybeSingle<{ id: string }>();
   if (claimError) throw new Error(claimError.message);
-  if (!claimed) return loadAlreadyReviewedQrResult({ context, submission, action: args.action, actorUserId: args.auth.userId, supabase });
+  if (!claimed) return loadAlreadyReviewedQrResult({ context, submission, action: args.action, actorUserId: args.auth.userId,session:args.session, supabase });
 
   try {
     const { data, error } = await supabase.rpc("submit_table_qr_order_tx", {
@@ -1004,10 +1007,10 @@ export async function reviewPendingTableQrOrder(args: {
       eventKey: `qr-review-confirm:${args.submissionId}`,
       action: "new",
       actorUserId: args.auth.userId,
-      actorRole: "staff"
+      actorRole: "staff",session:args.session
     });
     const kitchenSent = kitchen.ok && kitchen.routedZoneCount > 0;
-    if (kitchenSent) await queueTableQrKitchenPrints({ context, orderId: row.order_id, requestId: buildQrReviewKitchenConfirmRequestId(args.submissionId) });
+    if (kitchenSent) await queueTableQrKitchenPrints({ context, orderId: row.order_id, requestId: buildQrReviewKitchenConfirmRequestId(args.submissionId),session:args.session });
     invalidatePosBranchRuntimeCaches({ tenantId, branchId });
     return { ...row, submission_id: args.submissionId, review_status: reviewStatus, kitchen_pending_review: false,
       kitchen_sent: kitchenSent, kitchen_error: kitchenSent ? null : kitchen.ok ? "KITCHEN_ROUTE_MISSING" : kitchen.message,

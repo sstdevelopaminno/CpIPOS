@@ -49,10 +49,16 @@ function wait(ms: number) {
 /** Retry only transient feature-service failures; a 401/403 is authoritative.
  * Never use localStorage grants or a disabled legacy selling mode as fallback.
  */
+async function boundedStartupFetch(url:string,init:RequestInit,timeoutMs=8000){
+  const controller=new AbortController();
+  const timer=window.setTimeout(()=>controller.abort(),timeoutMs);
+  try{return await fetch(url,{...init,signal:controller.signal});}finally{window.clearTimeout(timer);}
+}
+
 async function readFreshStartupFeatures(isCancelled: () => boolean): Promise<PosFeaturesSnapshot | null> {
   for (let attempt = 0; attempt <= FEATURE_RETRY_DELAYS_MS.length && !isCancelled(); attempt += 1) {
     try {
-      const response = await fetch(FEATURES_API, {
+      const response = await boundedStartupFetch(FEATURES_API, {
         method: "GET",
         credentials: "same-origin",
         cache: "no-store"
@@ -144,6 +150,9 @@ export function PosInitialSalesModeController({
       if (cancelled) return;
       if (!scope) return fail("POS-START-SCOPE");
 
+      // Independent authenticated read-only startup requests overlap; features remain the only authorization gate.
+      const profileTask=fetchCurrentProductProfile(scope.tenantId).catch(()=>null);
+      const orderTask=boundedStartupFetch(SALES_MODE_ORDER_API,{method:"GET",credentials:"same-origin",cache:"no-store"}).then(async response=>response.ok?parseModeOrder(await response.json().catch(()=>null)):null).catch(()=>null);
       const payload = await readFreshStartupFeatures(() => cancelled);
       if (cancelled) return;
       if (!payload?.data) return fail("POS-START-FEATURES");
@@ -166,7 +175,7 @@ export function PosInitialSalesModeController({
       };
       let productProfile = readCachedProductProfile(scope.tenantId);
       try {
-        const fetchedProfile = await fetchCurrentProductProfile(scope.tenantId);
+        const fetchedProfile = await profileTask;
         if (fetchedProfile) productProfile = fetchedProfile;
       } catch {
         // A profile lookup cannot grant a disabled CUSTOM mode.
@@ -174,11 +183,8 @@ export function PosInitialSalesModeController({
       if (cancelled) return;
       let order: PosSalesMode[] | null = null;
       try {
-        const response = await fetch(SALES_MODE_ORDER_API, {
-          method: "GET", credentials: "same-origin", cache: "no-store"
-        });
-        if (response.ok) {
-          order = parseModeOrder(await response.json().catch(() => null));
+        order = await orderTask;
+        if (order) {
           if (order) {
             try {
               window.localStorage.setItem(buildPosSalesModeOrderStorageKey(scope), JSON.stringify(order));
