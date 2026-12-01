@@ -148,7 +148,7 @@ export async function queueRoutedRecyclingReceipt(args: {
       .eq("branch_id",args.auth.branchId).order("line_no"),
     db.from("tenants").select("name,display_name").eq("id",args.auth.tenantId).maybeSingle(),
     db.from("branches").select("name").eq("id",args.auth.branchId)
-      .eq("tenant_id",args.auth.tenantId).maybeSingle(),getCurrentLanguage()
+      .eq("tenant_id",args.auth.tenantId).maybeSingle(),getCurrentLanguage().catch(()=>"th" as const)
   ]);
   if (tx.error || !tx.data || !["posted","voided"].includes(tx.data.status)) throw new Error("recycling_receipt_not_found");
   if (lines.error || !lines.data?.length) throw new Error("recycling_receipt_lines_missing");
