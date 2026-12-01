@@ -274,12 +274,9 @@ export default async function PosStockPage({
       if(registry.error)throw new Error("Failed to load bulk catalogue categories.");
       const bulkCategories=mergeCategoryCountItems((registry.data??[]).map(r=>({name:String(r.name??""),productCount:0})),th?"th":"en");
       const manage=canManageCatalog&&selectedBranchId===auth.branchId&&(!requestedBranchId||requestedBranchId===selectedBranchId);
-      const bulkDisabledReason=process.env.RW_CATALOG_ENABLED!=="true"||process.env.RW_BULK_CATALOG_ENABLED!=="true"
-        ? (th?"ระบบบันทึกสินค้าหลายรายการยังไม่เปิดให้บริการ กรุณาติดต่อฝ่ายบริการ":"Bulk catalogue saving is not released yet. Contact support.")
-        : !rwCatalogEnabled ? (th?"สาขานี้ยังไม่ได้รับอนุมัติให้บันทึกสินค้า หรือไม่สามารถตรวจสอบสิทธิ์ได้":"This branch has not been approved for catalogue saving, or access could not be verified.") : undefined;
       // A branch change remounts the draft; never carry rows or new categories to another branch.
       const bulkBranchOptions=allBranches.filter(branch=>(membershipRows??[]).some(row=>row.branch_id===branch.id&&(row.role==="owner"||row.role==="manager")));
-      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"} disabledReason={bulkDisabledReason}/>;
+      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
     }
     // The inactive warehouse workspace has no branch stock query or branch totals.
     let liveWarehouseGate:{stage:string;master_data_enabled:boolean;purchasing_enabled:boolean;goods_receipt_enabled:boolean;transfer_draft_enabled:boolean}|null=null;
