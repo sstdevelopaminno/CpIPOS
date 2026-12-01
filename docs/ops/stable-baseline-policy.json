@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "group": "policy",
+  "baseline": "32a4361f1d9e178b99a4f8cfa9267dbadc873c64",
+  "files": [
+    {
+      "path": "apps/backoffice-web/src/lib/product-profile-policy.ts",
+      "blob": "7ed616da411b3ced599337fd9966a296286d1fcb"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/feature-gate.ts",
+      "blob": "696d9a258b45d9a80b4900b989d663b694547001"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos-sales-mode-preferences.ts",
+      "blob": "44709622ee5fda8160c56f2ac832364c359a8fc8"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos-general-sale-mode.ts",
+      "blob": "1e99f9d567375fbb37c26c57e7ad564d577b46d5"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos-ui-profiler.ts",
+      "blob": "2a97acc7af0099efecd23ed33ac9ba198816ff6c"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/perf/route.ts",
+      "blob": "519e26c1935e8402a755c859e02770eddaf0c712"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "blob": "3990832a2e1a55e8b0065633650e4cebc3258025"
+    },
+    {
+      "path": "apps/backoffice-web/vercel.json",
+      "blob": "586dc6a913760303b0e42cf16ba33301a08901e9"
+    }
+  ]
+}
