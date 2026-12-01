@@ -11,6 +11,7 @@ import type {
 import type { AuthContext } from "@/lib/auth-context";
 import {selectCoreWindowsReceiptRoute,type CoreWindowsPrintScope} from "./windows-core-print-scope";
 import {rwThermalLayout} from "./rw-thermal-layout";
+import {coreWindowsThermalLayout} from "./windows-thermal-profile";
 import { appendAuditLog } from "@/lib/audit-log";
 import { readEnv } from "@/lib/env";
 import { getCurrentLanguage, type Language } from "@/lib/i18n";
@@ -990,7 +991,7 @@ export async function queueAndProcessBluetoothReceiptHtml(auth: AuthContext, inp
   for (const printer of bluetoothPrinters) {
     const paper=input.windowsCore?printer.paper_width_mm:58;
     const meta=asRecord(printer.metadata);
-    const layout=rwThermalLayout(paper,meta.windows_receipt_printable_mm??56,meta.windows_receipt_offset_mm);
+    const layout=input.windowsCore?coreWindowsThermalLayout(paper,meta.windows_receipt_printable_mm,meta.windows_receipt_offset_mm):rwThermalLayout(paper,meta.windows_receipt_printable_mm??56,meta.windows_receipt_offset_mm);
     // Table QR was authored at 58mm. Keep its content and QR intact, adapting
     // only the paper and safe ink area for this verified Windows device.
     const html=input.windowsCore&&!input.orderId&&/^TABLE-.*-QR$/.test(orderNo)

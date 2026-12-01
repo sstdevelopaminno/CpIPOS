@@ -1,4 +1,5 @@
 import {receiptDateText,type ReceiptVisibility} from "@/lib/printing/custom-receipt-layout";
+import { coreWindowsThermalLayout } from "@/lib/printing/windows-thermal-profile";
 import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 import { parsePosItemNotes } from "@/lib/pos-item-notes";
 
@@ -137,7 +138,7 @@ export function renderReceiptHtml(input: ReceiptHtmlInput) {
     input.thermalPrintableWidthMm >= 56 && input.thermalPrintableWidthMm <= 70
       ? input.thermalPrintableWidthMm : null;
   const rwLayout = input.retailWholesaleThermal && !input.compactRecycling ? rwThermalLayout(paper,input.thermalPrintableWidthMm,input.thermalOffsetMm) : null;
-  const coreLayout = input.coreWindowsThermal && !input.compactRecycling && !rwLayout ? rwThermalLayout(paper,input.thermalPrintableWidthMm??56,input.thermalOffsetMm) : null;
+  const coreLayout = input.coreWindowsThermal && !input.compactRecycling && !rwLayout ? coreWindowsThermalLayout(paper,input.thermalPrintableWidthMm,input.thermalOffsetMm) : null;
   const layout = input.compactRecycling
     ? { ...recyclingLayout, printableMm: calibratedRecyclingWidthMm ?? recyclingLayout.printableMm }
     : rwLayout ? {...regularLayout,printableMm:rwLayout.width} : coreLayout ? {...regularLayout,printableMm:coreLayout.width} : regularLayout;

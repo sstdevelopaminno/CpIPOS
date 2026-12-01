@@ -77,6 +77,7 @@ export function WindowsNativePrintAgent() {
     // fast wake gets a shorter *idle* safety poll. Other tenants retain the
     // existing 12/30s cadence, and no polling occurs without local bridge.
     let enrolledFastPrinter = false;
+    let authenticatedCoreWarmRenderer = false;
     let authenticatedClaimReady = false;
     let authenticatedFastIdlePollMs: 5000 | null = null;
     // Do not run 5-second polls all day when the cashier station is idle:
@@ -94,11 +95,14 @@ export function WindowsNativePrintAgent() {
       // any job. Idle stations retain the original low-frequency polling.
       let nextMs = Date.now() < priorityPollUntil ? 1_000 : (idlePolls > 7 ? 30_000 : 12_000);
       try {
+        const claimStarted=performance.now();
         const data = await command({ action: "claim" }, abort.signal);
-        const response = data as { jobs?: Job[]; prewarm_fast_html?: boolean; fast_wake?: boolean; fast_idle_poll_ms?: number | null; stale_job_held?: boolean; unsupported_job_held?: boolean };
+        const claimMs=performance.now()-claimStarted;
+        const response = data as { jobs?: Job[]; prewarm_fast_html?: boolean; core_warm_renderer?: boolean; fast_wake?: boolean; fast_idle_poll_ms?: number | null; stale_job_held?: boolean; unsupported_job_held?: boolean };
         if (!Array.isArray(response.jobs)) throw new Error("windows_agent_invalid_claim");
         authenticatedClaimReady = true;
         enrolledFastPrinter = response.prewarm_fast_html === true || response.fast_wake === true;
+        authenticatedCoreWarmRenderer = response.core_warm_renderer === true && response.prewarm_fast_html === true;
         authenticatedFastIdlePollMs = response.fast_idle_poll_ms === 5000 ? 5000 : null;
         // Only prewarm when the authenticated claim identifies a printer
         // enrolled in fast HTML mode for this exact Windows POS session.
@@ -140,6 +144,7 @@ export function WindowsNativePrintAgent() {
             }
             let spoolAccepted = false;
             try {
+              const spoolStarted=performance.now();
               const spool = job.kind === "cash_drawer"
                 ? await openWindowsCashDrawerJob(job.drawer)
                 : job.kind === "html" && job.html
@@ -152,6 +157,8 @@ export function WindowsNativePrintAgent() {
                     })
                   : (() => { throw new Error("windows_job_payload_invalid"); })();
               spoolAccepted = true;
+              const spoolMs=performance.now()-spoolStarted;
+              const ackStarted=performance.now();
               const ackPayload = {
                 action: "ack", job_id: job.id, agent_attempt_id: job.agent_attempt_id,
                 provider_job_id: spool.spoolJobId
@@ -160,6 +167,8 @@ export function WindowsNativePrintAgent() {
                 () => command(ackPayload, abort.signal), abort.signal
               );
               if (acknowledgement.status !== "printed") throw new Error("windows_agent_ack_unconfirmed");
+              const ackMs=performance.now()-ackStarted;
+              if(authenticatedCoreWarmRenderer&&claimMs+spoolMs+ackMs>3000)console.info("[windows-print-agent] slow print timing",{claimMs:Math.round(claimMs),spoolMs:Math.round(spoolMs),ackMs:Math.round(ackMs)});
               // A confirmed spool ACK ends this attempt. Immediately drain the next
               // queued job (often the receipt following a drawer kick), across packages.
               // Failed/unknown and empty claims keep the existing backoff.
@@ -189,6 +198,7 @@ export function WindowsNativePrintAgent() {
       } catch (error) {
         // Never increase polling against an unhealthy/unreachable endpoint.
         enrolledFastPrinter = false;
+        authenticatedCoreWarmRenderer = false;
         authenticatedFastIdlePollMs = null;
         // No automatic retries of a claimed print; a later poll only claims a
         // different fresh job. On disconnect, the lease expires and server
@@ -234,8 +244,8 @@ export function WindowsNativePrintAgent() {
     // Prime the agent only for the explicitly enrolled fast Windows profile;
     // other stores retain their original network/idle polling behavior.
     function primeFastPrint() {
-      if (!enrolledFastPrinter || authenticatedFastIdlePollMs !== 5000 ||
-          document.visibilityState !== "visible") return;
+      if ((!enrolledFastPrinter || authenticatedFastIdlePollMs !== 5000) && !authenticatedCoreWarmRenderer) return;
+      if (document.visibilityState !== "visible") return;
       wake(new Event("cpi-windows-print-agent-wake"));
     }
     function wake(event?: Event) {

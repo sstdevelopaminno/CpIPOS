@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {readFileSync} from "node:fs";
-import {calibratedWindowsThermalLayout,calibrateSalesReportHtml,profileLayout,type WindowsThermalProfile} from "@/lib/printing/windows-thermal-profile";
+import {coreWindowsThermalLayout,calibratedWindowsThermalLayout,calibrateSalesReportHtml,profileLayout,type WindowsThermalProfile} from "@/lib/printing/windows-thermal-profile";
 
 const p:WindowsThermalProfile={printerName:"XP-80",paper:80,...profileLayout(80,62,-6),prewarm:true};
 describe("receipt history and report thermal safe area",()=>{
@@ -43,5 +43,21 @@ describe("receipt history and report thermal safe area",()=>{
    expect(bridge).toContain("if(warmedRuntimeToken===token)return;");
    expect(bridge).toContain("return warming.promise;");
    expect(bridge).toContain("generation === warmupGeneration");
+ });
+});
+
+describe("core Windows printable width P0",()=>{
+ it("uses centered conservative defaults, retains measured widths and clamps offsets",()=>{
+  expect(coreWindowsThermalLayout(80)).toEqual({width:68,left:6});
+  expect(coreWindowsThermalLayout(58)).toEqual({width:48,left:5});
+  expect(coreWindowsThermalLayout(80,72,0)).toEqual({width:72,left:4});
+  expect(coreWindowsThermalLayout(80,62,-6)).toEqual({width:62,left:3});
+  expect(coreWindowsThermalLayout(80,999,999)).toEqual({width:68,left:12});
+ });
+ it("accepts wider measured profiles only for the authenticated core printer",()=>{
+  const p:WindowsThermalProfile={printerName:"XP-80",paper:80,width:72,left:4,prewarm:false,coreWindows:true};
+  expect(calibratedWindowsThermalLayout(80,p,"XP-80")).toEqual({width:72,left:4});
+  expect(calibratedWindowsThermalLayout(80,{...p,coreWindows:false},"XP-80")).toBeNull();
+  expect(calibratedWindowsThermalLayout(80,p,"other")).toBeNull();
  });
 });

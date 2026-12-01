@@ -662,7 +662,8 @@ export function PosPaymentModals({
               </div>
             </header>
             {receiptError ? <p className="posui-payment-modal__error" role="alert">{receiptError}</p> : null}
-            <article className="posui-receipt-card-preview posui-receipt-card-preview--final" aria-label={text.receiptTitle}>
+            <article className="posui-receipt-card-preview posui-receipt-card-preview--final" aria-label={text.receiptTitle} style={{width:"min(100%, 360px)",maxWidth:"100%",minWidth:0,boxSizing:"border-box",marginInline:"auto",alignSelf:"center",flexShrink:0,overflowWrap:"anywhere"}}>
+              <style>{`.posui-receipt-card-preview--final .posui-receipt-card-preview__meta p{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1.4fr);gap:4px}.posui-receipt-card-preview--final .posui-receipt-card-preview__item,.posui-receipt-card-preview--final .posui-receipt-card-preview__items-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(28px,auto) minmax(56px,auto);gap:4px}.posui-receipt-card-preview--final .posui-receipt-card-preview__item-main,.posui-receipt-card-preview--final .posui-receipt-card-preview__meta p>*{min-width:0;overflow-wrap:anywhere}.posui-receipt-card-preview--final .posui-receipt-card-preview__summary p{min-width:0;gap:4px}.posui-receipt-card-preview--final .posui-receipt-card-preview__summary p>*{min-width:0;overflow-wrap:anywhere}`}</style>
               <header className="posui-receipt-card-preview__head">
                 <ReceiptLogoImage src={receiptLogoPath} alt="Receipt logo" className="posui-receipt-card-preview__logo" />
                 <h4>{receiptStoreName}</h4>
