@@ -11,6 +11,7 @@ import type {
 import type { AuthContext } from "@/lib/auth-context";
 import { appendAuditLog } from "@/lib/audit-log";
 import { readEnv } from "@/lib/env";
+import { getCurrentLanguage, type Language } from "@/lib/i18n";
 import {resolveCustomReceiptVisibility} from "@/lib/server/custom-receipt-layout-service";
 import {receiptDateText,type ReceiptVisibility} from "@/lib/printing/custom-receipt-layout";
 import { renderReceiptHtml } from "@/lib/printing/receipt-html-template";
@@ -279,7 +280,8 @@ function row(left: string, right: string, width: number): string {
   return `${safeLeft}${spaces}${right}`;
 }
 
-export function renderReceiptTemplate(template: ReceiptTemplate, paperWidthMm: 58 | 80, visibility?:ReceiptVisibility): string {
+export function renderReceiptTemplate(template: ReceiptTemplate, paperWidthMm: 58 | 80, visibility?:ReceiptVisibility,lang:Language="th"): string {
+  const L=(th:string,en:string,lo:string)=>lang==="en"?en:lang==="lo"?lo:th;
   const width = paperWidthMm === 58 ? 32 : 42;
   const header = receiptStoreHeader(template);
   const storeName = header.storeName;
@@ -289,22 +291,22 @@ export function renderReceiptTemplate(template: ReceiptTemplate, paperWidthMm: 5
   const paidAt = new Date(template.paid_at_iso);
   const paidAtText = Number.isNaN(paidAt.getTime())
     ? template.paid_at_iso.slice(0, 16).replace("T", " ")
-    : new Intl.DateTimeFormat("th-TH", { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Bangkok" }).format(paidAt);
-  const when=visibility?receiptDateText(template.paid_at_iso,visibility,"th",true,true):paidAtText;
-  const paymentLabel = template.payment_method === "cash" ? "\u0e40\u0e07\u0e34\u0e19\u0e2a\u0e14" : "\u0e42\u0e2d\u0e19\u0e40\u0e07\u0e34\u0e19";
+    : new Intl.DateTimeFormat(lang==="en"?"en-US":lang==="lo"?"lo-LA":"th-TH", { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Bangkok" }).format(paidAt);
+  const when=visibility?receiptDateText(template.paid_at_iso,visibility,lang,true,true):paidAtText;
+  const paymentLabel = template.payment_method === "cash" ? L("\u0e40\u0e07\u0e34\u0e19\u0e2a\u0e14","Cash","ເງິນສົດ") : L("\u0e42\u0e2d\u0e19\u0e40\u0e07\u0e34\u0e19","Bank transfer","ໂອນເງິນ");
   const modeLabel = normalizeText(template.mode_label) ?? "\u0e2b\u0e19\u0e49\u0e32\u0e23\u0e49\u0e32\u0e19";
-  const memberLabel = normalizeText(template.member_label) ?? "0 \u0e04\u0e19 / 0 \u0e04\u0e30\u0e41\u0e19\u0e19";
+  const memberLabel = normalizeText(template.member_label) ?? L("0 \u0e04\u0e19 / 0 \u0e04\u0e30\u0e41\u0e19\u0e19","0 people / 0 points","0 ຄົນ / 0 ຄະແນນ");
   const lines = [
     ...(visibility?.shop===false?[]:[center(storeName, width)]),
     ...(storePhone && visibility?.phone!==false ? [center(storePhone, width)] : []),
     ...(storeAddress && visibility?.address!==false ? [center(storeAddress.slice(0, width * 2), width)] : []),
     line("-", width),
-    ...(visibility?.branch===false?[]:[row("\u0e2a\u0e32\u0e02\u0e32", template.branch_name, width)]),
-    ...(visibility?.number===false?[]:[row("\u0e43\u0e1a\u0e40\u0e2a\u0e23\u0e47\u0e08\u0e40\u0e25\u0e02\u0e17\u0e35\u0e48", template.order_no, width)]),
-    ...(when?[row(visibility?.date===false?"เวลา":"วันที่",when,width)]:[]),
-    ...(visibility?.seller===false?[]:[row("ผู้ขาย", sellerName, width)]),
-    ...(visibility?.mode===false?[]:[row("\u0e1b\u0e23\u0e30\u0e40\u0e20\u0e17", modeLabel, width)]),
-    row("\u0e2a\u0e21\u0e32\u0e0a\u0e34\u0e01", memberLabel, width),
+    ...(visibility?.branch===false?[]:[row(L("\u0e2a\u0e32\u0e02\u0e32","Branch","ສາຂາ"), template.branch_name, width)]),
+    ...(visibility?.number===false?[]:[row(L("\u0e43\u0e1a\u0e40\u0e2a\u0e23\u0e47\u0e08\u0e40\u0e25\u0e02\u0e17\u0e35\u0e48","Receipt no.","ເລກໃບຮັບເງິນ"), template.order_no, width)]),
+    ...(when?[row(visibility?.date===false?L("เวลา","Time","ເວລາ"):L("วันที่","Date","ວັນທີ"),when,width)]:[]),
+    ...(visibility?.seller===false?[]:[row(L("ผู้ขาย","Seller","ຜູ້ຂາຍ"), sellerName, width)]),
+    ...(visibility?.mode===false?[]:[row(L("\u0e1b\u0e23\u0e30\u0e40\u0e20\u0e17","Type","ປະເພດ"), modeLabel, width)]),
+    row(L("\u0e2a\u0e21\u0e32\u0e0a\u0e34\u0e01","Member","ສະມາຊິກ"), memberLabel, width),
     line("-", width)
   ];
 
@@ -313,28 +315,28 @@ export function renderReceiptTemplate(template: ReceiptTemplate, paperWidthMm: 5
     const name = item.name.length > 18 ? item.name.slice(0, 18) : item.name;
     lines.push(row(name, `${qty} ${money(item.line_total)}`, width));
     lines.push(`x ${money(item.unit_price)}`);
-    const itemNote = formatPosItemNotesForDisplay((item as typeof item & { note?: string | null }).note, "รายละเอียด");
+    const itemNote = formatPosItemNotesForDisplay((item as typeof item & { note?: string | null }).note, L("รายละเอียด","Details","ລາຍລະອຽດ"));
     for (const noteLine of itemNote.split("\n").filter(Boolean)) {
       lines.push(`  * ${noteLine}`.slice(0, width));
     }
   }
 
   lines.push(line("-", width));
-  lines.push(row("\u0e22\u0e2d\u0e14\u0e23\u0e27\u0e21\u0e01\u0e48\u0e2d\u0e19\u0e2a\u0e48\u0e27\u0e19\u0e25\u0e14", `${money(template.subtotal)} \u0e1a\u0e32\u0e17`, width));
-  lines.push(row("\u0e2a\u0e48\u0e27\u0e19\u0e25\u0e14", `${money(template.discount_amount)} \u0e1a\u0e32\u0e17`, width));
-  if (template.tax_amount) lines.push(row("\u0e20\u0e32\u0e29\u0e35", `${money(template.tax_amount)} \u0e1a\u0e32\u0e17`, width));
-  lines.push(row("\u0e22\u0e2d\u0e14\u0e2a\u0e38\u0e17\u0e18\u0e34", `${money(template.total_amount)} \u0e1a\u0e32\u0e17`, width));
-  lines.push(row("\u0e0a\u0e33\u0e23\u0e30\u0e42\u0e14\u0e22", paymentLabel, width));
+  lines.push(row(L("\u0e22\u0e2d\u0e14\u0e23\u0e27\u0e21\u0e01\u0e48\u0e2d\u0e19\u0e2a\u0e48\u0e27\u0e19\u0e25\u0e14","Subtotal","ຍອດກ່ອນຫຼຸດ"), `${money(template.subtotal)} ${L("บาท","THB","ບາດ")}`, width));
+  lines.push(row(L("\u0e2a\u0e48\u0e27\u0e19\u0e25\u0e14","Discount","ສ່ວນຫຼຸດ"), `${money(template.discount_amount)} ${L("บาท","THB","ບາດ")}`, width));
+  if (template.tax_amount) lines.push(row(L("\u0e20\u0e32\u0e29\u0e35","Tax","ພາສີ"), `${money(template.tax_amount)} ${L("บาท","THB","ບາດ")}`, width));
+  lines.push(row(L("\u0e22\u0e2d\u0e14\u0e2a\u0e38\u0e17\u0e18\u0e34","Net total","ຍອດສຸດທິ"), `${money(template.total_amount)} ${L("บาท","THB","ບາດ")}`, width));
+  lines.push(row(L("\u0e0a\u0e33\u0e23\u0e30\u0e42\u0e14\u0e22","Payment","ຊຳລະໂດຍ"), paymentLabel, width));
   if (template.payment_method === "cash") {
-    lines.push(row("\u0e23\u0e31\u0e1a\u0e40\u0e07\u0e34\u0e19", `${money(template.cash_received ?? template.total_amount)} \u0e1a\u0e32\u0e17`, width));
-    lines.push(row("\u0e40\u0e07\u0e34\u0e19\u0e17\u0e2d\u0e19", `${money(template.change_amount ?? 0)} \u0e1a\u0e32\u0e17`, width));
+    lines.push(row(L("\u0e23\u0e31\u0e1a\u0e40\u0e07\u0e34\u0e19","Cash received","ຮັບເງິນ"), `${money(template.cash_received ?? template.total_amount)} ${L("บาท","THB","ບາດ")}`, width));
+    lines.push(row(L("\u0e40\u0e07\u0e34\u0e19\u0e17\u0e2d\u0e19","Change","ເງິນທອນ"), `${money(template.change_amount ?? 0)} ${L("บาท","THB","ບາດ")}`, width));
   }
   if (template.note) {
     lines.push(line("-", width));
     lines.push(template.note.slice(0, width));
   }
   lines.push(line("-", width));
-  if(visibility?.footer!==false)lines.push(center("\u0e02\u0e2d\u0e1a\u0e04\u0e38\u0e13\u0e17\u0e35\u0e48\u0e43\u0e0a\u0e49\u0e1a\u0e23\u0e34\u0e01\u0e32\u0e23", width));
+  if(visibility?.footer!==false)lines.push(center(L("\u0e02\u0e2d\u0e1a\u0e04\u0e38\u0e13\u0e17\u0e35\u0e48\u0e43\u0e0a\u0e49\u0e1a\u0e23\u0e34\u0e01\u0e32\u0e23","Thank you","ຂອບໃຈທີ່ໃຊ້ບໍລິການ"), width));
   lines.push("");
   return lines.join("\n");
 }
@@ -1414,6 +1416,7 @@ export async function reprintOrderReceipt(auth: AuthContext, orderId: string, de
   const totalAmount = Number(orderRow.grand_total ?? orderRow.total_amount ?? 0);
 
   const receiptPrinters = await getEnabledPrintersByRole(auth, "receipt");
+  const receiptLanguage=await getCurrentLanguage().catch(()=>"th" as const);
   const createdJobs: PrintJobRow[] = [];
 
   for (const printer of receiptPrinters) {
@@ -1434,7 +1437,7 @@ export async function reprintOrderReceipt(auth: AuthContext, orderId: string, de
         payment_method: paymentMethod as PaymentMethod,
         note: `Reprint for order ${orderRow.order_no}`
       },
-      printer.paper_width_mm,visibility
+      printer.paper_width_mm,visibility,receiptLanguage
     );
 
     const job = await enqueuePrintJob({
@@ -1452,7 +1455,7 @@ export async function reprintOrderReceipt(auth: AuthContext, orderId: string, de
           visibility,
           paperWidthMm: printer.paper_width_mm,
           currencyCode: "THB",
-          languageCode: "th",
+          languageCode: receiptLanguage,
           storeName: storeProfile?.display_name ?? storeProfile?.name ?? String(branchResult.data?.name ?? "CpIPOS"),
           branchName: String(branchResult.data?.name ?? storeProfile?.display_name ?? "Branch POS"),
           logoUrl: storeProfile?.logo_url ?? undefined,
@@ -1505,6 +1508,7 @@ export async function enqueuePrintJobsForOrderSnapshot(args: {
   includeKitchenTicket: boolean;
 }) {
   const { auth, order, items, paymentMethod, includeKitchenTicket } = args;
+  const receiptLanguage=await getCurrentLanguage().catch(()=>"th" as const);
   const queuedJobs: PrintJobRow[] = [];
   const storeProfile = await loadReceiptStoreProfile(auth.tenantId!);
   const visibility=await resolveCustomReceiptVisibility(auth.tenantId!,auth.branchId!,storeProfile?.metadata,"shared");
@@ -1535,7 +1539,7 @@ export async function enqueuePrintJobsForOrderSnapshot(args: {
         payment_method: paymentMethod,
         note: order.notes ?? undefined
       },
-      printer.paper_width_mm,visibility
+      printer.paper_width_mm,visibility,receiptLanguage
     );
 
     const job = await enqueuePrintJob({
@@ -1551,7 +1555,7 @@ export async function enqueuePrintJobsForOrderSnapshot(args: {
           visibility,
           paperWidthMm: printer.paper_width_mm,
           currencyCode: "THB",
-          languageCode: "th",
+          languageCode: receiptLanguage,
           storeName: storeProfile?.display_name ?? storeProfile?.name ?? branchName ?? "CpIPOS",
           branchName,
           logoUrl: storeProfile?.logo_url ?? undefined,
