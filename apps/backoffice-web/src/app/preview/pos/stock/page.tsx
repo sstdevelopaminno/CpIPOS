@@ -692,6 +692,7 @@ export default async function PosStockPage({
             retailWholesale={retailWholesale}
             rwAtomicUat={rwAtomicUat}
             rwCatalogEnabled={rwCatalogEnabled}
+            rwDataIncomplete={!!rwDataWarning}
           />
         </div>
       </div>}
