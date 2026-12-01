@@ -97,10 +97,12 @@ export type ShiftProductLine = {
 
 export type ShiftCatalogProduct = { id: string; name: string | null; sku: string | null };
 
-function printableProductLabel(value: unknown): string {
+function printableProductLabel(value: unknown, internalId?: string | null): string {
   const label = String(value ?? "").trim();
-  // Never use a database UUID as a human-readable product name or SKU.
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(label) ? "" : label;
+  // Reject the exact internal identifier even if a legacy value is not a
+  // canonical UUID. Also reject UUID-shaped labels independent of the ID.
+  if (internalId && label.toLowerCase() === internalId.trim().toLowerCase()) return "";
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12,}$/i.test(label) ? "" : label;
 }
 
 export function summarizeShiftProducts(items: ShiftProductLine[], completedIds: readonly string[], products: readonly ShiftCatalogProduct[] = []) {
@@ -110,8 +112,8 @@ export function summarizeShiftProducts(items: ShiftProductLine[], completedIds: 
   for (const item of items) {
     if (!allowed.has(item.order_id)) continue;
     const product = item.product_id ? catalog.get(item.product_id) : undefined;
-    const name = printableProductLabel(item.name) || printableProductLabel(product?.name) || "";
-    const sku = printableProductLabel(product?.sku);
+    const name = printableProductLabel(item.name, item.product_id) || printableProductLabel(product?.name, item.product_id) || "";
+    const sku = printableProductLabel(product?.sku, item.product_id);
     // Internal ID is used only for grouping, never in the printed result.
     // Unlinked items with different names remain separate.
     const key = JSON.stringify(item.product_id ? ["id",item.product_id] : ["name",name]);
