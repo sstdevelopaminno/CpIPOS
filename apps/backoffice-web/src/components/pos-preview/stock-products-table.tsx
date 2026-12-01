@@ -14,6 +14,7 @@ import { RwBarcodePrint } from "@/components/pos-preview/rw-barcode-print";
 import { UnitStockPopupButton } from "@/components/pos-preview/unit-stock-popup-button";
 import { IngredientUnitManagePopupButton, type IngredientUnitOption } from "@/components/pos-preview/ingredient-unit-manage-popup-button";
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
+import { rwCatalogProductMatches } from "@/lib/retail-wholesale/catalog-access";
 import { fetchWithTimeout } from "@/lib/client-fetch";
 
 type CategoryItem = {
@@ -90,6 +91,7 @@ type Props = {
   retailWholesale?: boolean;
   rwAtomicUat?: boolean;
   rwCatalogEnabled?: boolean;
+  rwDataIncomplete?: boolean;
 };
 
 type ApiEnvelope<T> = {
@@ -170,7 +172,8 @@ export function StockProductsTable({
   canManageCatalog,
   retailWholesale = false,
   rwAtomicUat = false,
-  rwCatalogEnabled = false
+  rwCatalogEnabled = false,
+  rwDataIncomplete = false
 }: Props) {
   const PAGE_SIZE = retailWholesale ? 25 : 10;
   const router = useRouter();
@@ -277,6 +280,7 @@ export function StockProductsTable({
   const filteredProducts = useMemo(() => {
     const keyword = productSearchText.trim().toLowerCase();
     return baseProductsByMode.filter((item) => {
+      if (retailWholesale) return rwCatalogProductMatches(item, productSearchText, productCategoryFilter);
       if (productCategoryFilter !== "all") {
         const categoryName = String(item.category ?? "").trim();
         if (categoryName !== productCategoryFilter) return false;
@@ -284,7 +288,7 @@ export function StockProductsTable({
       if (!keyword) return true;
       return `${item.name} ${item.sku ?? ""} ${item.category ?? ""}`.toLowerCase().includes(keyword);
     });
-  }, [baseProductsByMode, productCategoryFilter, productSearchText]);
+  }, [baseProductsByMode, productCategoryFilter, productSearchText, retailWholesale]);
 
   const filteredIngredients = useMemo(() => {
     const keyword = ingredientSearchText.trim().toLowerCase();
@@ -858,9 +862,9 @@ const headerTools = (
       >
         {th ? `ค้นหา/กรอง${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}` : `Search/Filter${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}`}
       </button>
-      <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
+      {(!retailWholesale || (canManageCatalog && rwCatalogEnabled)) && <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <CategoryManagePopupButton th={th} categories={categoryList} branchId={branchId} />
-      </div>
+      </div>}
       {!retailWholesale&&<>      <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <IngredientUnitManagePopupButton
           th={th}
@@ -1044,7 +1048,7 @@ const headerTools = (
               </tr>
             </thead>
             <tbody>
-              {filteredProducts.length === 0 ? <tr><td colSpan={retailWholesale?(canManageCatalog?12:11):10} className="px-3 py-6 text-center text-sm text-slate-500">{retailWholesale&&products.length===0?<div className="grid gap-2"><strong className="text-slate-800">{th?"ยังไม่มีสินค้าในสาขานี้":"No products in this branch yet"}</strong>{canManageCatalog&&rwCatalogEnabled?<span>{th?"ใช้ปุ่มเพิ่มสินค้าเพื่อเริ่มจัดทำรายการ SKU และหมวดหมู่":"Use Add product to start your SKU and category catalogue."}</span>:null}</div>:th ? "ไม่พบรายการสินค้าตามตัวกรองนี้" : "No products match this filter."}</td></tr> : pagedProducts.map((item) => (
+              {filteredProducts.length === 0 ? <tr><td colSpan={retailWholesale?(canManageCatalog?12:11):10} className="px-3 py-6 text-center text-sm text-slate-500">{retailWholesale&&rwDataIncomplete?<span role="status">{th?"โหลดข้อมูลสินค้าไม่ครบ กรุณาลองใหม่":"Product data is incomplete. Reload and try again."}</span>:retailWholesale&&products.length===0?<div className="grid gap-2"><strong className="text-slate-800">{th?"ยังไม่มีสินค้าในสาขานี้":"No products in this branch yet"}</strong>{canManageCatalog&&rwCatalogEnabled?<span>{th?"ใช้ปุ่มเพิ่มสินค้าเพื่อเริ่มจัดทำรายการ SKU และหมวดหมู่":"Use Add product to start your SKU and category catalogue."}</span>:null}</div>:th ? "ไม่พบรายการสินค้าตามตัวกรองนี้" : "No products match this filter."}</td></tr> : pagedProducts.map((item) => (
                 <tr key={item.id}>
                   <td className="border-b border-slate-100 px-3 py-3"><input type="checkbox" checked={selectedProductIds.includes(item.id)} onChange={() => toggleProductSelection(item.id)} aria-label={th ? `เลือกรายการสินค้า ${item.name}` : `Select product ${item.name}`} className="h-4 w-4 rounded border-slate-300" /></td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-700">{retailWholesale?<RwBarcodePrint th={th} products={[item]} compact/>:<StockSkuReveal sku={item.sku} th={th} name={item.name} />}</td>
