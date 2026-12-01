@@ -782,8 +782,7 @@ export async function queueRoutedShiftReport(args: {
   rwOperator?: string | null;
   rwCloseSummary?: ReturnType<typeof calculateShiftSalesSummary> & {cutoffAt:string};
 }) {
-  const rwThermal=await rwThermalPrintEnabled(args.auth);
-  if(args.opening&&!rwThermal)throw new Error("rw_shift_print_not_enabled");
+  let rwThermal=await rwThermalPrintEnabled(args.auth);
   const reportHtml = args.reportHtml?.trim() || null;
   if (reportHtml && reportHtml.length > 250_000) throw new Error("shift_report_html_too_large");
   const supabase = getSupabaseServiceClient();
@@ -796,6 +795,10 @@ export async function queueRoutedShiftReport(args: {
     .maybeSingle();
   if (shiftError) throw new Error(shiftError.message);
   if (!shift) throw new Error("shift_not_found");
+  const recyclingMeta=(shift.metadata??{}) as Record<string,unknown>;
+  const isRecyclingDaily=recyclingMeta.business_shift_mode==="recycling_daily";
+  if(isRecyclingDaily)rwThermal=false;
+  if(args.opening&&!rwThermal)throw new Error("rw_shift_print_not_enabled");
   if(args.opening){if(shift.status!=="open")throw new Error("shift_not_open");}
   else {if (shift.status !== "closed") throw new Error("shift_not_closed");}
 
@@ -816,8 +819,6 @@ export async function queueRoutedShiftReport(args: {
   }
   const {data:orders,error:ordersError}=args.opening||rwThermal?{data:[],error:null}:await supabase.from("orders").select("id,total_amount,grand_total,status").eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!).eq("shift_id",args.shiftId);
   if(ordersError)throw new Error(ordersError.message);
-  const recyclingMeta=(shift.metadata??{}) as Record<string,unknown>;
-  const isRecyclingDaily=recyclingMeta.business_shift_mode==="recycling_daily";
   // A Recycling shift must never quietly include regular POS orders in its
   // thermal close report; mixed shifts require separate manual accounting.
   if(isRecyclingDaily && (orders??[]).length)
@@ -873,8 +874,8 @@ export async function queueRoutedShiftReport(args: {
         openingCash: Number(shift.opening_cash ?? 0),
         expectedCash: Number(shift.expected_cash ?? 0),
         actualCash: Number(shift.actual_cash ?? 0),
-        orderCount: completed.length,
-        salesTotal
+        orderCount: rwSummary?.order_count??completed.length,
+        salesTotal:rwSummary?.sales_total??salesTotal
       });
     // Thermal slip is always rendered from the authoritative closed shift,
     // never untrusted client HTML or the normal POS sales total.
@@ -888,7 +889,7 @@ export async function queueRoutedShiftReport(args: {
       orderId: null,
       idempotencyKey: args.idempotencyKey ?? null,
       printerRole: route.printer.printer_role,
-      payloadText: payload,
+      payloadText: rwThermal&&safeReportHtml ? safeReportHtml.replace(/<head[\s\S]*?<\/head>/i,"").replace(/<\/(?:h1|h2|tr|footer)>/gi,"\n").replace(/<\/(?:th|td)>/gi," ").replace(/<[^>]+>/g,"").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").trim() : payload,
       payloadJson: {
         shift_id: args.shiftId,
         document_type: "shift_report"
