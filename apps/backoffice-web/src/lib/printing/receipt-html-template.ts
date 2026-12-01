@@ -48,6 +48,7 @@ export type ReceiptHtmlInput = {
   /** Scoped thermal layout: only CUSTOM Recycling uses the compact 58/80mm typography. */
   compactRecycling?: boolean;
   retailWholesaleThermal?: boolean;
+  coreWindowsThermal?: boolean;
   /** Printer-specific calibration: center narrow Recycling thermal content on 58/80mm media. */
   centerThermalContent?: boolean;
   /** Calibrated X offset in mm for an explicitly bound Recycling Windows printer. */
@@ -136,14 +137,15 @@ export function renderReceiptHtml(input: ReceiptHtmlInput) {
     input.thermalPrintableWidthMm >= 56 && input.thermalPrintableWidthMm <= 70
       ? input.thermalPrintableWidthMm : null;
   const rwLayout = input.retailWholesaleThermal && !input.compactRecycling ? rwThermalLayout(paper,input.thermalPrintableWidthMm,input.thermalOffsetMm) : null;
+  const coreLayout = input.coreWindowsThermal && !input.compactRecycling && !rwLayout ? rwThermalLayout(paper,input.thermalPrintableWidthMm??56,input.thermalOffsetMm) : null;
   const layout = input.compactRecycling
     ? { ...recyclingLayout, printableMm: calibratedRecyclingWidthMm ?? recyclingLayout.printableMm }
-    : rwLayout ? {...regularLayout,printableMm:rwLayout.width} : regularLayout;
+    : rwLayout ? {...regularLayout,printableMm:rwLayout.width} : coreLayout ? {...regularLayout,printableMm:coreLayout.width} : regularLayout;
   // XP-80T 80mm roll prints only approximately 72mm; leave additional room for Windows driver offset.
   // Keep font sizes and all monetary values unchanged; wrap long lines instead of clipping.
   const thermalOffsetMm = Number.isFinite(input.thermalOffsetMm)
     ? Math.max(-6, Math.min(6, Number(input.thermalOffsetMm))) : 0;
-  const printableLeftMm = rwLayout ? rwLayout.left : input.compactRecycling && input.centerThermalContent
+  const printableLeftMm = rwLayout ? rwLayout.left : coreLayout ? coreLayout.left : input.compactRecycling && input.centerThermalContent
     ? Math.max(0, (paper - layout.printableMm) / 2 + thermalOffsetMm) : 1;
   const logoUrl = clean(input.logoUrl) ?? DEFAULT_RECEIPT_LOGO_URL;
   const storeName = clean(input.storeName) ?? clean(input.branchName) ?? "CpIPOS";
