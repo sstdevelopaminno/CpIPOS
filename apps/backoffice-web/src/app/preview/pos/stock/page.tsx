@@ -701,6 +701,7 @@ export default async function PosStockPage({
             rwCatalogEnabled={rwCatalogEnabled}
             rwDataIncomplete={!!rwDataWarning}
             rwBranchStockEnabled={rwBranchStockEnabled&&!rwDataWarning}
+             rwArchiveEnabled={rwCatalogEnabled&&rwBranchStockEnabled&&!rwDataWarning&&process.env.RW_CATALOG_ARCHIVE_ENABLED==="true"&&process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED==="true"}
           />
         </div>
       </div>}
