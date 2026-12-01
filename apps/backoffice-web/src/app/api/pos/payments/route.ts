@@ -283,7 +283,7 @@ export async function POST(req: Request) {
       // The promise is consumed inside `after()`, so payment response latency stays decoupled
       // while the receipt queue no longer waits for these independent reads to start.
       const deferredPrintPreflight = Promise.all([
-      prepareRoutedSalesReceiptContext({auth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage}),
+      prepareRoutedSalesReceiptContext({auth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage}).then(context=>({context,error:null}),error=>({context:null,error})),
       supabase
         .from("print_jobs")
         .select("id", { count: "exact", head: true })
@@ -310,7 +310,7 @@ export async function POST(req: Request) {
       const committedPrintTask = (async () => {
       let skipPrintEnqueue = false;
       try {
-        const [preparedContext, printQueueResult, orderResult, itemResult] = await deferredPrintPreflight;
+        const [preparedReceipt, printQueueResult, orderResult, itemResult] = await deferredPrintPreflight;
         const { count: printQueueDepth, error: printQueueDepthError } = printQueueResult;
         if (printQueueDepthError) throw new Error(`print_queue_depth_query_failed: ${printQueueDepthError.message}`);
         if ((printQueueDepth ?? 0) >= POS_GUARDS.printQueueHardLimit) {
@@ -342,6 +342,7 @@ export async function POST(req: Request) {
           };
 
           const receiptTask = (async () => {
+            if(!preparedReceipt.context)throw preparedReceipt.error??new Error("receipt_preflight_failed");
             const { data: orderRow, error: orderError } = orderResult;
             const { data: rawItemRows, error: itemError } = itemResult;
             if (orderError) throw new Error(orderError.message);
@@ -357,7 +358,7 @@ export async function POST(req: Request) {
               paymentMethod,
               sellerName: scope.user.full_name ?? null,
               languageCode: receiptLanguage,
-              preparedContext
+              preparedContext: preparedReceipt.context
             });
             console.info("[pos-payment] receipt_print_queued", { order_id: body.order_id, request_group_id: requestGroupId, print_jobs_queued: receiptJobs.length });
 
