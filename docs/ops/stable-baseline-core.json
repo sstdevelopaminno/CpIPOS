@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "group": "core",
+  "baseline": "32a4361f1d9e178b99a4f8cfa9267dbadc873c64",
+  "files": [
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
+      "blob": "2e0cd592a50a4919992a82de1dd0d9099cd241a8"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
+      "blob": "062b051dd53273d150aafc5fc64d858df310910c"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/windows-native-print-agent.tsx",
+      "blob": "edd796de927470e609fe67eca7defa8d270d8169"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
+      "blob": "3fcd9e1e4400350a284ab7a10cb98abbc7edaa05"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos-preview/sales-summary-print-dialog.tsx",
+      "blob": "6c51d872690679d6f77acd9aa81c960d2faa037a"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/table-qr-order-modal.tsx",
+      "blob": "99ddfaea555927db0236ef55c3a5cd7914418639"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-core-print-scope.ts",
+      "blob": "d08a3c7c7a8065b094110aad1e0a960f0a6e6d78"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-thermal-profile.ts",
+      "blob": "77da6937121831b6f788b705e05ff51eaed5d549"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-thermal-profile-service.ts",
+      "blob": "84674b3857f5dcaeccfc985bb96be9fa40ab3403"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-local-printer-test.ts",
+      "blob": "9fbcf8c1db4b0dcbc9ea9413e9dd842d5c82c8fb"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/windows-print/agent/route.ts",
+      "blob": "e776a7439966d6dcfad2a1153992d5d9d06b6e27"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-print-job-policy.ts",
+      "blob": "90086ea216c812a1e108e6c8eab85b5e36b5c9a4"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/features/checkout-flow.ts",
+      "blob": "1281506ee789663fa087eca019ab4b8fedab172e"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/services/pos-sales-service-module.ts",
+      "blob": "9faed535e16a09a37874dca936c91f6d7feeed48"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-product-catalog.tsx",
+      "blob": "2ec6342c2bb1ba69139019f8c2d6194264fb5473"
+    }
+  ]
+}

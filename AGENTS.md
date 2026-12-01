@@ -60,6 +60,16 @@ CpIPOS must remain responsive with many tenants and many branches.
 - Measure p50/p95/p99 latency, error/timeout rate, queue age/depth, QR/POS transaction latency, device heartbeat age, and native update/crash failure rates before Go-Live claims.
 - Run mixed multi-tenant/multi-branch load and soak tests.
 
+
+## Stable package change control (Production #637, 2026-12-02)
+
+- Read `docs/ops/STABLE-PACKAGE-CHANGE-CONTROL.md` before modifying Core or CUSTOM workflows, shared API/printing code, mode/entitlement policy or performance settings.
+- Owner-approved production baseline is commit `32a4361f1d9e178b99a4f8cfa9267dbadc873c64`; preserve `checkpoint/production-637-20261202` without moving it.
+- CI runs `scripts/tests/stable-package-baseline.test.mjs` for the four source fingerprint manifests. Do not remove or bypass the gate, or refresh fingerprints merely to pass CI. Protected changes require explicitly scoped review, relevant package/platform regression and physical UAT.
+- Keep STARTER/GROWTH/BUSINESS entitlement and modes separate from CUSTOM (Recycling, Optical, RetailWholesale and any other specialist mode); shared changes require cross-package tests. Do not alter live customer configuration or native printer calibration without evidence and explicit scope.
+- NO VERCEL PREVIEW. Check final CI and existing deployment for exact merged main SHA; production-only deploy when runtime changes. Do not deploy docs/CI-only changes.
+- Optimize with measured evidence and bounded, non-blocking UI work; preserve transaction safety, single print execution and existing idle poll frequency. Never automatically replay an unknown physical spool.
+
 ## Current 12-part scope
 
 The canonical scope and current audit are in `docs/CpIPOS_MASTER_SYSTEM_SCOPE.md`:

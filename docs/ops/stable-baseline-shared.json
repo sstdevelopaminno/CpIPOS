@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "group": "shared",
+  "baseline": "32a4361f1d9e178b99a4f8cfa9267dbadc873c64",
+  "files": [
+    {
+      "path": "apps/backoffice-web/src/lib/pos-feature-map.ts",
+      "blob": "04af9e40ab34c5e028fd5b3c19aa2ce8a76a0f82"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos-api-feature-guard.ts",
+      "blob": "84b5764e3e0c59d62adc03c4d113dc5bd6b7b143"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/product-profile/route.ts",
+      "blob": "0601d01e008a861a9c23a7a7fdfe2c14b4195128"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/sales/route.ts",
+      "blob": "7a7f3d052ad2466c8a43f97ba618c94d10372da0"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
+      "blob": "935de5087bbf9a9bbbe6fc6647b35f496e26bed8"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
+      "blob": "213ae66f772c148811a332a7d88395aef9b76701"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/table-qr-ordering.ts",
+      "blob": "aabaa49a00170104d4a91255f0f81036222163f4"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/services/kitchen-routing-service.ts",
+      "blob": "8f8edac3127eb123248b296929f913dcbc51992f"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
+      "blob": "b2cb740c354e876ccc7296154ea7af1ebcc86b1a"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/print-service.ts",
+      "blob": "d2992f61df153baea49e45be4effb198867a38e4"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/receipt-html-template.ts",
+      "blob": "903249dba99bdff0cf5c2ecef80a650be88f3b9d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts",
+      "blob": "3b05b78dac19d3dc0b2d005b2b96cc035dd3d4c2"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/print-agent-service.ts",
+      "blob": "7fae385bed209ce1c3ae643443281fac98841b01"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/printer-routing-service.ts",
+      "blob": "1151a635315164761c7b147c2c01280a0e72bc32"
+    }
+  ]
+}
