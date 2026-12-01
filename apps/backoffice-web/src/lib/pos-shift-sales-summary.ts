@@ -76,3 +76,38 @@ export function calculateShiftSalesSummary(args: {
     transfer_total: roundMoney(summary.transfer_total)
   };
 }
+
+
+/** Use the same completed-order and time-window rules as the cash summary.
+ * Keep separate price points for a product, including fractional quantities.
+ * Line totals are recorded amounts, not a reconstruction of order discounts.
+ */
+export function shiftCompletedOrderIds(orders: ShiftSalesOrder[], openedAt: string, endAt: Date): string[] {
+  return orders.filter(order => order.status === "completed" && inShiftWindow(order.created_at, openedAt, endAt)).map(order => order.id);
+}
+
+export type ShiftProductLine = {
+  order_id: string;
+  product_id: string | null;
+  name: string | null;
+  quantity: number | null;
+  unit_price: number | null;
+  line_total: number | null;
+};
+
+export function summarizeShiftProducts(items: ShiftProductLine[], completedIds: readonly string[]) {
+  const allowed = new Set(completedIds);
+  const groups = new Map<string, { name: string; quantity: number; unitPrice: number; total: number }>();
+  for (const item of items) {
+    if (!allowed.has(item.order_id)) continue;
+    const name = String(item.name ?? item.product_id ?? "Item").trim() || "Item";
+    const price = money(item.unit_price);
+    const key = JSON.stringify([item.product_id, name, price]);
+    const row = groups.get(key) ?? { name, quantity: 0, unitPrice: price, total: 0 };
+    row.quantity += money(item.quantity);
+    row.total += money(item.line_total);
+    groups.set(key, row);
+  }
+  return [...groups.values()].map(row => ({ ...row, quantity: Number(row.quantity.toFixed(6)), total: roundMoney(row.total) }))
+    .sort((a,b) => a.name.localeCompare(b.name) || a.unitPrice-b.unitPrice);
+}
