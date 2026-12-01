@@ -20,16 +20,15 @@ export async function getCustomPosStockUiMode(tenantId: string, options: { stric
   if(error)return unavailable();
   const now=Date.now();
   const effective=(data??[]).filter(c=>!c.ended_at||Date.parse(c.ended_at)>now);
-  if(effective.length!==1){
-    // Ambiguous RW entitlement cannot be treated as a legacy write licence.
-    if(options.strictWrite && effective.some(c => (c.metadata as {sales_modes?: {retail_wholesale?: unknown}} | null)?.sales_modes?.retail_wholesale === true)) return unavailable();
-    return "legacy";
-  }
+  // Ambiguous RW entitlement cannot be treated as a legacy write licence.
+  // Strict writes fail closed before the unchanged legacy UI fallback.
+  if(options.strictWrite && effective.length!==1 && effective.some(c => (c.metadata as {sales_modes?: {retail_wholesale?: unknown}} | null)?.sales_modes?.retail_wholesale === true)) return unavailable();
+  if(effective.length!==1)return "legacy";
   const contract=effective[0];
   const {data:plan,error:packageError}=await db.from("subscription_packages")
     .select("code").eq("id",contract.package_id).maybeSingle();
   if(packageError||!plan)return unavailable();
-  if(String(plan.code??"").toLowerCase()!=="custom")return "legacy";
+  if(String(plan?.code??"").toLowerCase()!=="custom")return "legacy";
   const metadata=contract.metadata as Record<string,unknown>|null;
   const modes=(metadata?.sales_modes??{}) as Record<string,unknown>;
   if(!modes||typeof modes!=="object")return "legacy";
