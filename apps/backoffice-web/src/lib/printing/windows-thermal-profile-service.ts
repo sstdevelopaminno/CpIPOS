@@ -4,8 +4,8 @@ import {profileLayout,type WindowsThermalProfile} from "./windows-thermal-profil
 
 /** Only an enabled profile explicitly bound to the authenticated POS device.
  * No secrets, printer connection credentials, or other tenant profiles leave the server. */
-export async function loadWindowsThermalProfile(session:{tenant_id:string;branch_id:string;device_code?:string|null},purpose:"receipt"|"report"):Promise<WindowsThermalProfile|null>{
-  if(!session.device_code)return null;
+export async function loadWindowsThermalProfile(session:{tenant_id:string;branch_id:string|null;device_code?:string|null},purpose:"receipt"|"report"):Promise<WindowsThermalProfile|null>{
+  if(!session.device_code||!session.branch_id)return null;
   const {data,error}=await getSupabaseServiceClient().from("printer_profiles")
     .select("printer_name,printer_role,paper_width_mm,metadata")
     .eq("tenant_id",session.tenant_id).eq("branch_id",session.branch_id)
