@@ -890,6 +890,23 @@ export async function queueRoutedShiftReport(args: {
   return jobs;
 }
 
+/** After a committed shift transition only: never make accounting success depend on printing.
+ * Stable IDs are identical to the existing first-close route. A duplicate means
+ * the previous attempt was accepted; never physically replay it automatically.
+ */
+export async function queueRwShiftTransition(args:{auth:AuthContext;shiftId:string;runtimeDeviceCode:string|null;kind:"open"|"close";operator?:string|null}):Promise<"not_enabled"|"queued"|"not_configured"|"unknown">{
+ try{
+  if(!await rwThermalPrintEnabled(args.auth))return "not_enabled";
+  if(!args.runtimeDeviceCode)return "not_configured";
+  const jobs=await queueRoutedShiftReport({auth:args.auth,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
+  return jobs.length?"queued":"not_configured";
+ }catch(error){
+  if(error instanceof Error&&/duplicate key|unique constraint/i.test(error.message))return "queued";
+  console.warn("[rw-shift-print] submission outcome unknown",{kind:args.kind});
+  return "unknown";
+ }
+}
+
 
 /**
  * Manual management report printing for Android/agent-connected POS.
