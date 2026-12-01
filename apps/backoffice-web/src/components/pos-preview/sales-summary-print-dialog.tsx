@@ -98,7 +98,7 @@ export function SalesSummaryPrintDialog({
       if(hasLocalWindowsPrintBridge()){
         if(windowsThermalProfile?.prewarm&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName()))void prewarmWindowsHtmlRenderer();
         // Explicit manual action only; local Windows spool acceptance is not proof of paper output.
-        const result=await printWindowsReceiptHtml(html,{reprint:true});
+        const result=await printWindowsReceiptHtml(html,{reprint:true,verifiedCoreWarm:windowsThermalProfile?.coreWarm===true&&Boolean(calibratedWindowsThermalLayout(paper,windowsThermalProfile,selectedWindowsPrinterName()))});
         setNotice(t("Windows รับงานพิมพ์แล้ว","Windows accepted the print job","Windows ຮັບວຽກພິມແລ້ວ")+" ("+result.printer+") "+t("โปรดตรวจใบกระดาษจริง","Check physical output.","ກະລຸນາກວດຜົນພິມ"));
       }else{
         // Android / browser print agents must have a branch/device-scoped printer route.
