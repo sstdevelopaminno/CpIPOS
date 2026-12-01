@@ -1,5 +1,7 @@
 import { rwWarehouseUatAllowed } from "@/lib/retail-wholesale/warehouse-uat-policy";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
+import { getPosApiAuthContext } from "@/lib/pos-api-auth";
+import { rwCatalogScopeAllowed, rwCatalogReleaseAllowed } from "@/lib/retail-wholesale/catalog-access";
 import { parseRetailPriceSetting } from "@/lib/retail-wholesale/stock-display";
 import { getAuthContext } from "@/lib/auth-context";
 import { fail, ok } from "@/lib/http";
@@ -996,6 +998,34 @@ export async function POST(req: Request) {
       requestedBranchId: typeof rawBody.branch_id === "string" ? rawBody.branch_id : null
     });
     const body = rawBody as CatalogActionPayload;
+    // RW category writes must respect the same current-branch release gate as
+    // product saves. Leave the existing non-RW catalogue path unchanged.
+    if ((body.action === "create_category" || body.action === "rename_category" || body.action === "delete_category") &&
+        await getCustomPosStockUiMode(auth.tenantId!) === "retail_wholesale") {
+      if (req.headers.get("origin") !== new URL(req.url).origin ||
+          req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+        return fail("RW_ORIGIN_FORBIDDEN", "Same-origin JSON required.", 403);
+      }
+      const session = await getPosApiAuthContext({ requiredPermissions: ["inventory:view"] });
+      if (session.tenantId !== auth.tenantId || session.userId !== auth.userId ||
+          !rwCatalogScopeAllowed({ enabled: process.env.RW_CATALOG_ENABLED, role: session.branchRole,
+            sessionBranchId: session.branchId, requestedBranchId: scopedBranchId })) {
+        return fail("RW_FORBIDDEN", "RW category changes require an enabled current branch and owner or manager.", 403);
+      }
+      const actor = await supabase.rpc("rw_require_live_actor_v1", {
+        p_tenant: session.tenantId, p_branch: session.branchId, p_actor: session.userId, p_owner: false
+      });
+      if (actor.error) return fail("RW_FORBIDDEN", "Access denied.", 403);
+      const release = await supabase.from("rw_live_branch_release").select("stage,catalog_enabled")
+        .eq("tenant_id", auth.tenantId!).eq("branch_id", scopedBranchId).maybeSingle();
+      if (release.error || !rwCatalogReleaseAllowed(release.data)) {
+        return fail("RW_CATALOG_NOT_ENABLED", "Branch catalog is not enabled.", 503);
+      }
+      if (typeof body.name !== "string" || !body.name.trim() || body.name.trim().length > 80 ||
+          (body.action === "rename_category" && (typeof body.old_name !== "string" || !body.old_name.trim() || body.old_name.trim().length > 80))) {
+        return fail("RW_INVALID_CATALOG", "Invalid category name.", 422);
+      }
+    }
     // The RW atomic catalog uses its own scoped endpoint; never let the old
     // recipe/reset writers overwrite a verified SKU balance once activated.
     if(process.env.RW_CATALOG_ENABLED==="true" &&
