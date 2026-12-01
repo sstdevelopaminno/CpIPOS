@@ -1,4 +1,5 @@
 "use client";
+import { wakeNativePrintAgent } from "@/lib/native-print-wake";
 import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 import { calibratedWindowsThermalLayout, type WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 
@@ -688,6 +689,9 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
   async function submitReprint() {
     if (!reprint || reprint.status === "printing") return;
     const officePaper = reprint.paper === "A5" || reprint.paper === "A4" ? reprint.paper : null;
+    if(!officePaper&&windowsThermalProfile&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName())&&Number(reprint.paper)!==windowsThermalProfile.paper){
+      setReprint({...reprint,status:"failed",message:lang==="th"?"เลือกขนาดกระดาษให้ตรงกับเครื่องพิมพ์":lang==="lo"?"ເລືອກຂະໜາດເຈ້ຍໃຫ້ກົງກັບເຄື່ອງພິມ":"Select the configured printer paper size."});return;
+    }
     // Office printing is an explicitly requested reprint, not another payment or an
     // automatic cash-drawer/thermal print job. Open the blank window on the click.
     const officeWindow = officePaper ? window.open("", "_blank", "width=900,height=900") : null;
@@ -762,6 +766,7 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
         return;
       }
       window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+      wakeNativePrintAgent();
       if (body?.data?.fallback_to_browser_print) openBrowserReceiptPrint(reprint.order, reprint.paper === "80" ? 80 : 58);
       setReprint({ ...reprint, status: "printed", message: copy.printed, pin: "" });
     } catch (printError) {
