@@ -331,10 +331,10 @@ export async function POST(request: Request) {
     });
 
     // A print failure must not turn a committed shift into a failed mutation.
-    const rwPrintStatus = process.env.RW_THERMAL_SHIFT_PRINT_ENABLED === "true" ? await (async () => {
+    const rwPrintStatus = !recyclingRequested && !opticalShift.enabled ? await (async () => {
       try {
         const { queueRwShiftTransition } = await import("@/lib/printing/routed-print-service");
-        return await queueRwShiftTransition({auth:{tenantId:sessionScope.tenantId,branchId:sessionScope.branchId,userId:sessionScope.userId,branchRole:sessionScope.role as "owner"|"manager"|"staff"|"accountant",platformRole:"tenant_user"},shiftId:createdShift.id,runtimeDeviceCode:scope.session.device_code,kind:"open",operator:scope.user.full_name});
+        return await queueRwShiftTransition({auth:{tenantId:sessionScope.tenantId,branchId:sessionScope.branchId,userId:sessionScope.userId,branchRole:sessionScope.role as "owner"|"manager"|"staff"|"accountant",platformRole:"tenant_user"},shiftId:createdShift.id,runtimeDeviceCode:scope.session.device_code,kind:"open",operator:scope.user.full_name,allowMain:true});
       } catch { return "unknown"; }
     })() : "not_enabled";
     const response = NextResponse.json(
