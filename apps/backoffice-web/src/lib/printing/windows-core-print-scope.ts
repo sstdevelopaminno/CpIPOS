@@ -46,3 +46,35 @@ export function selectCoreWindowsReceiptRoute(routes:ResolvedPrinterRoute[],scop
   if(unique.length!==1)throw new Error(unique.length?"windows_core_receipt_route_ambiguous":"windows_core_receipt_route_unassigned");
   return unique;
 }
+
+/** A configured kitchen assignment may name the actual Windows printer while
+ * the same physical printer is enrolled under the agent alias. Translate
+ * only that exact local alias; never redirect another station to the cashier. */
+export function isCoreWindowsLocalAlias(route:ResolvedPrinterRoute,scope:CoreWindowsPrintScope){
+  const meta=route.printer.metadata as Record<string,unknown>|null;
+  return route.source==="assignment"&&route.printer.connection_type==="LOCAL_BRIDGE"&&
+    !meta?.target_runtime&&!meta?.windows_device_code&&
+    (!route.runtimeDeviceCode||route.runtimeDeviceCode.toUpperCase()===scope.deviceCode.toUpperCase())&&
+    route.printer.printer_name.trim().toLowerCase()===scope.selectedPrinter.trim().toLowerCase();
+}
+export function mapCoreWindowsKitchenRoutes(routes:ResolvedPrinterRoute[],scope:CoreWindowsPrintScope,receiptRoutes:ResolvedPrinterRoute[]){
+  const result:ResolvedPrinterRoute[]=[];
+  for(const route of routes){
+    if(isCoreWindowsLocalAlias(route,scope)){
+      const [target]=selectCoreWindowsReceiptRoute(receiptRoutes,scope);
+      result.push({...route,printer:target.printer,printerDeviceId:target.printerDeviceId,runtimeDeviceCode:scope.deviceCode});
+    }else if(route.printer.connection_type==="LOCAL_BRIDGE"){
+      const meta=route.printer.metadata as Record<string,unknown>|null;
+      if(meta?.target_runtime==="windows_native"&&String(meta.windows_device_code??"").toUpperCase()===scope.deviceCode.toUpperCase())result.push(route);
+    }else result.push(route);
+  }
+  const unique=new Map<string,ResolvedPrinterRoute>();
+  for(const route of result){
+    const key=route.printer.id+":"+route.zoneKey;
+    const existing=unique.get(key);
+    if(existing&&existing.copies!==route.copies)throw new Error("windows_core_kitchen_copies_ambiguous");
+    unique.set(key,route);
+  }
+  if(routes.length&&!unique.size)throw new Error("windows_core_kitchen_route_unassigned");
+  return [...unique.values()];
+}
