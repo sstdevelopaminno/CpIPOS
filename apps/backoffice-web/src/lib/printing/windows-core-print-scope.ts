@@ -4,32 +4,53 @@ import {getPrimarySupabaseServiceClient,getSupabaseServiceClient} from "@/lib/su
 import type {ResolvedPrinterRoute} from "./printer-routing-service";
 
 const CORE_PACKAGES=new Set(["starter","growth","business"]);
-export type CoreWindowsPrintScope={deviceCode:string;selectedPrinter:string};
+export type CoreWindowsPrintScope={deviceCode:string;selectedPrinter:string;runtimeVersion?:string};
+
+// Only 0.2.6 has a verified persistent HTML warmup endpoint. Future runtimes
+// require explicit capability verification; an older bridge stays on cold HTML.
+export function supportsCoreWindowsWarmRenderer(version:unknown){return version==="cpipos-windows-native-bridge-0.2.6";}
+
+async function isActiveCorePackage(tenantId:string){
+  const primary=getPrimarySupabaseServiceClient();
+  const contracts=await primary.from("tenant_subscription_contracts").select("package_id,ended_at")
+    .eq("tenant_id",tenantId).in("status",["active","trial"]).limit(5);
+  if(contracts.error)throw new Error("windows_core_print_scope_unavailable");
+  const active=(contracts.data??[]).filter(c=>!c.ended_at||Date.parse(c.ended_at)>Date.now());
+  if(active.length!==1)return false;
+  const pkg=await primary.from("subscription_packages").select("code").eq("id",active[0].package_id).maybeSingle();
+  if(pkg.error)throw new Error("windows_core_package_unavailable");
+  return CORE_PACKAGES.has(String(pkg.data?.code??"").toLowerCase());
+}
+
+// Cache ONLY the optional renderer hint; never use it for routing or authorization.
+// This avoids a repeated package lookup for every rapid empty claim.
+const rendererHints=new Map<string,{until:number;pending:Promise<boolean>}>();
+export function coreWindowsRendererHint(tenantId:string){
+  const cached=rendererHints.get(tenantId);
+  if(cached&&cached.until>Date.now())return cached.pending;
+  if(rendererHints.size>=256)rendererHints.delete(rendererHints.keys().next().value!);
+  const pending=isActiveCorePackage(tenantId).catch(()=>false);
+  rendererHints.set(tenantId,{until:Date.now()+30000,pending});
+  return pending;
+}
 
 /** Device code alone is insufficient: Android and Windows can share POS001.
  * Only a Windows health snapshot for the exact authenticated session is evidence. */
 export async function loadCoreWindowsPrintScope(session:PosSessionRow):Promise<CoreWindowsPrintScope|null>{
   if(!session.device_id||!session.device_code)return null;
-  const db=getSupabaseServiceClient(),primary=getPrimarySupabaseServiceClient();
+  const db=getSupabaseServiceClient();
   const health=await db.from("pos_device_health_latest").select("runtime_version,peripheral_health,last_seen_at")
       .eq("tenant_id",session.tenant_id).eq("branch_id",session.branch_id)
       .eq("pos_device_id",session.device_id).eq("pos_session_id",session.id)
       .eq("device_code",session.device_code).order("last_seen_at",{ascending:false}).limit(1).maybeSingle();
   if(health.error)throw new Error("windows_core_print_scope_unavailable");
   if(!String(health.data?.runtime_version??"").startsWith("cpipos-windows-native-bridge-"))return null;
-  const contracts=await primary.from("tenant_subscription_contracts").select("package_id,ended_at")
-      .eq("tenant_id",session.tenant_id).in("status",["active","trial"]).limit(5);
-  if(contracts.error)throw new Error("windows_core_print_scope_unavailable");
-  const active=(contracts.data??[]).filter(c=>!c.ended_at||Date.parse(c.ended_at)>Date.now());
-  if(active.length!==1)return null;
-  const pkg=await primary.from("subscription_packages").select("code").eq("id",active[0].package_id).maybeSingle();
-  if(pkg.error)throw new Error("windows_core_package_unavailable");
-  if(!CORE_PACKAGES.has(String(pkg.data?.code??"").toLowerCase()))return null;
+  if(!await isActiveCorePackage(session.tenant_id))return null;
   const peripheral=health.data?.peripheral_health as Record<string,unknown>|null;
   const selectedPrinter=typeof peripheral?.selected_printer==="string"?peripheral.selected_printer.trim():"";
   // Do not use an unbound fallback if the authenticated Windows printer is unavailable.
   if(peripheral?.selected_printer_valid!==true||!selectedPrinter)throw new Error("windows_core_printer_not_ready");
-  return {deviceCode:session.device_code,selectedPrinter};
+  return {deviceCode:session.device_code,selectedPrinter,runtimeVersion:String(health.data?.runtime_version??"")};
 }
 
 /** Main POS sales receipts need one explicitly bound local Windows route, not
