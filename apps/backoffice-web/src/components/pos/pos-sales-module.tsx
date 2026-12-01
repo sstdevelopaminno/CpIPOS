@@ -3008,7 +3008,7 @@ export function PosSalesModule({
     tableQrOrderSeenRef.current.clear();
     tableQrOrderPollCursorRef.current = buildTableQrOrderPollCursor(table.qr_activity?.latest_event_at);
 
-    const pollTableQrOrders = async () => {
+    const pollTableQrOrders = async (forceRefresh = false) => {
       if (disposed || tableQrOrderPollInFlightRef.current || document.visibilityState !== "visible") return;
       tableQrOrderPollInFlightRef.current = true;
       try {
@@ -3016,7 +3016,7 @@ export function PosSalesModule({
         const controller = new AbortController();
         tableQrOrderAbortRef.current = controller;
         localQrController = controller;
-        const response = await fetch(`/api/pos/tables/${table.id}/qr-orders?after=${after}`, { cache: "no-store", signal: controller.signal });
+        const response = await fetch(`/api/pos/tables/${table.id}/qr-orders?after=${after}${forceRefresh?"&refresh=1":""}`, { cache: "no-store", signal: controller.signal });
         const body = (await response.json()) as {
           data?: {
             items?: Array<{
@@ -3106,7 +3106,7 @@ export function PosSalesModule({
           tableQrOrderPollInFlightRef.current = false;
           if (pendingCoreQrRefresh) {
             pendingCoreQrRefresh = false;
-            void pollTableQrOrders();
+            void pollTableQrOrders(true);
           }
         }
       }
@@ -3114,7 +3114,7 @@ export function PosSalesModule({
     const refreshCoreQr = () => {
       if (disposed || !hasCoreWindowsPrintAcceleration() || document.visibilityState !== "visible") return;
       if (tableQrOrderPollInFlightRef.current) { pendingCoreQrRefresh = true; return; }
-      void pollTableQrOrders();
+      void pollTableQrOrders(true);
     };
     tableQrPollNowRef.current = refreshCoreQr;
     window.addEventListener("focus", refreshCoreQr);
