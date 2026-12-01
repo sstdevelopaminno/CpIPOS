@@ -3,11 +3,11 @@ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 export type RwBranchStockKind="opening_balance"|"count_adjustment";
 export function rwBranchStockEnvironmentAllowed(env:{
  VERCEL_ENV?:string;NEXT_PUBLIC_SUPABASE_URL?:string;RW_LIVE_READINESS_ENABLED?:string;
- RW_CATALOG_ENABLED?:string;RW_LIVE_BRANCH_STOCK_ENABLED?:string;RATE_LIMIT_BACKEND?:string;
+ RW_CATALOG_ENABLED?:string;RW_LIVE_BRANCH_STOCK_ENABLED?:string;RATE_LIMIT_BACKEND?:string;RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED?:string;
  rateLimitConfigured:boolean;
 }):boolean{
  return rwLiveReadinessAllowed(env)&&env.RW_CATALOG_ENABLED==="true"&&env.RW_LIVE_BRANCH_STOCK_ENABLED==="true"
-  &&env.RATE_LIMIT_BACKEND==="upstash"&&env.rateLimitConfigured;
+  &&(env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED==="true"||(env.RATE_LIMIT_BACKEND==="upstash"&&env.rateLimitConfigured));
 }
 export function rwBranchStockReleaseAllowed(row:{stage?:unknown;catalog_enabled?:unknown;branch_stock_adjustment_enabled?:unknown}|null|undefined):boolean{
  return row?.stage==="readiness"&&row.catalog_enabled===true&&row.branch_stock_adjustment_enabled===true;
