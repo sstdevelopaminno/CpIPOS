@@ -119,13 +119,13 @@ function authFromPosScope(scope: PosSessionScope): PosSalesAuthContext {
 }
 
 
-async function queueKitchenPrintRecoveryForPosOrder(args: { auth: PosSalesAuthContext; orderId: string; runtimeDeviceCode?: string | null }) {
+async function queueKitchenPrintRecoveryForPosOrder(args: { auth: PosSalesAuthContext; orderId: string; runtimeDeviceCode?: string | null;session?:PosSessionScope["session"] }) {
   if (!args.orderId) return;
   try {
     await queueMissingKitchenPrintJobsForOrder({
       auth: args.auth,
       orderId: args.orderId,
-      runtimeDeviceCode: args.runtimeDeviceCode ?? null
+      runtimeDeviceCode: args.runtimeDeviceCode ?? null,session:args.session
     });
   } catch (error) {
     console.warn("[pos-sales] kitchen print recovery failed", {
@@ -1267,7 +1267,7 @@ export async function POST(req: Request) {
           return response;
         }
       } else {
-        await queueKitchenPrintRecoveryForPosOrder({ auth, orderId: updated.data.id, runtimeDeviceCode: scope.session.device_code });
+        await queueKitchenPrintRecoveryForPosOrder({ auth, orderId: updated.data.id, runtimeDeviceCode: scope.session.device_code,session:scope.session });
         invalidatePosScopeRuntimeCaches({ tenantId: auth.tenantId!, branchId: auth.branchId! });
         invalidatePosSalesListCacheForScope({ tenantId: auth.tenantId!, branchId: auth.branchId! });
         const response = ok(updated.data, 200);
@@ -1331,7 +1331,7 @@ export async function POST(req: Request) {
             eventKey: `native-mobile:takeaway:${createdOrderId}:new`,
             action: "new",
             actorUserId: auth.userId,
-            actorRole: scope.session.role
+            actorRole: scope.session.role,session:scope.session
           });
           if (!kitchenResult.ok || kitchenResult.routedZoneCount === 0) {
             console.warn("[pos-sales] Native takeaway KDS needs review", {
@@ -1348,7 +1348,7 @@ export async function POST(req: Request) {
         });
       }
     }
-    if (!result.data.duplicate_request) await queueKitchenPrintRecoveryForPosOrder({ auth, orderId: createdOrderId, runtimeDeviceCode: scope.session.device_code });
+    if (!result.data.duplicate_request) await queueKitchenPrintRecoveryForPosOrder({ auth, orderId: createdOrderId, runtimeDeviceCode: scope.session.device_code,session:scope.session });
     invalidatePosScopeRuntimeCaches({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     invalidatePosSalesListCacheForScope({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     const response = ok(result.data, result.data.duplicate_request ? 200 : 201);
