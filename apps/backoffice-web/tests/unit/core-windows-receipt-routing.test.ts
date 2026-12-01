@@ -55,6 +55,9 @@ describe("core Windows printer route isolation",()=>{
   expect(selectCoreWindowsShiftRoute([unbound,foreign,bound],scope)).toEqual([bound]);
   expect(selectCoreWindowsShiftRoute([unbound,bound,report],scope)).toEqual([report]);
   expect(selectCoreWindowsShiftRoute([unbound,foreign],scope)).toEqual([]);
+  const network={...report,printer:{...report.printer,id:"network-report",metadata:{},connection_type:"NETWORK_ESC_POS" as ResolvedPrinterRoute["printer"]["connection_type"]}};
+  expect(selectCoreWindowsShiftRoute([network,bound],scope)).toEqual([network]);
+  expect(()=>selectCoreWindowsShiftRoute([network,report],scope)).toThrow("windows_core_shift_route_ambiguous");
   expect(()=>selectCoreWindowsShiftRoute([bound,{...bound,printer:{...bound.printer,id:"second"}}],scope)).toThrow("windows_core_shift_route_ambiguous");
   const read=(path:string)=>readFileSync(new URL("../../src/"+path,import.meta.url),"utf8");
   const routed=read("lib/printing/routed-print-service.ts");
