@@ -581,7 +581,7 @@ export async function queueRoutedKitchenFallback(args: {
   });
   if (routes.length === 0) return [];
 
-  const branchName = await loadBranchName(args.auth);
+  const [branchName,language]=await Promise.all([loadBranchName(args.auth),getCurrentLanguage()]);
   const jobs = [];
   for (const route of routes) {
     const payload = renderKitchenTicketTemplate({
@@ -595,7 +595,7 @@ export async function queueRoutedKitchenFallback(args: {
         qty: Number(item.quantity ?? 0),
         note: item.notes ? String(item.notes) : undefined
       }))
-    }, route.printer.paper_width_mm);
+    }, route.printer.paper_width_mm,language);
     jobs.push(...await queueOnRoute({
       auth: args.auth,
       route,
