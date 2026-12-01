@@ -2550,6 +2550,7 @@ export function PosSalesModule({
   const tableQrOrderPollInFlightRef = useRef(false);
   const tableQrReviewTerminalRef = useRef<Set<string>>(new Set());
   const tableQrOrderAbortRef = useRef<AbortController | null>(null);
+  const tableQrPollNowRef = useRef<(() => void) | null>(null);
   const tableQrLatestEventByTableRef = useRef<Map<string, string>>(new Map());
   const tableQrAudioContextRef = useRef<AudioContext | null>(null);
   const loadTableBillContextRef = useRef<(table: DiningTableItem, options?: { lite?: boolean }) => Promise<void>>(async () => {
@@ -3002,6 +3003,8 @@ export function PosSalesModule({
     }
 
     let disposed = false;
+    let localQrController: AbortController | null = null;
+    let pendingCoreQrRefresh = false;
     tableQrOrderSeenRef.current.clear();
     tableQrOrderPollCursorRef.current = buildTableQrOrderPollCursor(table.qr_activity?.latest_event_at);
 
@@ -3012,6 +3015,7 @@ export function PosSalesModule({
         const after = encodeURIComponent(tableQrOrderPollCursorRef.current);
         const controller = new AbortController();
         tableQrOrderAbortRef.current = controller;
+        localQrController = controller;
         const response = await fetch(`/api/pos/tables/${table.id}/qr-orders?after=${after}`, { cache: "no-store", signal: controller.signal });
         const body = (await response.json()) as {
           data?: {
@@ -3057,7 +3061,10 @@ export function PosSalesModule({
         const orderItemCount = orderEvents.reduce((sum, entry) => sum + Math.max(0, Number(entry.item_count ?? 0)), 0);
         const latestOrderEvent = orderEvents[orderEvents.length - 1];
         notifyTableQrServiceRequest({ id: latestOrderEvent.id, type: "order", tableCode: table.table_code, itemCount: orderItemCount || null });
-        const reviewItems = (latestOrderEvent.payload?.items ?? []).flatMap((item, index) => {
+        // Keep existing server FIFO policy; for core Windows preserve every actionable review in a batch.
+        const reviewEvents = hasCoreWindowsPrintAcceleration() ? orderEvents.filter(entry => (entry.review_status ?? entry.payload?.review_status) === "pending_pos_review") : [latestOrderEvent];
+        for (const reviewEvent of reviewEvents) {
+        const reviewItems = (reviewEvent.payload?.items ?? []).flatMap((item, index) => {
           const productId = String(item.product_id ?? "");
           if (!productId) return [];
           return [{
@@ -3070,7 +3077,7 @@ export function PosSalesModule({
         });
         if (reviewItems.length > 0) {
           const nextReview = {
-            submissionId: latestOrderEvent.id,
+            submissionId: reviewEvent.id,
             tableId: table.id,
             tableCode: table.table_code,
             items: reviewItems,
@@ -3087,6 +3094,7 @@ export function PosSalesModule({
             });
           }
         }
+        }
         invalidateTableBillCache(table.id);
         pushSubmitMessageRef.current(`${text.tableQrOrderReceived}: ${table.table_code}`);
         void loadTableBillContextRef.current(table).catch(() => undefined);
@@ -3094,14 +3102,31 @@ export function PosSalesModule({
       } catch {
         // QR polling is best-effort; normal table bill loading remains available.
       } finally {
-        tableQrOrderPollInFlightRef.current = false;
+        if (!disposed) {
+          tableQrOrderPollInFlightRef.current = false;
+          if (pendingCoreQrRefresh) {
+            pendingCoreQrRefresh = false;
+            void pollTableQrOrders();
+          }
+        }
       }
     };
-
-    const firstPoll = window.setTimeout(() => void pollTableQrOrders(), 2500);
+    const refreshCoreQr = () => {
+      if (disposed || !hasCoreWindowsPrintAcceleration() || document.visibilityState !== "visible") return;
+      if (tableQrOrderPollInFlightRef.current) { pendingCoreQrRefresh = true; return; }
+      void pollTableQrOrders();
+    };
+    tableQrPollNowRef.current = refreshCoreQr;
+    window.addEventListener("focus", refreshCoreQr);
+    document.addEventListener("visibilitychange", refreshCoreQr);
+    const firstPoll = window.setTimeout(() => void pollTableQrOrders(), hasCoreWindowsPrintAcceleration() ? 0 : 2500);
     const interval = window.setInterval(() => void pollTableQrOrders(), 10000);
     return () => {
       disposed = true;
+      localQrController?.abort();
+      window.removeEventListener("focus", refreshCoreQr);
+      document.removeEventListener("visibilitychange", refreshCoreQr);
+      if (tableQrPollNowRef.current === refreshCoreQr) tableQrPollNowRef.current = null;
       window.clearTimeout(firstPoll);
       window.clearInterval(interval);
       tableQrOrderPollInFlightRef.current = false;
@@ -3211,6 +3236,7 @@ export function PosSalesModule({
         return tables.find((table) => table.id === current.id) ?? null;
       });
       if (changedSelectedQrTable && orderType === "dine_in" && !tableBrowserOpen) {
+        tableQrPollNowRef.current?.();
         void loadTableBillContextRef.current(changedSelectedQrTable).catch(() => undefined);
       }
       // Avoid aggressive background prefetch storms after table list loads.
@@ -5277,6 +5303,8 @@ export function PosSalesModule({
   }, [heldBillPool, normalizedHeldBillSearch]);
   useEffect(() => {
     if (!receiptSession) return;
+    // The native agent owns automatic core receipt printing; avoid a second hidden renderer during payment.
+    if (hasCoreWindowsPrintAcceleration()) return;
     void primeReceiptPrintFrameRef.current(receiptSession).catch(() => undefined);
   }, [receiptSession, lang, sellerName, shift?.status, quickMode, receiptLogoPath, receiptBranchLabel, receiptStoreName, receiptStoreAddress, receiptStorePhone]);
 
@@ -6988,6 +7016,10 @@ export function PosSalesModule({
       const rawMessage = autoSendError instanceof Error ? autoSendError.message : "Kitchen auto-send failed";
       pushSubmitMessage(localizeApiMessage(rawMessage));
     } finally {
+      if (hasCoreWindowsPrintAcceleration()) {
+        // Dismiss the non-modal sending notice when the request settles, not after a fixed hold.
+        setDineInKitchenSendingNotice(current => current?.tableCode === job.table.table_code ? null : current);
+      }
       dineInAutoSendInFlightRef.current.delete(tableId);
       const latestJob = dineInAutoSendJobsRef.current.get(tableId);
       if (!latestJob || latestJob.cashierMutationVersion <= job.cashierMutationVersion) {
@@ -7042,6 +7074,7 @@ export function PosSalesModule({
       if(action==="accept"&&hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
       pushSubmitMessage(action === "accept" ? (body?.data?.kitchen_sent===true ? `รับรายการ QR เข้าครัวแล้ว: ${review.tableCode}` : `รับรายการ QR แล้ว แต่ยังยืนยันส่งครัวไม่ได้: ${review.tableCode} — ตรวจสอบคิวครัว`) : `ปฏิเสธรายการ QR แล้ว: ${review.tableCode}`);
       tableQrReviewTerminalRef.current.add(review.submissionId);
+      tableQrPollNowRef.current?.();
       setTableQrReviewQueue((queue) => {
         const remaining = queue.filter((item) => item.submissionId !== review.submissionId && !tableQrReviewTerminalRef.current.has(item.submissionId));
         const [next, ...rest] = remaining;
@@ -10728,7 +10761,7 @@ export function PosSalesModule({
             {tableQrReview.error ? <p className="posui-payment-modal__error">{tableQrReview.error}</p> : null}
             <div className="posui-payment-modal__actions">
               <button type="button" className="posui-btn posui-btn--ghost" onClick={() => void submitTableQrReview("reject")} disabled={tableQrReview.busy}>ปฏิเสธทั้งหมด</button>
-              <button type="button" className="posui-btn posui-btn--primary" onClick={() => void submitTableQrReview("accept")} disabled={tableQrReview.busy || tableQrReview.acceptedIndexes.length === 0}>ส่งที่เลือกเข้าครัว</button>
+              <button type="button" className="posui-btn posui-btn--primary" onClick={() => void submitTableQrReview("accept")} disabled={tableQrReview.busy || tableQrReview.acceptedIndexes.length === 0}>{tableQrReview.busy && hasCoreWindowsPrintAcceleration() ? "กำลังยืนยัน..." : "ส่งที่เลือกเข้าครัว"}</button>
             </div>
           </section>
         </div>
