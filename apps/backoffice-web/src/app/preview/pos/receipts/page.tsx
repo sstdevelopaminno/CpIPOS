@@ -6,6 +6,7 @@ import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePermission, requirePosSession } from "@/lib/pos-session-guard";
 import { authorizeOpticalMoreMenu } from "@/lib/server/optical-more-feature-access";
 import { PosReceiptsWorkspace } from "@/components/pos-preview/pos-receipts-workspace";
+import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 import { getCurrentLanguage } from "@/lib/i18n";
 import { requirePosPagePermission } from "@/lib/pos-page-guard";
 import { requireOpticalRetailEntitlement } from "@/lib/server/optical-entitlement";
@@ -27,5 +28,6 @@ export default async function PosReceiptsPage({searchParams}:{searchParams?:Prom
   const lang = await getCurrentLanguage();
 
   const opticalMode = await requireOpticalRetailEntitlement(posMenuScope.session.tenant_id);
-  return <PosReceiptsWorkspace lang={lang} opticalMode={opticalMode} />;
+  const retailWholesale = !opticalMode && await getCustomPosStockUiMode(posMenuScope.session.tenant_id)==="retail_wholesale";
+  return <PosReceiptsWorkspace lang={lang} opticalMode={opticalMode} retailWholesale={retailWholesale} />;
 }
