@@ -29,3 +29,24 @@ export function parseRwBranchStockAdjustment(input:unknown){
  }else if(openingUnitCost!==null)return invalid();
  return {branchId,productId,requestId,kind,delta,openingUnitCost:cost,reason:reason.trim(),evidence:evidence.trim(),pin:pin.trim()};
 }
+
+/** Session-authorized count: accept no client actor, approval, reason, evidence or PIN.
+ * The existing atomic RPC receives server-generated audit fields, never invented
+ * physical evidence or a claim that a PIN was verified.
+ */
+export function parseRwSessionStockAdjustment(input:unknown){
+ if(!input||typeof input!=="object"||Array.isArray(input))throw Error("RW_INVALID_STOCK_ADJUSTMENT");
+ const x=input as Record<string,unknown>;
+ const keys=["branchId","productId","requestId","kind","delta","openingUnitCost"];
+ if(Object.keys(x).length!==keys.length||keys.some(k=>!Object.hasOwn(x,k)))throw Error("RW_INVALID_STOCK_ADJUSTMENT");
+ const {branchId,productId,requestId,kind,delta,openingUnitCost}=x;
+ const invalid=():never=>{throw Error("RW_INVALID_STOCK_ADJUSTMENT");};
+ if(typeof branchId!=="string"||!uuid.test(branchId)||typeof productId!=="string"||!uuid.test(productId)||typeof requestId!=="string"||!uuid.test(requestId))return invalid();
+ if((kind!=="opening_balance"&&kind!=="count_adjustment")||typeof delta!=="number"||!Number.isSafeInteger(delta)||delta===0||Math.abs(delta)>999999999)return invalid();
+ let cost:number|null=null;
+ if(kind==="opening_balance"){
+  if(delta<=0||typeof openingUnitCost!=="string"||!/^\d{1,10}(?:\.\d{1,2})?$/.test(openingUnitCost)||Number(openingUnitCost)<=0)return invalid();
+  cost=Number(openingUnitCost);
+ }else if(openingUnitCost!==null)return invalid();
+ return {branchId,productId,requestId,kind,delta,openingUnitCost:cost};
+}
