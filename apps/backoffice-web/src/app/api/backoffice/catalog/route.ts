@@ -1,3 +1,4 @@
+import { rwInventoryBranchFenced } from "@/lib/server/rw-inventory-write-fence";
 import { rwWarehouseUatAllowed } from "@/lib/retail-wholesale/warehouse-uat-policy";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
@@ -998,6 +999,16 @@ export async function POST(req: Request) {
       requestedBranchId: typeof rawBody.branch_id === "string" ? rawBody.branch_id : null
     });
     const body = rawBody as CatalogActionPayload;
+    // An enrolled branch must not fall back to legacy stock or recipe writers,
+    // even when catalogue flags are OFF or the contract changes.
+    if (await rwInventoryBranchFenced(auth.tenantId!, scopedBranchId)) {
+      if (body.action !== "create_category" && body.action !== "rename_category" && body.action !== "delete_category") {
+        return fail("rw_legacy_catalog_mutation_disabled", "Use the approved CUSTOM RW inventory workflow.", 409);
+      }
+      if (await getCustomPosStockUiMode(auth.tenantId!, { strictWrite: true }) !== "retail_wholesale") {
+        return fail("RW_FORBIDDEN", "CUSTOM RW entitlement required.", 403);
+      }
+    }
     // RW category writes must respect the same current-branch release gate as
     // product saves. Leave the existing non-RW catalogue path unchanged.
     if ((body.action === "create_category" || body.action === "rename_category" || body.action === "delete_category") &&
@@ -2942,6 +2953,7 @@ export async function POST(req: Request) {
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
     const message = error instanceof Error ? error.message : "Authentication failed.";
+    if (message === "RW_INVENTORY_FENCE_UNAVAILABLE") return fail("RW_INVENTORY_FENCE_UNAVAILABLE", "Unable to verify inventory write policy.", 503);
     if (message === "RW_CATALOG_MODE_UNAVAILABLE") return fail("RW_CATALOG_MODE_UNAVAILABLE", "Unable to verify catalog entitlement.", 503);
     if (message === "forbidden_branch_scope") {
       return fail("forbidden_branch_scope", "ไม่สามารถแก้ไขข้อมูลข้ามสาขาได้ กรุณารีเฟรชหน้าแล้วเลือกสาขาปัจจุบันอีกครั้ง", 403);
