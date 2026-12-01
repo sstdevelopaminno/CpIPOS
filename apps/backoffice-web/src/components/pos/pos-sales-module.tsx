@@ -3,7 +3,7 @@ import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT } from "@/lib/customer-display-v2";
-import { hasLocalWindowsPrintBridge } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration } from "@/lib/printing/windows-local-printer-test";
 import Image from "next/image";
 import type { OrderType } from "@pos/shared-types";
 import { ErrorState, LoadingState } from "@/components/backoffice/list-state";
@@ -6864,7 +6864,7 @@ export function PosSalesModule({
     }, 3500);
   }
 
-  function scheduleDineInKitchenAutoSend(job: DineInAutoSendJob, delayMs = DINE_IN_KITCHEN_AUTO_SEND_DELAY_MS) {
+  function scheduleDineInKitchenAutoSend(job: DineInAutoSendJob, delayMs = hasCoreWindowsPrintAcceleration() ? 400 : DINE_IN_KITCHEN_AUTO_SEND_DELAY_MS) {
     const tableId = job.table.id;
     dineInAutoSendJobsRef.current.set(tableId, job);
     const existingTimer = dineInAutoSendTimersRef.current.get(tableId);
