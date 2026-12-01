@@ -513,6 +513,7 @@ export default async function PosStockPage({
       const stockUnits = recipeStockByProduct.has(row.id) ? (recipeStockByProduct.get(row.id) ?? null) : null;
       return {
         ...row,
+        ...(retailWholesale&&!canManageCatalog ? {metadata:null} : {}),
         price: basePrice,
         ...(retailWholesale ? {
           rw_cost: canManageCatalog && verifiedRwProducts.has(row.id) ? estimateRetailStockCost(rwCostLines.get(row.id) ?? []) : null,
