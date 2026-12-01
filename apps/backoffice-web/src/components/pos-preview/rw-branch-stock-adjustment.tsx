@@ -32,7 +32,9 @@ export function RwBranchStockAdjustment({th,branchId,productId,name,stock,unitCo
   const fingerprint=JSON.stringify(command);
   if(uncertain&&request.current?.fingerprint!==fingerprint){setError(t("ต้องตรวจสอบรายการเดิมก่อนส่งใหม่","Reconcile the previous request before submitting again."));return;}
   if(request.current?.fingerprint!==fingerprint)request.current={id:crypto.randomUUID(),fingerprint};
-  const payload={...command,requestId:request.current.id,pin};
+  const pending=request.current;
+  if(!pending)return;
+  const payload={...command,requestId:pending.id,pin};
   try{parseRwBranchStockAdjustment(payload);}catch{setError(t("กรุณาตรวจสอบจำนวน ต้นทุน เหตุผล เลขอ้างอิง และ PIN","Check quantity, cost, reason, evidence and PIN."));return;}
   running.current=true;setBusy(true);setError("");
   try{
