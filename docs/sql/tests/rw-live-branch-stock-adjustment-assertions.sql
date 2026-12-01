@@ -27,7 +27,7 @@ insert into public.orders values('00000000-0000-0000-0000-000000000081','0000000
 insert into public.order_items values('00000000-0000-0000-0000-000000000082','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000081','00000000-0000-0000-0000-000000000042');
 create schema if not exists app;
 \ir ../rw-catalog-archive-candidate.sql
-\ir ../rw-reference-cost-candidate.sql
+\ir ../../../supabase/migrations/20261201055337_rw_reference_cost_v1_default_off.sql
 -- Mirror the existing production command-ledger INSERT grant in this rollback fixture only.
 grant insert on public.rw_warehouse_commands to service_role;
 insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref,catalog_enabled)
