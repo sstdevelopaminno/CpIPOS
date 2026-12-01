@@ -662,8 +662,16 @@ export async function POST(request: Request) {
       }
     });
 
+    // A print failure must not turn a committed shift into a failed mutation.
+    const rwPrintStatus = process.env.RW_THERMAL_SHIFT_PRINT_ENABLED === "true" ? await (async () => {
+      try {
+        const { queueRwShiftTransition } = await import("@/lib/printing/routed-print-service");
+        return await queueRwShiftTransition({auth:{tenantId:sessionScope.tenantId,branchId:sessionScope.branchId,userId:sessionScope.userId,branchRole:sessionScope.role as "owner"|"manager"|"staff"|"accountant",platformRole:"tenant_user"},shiftId:shift.id,runtimeDeviceCode:scope.session.device_code,kind:"close",operator:scope.user.full_name});
+      } catch { return "unknown"; }
+    })() : "not_enabled";
     const response = NextResponse.json({
       data: {
+        ...(rwPrintStatus !== "not_enabled" ? {rw_shift_print_status:rwPrintStatus} : {}),
         shift_id: shift.id,
         status: "closed",
         closed_at: closedAtIso,
