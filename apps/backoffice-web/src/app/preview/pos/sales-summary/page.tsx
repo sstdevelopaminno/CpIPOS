@@ -1,3 +1,4 @@
+import { loadWindowsThermalProfile } from "@/lib/printing/windows-thermal-profile-service";
 import { isAuthorizedCustomGeneralSaleTenant } from "@/lib/server/recycling-general-sale-entitlement";
 import { RecyclingHistoryReports } from "@/components/pos/recycling-history-reports";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
@@ -29,17 +30,17 @@ export default async function PosSalesSummaryPage({searchParams}:{searchParams?:
   if (opticalAllowed) requirePermission(scope, "reports:view");
   const lang = await getCurrentLanguage();
   const opticalMode = await requireOpticalRetailEntitlement(scope.session.tenant_id);
-  const initialPayload = await loadPosSalesSummaryData({
+  const [windowsThermalProfile,initialPayload] = await Promise.all([loadWindowsThermalProfile(scope.session,"report").catch(()=>null),loadPosSalesSummaryData({
     userId: scope.session.user_id,
     tenantId: scope.session.tenant_id,
     branchId: scope.session.branch_id,
     branchRole: scope.session.role as BranchRole,
     platformRole: "tenant_user"
-  });
+  })]);
 
   return (
     <div className={styles.page}>
-      <PosSalesSummaryDashboard lang={lang} initialPayload={initialPayload} opticalMode={opticalMode} />
+      <PosSalesSummaryDashboard lang={lang} initialPayload={initialPayload} opticalMode={opticalMode} windowsThermalProfile={windowsThermalProfile} />
     </div>
   );
 }
