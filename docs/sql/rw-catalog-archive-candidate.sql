@@ -26,6 +26,7 @@ begin
    where r.product_id=v_product and r.tenant_id=p_tenant and r.branch_id=p_branch and i.tenant_id=p_tenant and i.branch_id=p_branch and i.base_unit='piece' and i.name like 'STOCK:%' and r.quantity_per_item=1 and not r.applies_when_takeaway_only for update of i;
   if not found or (select count(*) from public.recipes where ingredient_id=v_ingredient.id)<>1 then raise exception 'RW_STOCK_MAPPING_REVIEW';end if;
   if v_ingredient.quantity_on_hand is distinct from 0::numeric then raise exception 'RW_ARCHIVE_STOCK_REMAINS';end if;
+  if exists(select 1 from public.order_items oi join public.orders o on o.id=oi.order_id and o.tenant_id=oi.tenant_id and o.branch_id=oi.branch_id where oi.tenant_id=p_tenant and oi.branch_id=p_branch and oi.product_id=v_product and o.status::text not in ('completed','cancelled')) then raise exception 'RW_ARCHIVE_OPEN_ORDER';end if;
  end loop;
  update public.products set is_active=false,deleted_at=clock_timestamp(),updated_at=clock_timestamp()
   where tenant_id=p_tenant and branch_id=p_branch and id=any(v_ids) and deleted_at is null;
