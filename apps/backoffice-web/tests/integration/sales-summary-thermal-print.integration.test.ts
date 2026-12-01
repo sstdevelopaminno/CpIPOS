@@ -77,7 +77,8 @@ describe("Sales summary thermal report printing",()=>{
     const api=readFileSync("src/app/api/pos/sales-summary/print/route.ts","utf8");
     const service=readFileSync("src/lib/services/pos-sales-summary-service.ts","utf8");
     expect(ui).toContain('if(!html||!previewHash||preparedSignature!==signature||busy||attempted)return;');
-    expect(ui).toContain("printWindowsReceiptHtml(html,{reprint:true})");
+    expect(ui).toContain("printWindowsReceiptHtml(html,{reprint:true,verifiedCoreWarm:");
+    expect(ui).toContain("windowsThermalProfile?.coreWarm===true&&Boolean(calibratedWindowsThermalLayout(paper,windowsThermalProfile,selectedWindowsPrinterName()))");
     expect(ui).toContain('mode:"queue"');
     expect(api).toContain('requiredPermission:"reports:view"');
     expect(api).toContain("fullYearReport:true");
