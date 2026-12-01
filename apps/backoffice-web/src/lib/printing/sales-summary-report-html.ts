@@ -110,10 +110,10 @@ export function renderSalesPrintHtml({payload,kind,paperWidthMm,language,rowId}:
   const html='<!doctype html><html lang="'+language+'"><head><meta charset="utf-8"/><title>'+esc(l[headings[kind]])+'</title>'
     +'<style>@page{size:'+paperWidthMm+'mm auto;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;width:'+paperWidthMm
     +'mm;background:#fff;color:#000;font-family:"Noto Sans Thai","Noto Sans Lao",Tahoma,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
-    +'main.receipt{width:'+printableMm+'mm;margin:0 0 0 '+printableLeftMm+'mm;padding:3mm 0 4mm;font-size:11px;line-height:1.46;overflow-wrap:anywhere}'
+    +'main.receipt{width:'+printableMm+'mm;margin:0 0 0 '+printableLeftMm+'mm;padding:2mm 1mm 3mm;font-size:11px;line-height:1.4;overflow-wrap:anywhere;box-sizing:border-box}'
     +'h1{font-size:17px;letter-spacing:.2px;text-align:center;margin:1.5mm 0 0.8mm;font-weight:900}h2{font-size:12px;text-align:center;margin:1.2mm 0 2mm;line-height:1.4}'
     +'p.meta{margin:1.2mm 0;font-size:10px;line-height:1.5;overflow-wrap:anywhere}.kv{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,'+amountMm+'mm);align-items:start;gap:1.5mm;padding:1.35mm 0;border-bottom:1px dashed #ccc;break-inside:avoid}'
-    +'.kv>span{display:block;min-width:0;overflow-wrap:anywhere}.kv>strong{display:block;min-width:0;text-align:right;overflow-wrap:anywhere;font-weight:800;font-variant-numeric:tabular-nums}'
+    +'.kv>span{display:block;min-width:0;overflow-wrap:anywhere} .kv>strong{display:block;min-width:0;text-align:right;overflow-wrap:anywhere;word-break:break-word;font-weight:800;font-variant-numeric:tabular-nums}'
     +'.kv-count{display:block;margin-top:.3mm;font-size:9px;font-weight:600;line-height:1.25;text-align:right}'
     +'.kv.emph{border-top:1.5px solid #111;border-bottom:1.5px solid #111;margin:1.6mm 0;font-size:13px;font-weight:900}.item{border-bottom:1px dashed #bbb;padding:1.7mm 0;break-inside:avoid}'
     +'.item b,.item small{display:block;overflow-wrap:anywhere}.item small{font-size:9px}.note,.disclaimer{font-size:9px;margin-top:2.5mm;text-align:center;line-height:1.45;overflow-wrap:anywhere}hr{border:0;border-top:1px dashed #555;margin:2.2mm 0}'
