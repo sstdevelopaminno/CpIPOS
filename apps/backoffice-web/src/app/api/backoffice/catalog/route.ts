@@ -1001,7 +1001,7 @@ export async function POST(req: Request) {
     // RW category writes must respect the same current-branch release gate as
     // product saves. Leave the existing non-RW catalogue path unchanged.
     if ((body.action === "create_category" || body.action === "rename_category" || body.action === "delete_category") &&
-        await getCustomPosStockUiMode(auth.tenantId!) === "retail_wholesale") {
+        await getCustomPosStockUiMode(auth.tenantId!, { strictWrite: true }) === "retail_wholesale") {
       if (req.headers.get("origin") !== new URL(req.url).origin ||
           req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
         return fail("RW_ORIGIN_FORBIDDEN", "Same-origin JSON required.", 403);
@@ -2942,6 +2942,7 @@ export async function POST(req: Request) {
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
     const message = error instanceof Error ? error.message : "Authentication failed.";
+    if (message === "RW_CATALOG_MODE_UNAVAILABLE") return fail("RW_CATALOG_MODE_UNAVAILABLE", "Unable to verify catalog entitlement.", 503);
     if (message === "forbidden_branch_scope") {
       return fail("forbidden_branch_scope", "ไม่สามารถแก้ไขข้อมูลข้ามสาขาได้ กรุณารีเฟรชหน้าแล้วเลือกสาขาปัจจุบันอีกครั้ง", 403);
     }
