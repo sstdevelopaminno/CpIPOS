@@ -8,12 +8,14 @@ import { CategoryManagePopupButton } from "@/components/pos-preview/category-man
 import { EditProductPopupButton } from "@/components/pos-preview/edit-product-popup-button";
 import { StockSettingsPopupButton } from "@/components/pos-preview/stock-settings-popup-button";
 import { StockRowActionIcons } from "@/components/pos-preview/stock-row-action-icons";
+import { RwBranchStockAdjustment } from "@/components/pos-preview/rw-branch-stock-adjustment";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { StockSkuReveal } from "@/components/pos-preview/stock-sku-reveal";
 import { RwBarcodePrint } from "@/components/pos-preview/rw-barcode-print";
 import { UnitStockPopupButton } from "@/components/pos-preview/unit-stock-popup-button";
 import { IngredientUnitManagePopupButton, type IngredientUnitOption } from "@/components/pos-preview/ingredient-unit-manage-popup-button";
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
+import { rwCatalogProductMatches } from "@/lib/retail-wholesale/catalog-access";
 import { fetchWithTimeout } from "@/lib/client-fetch";
 
 type CategoryItem = {
@@ -90,6 +92,8 @@ type Props = {
   retailWholesale?: boolean;
   rwAtomicUat?: boolean;
   rwCatalogEnabled?: boolean;
+  rwDataIncomplete?: boolean;
+  rwBranchStockEnabled?: boolean;
 };
 
 type ApiEnvelope<T> = {
@@ -170,7 +174,9 @@ export function StockProductsTable({
   canManageCatalog,
   retailWholesale = false,
   rwAtomicUat = false,
-  rwCatalogEnabled = false
+  rwCatalogEnabled = false,
+  rwDataIncomplete = false,
+  rwBranchStockEnabled = false
 }: Props) {
   const PAGE_SIZE = retailWholesale ? 25 : 10;
   const router = useRouter();
@@ -277,6 +283,7 @@ export function StockProductsTable({
   const filteredProducts = useMemo(() => {
     const keyword = productSearchText.trim().toLowerCase();
     return baseProductsByMode.filter((item) => {
+      if (retailWholesale) return rwCatalogProductMatches(item, productSearchText, productCategoryFilter);
       if (productCategoryFilter !== "all") {
         const categoryName = String(item.category ?? "").trim();
         if (categoryName !== productCategoryFilter) return false;
@@ -284,7 +291,7 @@ export function StockProductsTable({
       if (!keyword) return true;
       return `${item.name} ${item.sku ?? ""} ${item.category ?? ""}`.toLowerCase().includes(keyword);
     });
-  }, [baseProductsByMode, productCategoryFilter, productSearchText]);
+  }, [baseProductsByMode, productCategoryFilter, productSearchText, retailWholesale]);
 
   const filteredIngredients = useMemo(() => {
     const keyword = ingredientSearchText.trim().toLowerCase();
@@ -858,9 +865,9 @@ const headerTools = (
       >
         {th ? `ค้นหา/กรอง${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}` : `Search/Filter${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}`}
       </button>
-      <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
+      {(!retailWholesale || (canManageCatalog && rwCatalogEnabled)) && <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <CategoryManagePopupButton th={th} categories={categoryList} branchId={branchId} />
-      </div>
+      </div>}
       {!retailWholesale&&<>      <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <IngredientUnitManagePopupButton
           th={th}
@@ -884,7 +891,13 @@ const headerTools = (
   return (
     <div className="min-w-0">
       {toolbarTarget ? createPortal(headerTools, toolbarTarget) : null}
+      {retailWholesale&&!rwAtomicUat&&canManageCatalog&&!rwBranchStockEnabled&&<p role="status" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{th?"ระบบยอดยกมาและปรับเพิ่ม/ตัดสต๊อกของสาขานี้ยังไม่ได้รับอนุมัติ ไม่สามารถบันทึกได้ กรุณาติดต่อฝ่ายบริการ":"Opening balance and count adjustments are not released for this branch. Contact support."}</p>}
       {rwAtomicUat&&<p role="status" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs">{th?"UAT: ปรับสต๊อกผ่าน PIN เท่านั้น การแก้ไขแค็ตตาล็อกเดิมถูกระงับ":"UAT: PIN stock adjustment only; legacy catalogue edits are blocked."}</p>}
+      {retailWholesale&&<section aria-label={th?"ค้นหาสินค้าในสาขา":"Search branch products"} className="mb-3 grid items-end gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-[minmax(0,1fr)_minmax(140px,220px)_auto]">
+        <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"ค้นหาชื่อสินค้า / SKU / บาร์โค้ด":"Search name / SKU / barcode"}<input type="search" value={productSearchText} onChange={e=>{setProductSearchText(e.target.value);setCurrentPage(1);}} placeholder={th?"พิมพ์หรือสแกนบาร์โค้ด...":"Type or scan barcode..."} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"/></label>
+        <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"หมวดหมู่":"Category"}<select value={productCategoryFilter} onChange={e=>{setProductCategoryFilter(e.target.value);setCurrentPage(1);}} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"><option value="all">{th?"ทุกหมวดหมู่":"All categories"}</option>{productCategoryOptions.map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+        <div className="flex flex-wrap items-center justify-between gap-2"><span aria-live="polite" className="text-xs font-semibold tabular-nums text-slate-600">{filteredProducts.length} / {products.length} {th?"รายการที่โหลด":"loaded products"}</span><button type="button" disabled={!productSearchText&&productCategoryFilter==="all"} onClick={()=>{setProductSearchText("");setProductCategoryFilter("all");setCurrentPage(1);}} className="min-h-11 rounded-lg border border-slate-300 px-3 text-xs font-bold text-slate-700 disabled:opacity-50">{th?"ล้าง":"Clear"}</button></div>
+      </section>}
       {retailWholesale?<p className="mb-2 text-xs text-slate-500">{th?"— หมายถึงยังไม่มีข้อมูลที่ยืนยันได้ · จำนวนสต๊อกคือจำนวนที่ขายได้ในสาขา · ต้นทุนจากต้นทุนเฉลี่ยของสต๊อกเดิม · ราคาออนไลน์/ขายส่งยังไม่เชื่อมระบบคิดเงิน":"— means no verified value · stock is branch sellable quantity · cost from existing average inventory cost · online/wholesale pricing is not connected to checkout yet"}</p>:null}
       {!canManageCatalog ? (
         <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">
@@ -1039,7 +1052,7 @@ const headerTools = (
               </tr>
             </thead>
             <tbody>
-              {filteredProducts.length === 0 ? <tr><td colSpan={retailWholesale?(canManageCatalog?12:11):10} className="px-3 py-6 text-center text-sm text-slate-500">{th ? "ไม่พบรายการสินค้าตามตัวกรองนี้" : "No products match this filter."}</td></tr> : pagedProducts.map((item) => (
+              {filteredProducts.length === 0 ? <tr><td colSpan={retailWholesale?(canManageCatalog?12:11):10} className="px-3 py-6 text-center text-sm text-slate-500">{retailWholesale&&rwDataIncomplete?<span role="status">{th?"โหลดข้อมูลสินค้าไม่ครบ กรุณาลองใหม่":"Product data is incomplete. Reload and try again."}</span>:retailWholesale&&products.length===0?<div className="grid gap-2"><strong className="text-slate-800">{th?"ยังไม่มีสินค้าในสาขานี้":"No products in this branch yet"}</strong>{canManageCatalog&&rwCatalogEnabled?<span>{th?"ใช้ปุ่มเพิ่มสินค้าเพื่อเริ่มจัดทำรายการ SKU และหมวดหมู่":"Use Add product to start your SKU and category catalogue."}</span>:null}</div>:th ? "ไม่พบรายการสินค้าตามตัวกรองนี้" : "No products match this filter."}</td></tr> : pagedProducts.map((item) => (
                 <tr key={item.id}>
                   <td className="border-b border-slate-100 px-3 py-3"><input type="checkbox" checked={selectedProductIds.includes(item.id)} onChange={() => toggleProductSelection(item.id)} aria-label={th ? `เลือกรายการสินค้า ${item.name}` : `Select product ${item.name}`} className="h-4 w-4 rounded border-slate-300" /></td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-700">{retailWholesale?<RwBarcodePrint th={th} products={[item]} compact/>:<StockSkuReveal sku={item.sku} th={th} name={item.name} />}</td>
@@ -1053,9 +1066,10 @@ const headerTools = (
                     {item.special_price == null ? "-" : formatMoney(item.special_price)}
                   </td>
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-orange-600">{retailWholesale?(item.rw_wholesale_price==null?"—":formatMoney(item.rw_wholesale_price)):formatMoney(item.delivery_price_preview ?? item.price)}</td>
-                  <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = getSellableStockStatus(item.stock_on_hand_units, item.is_active, th); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
+                  <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = retailWholesale&&item.stock_on_hand_units==null&&item.is_active?{label:th?"รอตรวจสอบ":"Unverified",className:"border-slate-300 bg-slate-100 text-slate-700"}:getSellableStockStatus(item.stock_on_hand_units, item.is_active, th); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
                   <td className="sticky right-0 z-10 min-w-[132px] border-b border-l border-slate-100 bg-white px-3 py-3 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"><div className="flex flex-nowrap items-center gap-1.5">
                     {retailWholesale?<RwProductPopup th={th} branchId={branchId} categories={categoryList} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
+                    {retailWholesale&&!rwAtomicUat&&canManageCatalog&&<RwBranchStockAdjustment th={th} branchId={branchId} productId={item.id} name={item.name} stock={item.stock_on_hand_units??null} unitCost={item.rw_cost??null} enabled={rwBranchStockEnabled&&!rwDataIncomplete&&item.is_active}/>}
                     {!retailWholesale||rwAtomicUat?<StockRowActionIcons th={th} busy={busyProductId === item.id} onDelete={() => openDeactivateProductPopup(item)} onStock={() => openStockPopup(item)} disabled={!canManageCatalog}/>:<button type="button" disabled={!canManageCatalog||busyProductId===item.id} onClick={()=>openDeactivateProductPopup(item)} className="min-h-8 rounded-lg border border-red-200 px-2 text-xs font-bold text-red-700 disabled:opacity-50">{th?"ปิดการขาย":"Deactivate"}</button>}
                   </div></td>
                 </tr>

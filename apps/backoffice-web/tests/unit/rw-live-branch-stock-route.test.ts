@@ -1,0 +1,75 @@
+import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
+const m=vi.hoisted(()=>({auth:vi.fn(),feature:vi.fn(),mode:vi.fn(),pin:vi.fn(),rate:vi.fn(),rpc:vi.fn(),from:vi.fn(),select:vi.fn(),eq:vi.fn(),maybeSingle:vi.fn()}));
+vi.mock("@/lib/pos-api-auth",()=>({getPosApiAuthContext:m.auth}));
+vi.mock("@/lib/pos-session-guard",()=>({PosGuardError:class extends Error{code="forbidden";status=403;}}));
+vi.mock("@/lib/pos-api-feature-guard",()=>({requirePosApiFeature:m.feature,featureGateFail:()=>null}));
+vi.mock("@/lib/server/custom-stock-ui-policy",()=>({getCustomPosStockUiMode:m.mode}));
+vi.mock("@/lib/pin-approval",()=>({validateManagerPin:m.pin}));
+vi.mock("@/lib/server/rate-limit",()=>({enforceRateLimit:m.rate}));
+vi.mock("@/lib/supabase-admin",()=>({getPrimarySupabaseServiceClient:()=>({rpc:m.rpc,from:m.from})}));
+import {POST} from "@/app/api/backoffice/rw-live-branch-stock/route";
+const tenantId="00000000-0000-4000-8000-000000000001";
+const branchId="00000000-0000-4000-8000-000000000011";
+const userId="00000000-0000-4000-8000-000000000031";
+const productId="00000000-0000-4000-8000-000000000041";
+const requestId="00000000-0000-4000-8000-000000000099";
+const command={branchId,productId,requestId,kind:"opening_balance",delta:5,openingUnitCost:"12.50",reason:"opening count",evidence:"COUNT-01",pin:"synthetic-pin"};
+const request=(patch:Record<string,unknown>={},origin="https://example.invalid")=>new Request("https://example.invalid/api/backoffice/rw-live-branch-stock",{method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify({...command,...patch})});
+beforeEach(()=>{
+ vi.resetAllMocks();
+ for(const [key,value] of Object.entries({VERCEL_ENV:"production",NEXT_PUBLIC_SUPABASE_URL:"https://deejlitaivfnsbwqdugy.supabase.co",RW_LIVE_READINESS_ENABLED:"true",RW_CATALOG_ENABLED:"true",RW_LIVE_BRANCH_STOCK_ENABLED:"true",RATE_LIMIT_BACKEND:"upstash",UPSTASH_REDIS_REST_URL:"https://mock.invalid",UPSTASH_REDIS_REST_TOKEN:"synthetic"}))vi.stubEnv(key,value);
+ m.auth.mockResolvedValue({tenantId,branchId,userId,branchRole:"owner"});
+ m.feature.mockResolvedValue(undefined);m.mode.mockResolvedValue("retail_wholesale");
+ m.pin.mockResolvedValue({approved:true,approverUserId:userId,approverRole:"owner"});
+ m.rate.mockResolvedValue({ok:true,source:"upstash"});
+ const builder={select:m.select,eq:m.eq,maybeSingle:m.maybeSingle};
+ m.from.mockReturnValue(builder);m.select.mockReturnValue(builder);m.eq.mockReturnValue(builder);
+ m.maybeSingle.mockResolvedValue({data:{stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:true},error:null});
+ m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:{data:{movement_id:requestId,quantity_after:5},error:null});
+});
+afterEach(()=>vi.unstubAllEnvs());
+describe("RW branch stock route (mocked server dependencies)",()=>{
+ it("fails closed if release flag is off or origin is foreign",async()=>{
+  vi.stubEnv("RW_LIVE_BRANCH_STOCK_ENABLED","false");
+  expect((await POST(request())).status).toBe(503);
+  expect((await POST(request({},"https://foreign.invalid"))).status).toBe(403);
+  expect(m.auth).not.toHaveBeenCalled();expect(m.rpc).not.toHaveBeenCalled();
+ });
+ it("rejects other modes and staff roles before any write",async()=>{
+  m.mode.mockResolvedValue("optical");
+  expect((await POST(request())).status).toBe(403);
+  m.auth.mockResolvedValue({tenantId,branchId,userId,branchRole:"staff"});
+  expect((await POST(request())).status).toBe(403);
+  expect(m.rpc).not.toHaveBeenCalled();expect(m.pin).not.toHaveBeenCalled();
+ });
+ it("rejects branch scope injection and invalid cost",async()=>{
+  expect((await POST(request({branchId:"00000000-0000-4000-8000-000000000012"}))).status).toBe(403);
+  expect((await POST(request({openingUnitCost:"12.345"}))).status).toBe(422);
+  expect(m.rpc).not.toHaveBeenCalled();
+ });
+ it("rejects missing branch gate or failed live actor verification",async()=>{
+  m.maybeSingle.mockResolvedValue({data:null,error:null});
+  expect((await POST(request())).status).toBe(503);
+  expect(m.pin).not.toHaveBeenCalled();
+  m.rpc.mockResolvedValue({error:{message:"FORBIDDEN_PROCUREMENT"}});
+  expect((await POST(request())).status).toBe(403);
+  expect(m.rpc.mock.calls.every(([name])=>name==="rw_require_live_actor_v1")).toBe(true);
+ });
+ it("requires distributed rate limiting and verified manager PIN",async()=>{
+  m.rate.mockResolvedValue({ok:true,source:"fallback_memory"});
+  expect((await POST(request())).status).toBe(503);
+  expect(m.pin).not.toHaveBeenCalled();
+  m.rate.mockResolvedValue({ok:false,source:"upstash",retryAfterSeconds:60});
+  expect((await POST(request())).status).toBe(429);
+  m.rate.mockResolvedValue({ok:true,source:"upstash"});
+  m.pin.mockResolvedValue({approved:true,approverUserId:userId,approverRole:"it_admin"});
+  expect((await POST(request())).status).toBe(403);
+  expect(m.rpc.mock.calls.every(([name])=>name==="rw_require_live_actor_v1")).toBe(true);
+ });
+ it("passes only server-derived identity and verified command to the atomic RPC",async()=>{
+  const response=await POST(request());
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toContain("no-store");
+  expect(m.rpc).toHaveBeenCalledWith("rw_live_branch_stock_adjust_v1",{p_tenant:tenantId,p_branch:branchId,p_actor:userId,p_product:productId,p_request:requestId,p_approver:userId,p_kind:"opening_balance",p_delta:5,p_opening_unit_cost:12.5,p_reason:"opening count",p_evidence:"COUNT-01"});
+ });
+});

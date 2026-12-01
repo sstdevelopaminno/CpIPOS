@@ -21,6 +21,7 @@ import { RwWarehouseWorkspace } from "@/components/pos-preview/rw-warehouse-work
 
 import { RwWarehouseLiveWorkspace } from "@/components/pos-preview/rw-warehouse-live-workspace";
 import { rwLiveReadinessAllowed } from "@/lib/retail-wholesale/live-readiness-policy";
+import { rwBranchStockEnvironmentAllowed, rwBranchStockReleaseAllowed } from "@/lib/retail-wholesale/branch-stock-adjustment";
 import { RwProcurementWorkspace } from "@/components/pos-preview/rw-procurement-workspace";
 import { RwApWorkspace } from "@/components/pos-preview/rw-ap-workspace";
 import { rwWarehouseUatAllowed } from "@/lib/retail-wholesale/warehouse-uat-policy";
@@ -184,6 +185,7 @@ export default async function PosStockPage({
   let bulkView = false;
   let canSelectBranch = false;
   let rwCatalogEnabled = false;
+  let rwBranchStockEnabled = false;
 
   try {
     const resolvedSearchParams = (await searchParams) ?? {};
@@ -261,6 +263,10 @@ export default async function PosStockPage({
     if (retailWholesale && canManageCatalog && selectedBranchId===auth.branchId && process.env.RW_CATALOG_ENABLED==="true") {
       const release=await supabase.from("rw_live_branch_release").select("stage,catalog_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).maybeSingle();
       rwCatalogEnabled=!release.error&&release.data?.stage==="readiness"&&release.data.catalog_enabled===true;
+      if(rwCatalogEnabled&&rwBranchStockEnvironmentAllowed({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED,RW_CATALOG_ENABLED:process.env.RW_CATALOG_ENABLED,RW_LIVE_BRANCH_STOCK_ENABLED:process.env.RW_LIVE_BRANCH_STOCK_ENABLED,RATE_LIMIT_BACKEND:process.env.RATE_LIMIT_BACKEND,rateLimitConfigured:!!(process.env.UPSTASH_REDIS_REST_URL?.trim()&&process.env.UPSTASH_REDIS_REST_TOKEN?.trim())})){
+        const adjustmentGate=await supabase.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).maybeSingle();
+        rwBranchStockEnabled=!adjustmentGate.error&&rwBranchStockReleaseAllowed(adjustmentGate.data);
+      }
     }
     // Bulk entry uses the same authenticated branch scope, but needs only category data.
     if(bulkView){
@@ -268,9 +274,12 @@ export default async function PosStockPage({
       if(registry.error)throw new Error("Failed to load bulk catalogue categories.");
       const bulkCategories=mergeCategoryCountItems((registry.data??[]).map(r=>({name:String(r.name??""),productCount:0})),th?"th":"en");
       const manage=canManageCatalog&&selectedBranchId===auth.branchId&&(!requestedBranchId||requestedBranchId===selectedBranchId);
+      const bulkDisabledReason=process.env.RW_CATALOG_ENABLED!=="true"||process.env.RW_BULK_CATALOG_ENABLED!=="true"
+        ? (th?"ระบบบันทึกสินค้าหลายรายการยังไม่เปิดให้บริการ กรุณาติดต่อฝ่ายบริการ":"Bulk catalogue saving is not released yet. Contact support.")
+        : !rwCatalogEnabled ? (th?"สาขานี้ยังไม่ได้รับอนุมัติให้บันทึกสินค้า หรือไม่สามารถตรวจสอบสิทธิ์ได้":"This branch has not been approved for catalogue saving, or access could not be verified.") : undefined;
       // A branch change remounts the draft; never carry rows or new categories to another branch.
       const bulkBranchOptions=allBranches.filter(branch=>(membershipRows??[]).some(row=>row.branch_id===branch.id&&(row.role==="owner"||row.role==="manager")));
-      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
+      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"} disabledReason={bulkDisabledReason}/>;
     }
     // The inactive warehouse workspace has no branch stock query or branch totals.
     let liveWarehouseGate:{stage:string;master_data_enabled:boolean;purchasing_enabled:boolean;goods_receipt_enabled:boolean;transfer_draft_enabled:boolean}|null=null;
@@ -593,6 +602,7 @@ export default async function PosStockPage({
       }));
   } catch {
     rwCatalogEnabled=false;
+    rwBranchStockEnabled=false;
     if(retailWholesale) {
       canManageCatalog = false;
       rwDataWarning = th ? "โหลดข้อมูลสินค้าไม่ครบ กรุณาตรวจสอบการเชื่อมต่อก่อนปรับสต๊อก" : "Product data is incomplete. Check the connection before adjusting stock.";
@@ -692,6 +702,8 @@ export default async function PosStockPage({
             retailWholesale={retailWholesale}
             rwAtomicUat={rwAtomicUat}
             rwCatalogEnabled={rwCatalogEnabled}
+            rwDataIncomplete={!!rwDataWarning}
+            rwBranchStockEnabled={rwBranchStockEnabled&&!rwDataWarning}
           />
         </div>
       </div>}
