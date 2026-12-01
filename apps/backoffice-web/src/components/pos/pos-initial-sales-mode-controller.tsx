@@ -49,10 +49,16 @@ function wait(ms: number) {
 /** Retry only transient feature-service failures; a 401/403 is authoritative.
  * Never use localStorage grants or a disabled legacy selling mode as fallback.
  */
+async function boundedStartupFetch(url:string,init:RequestInit,timeoutMs=8000){
+  const controller=new AbortController();
+  const timer=window.setTimeout(()=>controller.abort(),timeoutMs);
+  try{return await fetch(url,{...init,signal:controller.signal});}finally{window.clearTimeout(timer);}
+}
+
 async function readFreshStartupFeatures(isCancelled: () => boolean): Promise<PosFeaturesSnapshot | null> {
   for (let attempt = 0; attempt <= FEATURE_RETRY_DELAYS_MS.length && !isCancelled(); attempt += 1) {
     try {
-      const response = await fetch(FEATURES_API, {
+      const response = await boundedStartupFetch(FEATURES_API, {
         method: "GET",
         credentials: "same-origin",
         cache: "no-store"
@@ -146,7 +152,7 @@ export function PosInitialSalesModeController({
 
       // Independent authenticated read-only startup requests overlap; features remain the only authorization gate.
       const profileTask=fetchCurrentProductProfile(scope.tenantId).catch(()=>null);
-      const orderTask=fetch(SALES_MODE_ORDER_API,{method:"GET",credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(8000)}).then(async response=>response.ok?parseModeOrder(await response.json().catch(()=>null)):null).catch(()=>null);
+      const orderTask=boundedStartupFetch(SALES_MODE_ORDER_API,{method:"GET",credentials:"same-origin",cache:"no-store"}).then(async response=>response.ok?parseModeOrder(await response.json().catch(()=>null)):null).catch(()=>null);
       const payload = await readFreshStartupFeatures(() => cancelled);
       if (cancelled) return;
       if (!payload?.data) return fail("POS-START-FEATURES");
