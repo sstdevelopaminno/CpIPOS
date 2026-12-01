@@ -1,3 +1,4 @@
+import { loadWindowsThermalProfile } from "@/lib/printing/windows-thermal-profile-service";
 import { isAuthorizedCustomGeneralSaleTenant } from "@/lib/server/recycling-general-sale-entitlement";
 import { RecyclingHistoryReports } from "@/components/pos/recycling-history-reports";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
@@ -29,5 +30,6 @@ export default async function PosReceiptsPage({searchParams}:{searchParams?:Prom
 
   const opticalMode = await requireOpticalRetailEntitlement(posMenuScope.session.tenant_id);
   const retailWholesale = !opticalMode && await getCustomPosStockUiMode(posMenuScope.session.tenant_id)==="retail_wholesale";
-  return <PosReceiptsWorkspace lang={lang} opticalMode={opticalMode} retailWholesale={retailWholesale} />;
+  const windowsThermalProfile=await loadWindowsThermalProfile(posMenuScope.session,"receipt").catch(()=>null);
+  return <PosReceiptsWorkspace lang={lang} opticalMode={opticalMode} retailWholesale={retailWholesale} windowsThermalProfile={windowsThermalProfile} />;
 }
