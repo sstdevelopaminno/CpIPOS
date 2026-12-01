@@ -215,13 +215,17 @@ export async function queueRoutedSalesReceipt(args: {
   });
   if (routes.length === 0) return [];
 
-  const [currencyCode, receiptLanguage] = await Promise.all([getTenantPosCurrencyCode(args.auth.tenantId!), getCurrentLanguage()]);
-  const [storeProfile, sellerName] = await Promise.all([
+  // Independent receipt lookups run together rather than holding checkout printing
+  // behind successive network round trips. Preserve the same branch-name fallback.
+  const [currencyCode, receiptLanguage, storeProfile, sellerName, branchNameValue, rwThermal] = await Promise.all([
+    getTenantPosCurrencyCode(args.auth.tenantId!),
+    getCurrentLanguage(),
     loadReceiptStoreProfile(args.auth.tenantId!),
-    loadReceiptSellerName(args.auth, args.auth.userId, { seller_name: args.sellerName ?? null })
+    loadReceiptSellerName(args.auth, args.auth.userId, { seller_name: args.sellerName ?? null }),
+    loadBranchNameValue(args.auth),
+    rwThermalPrintEnabled(args.auth)
   ]);
-  const branchName = await loadBranchName(args.auth, storeProfile?.display_name ?? storeProfile?.name);
-  const rwThermal=await rwThermalPrintEnabled(args.auth);
+  const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
   const jobs = [];
   for (const route of routes) {
     const paidAtIso = new Date().toISOString();
@@ -865,8 +869,8 @@ export async function queueRoutedShiftReport(args: {
   const productMoney = (value:number) => new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}).format(value);
   const escapeProduct = (value:unknown) => String(value).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
   const productText = productRows ? ["",productHeading,productColumns,...(productRows.length
-    ? productRows.flatMap(row=>[row.name,productMoney(row.quantity).replace(/\\.00$/,"")+" x "+productMoney(row.unitPrice)+" | "+productMoney(row.total)])
-    : [emptyProducts])].join("\\n") : "";
+    ? productRows.flatMap(row=>[row.name,String(row.quantity)+" x "+productMoney(row.unitPrice)+" | "+productMoney(row.total)])
+    : [emptyProducts])].join("\n") : "";
   const productHtml = productRows ? `<section style="margin-top:2mm;border-top:1px dashed #333;padding-top:1mm;overflow-wrap:anywhere"><strong>${escapeProduct(productHeading)}</strong><p style="font-size:10px">${escapeProduct(productColumns)}</p>${productRows.length ? productRows.map(row=>`<div style="border-bottom:1px dotted #aaa;padding:1mm 0"><div style="font-weight:600;overflow-wrap:anywhere">${escapeProduct(row.name)}</div><table style="width:100%;table-layout:fixed;border-collapse:collapse"><tr><td style="width:62%;text-align:left;font-weight:normal;overflow-wrap:anywhere">${escapeProduct(String(row.quantity))} × ${productMoney(row.unitPrice)}</td><td style="width:38%;text-align:right;overflow-wrap:anywhere">${productMoney(row.total)}</td></tr></table></div>`).join("") : `<p>${escapeProduct(emptyProducts)}</p>`}</section>` : "";
   const branchName = await loadBranchName(args.auth);
   const rwStore=rwThermal?await loadReceiptStoreProfile(args.auth.tenantId!):null;
