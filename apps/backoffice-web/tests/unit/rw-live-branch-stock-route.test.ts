@@ -17,6 +17,7 @@ const command={branchId,productId,requestId,kind:"opening_balance",delta:5,openi
 const request=(patch:Record<string,unknown>={},origin="https://example.invalid")=>new Request("https://example.invalid/api/backoffice/rw-live-branch-stock",{method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify({...command,...patch})});
 beforeEach(()=>{
  vi.resetAllMocks();
+ vi.stubEnv("RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED","false");
  for(const [key,value] of Object.entries({VERCEL_ENV:"production",NEXT_PUBLIC_SUPABASE_URL:"https://deejlitaivfnsbwqdugy.supabase.co",RW_LIVE_READINESS_ENABLED:"true",RW_CATALOG_ENABLED:"true",RW_LIVE_BRANCH_STOCK_ENABLED:"true",RATE_LIMIT_BACKEND:"upstash",UPSTASH_REDIS_REST_URL:"https://mock.invalid",UPSTASH_REDIS_REST_TOKEN:"synthetic"}))vi.stubEnv(key,value);
  m.auth.mockResolvedValue({tenantId,branchId,userId,branchRole:"owner"});
  m.feature.mockResolvedValue(undefined);m.mode.mockResolvedValue("retail_wholesale");
@@ -65,6 +66,25 @@ describe("RW branch stock route (mocked server dependencies)",()=>{
   m.pin.mockResolvedValue({approved:true,approverUserId:userId,approverRole:"it_admin"});
   expect((await POST(request())).status).toBe(403);
   expect(m.rpc.mock.calls.every(([name])=>name==="rw_require_live_actor_v1")).toBe(true);
+ });
+ it("uses the RW-only atomic database limiter without touching the shared login backend",async()=>{
+  vi.stubEnv("RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED","true");
+  vi.stubEnv("RATE_LIMIT_BACKEND","memory");
+  vi.stubEnv("UPSTASH_REDIS_REST_URL","");
+  vi.stubEnv("UPSTASH_REDIS_REST_TOKEN","");
+  m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:name==="rw_branch_stock_pin_limit_v1"?{data:{ok:true,retry_after_seconds:0},error:null}:{data:{movement_id:requestId,quantity_after:5},error:null});
+  expect((await POST(request())).status).toBe(200);
+  expect(m.rate).not.toHaveBeenCalled();
+  expect(m.rpc).toHaveBeenCalledWith("rw_branch_stock_pin_limit_v1",{p_tenant:tenantId,p_branch:branchId,p_actor:userId});
+ });
+ it("denies exhausted, unavailable and malformed database throttles before verifying PIN",async()=>{
+  vi.stubEnv("RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED","true");
+  for(const response of [{data:{ok:false,retry_after_seconds:60},error:null},{data:null,error:{message:"unavailable"}},{data:{ok:true,retry_after_seconds:60},error:null},{data:{ok:"true",retry_after_seconds:0},error:null}]){
+   m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:response);
+   const result=await POST(request());
+   expect(result.status).toBe(response.data?.ok===false?429:503);
+  }
+  expect(m.pin).not.toHaveBeenCalled();expect(m.rate).not.toHaveBeenCalled();
  });
  it("passes only server-derived identity and verified command to the atomic RPC",async()=>{
   const response=await POST(request());

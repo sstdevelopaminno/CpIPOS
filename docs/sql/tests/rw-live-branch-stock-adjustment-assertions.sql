@@ -14,6 +14,7 @@ end $$;
 create trigger rw_stock_approval_fixture before insert on public.stock_movements for each row execute function public.rw_stock_approval_fixture();
 alter table public.rw_live_branch_release add column catalog_enabled boolean not null default false;
 \ir ../../../supabase/migrations/20261201035250_rw_live_branch_stock_adjust_v1_default_off.sql
+\ir ../../../supabase/migrations/20261201042432_rw_branch_stock_pin_throttle_default_off.sql
 -- Mirror the existing production command-ledger INSERT grant in this rollback fixture only.
 grant insert on public.rw_warehouse_commands to service_role;
 insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref,catalog_enabled)
@@ -23,15 +24,37 @@ do $$begin
  or has_function_privilege('authenticated','public.rw_live_branch_stock_adjust_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,integer,numeric,text,text)','EXECUTE')
  or has_column_privilege('service_role','public.rw_live_branch_release','branch_stock_adjustment_enabled','UPDATE') then raise exception 'RW_STOCK_PRIVILEGE';end if;
 end$$;
+do $privileges$begin
+ if has_function_privilege('anon','public.rw_branch_stock_pin_limit_v1(uuid,uuid,uuid)','EXECUTE') or has_function_privilege('authenticated','public.rw_branch_stock_pin_limit_v1(uuid,uuid,uuid)','EXECUTE') or has_table_privilege('authenticated','public.rw_branch_stock_pin_limits','SELECT') or has_table_privilege('authenticated','public.rw_branch_stock_pin_limits','UPDATE') or has_table_privilege('service_role','public.rw_branch_stock_pin_limits','DELETE') then raise exception 'RW_PIN_LIMIT_PRIVILEGE';end if;
+end $privileges$;
 set local role service_role;
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000031'; p uuid:='00000000-0000-0000-0000-000000000041';
 begin
+ begin perform public.rw_branch_stock_pin_limit_v1(t,b,a);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_BRANCH_STOCK_NOT_ENABLED' then raise;end if;end;
  begin perform public.rw_live_branch_stock_adjust_v1(t,b,p,a,gen_random_uuid(),a,'count_adjustment',3,null,'count','fixture');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_BRANCH_STOCK_NOT_ENABLED' then raise;end if;end;
 end $test$;
 reset role;
 update public.rw_live_branch_release set branch_stock_adjustment_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001';
 set local role service_role;
+do $throttle$
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000031'; staff uuid:='00000000-0000-0000-0000-000000000032'; res jsonb; n integer;
+begin
+ for n in 1..10 loop
+  res:=public.rw_branch_stock_pin_limit_v1(t,b,a);
+  if res->>'ok'<>'true' or (res->>'retry_after_seconds')::integer<>0 then raise exception 'RW_PIN_LIMIT_PREMATURE';end if;
+ end loop;
+ for n in 1..2 loop
+  res:=public.rw_branch_stock_pin_limit_v1(t,b,a);
+  if res->>'ok'<>'false' or (res->>'retry_after_seconds')::integer not between 1 and 60 then raise exception 'RW_PIN_LIMIT_BYPASS';end if;
+ end loop;
+ begin perform public.rw_branch_stock_pin_limit_v1(t,b,staff);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ begin perform public.rw_branch_stock_pin_limit_v1('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012',a);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ update public.rw_branch_stock_pin_limits set window_started_at=clock_timestamp()-interval '61 seconds' where tenant_id=t and branch_id=b;
+ res:=public.rw_branch_stock_pin_limit_v1(t,b,a);
+ if res->>'ok'<>'true' or (select attempts from public.rw_branch_stock_pin_limits where tenant_id=t and branch_id=b)<>1 then raise exception 'RW_PIN_LIMIT_WINDOW_RESET';end if;
+end $throttle$;
+select 'RW BRANCH STOCK PIN THROTTLE PASSED';
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000031'; staff uuid:='00000000-0000-0000-0000-000000000032'; p uuid:='00000000-0000-0000-0000-000000000041'; p2 uuid:='00000000-0000-0000-0000-000000000042'; i uuid:='00000000-0000-0000-0000-000000000051'; i2 uuid:='00000000-0000-0000-0000-000000000052'; req uuid:=gen_random_uuid(); res jsonb; retry jsonb; opening jsonb;
 begin

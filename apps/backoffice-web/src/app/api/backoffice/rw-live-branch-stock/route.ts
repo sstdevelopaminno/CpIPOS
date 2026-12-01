@@ -17,7 +17,7 @@ export async function POST(req:Request){
   if(!rwBranchStockEnvironmentAllowed({
    VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,
    RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED,RW_CATALOG_ENABLED:process.env.RW_CATALOG_ENABLED,
-   RW_LIVE_BRANCH_STOCK_ENABLED:process.env.RW_LIVE_BRANCH_STOCK_ENABLED,RATE_LIMIT_BACKEND:process.env.RATE_LIMIT_BACKEND,
+   RW_LIVE_BRANCH_STOCK_ENABLED:process.env.RW_LIVE_BRANCH_STOCK_ENABLED,RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED:process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED,RATE_LIMIT_BACKEND:process.env.RATE_LIMIT_BACKEND,
    rateLimitConfigured:!!(process.env.UPSTASH_REDIS_REST_URL?.trim()&&process.env.UPSTASH_REDIS_REST_TOKEN?.trim())
   }))return disabled();
   const a=await getPosApiAuthContext({requiredPermissions:["inventory:view"]});
@@ -30,10 +30,17 @@ export async function POST(req:Request){
   if(actor.error)return nc(fail("RW_FORBIDDEN","Access denied.",403));
   const gate=await db.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
   if(gate.error||!rwBranchStockReleaseAllowed(gate.data))return disabled();
-  // Distributed throttling is mandatory; no memory fallback on this live PIN endpoint.
-  const limit=await enforceRateLimit({namespace:"rw-live-branch-stock-pin",key:a.tenantId+":"+a.branchId,max:10,windowMs:60000,failClosedOnBackendError:true});
-  if(limit.source!=="upstash")return nc(fail("RW_STOCK_PIN_UNAVAILABLE","PIN verification unavailable.",503));
-  if(!limit.ok){const response=nc(fail("RW_STOCK_RATE_LIMIT","Too many verification attempts.",429));response.headers.set("Retry-After",String(limit.retryAfterSeconds));return response;}
+  // Explicit RW-only database throttle; never fall back to process memory or another backend.
+  if(process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED==="true"){
+   const throttle=await db.rpc("rw_branch_stock_pin_limit_v1",common);
+   const limit=throttle.data;
+   if(throttle.error||typeof limit?.ok!=="boolean"||!Number.isInteger(limit.retry_after_seconds)||limit.retry_after_seconds<0||limit.retry_after_seconds>60||(limit.ok?limit.retry_after_seconds!==0:limit.retry_after_seconds<1))return nc(fail("RW_STOCK_PIN_UNAVAILABLE","PIN verification unavailable.",503));
+   if(!limit.ok){const response=nc(fail("RW_STOCK_RATE_LIMIT","Too many verification attempts.",429));response.headers.set("Retry-After",String(limit.retry_after_seconds));return response;}
+  }else{
+   const limit=await enforceRateLimit({namespace:"rw-live-branch-stock-pin",key:a.tenantId+":"+a.branchId,max:10,windowMs:60000,failClosedOnBackendError:true});
+   if(limit.source!=="upstash")return nc(fail("RW_STOCK_PIN_UNAVAILABLE","PIN verification unavailable.",503));
+   if(!limit.ok){const response=nc(fail("RW_STOCK_RATE_LIMIT","Too many verification attempts.",429));response.headers.set("Retry-After",String(limit.retryAfterSeconds));return response;}
+  }
   const verified=await validateManagerPin("stock_adjustment",c.pin,{tenantId:a.tenantId,branchId:a.branchId});
   if(!verified.approved||!verified.approverUserId||!["owner","manager"].includes(verified.approverRole??""))return nc(fail("RW_STOCK_PIN_REJECTED","Owner or manager PIN required.",403));
   const result=await db.rpc("rw_live_branch_stock_adjust_v1",{...common,p_product:c.productId,p_request:c.requestId,p_approver:verified.approverUserId,p_kind:c.kind,p_delta:c.delta,p_opening_unit_cost:c.openingUnitCost,p_reason:c.reason,p_evidence:c.evidence});

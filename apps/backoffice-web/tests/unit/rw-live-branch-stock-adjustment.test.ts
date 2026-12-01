@@ -10,6 +10,8 @@ const read=(p:string)=>readFileSync(new URL("../../src/"+p,import.meta.url),"utf
 describe("RW staged branch stock policy",()=>{
  it("requires explicit production release, correct data plane and distributed rate limiting",()=>{
   expect(rwBranchStockEnvironmentAllowed(env)).toBe(true);
+  expect(rwBranchStockEnvironmentAllowed({...env,RATE_LIMIT_BACKEND:"memory",rateLimitConfigured:false,RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED:"true"})).toBe(true);
+  expect(rwBranchStockEnvironmentAllowed({...env,VERCEL_ENV:"preview",RATE_LIMIT_BACKEND:"memory",rateLimitConfigured:false,RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED:"true"})).toBe(false);
   for(const patch of [{VERCEL_ENV:"preview"},{NEXT_PUBLIC_SUPABASE_URL:"https://example.invalid"},{RW_LIVE_READINESS_ENABLED:undefined},{RW_CATALOG_ENABLED:"false"},{RW_LIVE_BRANCH_STOCK_ENABLED:undefined},{RATE_LIMIT_BACKEND:"memory"},{rateLimitConfigured:false}])expect(rwBranchStockEnvironmentAllowed({...env,...patch})).toBe(false);
   expect(rwBranchStockReleaseAllowed({stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:true})).toBe(true);
   for(const row of [null,undefined,{stage:"readiness",catalog_enabled:true},{stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:false},{stage:"disabled",catalog_enabled:true,branch_stock_adjustment_enabled:true}])expect(rwBranchStockReleaseAllowed(row)).toBe(false);
@@ -30,14 +32,17 @@ describe("RW staged branch stock policy",()=>{
   expect(page).toContain("rwBranchStockEnabled={rwBranchStockEnabled&&!rwDataWarning}");
   expect(page).toContain("branch_stock_adjustment_enabled");
  });
- it("keeps bulk form non-writable while the branch is disabled and explains why",()=>{
+ it("keeps write fences while removing persistent rollout warnings from customer UI",()=>{
   const bulk=read("components/pos-preview/rw-bulk-catalog-entry.tsx");
   const page=read("app/preview/pos/stock/page.tsx");
   expect(bulk).toContain("||!canManage||!enabled||branchId!==sessionBranchId");
-  expect(bulk).toContain('id="rw-bulk-save-blocked"');
-  expect(bulk).toContain('disabledReason||');
+  expect(bulk).not.toContain('id="rw-bulk-save-blocked"');
+  expect(bulk).not.toContain("โดยไม่ข้ามสิทธิ์ของสาขา");
+  expect(bulk).toContain('title={blockedReason||undefined}');
+  const table=read("components/pos-preview/stock-products-table.tsx");
+  expect(table).not.toContain("ระบบยอดยกมาและปรับเพิ่ม/ตัดสต๊อกของสาขานี้ยังไม่ได้รับอนุมัติ");
   expect(bulk).toContain('if(running.current||locked||!enabled||branchId!==sessionBranchId||nextBranchId!==branchId)return;');
-  expect(page).toContain("disabledReason={bulkDisabledReason}");
+  expect(page).not.toContain("bulkDisabledReason");
   expect(page).toContain('enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}');
  });
  it("preserves exact retry command, blocks repeated submissions and clears PIN",()=>{
