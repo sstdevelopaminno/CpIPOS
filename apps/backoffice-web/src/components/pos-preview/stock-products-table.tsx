@@ -862,7 +862,9 @@ const headerTools = (
       <BestSellersPopupButton th={th} branchId={branchId} branchOptions={branchOptions} canViewAllBranches={canManageCatalog && branchOptions.length > 1} />
       {retailWholesale&&!rwAtomicUat&&canManageCatalog&&<>
         <RwBranchStockAdjustment key={branchId} th={th} branchId={branchId} products={products} enabled={rwBranchStockEnabled&&!rwDataIncomplete}/>
-        <RwCatalogArchive key={branchId+":bulk-archive"} th={th} branchId={branchId} items={selectedProductIds.length?products.filter(p=>selectedProductIds.includes(p.id)):products} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={selectedProductIds.length?(th?`ลบที่เลือก (${products.filter(p=>selectedProductIds.includes(p.id)).length})`:`Delete selected (${products.filter(p=>selectedProductIds.includes(p.id)).length})`):(th?`ลบสินค้าทั้งหมด (${products.length})`:`Delete all products (${products.length})`)} onSuccess={()=>setSelectedProductIds([])}/>
+        <RwCatalogArchive key={branchId+":all-archive"} th={th} branchId={branchId} items={products} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?`ลบสินค้าทั้งหมด (${products.length})`:`Delete all products (${products.length})`} onSuccess={()=>setSelectedProductIds([])}/>
+        {selectedProductIds.length>0&&<RwCatalogArchive key={branchId+":selected-archive"} th={th} branchId={branchId} items={products.filter(p=>selectedProductIds.includes(p.id))} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?`ลบที่เลือก (${products.filter(p=>selectedProductIds.includes(p.id)).length})`:`Delete selected (${products.filter(p=>selectedProductIds.includes(p.id)).length})`} onSuccess={()=>setSelectedProductIds([])}/>}
+
       </>}
       {retailWholesale&&<RwBarcodePrint th={th} products={filteredProducts.filter(p=>selectedFilteredProductIds.includes(p.id))}/> }
       <button
@@ -984,12 +986,12 @@ const headerTools = (
                     {th ? (selectedFilteredProductIds.length > 0 ? `ยกเลิกผูกวัตถุดิบที่เลือก (${selectedFilteredProductIds.length})` : `ยกเลิกผูกวัตถุดิบทั้งหมด (${filteredProducts.length})`) : (selectedFilteredProductIds.length > 0 ? `Unlink Selected Recipes (${selectedFilteredProductIds.length})` : `Unlink All Recipes (${filteredProducts.length})`)}
                   </button>
                 ) : null}
-                <button type="button" onClick={() => openBulkDeletePopup("selected")} disabled={modeFilter === "ingredients" ? selectedFilteredIngredientIds.length === 0 : selectedFilteredProductIds.length === 0} className="inline-flex min-h-9 items-center rounded-lg border border-amber-500 bg-amber-500 px-3 text-xs font-bold text-white hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50">
+                {!retailWholesale&&<>                <button type="button" onClick={() => openBulkDeletePopup("selected")} disabled={modeFilter === "ingredients" ? selectedFilteredIngredientIds.length === 0 : selectedFilteredProductIds.length === 0} className="inline-flex min-h-9 items-center rounded-lg border border-amber-500 bg-amber-500 px-3 text-xs font-bold text-white hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50">
                   {modeFilter === "ingredients" ? (th ? `ลบที่เลือก (${selectedFilteredIngredientIds.length})` : `Delete Selected (${selectedFilteredIngredientIds.length})`) : (th ? `ปิดการขายที่เลือก (${selectedFilteredProductIds.length})` : `Deactivate Selected (${selectedFilteredProductIds.length})`)}
                 </button>
                 <button type="button" onClick={() => openBulkDeletePopup("all")} disabled={modeFilter === "ingredients" ? filteredIngredients.length === 0 : filteredProducts.length === 0} className="inline-flex min-h-9 items-center rounded-lg border border-amber-200 bg-white px-3 text-xs font-bold text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50">
                   {modeFilter === "ingredients" ? (th ? `ลบทั้งหมด (${filteredIngredients.length})` : `Delete All (${filteredIngredients.length})`) : (th ? `ปิดการขายทั้งหมด (${filteredProducts.length})` : `Deactivate All (${filteredProducts.length})`)}
-                </button>
+                </button></>}
               </div>
               <button type="button" onClick={() => { setProductSearchText(""); setProductCategoryFilter("all"); setIngredientSearchText(""); setIngredientUnitFilter("all"); setCurrentPage(1); }} className="inline-flex min-h-9 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50">{th ? "ล้างตัวกรอง" : "Clear Filters"}</button>
             </div>
