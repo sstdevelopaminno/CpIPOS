@@ -89,7 +89,15 @@ export function selectCoreWindowsShiftRoute(routes:ResolvedPrinterRoute[],scope:
       meta?.target_runtime==="windows_native"&&
       String(meta.windows_device_code??"").trim().toUpperCase()===scope.deviceCode.trim().toUpperCase();
   });
-  const reports=matches.filter(route=>route.printer.printer_role==="report");
+  // A deliberately configured network report station is not a stale local
+  // bridge alias. Preserve it instead of moving its document to the till.
+  const networkReports=routes.filter(route=>{
+    const meta=route.printer.metadata as Record<string,unknown>|null;
+    return route.printer.enabled&&route.printer.printer_role==="report"&&route.source==="assignment"&&
+      ["NETWORK_ESC_POS","STAR_WEBPRNT"].includes(route.printer.connection_type)&&
+      meta?.target_runtime!=="windows_native"&&(!route.runtimeDeviceCode||route.runtimeDeviceCode.toUpperCase()===scope.deviceCode.toUpperCase());
+  });
+  const reports=[...matches.filter(route=>route.printer.printer_role==="report"),...networkReports];
   const unique=[...new Map((reports.length?reports:matches).map(route=>[route.printer.id,route])).values()];
   if(unique.length>1)throw new Error("windows_core_shift_route_ambiguous");
   return unique;
