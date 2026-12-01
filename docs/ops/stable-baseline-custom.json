@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "group": "custom",
+  "baseline": "32a4361f1d9e178b99a4f8cfa9267dbadc873c64",
+  "files": [
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-sales-content.tsx",
+      "blob": "09e52178c66750fceed919efc10faaa86d2800de"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-pos-workspace.tsx",
+      "blob": "7d0c5dd39e89e89398dec2dc6f38edd24c55f990"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-print-receipt-button.tsx",
+      "blob": "fb1b49b7d3d7a548fb9baf49a20ff42d8201817d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-receipt-print-service.ts",
+      "blob": "7cf1603fbc1db623f30effc2d175705b5019b13e"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-report-print-service.ts",
+      "blob": "759794eda33c77508c33dd7774579ebb7d09816d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-barcode-print-service.ts",
+      "blob": "16c82fd4741d59989d46cefd253322948e5ee3b7"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/rw-thermal-layout.ts",
+      "blob": "cf4faa5600b3dccf3a4c0ba80efa05439048dcd5"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/custom-receipt-layout.ts",
+      "blob": "b100f8d2a81373d17b0b86411c6212211115644f"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-optical-customer-modal.tsx",
+      "blob": "71dc62acc5d1e686c6e3261cb78e74a18a0ae64d"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-optical-pickup-balance-dialog.tsx",
+      "blob": "ffa71bca591456dd8e15c69d978c01839ca5fc95"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/optical-work-order-print-client.ts",
+      "blob": "4d244da23578501619bf1f86dd890cb7f74c4f8e"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/server/recycling-pos-service.ts",
+      "blob": "5f1ba03ef587005d7ed6b2fa44349c09c4e57384"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/server/recycling-general-sale-entitlement.ts",
+      "blob": "341dbb345dfc36714ced2055acabd9be0d738d01"
+    }
+  ]
+}
