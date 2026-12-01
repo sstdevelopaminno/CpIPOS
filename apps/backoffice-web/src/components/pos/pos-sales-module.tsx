@@ -1,4 +1,5 @@
 "use client";
+import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT } from "@/lib/customer-display-v2";
@@ -8876,8 +8877,9 @@ export function PosSalesModule({
     const paperWidthMm = hasLocalWindowsPrintBridge() ? 80 : 58;
     // Field photo: XP-80T 80mm Windows printer still crops the rightmost totals at 64mm.
     // Reserve driver-offset headroom without shrinking Thai/Latin font sizes.
-    const printableWidthMm = paperWidthMm === 80 ? 56 : 45;
-    const printableLeftMm = 1;
+    const rwLayout = retailWholesale ? rwThermalLayout(paperWidthMm) : null;
+    const printableWidthMm = rwLayout?.width ?? (paperWidthMm === 80 ? 56 : 45);
+    const printableLeftMm = rwLayout?.left ?? 1;
     const logoUrl = getAbsoluteAssetUrl(receiptLogoPath);
     const receiptDiscountAmount = resolveReceiptDiscountAmount(session);
     const receiptTaxLines = resolveTaxLinesForReceipt(session, text.tax);
