@@ -43,16 +43,16 @@ grant execute on function public.rw_catalog_archive_v1(uuid,uuid,uuid,uuid,uuid,
 
 -- Serialize creation of a new order item with archive of the same product.
 -- This function is only a trigger; it exposes no callable write RPC.
--- Other branches return immediately. The existing fence helper is read-only.
+-- Other branches return immediately. Registry is read only; no user-callable function.
 create function app.rw_guard_archived_order_item_v1() returns trigger
-language plpgsql security invoker set search_path=pg_catalog,public,app as $guard$
+language plpgsql security definer set search_path=pg_catalog,public,app as $guard$
 declare v_active boolean;v_deleted timestamptz;
 begin
- if new.product_id is null or app.rw_inventory_browser_write_allowed(new.tenant_id,new.branch_id) then return new;end if;
+ if new.product_id is null or not exists(select 1 from public.rw_live_branch_release r where r.tenant_id=new.tenant_id and r.branch_id=new.branch_id) then return new;end if;
  if tg_op='UPDATE' and new.product_id is not distinct from old.product_id and new.tenant_id is not distinct from old.tenant_id and new.branch_id is not distinct from old.branch_id and new.order_id is not distinct from old.order_id then return new;end if;
  select p.is_active,p.deleted_at into v_active,v_deleted from public.products p where p.id=new.product_id and p.tenant_id=new.tenant_id and p.branch_id=new.branch_id for share;
  if not found or v_active is distinct from true or v_deleted is not null then raise exception 'RW_ARCHIVED_PRODUCT_NOT_SELLABLE';end if;
  return new;
 end $guard$;
-revoke all on function app.rw_guard_archived_order_item_v1() from public,anon,authenticated;
+revoke all on function app.rw_guard_archived_order_item_v1() from public,anon,authenticated,service_role;
 create trigger trg_rw_guard_archived_order_item_v1 before insert or update of product_id,tenant_id,branch_id,order_id on public.order_items for each row execute function app.rw_guard_archived_order_item_v1();
