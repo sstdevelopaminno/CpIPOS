@@ -1128,6 +1128,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null }: { lang: 
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 12000);
     try {
+      window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const response = await fetch("/api/pos/shifts/open", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1187,6 +1188,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null }: { lang: 
     setError(null);
     setMessage(null);
     try {
+      window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const closeRes = await fetch("/api/pos/shifts/close", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1371,6 +1373,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null }: { lang: 
         }
       });
 
+      window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const response = await fetch(`/api/pos/shifts/${receiptToPrint.shift_id}/print`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
