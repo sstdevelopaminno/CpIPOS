@@ -235,9 +235,11 @@ export async function printWindowsReceiptHtml(
   const printableHtml = appOrigin && /<img\b[^>]+src=["']\//i.test(content)
     ? content.replace(/<head([^>]*)>/i, `<head$1><base href="${appOrigin}/" />`)
     : content;
-  const optimizedHtml=options.verifiedCoreWarm===true&&coreLogoData
+  const candidateHtml=options.verifiedCoreWarm===true&&coreLogoData
     ? printableHtml.replace(/(<img\b[^>]*?\bsrc=["'])\/brand\/cpipos-logo\.png(["'])/gi,(_match,prefix,suffix)=>prefix+coreLogoData+suffix)
     : printableHtml;
+  // An optional image optimization must never make an otherwise valid receipt unprintable.
+  const optimizedHtml=candidateHtml.length<=250_000?candidateHtml:printableHtml;
   if (optimizedHtml.length > 250_000) throw new Error("Windows receipt HTML exceeds the print bridge limit.");
   // The native bridge already validates the configured, installed printer.
   // The separate GET /printers preflight caused an extra failure point before
