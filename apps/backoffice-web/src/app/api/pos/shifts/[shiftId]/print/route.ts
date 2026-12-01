@@ -38,7 +38,7 @@ export async function POST(req: Request, context: { params: Promise<{ shiftId: s
     };
 
     const jobs = await queueRoutedShiftReport({
-      auth,
+      auth,session:scope.session,
       shiftId,
       runtimeDeviceCode: scope.session.device_code,
       reportHtml,

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Image from "next/image";
+import {hasLocalWindowsPrintBridge} from "@/lib/printing/windows-local-printer-test";
 
 type QrData = {
   qr_session_id: string;
@@ -326,6 +327,7 @@ export function TableQrOrderModal({
     }
 
     try {
+      if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const { response, body } = await fetchJsonWithTimeout<BluetoothPrintResponse>(
         "/api/pos/receipts/bluetooth",
         {
@@ -345,6 +347,7 @@ export function TableQrOrderModal({
         body.data.data?.fallback_to_browser_print !== true;
 
       if (nativePrintAccepted) {
+        if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
         legacyPrintWindow?.close();
         return;
       }

@@ -9,6 +9,8 @@ import type {
   ReceiptTemplate
 } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
+import {selectCoreWindowsReceiptRoute,type CoreWindowsPrintScope} from "./windows-core-print-scope";
+import {rwThermalLayout} from "./rw-thermal-layout";
 import { appendAuditLog } from "@/lib/audit-log";
 import { readEnv } from "@/lib/env";
 import { getCurrentLanguage, type Language } from "@/lib/i18n";
@@ -84,6 +86,7 @@ type QueueBluetoothReceiptInput = {
   orderNo?: string | null;
   receiptHtml: string;
   processImmediately?: boolean;
+  windowsCore?:CoreWindowsPrintScope|null;
 };
 
 type CashDrawerProfile = {
@@ -970,10 +973,14 @@ export async function queueAndProcessBluetoothReceiptHtml(auth: AuthContext, inp
     throw new Error(printerError.message);
   }
 
-  const bluetoothPrinters = ((printers ?? []) as PrinterProfileRow[]).filter((printer) => {
+  let bluetoothPrinters = ((printers ?? []) as PrinterProfileRow[]).filter((printer) => {
     const metadata = asRecord(printer.metadata);
     return printer.connection_type === "BLUETOOTH_BRIDGE" || printerHasAgentRoute(printer) || metadata.bridge_url === BROWSER_AGENT_BRIDGE_URL;
   });
+  if(input.windowsCore){
+    const routes=bluetoothPrinters.map(printer=>({printer,printerDeviceId:null,runtimeDeviceCode:input.windowsCore!.deviceCode,purpose:"receipt" as const,zoneKey:"",copies:1,isDefault:false,source:"legacy_role" as const}));
+    bluetoothPrinters=selectCoreWindowsReceiptRoute(routes,input.windowsCore).map(route=>route.printer);
+  }
   if (bluetoothPrinters.length === 0) {
     throw new Error("bluetooth_receipt_printer_not_configured");
   }
@@ -981,19 +988,27 @@ export async function queueAndProcessBluetoothReceiptHtml(auth: AuthContext, inp
   const orderNo = normalizeText(input.orderNo ?? undefined) ?? "RECEIPT";
   const jobs: PrintJobRow[] = [];
   for (const printer of bluetoothPrinters) {
+    const paper=input.windowsCore?printer.paper_width_mm:58;
+    const meta=asRecord(printer.metadata);
+    const layout=rwThermalLayout(paper,meta.windows_receipt_printable_mm??56,meta.windows_receipt_offset_mm);
+    // Table QR was authored at 58mm. Keep its content and QR intact, adapting
+    // only the paper and safe ink area for this verified Windows device.
+    const html=input.windowsCore&&!input.orderId&&/^TABLE-.*-QR$/.test(orderNo)
+      ? normalizedHtml.replace("</head>",`<style>@page{size:${paper}mm auto;margin:0}html{width:${paper}mm}body{box-sizing:border-box;width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:3mm 1mm 0}img{max-width:100%;height:auto}</style></head>`)
+      : normalizedHtml;
     const job = await enqueuePrintJob({
       auth,
       printer,
       orderId: normalizeText(input.orderId ?? undefined),
       printerRole: "receipt",
-      payloadText: `[HTML58] ${orderNo}`,
+      payloadText: `[HTML${paper}] ${orderNo}`,
       metadata: {
         request_source: "pos_receipt_modal",
-        html_paper_width_mm: 58,
-        print_format: "html_58mm",
+        html_paper_width_mm: paper,
+        print_format: paper===80?"html_80mm":"html_58mm",
         auto_connect: true,
         connect_before_print: true,
-        payload_html: normalizedHtml
+        payload_html: html
       }
     });
     const processedJob = input.processImmediately === false ? job : await processOrQueuePrintJob(job, printer);

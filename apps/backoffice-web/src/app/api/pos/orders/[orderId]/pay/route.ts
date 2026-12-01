@@ -252,7 +252,7 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
     if(paymentResult?.duplicate_request!==true){
       const committedPrintTask=(async()=>{
       try {
-        const [{items},preparedContext]=await Promise.all([itemsTask,prepareRoutedSalesReceiptContext({auth:printAuth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage})]);
+        const [{items},preparedContext]=await Promise.all([itemsTask,prepareRoutedSalesReceiptContext({auth:printAuth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage,session:scope.session})]);
         await queueRoutedSalesReceipt({
           auth: printAuth,
           runtimeDeviceCode: scope.session.device_code,

@@ -2,6 +2,9 @@ import "server-only";
 
 import type { PaymentMethod } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
+import type { PosSessionRow } from "@/lib/pos-session-guard";
+import {loadCoreWindowsPrintScope,selectCoreWindowsReceiptRoute,isCoreWindowsLocalAlias,mapCoreWindowsKitchenRoutes,selectCoreWindowsShiftRoute} from "./windows-core-print-scope";
+import {rwThermalLayout} from "./rw-thermal-layout";
 import { readEnv } from "@/lib/env";
 import { enqueuePrintJob, loadReceiptSellerName, processPrintJob, renderKitchenTicketTemplate } from "@/lib/printing/print-service";
 import { renderLocalizedReceiptText } from "@/lib/printing/receipt-text-localized";
@@ -194,20 +197,22 @@ function storePayload(profile: Awaited<ReturnType<typeof loadReceiptStoreProfile
  * It cannot create a print job or change payment state. */
 export async function prepareRoutedSalesReceiptContext(args: {
   auth: AuthContext;
+  session?: PosSessionRow;
   runtimeDeviceCode?: string | null;
   sellerName?: string | null;
   languageCode?: Language;
 }) {
-  const [routes, currencyCode, receiptLanguage, storeProfile, sellerName, branchNameValue, rwThermal] = await Promise.all([
+  const [routes, currencyCode, receiptLanguage, storeProfile, sellerName, branchNameValue, rwThermal, windowsCore] = await Promise.all([
     resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:args.runtimeDeviceCode,legacyRole:"receipt"}),
     getTenantPosCurrencyCode(args.auth.tenantId!),
     args.languageCode ?? getCurrentLanguage(),
     loadReceiptStoreProfile(args.auth.tenantId!),
     loadReceiptSellerName(args.auth,args.auth.userId,{seller_name:args.sellerName??null}),
     loadBranchNameValue(args.auth),
-    rwThermalPrintEnabled(args.auth)
+    rwThermalPrintEnabled(args.auth),
+    args.session?loadCoreWindowsPrintScope(args.session):Promise.resolve(null)
   ]);
-  return {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal};
+  return {routes:windowsCore&&!rwThermal?selectCoreWindowsReceiptRoute(routes,windowsCore):routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore};
 }
 
 export async function queueRoutedSalesReceipt(args: {
@@ -222,6 +227,7 @@ export async function queueRoutedSalesReceipt(args: {
     cash_received?: number | null;
     change_amount?: number | null;
     mode_label?: string | null;
+    paid_at_iso?:string|null;
   };
   items: ReceiptSnapshotItem[];
   paymentMethod: "cash" | "bank_transfer";
@@ -229,14 +235,14 @@ export async function queueRoutedSalesReceipt(args: {
   languageCode?: Language;
   preparedContext?: Awaited<ReturnType<typeof prepareRoutedSalesReceiptContext>>;
 }) {
-  const {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal} =
+  const {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore} =
     args.preparedContext ?? await prepareRoutedSalesReceiptContext(args);
   if (routes.length === 0) return [];
 
   const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
   const jobs = [];
   for (const route of routes) {
-    const paidAtIso = new Date().toISOString();
+    const paidAtIso = args.order.paid_at_iso ?? new Date().toISOString();
     const payload = renderLocalizedReceiptText({
       ...storeTemplateFields(storeProfile),
       order_id: args.order.id,
@@ -258,7 +264,7 @@ export async function queueRoutedSalesReceipt(args: {
     }, route.printer.paper_width_mm, receiptLanguage, currencyCode);
     const receiptHtml = renderReceiptHtml({
       paperWidthMm: route.printer.paper_width_mm,
-      ...(rwThermal?{retailWholesaleThermal:true,...rwRouteCalibration(route,args.runtimeDeviceCode)}:{}),
+      ...(rwThermal?{retailWholesaleThermal:true,...rwRouteCalibration(route,args.runtimeDeviceCode)}:windowsCore?{coreWindowsThermal:true,...rwRouteCalibration(route,args.runtimeDeviceCode)}:{}),
       currencyCode,
       languageCode: receiptLanguage,
       storeName: String(storeProfile?.display_name ?? storeProfile?.name ?? branchName),
@@ -314,6 +320,7 @@ export async function queueRoutedSalesReceipt(args: {
 
 export async function queueRoutedPaymentNotice(args: {
   auth: AuthContext;
+  session?:PosSessionRow;
   runtimeDeviceCode?: string | null;
   order: {
     id: string;
@@ -330,13 +337,19 @@ export async function queueRoutedPaymentNotice(args: {
   accountLabel?: string | null;
   promptPayLabel?: string | null;
 }) {
-  const routes = await resolvePrinterRoutes({
+  let routes = await resolvePrinterRoutes({
     auth: args.auth,
     purpose: "payment_slip",
     fallbackPurposes: ["receipt"],
     runtimeDeviceCode: args.runtimeDeviceCode,
     legacyRole: "receipt"
   });
+  const windowsCore=args.session?await loadCoreWindowsPrintScope(args.session):null;
+  if(windowsCore){
+    const receiptRoutes=routes.some(route=>isCoreWindowsLocalAlias(route,windowsCore))?await resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:windowsCore.deviceCode,legacyRole:"receipt"}):[];
+    routes=mapCoreWindowsKitchenRoutes(routes,windowsCore,receiptRoutes);
+    if(routes.length>1)throw new Error("windows_core_payment_notice_route_ambiguous");
+  }
   if (routes.length === 0) return [];
 
   const [storeProfile, sellerName, branchNameValue, language, currencyCode] = await Promise.all([
@@ -347,7 +360,7 @@ export async function queueRoutedPaymentNotice(args: {
   const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
   const jobs = [];
   for (const route of routes) {
-    const html = renderPaymentNoticeHtml({
+    let html = renderPaymentNoticeHtml({
       languageCode:language,currencyCode,
       paperWidthMm: route.printer.paper_width_mm,
       storeName: String(storeProfile?.display_name ?? storeProfile?.name ?? branchName),
@@ -367,6 +380,11 @@ export async function queueRoutedPaymentNotice(args: {
       promptPayLabel: args.promptPayLabel ?? null,
       qrDataUri: args.qrDataUri
     });
+    if(windowsCore&&asRecord(route.printer.metadata).target_runtime==="windows_native"){
+      const calibration=rwRouteCalibration(route,windowsCore.deviceCode);
+      const layout=rwThermalLayout(route.printer.paper_width_mm,calibration.thermalPrintableWidthMm??56,calibration.thermalOffsetMm);
+      html=html.replace("</head>",`<style>.notice{width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:1.2mm 0 2mm}</style></head>`);
+    }
     jobs.push(...await queueOnRoute({
       auth: args.auth,
       route,
@@ -400,6 +418,7 @@ export async function queueRoutedPaymentNotice(args: {
 export async function queueRoutedKitchenTicketPrint(args: {
   auth: AuthContext;
   kitchenTicketId: string;
+  session?:PosSessionRow;
   runtimeDeviceCode?: string | null;
   forceReprint?: boolean;
 }) {
@@ -424,7 +443,8 @@ export async function queueRoutedKitchenTicketPrint(args: {
     .eq("id", args.kitchenTicketId)
     .maybeSingle();
 
-  const ticketResult = await ticketQuery(KITCHEN_TICKET_PRINT_SELECT_WITH_ROUND);
+  const itemsTask=supabase.from("kitchen_ticket_items").select("id,product_name,quantity,notes,action,metadata").eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!).eq("kitchen_ticket_id",args.kitchenTicketId).order("created_at",{ascending:true});
+  const [ticketResult,{data:items,error:itemsError}]=await Promise.all([ticketQuery(KITCHEN_TICKET_PRINT_SELECT_WITH_ROUND),itemsTask]);
   let ticket = ticketResult.data as Record<string, unknown> | null;
   let ticketError = ticketResult.error;
   if (isMissingRoundNoError(ticketError)) {
@@ -433,13 +453,6 @@ export async function queueRoutedKitchenTicketPrint(args: {
     ticketError = fallback.error;
   }
 
-  const { data: items, error: itemsError } = await supabase
-    .from("kitchen_ticket_items")
-    .select("id,product_name,quantity,notes,action,metadata")
-    .eq("tenant_id", args.auth.tenantId!)
-    .eq("branch_id", args.auth.branchId!)
-    .eq("kitchen_ticket_id", args.kitchenTicketId)
-    .order("created_at", { ascending: true });
   if (ticketError) throw new Error(ticketError.message);
   if (itemsError) throw new Error(itemsError.message);
   if (!ticket) throw new Error("kitchen_ticket_not_found");
@@ -465,13 +478,18 @@ export async function queueRoutedKitchenTicketPrint(args: {
   const zoneCode = String(zoneRecord.zone_code ?? "").trim().toUpperCase();
   if (!zoneCode) throw new Error("kitchen_ticket_zone_missing");
 
-  const routes = await resolvePrinterRoutes({
+  let routes = await resolvePrinterRoutes({
     auth: args.auth,
     purpose: "kitchen",
     zoneKey: zoneCode,
     runtimeDeviceCode: args.runtimeDeviceCode,
     legacyRole: "kitchen"
   });
+  const windowsCore=args.session?await loadCoreWindowsPrintScope(args.session):null;
+  if(windowsCore){
+    const receiptRoutes=routes.some(route=>isCoreWindowsLocalAlias(route,windowsCore))?await resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:windowsCore.deviceCode,legacyRole:"receipt"}):[];
+    routes=mapCoreWindowsKitchenRoutes(routes,windowsCore,receiptRoutes);
+  }
   if (routes.length === 0) return [];
 
   const [branchName, storeProfile, language] = await Promise.all([
@@ -496,7 +514,7 @@ export async function queueRoutedKitchenTicketPrint(args: {
   const printJobs = [];
   for (const route of routes) {
     const paperWidth = route.printer.paper_width_mm === 80 ? 80 : 58;
-    const html = renderKitchenTicketHtml({
+    let html = renderKitchenTicketHtml({
       languageCode:language,
       storeName,
       branchName,
@@ -518,13 +536,18 @@ export async function queueRoutedKitchenTicketPrint(args: {
         action: item.action ? String(item.action) : null
       }))
     });
+    if(windowsCore&&asRecord(route.printer.metadata).target_runtime==="windows_native"){
+      const calibration=rwRouteCalibration(route,windowsCore.deviceCode);
+      const layout=rwThermalLayout(paperWidth,calibration.thermalPrintableWidthMm??56,calibration.thermalOffsetMm);
+      html=html.replace("</head>",`<style>.ticket{width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:2mm 1mm;overflow-wrap:anywhere}</style></head>`);
+    }
     printJobs.push(...await queueOnRoute({
       auth: args.auth,
       route,
       orderId: row.order_id,
       kitchenTicketId: row.id,
       idempotencyKey: args.forceReprint ? null : `kitchen:${row.id}:${route.printer.id}`,
-      printerRole: "kitchen",
+      printerRole: windowsCore&&route.printer.printer_role==="receipt"?"receipt":"kitchen",
       payloadText: `[${zoneCode}] ${row.order_no} ${language==="en"?"Table":language==="lo"?"ໂຕະ":"โต๊ะ"} ${tableLabel ?? "-"} ${language==="en"?"Queue":language==="lo"?"ຄິວ":"คิว"} ${row.queue_no ?? "-"} ${language==="en"?"Round":language==="lo"?"ຮອບ":"รอบ"} ${row.round_no ?? 1}`,
       payloadJson: {
         ...storePayload(storeProfile),
@@ -792,6 +815,7 @@ function shiftReportText(args: {
 
 export async function queueRoutedShiftReport(args: {
   auth: AuthContext;
+  session?:PosSessionRow;
   shiftId: string;
   runtimeDeviceCode?: string | null;
   reportHtml?: string | null;
@@ -821,6 +845,7 @@ export async function queueRoutedShiftReport(args: {
   if(isRecyclingDaily)rwThermal=false;
   const mainThermal=args.mainAuto===true && !isRecyclingDaily && recyclingMeta.business_shift_mode!=="optical_daily";
   const thermalShift=rwThermal||mainThermal;
+  const windowsCore=!rwThermal&&!isRecyclingDaily&&recyclingMeta.business_shift_mode!=="optical_daily"&&args.session?await loadCoreWindowsPrintScope(args.session):null;
   if(args.opening&&!thermalShift)throw new Error("rw_shift_print_not_enabled");
   if(args.opening){if(shift.status!=="open")throw new Error("shift_not_open");}
   else {if (shift.status !== "closed") throw new Error("shift_not_closed");}
@@ -921,6 +946,12 @@ export async function queueRoutedShiftReport(args: {
   if (routes.length === 0) {
     routes = await resolvePrinterRoutes({ auth: args.auth, purpose: "receipt", runtimeDeviceCode: args.runtimeDeviceCode, legacyRole: "receipt" });
   }
+  if(windowsCore){
+    const bound=selectCoreWindowsShiftRoute(routes,windowsCore);
+    // Fallback only to a receipt target on this exact Windows device.
+    routes=bound.length?bound:selectCoreWindowsShiftRoute(await resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:windowsCore.deviceCode,legacyRole:"receipt"}),windowsCore);
+    if(!routes.length)throw new Error("windows_core_shift_route_unassigned");
+  }
   if (routes.length === 0) return [];
 
   const jobs = [];
@@ -964,7 +995,7 @@ export async function queueRoutedShiftReport(args: {
     const baseReportHtml = recycled
       ? renderRecyclingDailyShiftCloseHtml(recycled,paper,
           printableWidthMm === undefined ? undefined : {printableWidthMm,offsetMm})
-      : thermalShift ? renderRwShiftSlip({paper,languageCode:language,currencyCode,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
+      : thermalShift ? renderRwShiftSlip({paper,languageCode:language,currencyCode,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm??(windowsCore&&windowsBound?56:undefined),offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
     const safeReportHtml = baseReportHtml && productHtml
       ? (/<\/main>/i.test(baseReportHtml) ? baseReportHtml.replace(/<\/main>/i,()=>productHtml+"</main>") : baseReportHtml.replace(/<\/body>/i,()=>productHtml+"</body>"))
       : baseReportHtml;
@@ -997,7 +1028,7 @@ export async function queueRoutedShiftReport(args: {
  * Stable IDs are identical to the existing first-close route. A duplicate means
  * the previous attempt was accepted; never physically replay it automatically.
  */
-export async function queueRwShiftTransition(args:{auth:AuthContext;shiftId:string;runtimeDeviceCode:string|null;kind:"open"|"close";operator?:string|null;closeSummary?:ReturnType<typeof calculateShiftSalesSummary>&{cutoffAt:string};completedOrderIds?:string[];allowMain?:boolean}):Promise<"not_enabled"|"queued"|"not_configured"|"unknown">{
+export async function queueRwShiftTransition(args:{auth:AuthContext;session?:PosSessionRow;shiftId:string;runtimeDeviceCode:string|null;kind:"open"|"close";operator?:string|null;closeSummary?:ReturnType<typeof calculateShiftSalesSummary>&{cutoffAt:string};completedOrderIds?:string[];allowMain?:boolean}):Promise<"not_enabled"|"queued"|"not_configured"|"unknown">{
  try{
   const rwEnabled=await rwThermalPrintEnabled(args.auth);
   let mainAuto=false;
@@ -1014,7 +1045,7 @@ export async function queueRwShiftTransition(args:{auth:AuthContext;shiftId:stri
   }
   if(!rwEnabled&&!mainAuto)return "not_enabled";
   if(!args.runtimeDeviceCode)return "not_configured";
-  const jobs=await queueRoutedShiftReport({auth:args.auth,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,rwCloseSummary:args.closeSummary,completedOrderIds:args.completedOrderIds,mainAuto,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
+  const jobs=await queueRoutedShiftReport({auth:args.auth,session:args.session,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,rwCloseSummary:args.closeSummary,completedOrderIds:args.completedOrderIds,mainAuto,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
   return jobs.length?"queued":"not_configured";
  }catch(error){
   if(error instanceof Error&&/duplicate key|unique constraint/i.test(error.message))return "queued";

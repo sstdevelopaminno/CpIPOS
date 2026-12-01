@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { AuthContext } from "@/lib/auth-context";
+import type {PosSessionRow} from "@/lib/pos-session-guard";
 import { appendAuditLog } from "@/lib/audit-log";
 import { queueRoutedKitchenTicketPrint } from "@/lib/printing/routed-print-service";
 import { loadTableQrAutomationPolicyForScope } from "@/lib/services/table-qr-automation-policy-service";
@@ -108,6 +109,7 @@ export async function queueMissingKitchenPrintJobsForOrder(args: {
   auth: AuthContext;
   orderId: string;
   runtimeDeviceCode?: string | null;
+  session?:PosSessionRow;
 }) {
   if (!args.auth.tenantId || !args.auth.branchId) throw new Error("missing_scope");
   const supabase = getRoutedSupabaseServiceClient();
@@ -149,7 +151,8 @@ export async function queueMissingKitchenPrintJobsForOrder(args: {
       const jobs = await queueRoutedKitchenTicketPrint({
         auth: printAuth,
         kitchenTicketId: ticket.id,
-        runtimeDeviceCode: args.runtimeDeviceCode ?? null
+        runtimeDeviceCode: args.runtimeDeviceCode ?? null,
+        session:args.session
       });
       if (jobs.length > 0 && args.auth.userId) {
         void appendAuditLog({
@@ -190,6 +193,7 @@ export async function dispatchOrderToKitchen(args: {
   orderItemIds?: string[] | null;
   actorUserId?: string | null;
   actorRole?: string | null;
+  session?:PosSessionRow;
 }): Promise<KitchenDispatchResult> {
   const eventKey = args.eventKey.trim();
   if (!eventKey) {
@@ -208,7 +212,7 @@ export async function dispatchOrderToKitchen(args: {
     try {
       const repair = await queueMissingKitchenPrintJobsForOrder({
         auth: printAuth,
-        orderId: args.orderId
+        orderId: args.orderId,session:args.session,runtimeDeviceCode:args.session?.device_code
       });
       if (repair.ticketCount > 0) {
         const existingTickets = await loadKitchenTicketRowsForOrder({
@@ -324,7 +328,7 @@ export async function dispatchOrderToKitchen(args: {
           const jobs = await queueRoutedKitchenTicketPrint({
             auth: printAuth,
             kitchenTicketId: ticket.kitchen_ticket_id,
-            forceReprint: action === "reprint"
+            forceReprint: action === "reprint",session:args.session,runtimeDeviceCode:args.session?.device_code
           });
           if (jobs.length > 0) {
             void appendAuditLog({

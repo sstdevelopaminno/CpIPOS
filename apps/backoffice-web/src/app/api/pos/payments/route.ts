@@ -283,7 +283,7 @@ export async function POST(req: Request) {
       // The promise is consumed inside `after()`, so payment response latency stays decoupled
       // while the receipt queue no longer waits for these independent reads to start.
       const deferredPrintPreflight = Promise.all([
-      prepareRoutedSalesReceiptContext({auth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage}).then(context=>({context,error:null}),error=>({context:null,error})),
+      prepareRoutedSalesReceiptContext({auth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage,session:scope.session}).then(context=>({context,error:null}),error=>({context:null,error})),
       supabase
         .from("print_jobs")
         .select("id", { count: "exact", head: true })
@@ -292,14 +292,14 @@ export async function POST(req: Request) {
         .in("status", ["pending", "printing", "retrying"]),
       supabase
         .from("orders")
-        .select("id,order_no,total_amount,discount_amount,notes,customer_name,table_id")
+        .select("id,order_no,total_amount,discount_amount,notes,customer_name,table_id,payment_completed_at")
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", auth.branchId!)
         .eq("id", body.order_id)
         .single(),
       supabase
         .from("order_items")
-        .select("quantity,unit_price,line_total,notes,products(name)")
+        .select("name,quantity,unit_price,line_total,notes,products(name)")
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", auth.branchId!)
         .eq("order_id", body.order_id)
@@ -353,8 +353,8 @@ export async function POST(req: Request) {
             const receiptJobs = await queueRoutedSalesReceipt({
               auth,
               runtimeDeviceCode: scope.session.device_code,
-              order: { id: orderRow.id, order_no: orderRow.order_no, total_amount: Number(orderRow.total_amount), discount_amount: Number(orderRow.discount_amount ?? 0), notes: orderRow.notes, cash_received: receivedAmount, change_amount: changeAmount },
-              items: (itemRows ?? []).map((row) => ({ product_name: ((row.products as { name?: string } | null)?.name ?? "Item").toString(), quantity: Number(row.quantity), unit_price: Number(row.unit_price), line_total: Number(row.line_total), note: row.notes })),
+              order: { id: orderRow.id, order_no: orderRow.order_no, total_amount: Number(orderRow.total_amount), discount_amount: Number(orderRow.discount_amount ?? 0), notes: orderRow.notes,paid_at_iso:orderRow.payment_completed_at, cash_received: receivedAmount, change_amount: changeAmount },
+              items: (itemRows ?? []).map((row) => ({ product_name: String(row.name?.trim() || (row.products as { name?: string } | null)?.name || "Item"), quantity: Number(row.quantity), unit_price: Number(row.unit_price), line_total: Number(row.line_total), note: row.notes })),
               paymentMethod,
               sellerName: scope.user.full_name ?? null,
               languageCode: receiptLanguage,

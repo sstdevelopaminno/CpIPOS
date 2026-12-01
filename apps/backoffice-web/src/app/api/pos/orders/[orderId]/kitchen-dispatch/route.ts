@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 
 import { fail, ok } from "@/lib/http";
+import { requirePosSession } from "@/lib/pos-session-guard";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { dispatchOrderToKitchen } from "@/lib/services/kitchen-routing-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
@@ -10,6 +11,7 @@ type KitchenAction = "new" | "add" | "cancel" | "reprint";
 export async function POST(req: Request, context: { params: Promise<{ orderId: string }> }) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "sale:create" });
+    const {session}=await requirePosSession();
     const { orderId } = await context.params;
     if (!orderId) {
       return fail("invalid_order_id", "orderId is required.", 422);
@@ -73,7 +75,7 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       action,
       orderItemIds: requestedItemIds.length > 0 ? requestedItemIds : null,
       actorUserId: auth.userId,
-      actorRole: auth.branchRole ?? auth.platformRole
+      actorRole: auth.branchRole ?? auth.platformRole,session
     });
 
     if (!result.ok) {

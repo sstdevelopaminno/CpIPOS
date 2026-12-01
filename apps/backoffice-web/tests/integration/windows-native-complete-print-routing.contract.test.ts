@@ -13,10 +13,11 @@ describe("Windows local POS printing: sale, reprint, kitchen, shift, notices and
     const history = read("src/components/pos-preview/pos-receipts-workspace.tsx");
 
     expect(canonical).toContain("printableMm: 56");
-    expect(canonical).toContain("const printableLeftMm = rwLayout ? rwLayout.left : input.compactRecycling && input.centerThermalContent");
+    expect(canonical).toContain("const printableLeftMm = rwLayout ? rwLayout.left : coreLayout ? coreLayout.left : input.compactRecycling && input.centerThermalContent");
+    expect(canonical).toContain("input.coreWindowsThermal && !input.compactRecycling && !rwLayout ? rwThermalLayout");
     expect(canonical).toContain("input.retailWholesaleThermal && !input.compactRecycling ? rwThermalLayout");
     expect(canonical).toContain("Math.max(0, (paper - layout.printableMm) / 2 + thermalOffsetMm) : 1;");
-    // Ordinary POS retains the 1mm offset; scoped RW and Recycling may center content.
+    // Uncalibrated non-Windows POS retains the 1mm offset; scoped Windows core, RW and Recycling can center content.
     expect(canonical).toContain("printableMm: 45");
     for (const source of [sale, history]) {
       expect(source).toContain("paperWidthMm === 80 ? 56 : 45");
