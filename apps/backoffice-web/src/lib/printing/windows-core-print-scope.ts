@@ -78,3 +78,19 @@ export function mapCoreWindowsKitchenRoutes(routes:ResolvedPrinterRoute[],scope:
   if(routes.length&&!unique.size)throw new Error("windows_core_kitchen_route_unassigned");
   return [...unique.values()];
 }
+
+/** A shift report may use an explicitly bound report printer, otherwise the
+ * explicitly bound receipt printer. Never choose an unbound legacy row just
+ * because it is first in the branch's printer list. */
+export function selectCoreWindowsShiftRoute(routes:ResolvedPrinterRoute[],scope:CoreWindowsPrintScope):ResolvedPrinterRoute[]{
+  const matches=routes.filter(route=>{
+    const meta=route.printer.metadata as Record<string,unknown>|null;
+    return route.printer.enabled&&["receipt","report"].includes(route.printer.printer_role)&&
+      meta?.target_runtime==="windows_native"&&
+      String(meta.windows_device_code??"").trim().toUpperCase()===scope.deviceCode.trim().toUpperCase();
+  });
+  const reports=matches.filter(route=>route.printer.printer_role==="report");
+  const unique=[...new Map((reports.length?reports:matches).map(route=>[route.printer.id,route])).values()];
+  if(unique.length>1)throw new Error("windows_core_shift_route_ambiguous");
+  return unique;
+}
