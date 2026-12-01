@@ -8700,7 +8700,7 @@ export function PosSalesModule({
 
     return (
       <div className="min-w-0 min-h-0 flex flex-col overflow-hidden">
-        <div className={opticalRetailActive?"max-w-full min-h-0 flex flex-col overflow-x-auto overflow-y-auto overscroll-x-contain":"min-w-0 min-h-0 flex flex-col overflow-hidden"} tabIndex={opticalRetailActive?0:undefined}>
+        <div className={opticalRetailActive?"max-w-full overflow-x-auto overscroll-x-contain min-h-0 flex flex-col overflow-y-auto":"min-w-0 min-h-0 flex flex-col overflow-hidden"} tabIndex={opticalRetailActive?0:undefined}>
           <div className={`posui-cart-items ${cart.length > 5 ? "posui-cart-items--capped" : ""}`}
             style={opticalRetailActive?{minWidth:720}:undefined}>
         {cart.map((item) => {
