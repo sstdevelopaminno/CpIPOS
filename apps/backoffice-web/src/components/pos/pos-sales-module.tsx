@@ -1,9 +1,10 @@
 "use client";
+import { coreWindowsReceiptFitCss } from "@/lib/printing/windows-thermal-profile";
 import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT } from "@/lib/customer-display-v2";
-import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration, getCoreWindowsReceiptProfile } from "@/lib/printing/windows-local-printer-test";
 import Image from "next/image";
 import type { OrderType } from "@pos/shared-types";
 import { ErrorState, LoadingState } from "@/components/backoffice/list-state";
@@ -8891,10 +8892,11 @@ export function PosSalesModule({
 
   function buildReceiptPrintHtml(session: ReceiptSession) {
     const pageHeightMm = Math.min(700, Math.max(120, 78 + session.items.length * 10));
-    const paperWidthMm = hasLocalWindowsPrintBridge() ? 80 : 58;
+    const coreReceipt=retailWholesale?null:getCoreWindowsReceiptProfile();
+    const paperWidthMm = coreReceipt?.paper ?? (hasLocalWindowsPrintBridge() ? 80 : 58);
     // Field photo: XP-80T 80mm Windows printer still crops the rightmost totals at 64mm.
     // Reserve driver-offset headroom without shrinking Thai/Latin font sizes.
-    const rwLayout = retailWholesale ? rwThermalLayout(paperWidthMm) : null;
+    const rwLayout = coreReceipt ?? (retailWholesale ? rwThermalLayout(paperWidthMm) : null);
     const printableWidthMm = rwLayout?.width ?? (paperWidthMm === 80 ? 56 : 45);
     const printableLeftMm = rwLayout?.left ?? 1;
     const logoUrl = getAbsoluteAssetUrl(receiptLogoPath);
@@ -8953,7 +8955,7 @@ export function PosSalesModule({
   <meta charset="utf-8" />
   <title>${escapeHtml(receiptStoreName)} - ${escapeHtml(session.order_no)}</title>
   <style>
-    @page { size: ${paperWidthMm}mm ${pageHeightMm}mm; margin: 0; }
+    @page { size: ${paperWidthMm}mm ${coreReceipt?"auto":pageHeightMm+"mm"}; margin: 0; }
     html, body { margin: 0; padding: 0; width: ${paperWidthMm}mm !important; min-height: ${pageHeightMm}mm; background: #fff; color: #000; font-family: "Noto Sans Thai", "Tahoma", "Segoe UI", sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     * { box-sizing: border-box; }
     .receipt58 { width: ${printableWidthMm}mm; margin: 0 0 0 ${printableLeftMm}mm; padding: 1.2mm 0 1.8mm; min-height: ${Math.max(90, pageHeightMm - 4)}mm; font-size: 11px; line-height: 1.28; }
@@ -8999,8 +9001,9 @@ export function PosSalesModule({
     .summary-line.grand strong { font-weight: 900; }
     .summary-line.grand strong { font-size: 14.5px; line-height: 1; }
     .foot { margin-top: 1.5mm; font-size: 10px; text-align: center; }
+    ${coreReceipt ? coreWindowsReceiptFitCss() : ""}
     @media print {
-      html, body { width: ${paperWidthMm}mm !important; margin: 0 !important; padding: 0 !important; overflow: hidden; }
+      html, body { width: ${paperWidthMm}mm !important; margin: 0 !important; padding: 0 !important; overflow: ${coreReceipt?"visible":"hidden"}; }
       .receipt58 { width: ${printableWidthMm}mm; margin: 0 0 0 ${printableLeftMm}mm; }
     }
   </style>
