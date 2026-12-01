@@ -27,6 +27,7 @@ type Body = {
   job_id?: string;
   agent_attempt_id?: string;
   provider_job_id?: string;
+  core_print_timing?: unknown;
   error_code?: string;
   error_message?: string;
 };
@@ -237,10 +238,14 @@ export async function POST(req: Request) {
       return storeNoCache(fail("windows_attempt_invalid", "Job and attempt ID required.", 422));
     }
     if (body.action === "ack") {
+      const timing=asRecord(body.core_print_timing);
+      const validMs=(v:unknown):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=0&&v<=60_000;
+      const coreTiming=validMs(timing.claim_ms)&&validMs(timing.spool_ms)&&typeof timing.warm_requested==="boolean"&&health.data?.pos_session_id===session.id&&supportsCoreWindowsWarmRenderer(health.data?.runtime_version)&&await coreWindowsRendererHint(session.tenant_id)
+        ?{core_print_timing:{claim_ms:timing.claim_ms,spool_ms:timing.spool_ms,warm_requested:timing.warm_requested}}:{};
       const job = await acknowledgePrintJob(agent, jobId, {
         agent_attempt_id: attemptId,
         provider_job_id: body.provider_job_id?.slice(0, 120) ?? null,
-        metadata: { runtime: "windows_native_print_agent_v1", status: "native_spool_accepted_not_physical" }
+        metadata: { runtime: "windows_native_print_agent_v1", status: "native_spool_accepted_not_physical", ...coreTiming }
       });
       const jobMetadata = asRecord(job.metadata);
       const drawerEventId = jobMetadata.command === "open_cash_drawer" ? String(jobMetadata.cash_drawer_event_id ?? "") : "";
