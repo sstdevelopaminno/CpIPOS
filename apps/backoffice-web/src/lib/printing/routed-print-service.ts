@@ -15,7 +15,7 @@ import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-q
 import { renderRwShiftSlip } from "@/lib/printing/rw-thermal-layout";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
-import { getCurrentLanguage } from "@/lib/i18n";
+import { getCurrentLanguage, type Language } from "@/lib/i18n";
 import { resolvePrinterRoutes, type ResolvedPrinterRoute } from "@/lib/printing/printer-routing-service";
 import { renderRecyclingDailyShiftCloseHtml, recyclingDailyShiftCloseText } from "@/lib/printing/recycling-daily-shift-close-slip";
 import { loadReceiptStoreProfile } from "@/lib/services/store-profile-service";
@@ -206,25 +206,21 @@ export async function queueRoutedSalesReceipt(args: {
   items: ReceiptSnapshotItem[];
   paymentMethod: "cash" | "bank_transfer";
   sellerName?: string | null;
+  languageCode?: Language;
 }) {
-  const routes = await resolvePrinterRoutes({
-    auth: args.auth,
-    purpose: "receipt",
-    runtimeDeviceCode: args.runtimeDeviceCode,
-    legacyRole: "receipt"
-  });
-  if (routes.length === 0) return [];
-
-  // Independent receipt lookups run together rather than holding checkout printing
-  // behind successive network round trips. Preserve the same branch-name fallback.
-  const [currencyCode, receiptLanguage, storeProfile, sellerName, branchNameValue, rwThermal] = await Promise.all([
+  // The printer route and all receipt header reads are independent. Start them
+  // together so a slow route lookup does not block the other database reads.
+  const [routes, currencyCode, receiptLanguage, storeProfile, sellerName, branchNameValue, rwThermal] = await Promise.all([
+    resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:args.runtimeDeviceCode,legacyRole:"receipt"}),
     getTenantPosCurrencyCode(args.auth.tenantId!),
-    getCurrentLanguage(),
+    args.languageCode ?? getCurrentLanguage(),
     loadReceiptStoreProfile(args.auth.tenantId!),
-    loadReceiptSellerName(args.auth, args.auth.userId, { seller_name: args.sellerName ?? null }),
+    loadReceiptSellerName(args.auth,args.auth.userId,{seller_name:args.sellerName??null}),
     loadBranchNameValue(args.auth),
     rwThermalPrintEnabled(args.auth)
   ]);
+  if (routes.length === 0) return [];
+
   const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
   const jobs = [];
   for (const route of routes) {
@@ -294,6 +290,7 @@ export async function queueRoutedSalesReceipt(args: {
       },
       metadata: {
         request_source: "pos_payment",
+        language_code: receiptLanguage,
         paper_width_mm: route.printer.paper_width_mm,
         payload_format: "receipt_html_v1",
         payload_html: receiptHtml
@@ -793,7 +790,7 @@ export async function queueRoutedShiftReport(args: {
   let rwThermal=await rwThermalPrintEnabled(args.auth);
   const reportHtml = args.reportHtml?.trim() || null;
   if (reportHtml && reportHtml.length > 250_000) throw new Error("shift_report_html_too_large");
-  const supabase = getSupabaseServiceClient();
+  const [language,supabase] = await Promise.all([getCurrentLanguage(),Promise.resolve(getSupabaseServiceClient())]);
   const { data: shift, error: shiftError } = await supabase
     .from("shifts")
     .select("id,status,opening_cash,expected_cash,actual_cash,opened_at,closed_at,metadata,opened_by,closed_by")
@@ -846,13 +843,12 @@ export async function queueRoutedShiftReport(args: {
   let emptyProducts = "";
   let unknownProduct = "ไม่พบชื่อสินค้า";
   if (!args.opening && !isRecyclingDaily && shift.opened_at && shift.closed_at) {
-    const [orderPage, opticalPolicy, language] = await Promise.all([
+    const [orderPage, opticalPolicy] = await Promise.all([
       completedOrderIds ? Promise.resolve({data:[],error:null}) : collectPagedShiftRows(async(from,to)=>supabase.from("orders")
         .select("id,status,total_amount,grand_total,created_at")
         .eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!)
         .eq("shift_id",args.shiftId).order("id",{ascending:true}).range(from,to)),
-      rwSummary?.cutoffAt ? Promise.resolve(null) : getOpticalShiftUiPolicy(args.auth.tenantId!),
-      getCurrentLanguage()
+      rwSummary?.cutoffAt ? Promise.resolve(null) : getOpticalShiftUiPolicy(args.auth.tenantId!)
     ]);
     if (orderPage.error) throw new Error(orderPage.error.message);
     const local = new Date(Date.parse(shift.opened_at) + 7*3600000);
@@ -951,7 +947,7 @@ export async function queueRoutedShiftReport(args: {
     const baseReportHtml = recycled
       ? renderRecyclingDailyShiftCloseHtml(recycled,paper,
           printableWidthMm === undefined ? undefined : {printableWidthMm,offsetMm})
-      : thermalShift ? renderRwShiftSlip({paper,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
+      : thermalShift ? renderRwShiftSlip({paper,languageCode:language,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
     const safeReportHtml = baseReportHtml && productHtml
       ? (/<\/main>/i.test(baseReportHtml) ? baseReportHtml.replace(/<\/main>/i,()=>productHtml+"</main>") : baseReportHtml.replace(/<\/body>/i,()=>productHtml+"</body>"))
       : baseReportHtml;
@@ -969,6 +965,7 @@ export async function queueRoutedShiftReport(args: {
       },
       metadata: {
         request_source: args.opening?"shift_open":"shift_close",
+        language_code: language,
         shift_id: args.shiftId,
         document_type: "shift_report",
         paper_width_mm: route.printer.paper_width_mm,
