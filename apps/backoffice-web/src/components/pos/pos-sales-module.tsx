@@ -2296,6 +2296,7 @@ export function PosSalesModule({
   // Optical-only lock: persisted request IDs survive a reload in this tab.
   const opticalDepositLockedRef = useRef(false);
   const [opticalLastDepositReceiptId,setOpticalLastDepositReceiptId]=useState<string|null>(null);
+  const [opticalLastDepositPaymentId,setOpticalLastDepositPaymentId]=useState<string|null>(null);
   const [opticalRecalledOrder,setOpticalRecalledOrder]=useState<OpticalRecalledOrder|null>(null);
   useEffect(()=>{
     const receive=(event:Event)=>{
@@ -2309,6 +2310,7 @@ export function PosSalesModule({
   },[]);
   useEffect(()=>{
     setOpticalLastDepositReceiptId(null);
+    setOpticalLastDepositPaymentId(null);
   },[posScope.tenantId,posScope.branchId]);
   const [modeSelectorOpen, setModeSelectorOpen] = useState(false);
   const [salesTopbarCollapsed, setSalesTopbarCollapsed] = useState(false);
@@ -9499,6 +9501,7 @@ export function PosSalesModule({
       pushSubmitMessage(`Optical ${method==="cash"?"cash":"manually verified bank"} deposit recorded: ₭${amount.toLocaleString("en-US")} · Remaining ₭${remainder.toLocaleString("en-US")}`);
       setCart([]);
       setOpticalLastDepositReceiptId(workOrderId);
+      setOpticalLastDepositPaymentId(paid.data.payment_id);
       completeOpticalDepositAttempt(attemptScope,attempt);
     }catch(error){
       if(definiteRejection)throw error;
@@ -9543,9 +9546,9 @@ export function PosSalesModule({
             account_number:paymentAccount.account_number,
             qr_image_url:paymentAccount.qr_mode==="qr_image"?paymentAccount.qr_image_url:null
           }:null}
-          onOpticalDepositReceipt={opticalLastDepositReceiptId ? ()=>{
+          onOpticalDepositReceipt={opticalLastDepositReceiptId && opticalLastDepositPaymentId ? ()=>{
             const workOrderId=opticalLastDepositReceiptId;
-            void requestOpticalWorkOrderPrint(workOrderId)
+            void requestOpticalWorkOrderPrint(workOrderId,opticalLastDepositPaymentId)
               .then(({queued})=>pushSubmitMessage(`ส่งใบเสร็จ Optical เข้าคิวพิมพ์ตามการตั้งค่าเครื่องพิมพ์แล้ว ${queued} ฉบับ`))
               .catch(error=>pushSubmitMessage(error instanceof Error?error.message:"ไม่สามารถส่งใบเสร็จเข้าคิวพิมพ์"));
           } : undefined}
