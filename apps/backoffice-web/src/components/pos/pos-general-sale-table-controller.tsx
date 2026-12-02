@@ -406,6 +406,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     let latestSelector: HTMLElement | null = null;
     let generalSaleAllowed = false;
     let retailWholesale = false;
+    let rwKeyboardGrantCurrent = false;
     const generalModeLabel = () => retailWholesale ? (lang === "th" ? "ค้าปลีก–ค้าส่ง (RW)" : lang === "lo" ? "ຂາຍຍ່ອຍ–ຂາຍສົ່ງ (RW)" : "Retail & Wholesale (RW)") : generalSaleUi[lang].generalMode;
     let opticalAllowed = false;
     let generalSaleActive = false;
@@ -437,12 +438,13 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     const lookupProductsById = new Map<string, GeneralSaleLookupProduct>();
     const copy = generalSaleUi[lang];
 
-    const rwWindowsShortcutsEnabled = () => !destroyed && rwWindowsKeyboardEnabled({
+    const rwWindowsScannerTerminatorMode = () => !destroyed && rwWindowsKeyboardEnabled({
       authorized: accessResolved && generalSaleAllowed && retailWholesale,
       active: generalSaleActive, optical: opticalActive,
       reactMode: document.querySelector(".posui-sales-topbar")?.getAttribute("data-pos-react-sales-mode") ?? null,
       visible: document.visibilityState === "visible", platform: navigator.platform, userAgent: navigator.userAgent
     });
+    const rwWindowsShortcutsEnabled = () => rwKeyboardGrantCurrent && rwWindowsScannerTerminatorMode();
     const visibleRwDialogs = () => Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog[open], .posui-mode-selector-backdrop, [data-testid="pos-startup-mode-gate"]'))
       .filter(node => node.getClientRects().length > 0);
     const clickRwButton = (button: HTMLButtonElement | null | undefined) => {
@@ -1053,13 +1055,13 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
             (event.inputType === "insertFromPaste" || (event.data?.length ?? 0) >= 4);
           // RW Windows uses the explicit scanner Enter/Tab terminator. Disabling
           // idle auto-submit here avoids mistaking a late HID Enter for checkout.
-          if (rwWindowsShortcutsEnabled()) return;
+          if (rwWindowsScannerTerminatorMode()) return;
           if (!raw || raw.length < 4 || (!paste && groceryFastKeyCount < 5)) return;
           // Single lookup after a completed scan burst (or paste), never one
           // request per character. A manual SKU remains Enter-to-confirm.
           groceryScanTimer = window.setTimeout(() => {
             groceryScanTimer = null;
-            if (destroyed || opticalActive || !generalSaleActive || rwWindowsShortcutsEnabled() || input.value.trim() !== raw) return;
+            if (destroyed || opticalActive || !generalSaleActive || rwWindowsScannerTerminatorMode() || input.value.trim() !== raw) return;
             groceryFastKeyCount = 0;
             void submitScan(raw, status, input, submit);
           }, paste ? 0 : OPTICAL_SCAN_IDLE_MS);
@@ -1457,6 +1459,16 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         applyRetailStartup(request);
       }
       if (!generalSaleActive) return;
+      // Keep an underlying scanner from receiving keys while the RW payment
+      // dialog is open. Never steal focus from PIN, reference or other inputs.
+      if (rwWindowsShortcutsEnabled()) {
+        const dialogs = visibleRwDialogs();
+        const active = document.activeElement;
+        if (dialogs.length === 1 && (active === scannerInput || active === document.body || active === document.documentElement)) {
+          const modal = dialogs[0].querySelector<HTMLElement>(".posui-payment-modal--review-bill, .posui-payment-modal--cash, .posui-payment-modal--transfer-qr-only");
+          if (modal) { modal.tabIndex = -1; modal.focus({ preventScroll: true }); scannerNeedsInitialFocus = true; }
+        }
+      }
       setRootMode(true);
       setModeVisualState();
       ensureScanner();
@@ -1481,7 +1493,8 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     async function loadAccess() {
       const sequence = ++accessSequence;
       // Fail closed for new RW shortcuts while refreshing the server grant.
-      retailWholesale = false;
+      // Do not change the existing RW label or scanner policy during refresh.
+      rwKeyboardGrantCurrent = false;
       let shouldRetryPending = false;
       try {
         const response = await fetch("/api/pos/features?refresh=1", {
@@ -1497,6 +1510,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
           && body?.data?.features?.[POS_MODE_FEATURES.general_sale] === true
           && body?.data?.sales_modes?.general_sale === true);
         retailWholesale = generalSaleAllowed && body.data.is_custom === true && body.data.retail_wholesale === true;
+        rwKeyboardGrantCurrent = retailWholesale;
         // Optical is independently enabled by IT for this CUSTOM tenant.
         // The ordinary takeaway feature is not a prerequisite for entering its UI.
         opticalAllowed = isAuthorizedOpticalRetailMode(body.data);
