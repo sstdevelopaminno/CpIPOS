@@ -30,14 +30,22 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
   expect(rwKeyboardAction("cash",key("ArrowLeft","Numpad4"))).toBeNull();
   expect(rwKeyboardAction("cash",key("Delete","NumpadDecimal"))).toBeNull();
  });
- it("never maps payment shortcuts in sales or transfer, and ignores modified keys",()=>{
+ it("keeps payment and sales actions separated and ignores modified keys",()=>{
   for(const stage of ["sales","review","cash","transfer"] as RwKeyboardStage[]){
    for(const modifier of [{ctrlKey:true},{altKey:true},{metaKey:true},{isComposing:true}])expect(rwKeyboardAction(stage,key("Enter","Enter",modifier))).toBeNull();
    expect(rwKeyboardAction(stage,key("Escape","Escape"))).toEqual(stage==="sales"?null:{type:"close"});
   }
   expect(rwKeyboardAction("sales",key("Enter","Enter"))).toEqual({type:"checkout"});
   expect(rwKeyboardAction("sales",key("a","KeyA"))).toBeNull();
-  expect(rwKeyboardAction("transfer",key("Enter","Enter"))).toBeNull();
+  expect(rwKeyboardAction("transfer",key("Enter","Enter"))).toEqual({type:"confirm"});
+  expect(rwKeyboardAction("transfer",key("Shift","ShiftLeft",{shiftKey:true}))).toEqual({type:"notice"});
+  expect(rwKeyboardAction("transfer",key("Shift","ShiftRight",{shiftKey:true}))).toEqual({type:"notice"});
+  expect(rwKeyboardAction("cash",key("Shift","ShiftLeft",{shiftKey:true}))).toBeNull();
+  for(const [letter,action] of [["F","hold"],["G","held"],["H","drawer"],["J","discount"],["K","member"]]) {
+   expect(rwKeyboardAction("sales",key(letter.toLowerCase(),"Key"+letter))).toEqual({type:action});
+   expect(rwKeyboardAction("sales",key("ก","Key"+letter))).toEqual({type:action});
+   expect(rwKeyboardAction("cash",key(letter.toLowerCase(),"Key"+letter))).toBeNull();
+  }
  });
  it("uses only the existing buttons; protects scanner suffix, busy queue, disabled buttons and competing dialogs",()=>{
   const source=readFileSync(new URL("../../src/components/pos/pos-general-sale-table-controller.tsx",import.meta.url),"utf8");
@@ -53,7 +61,10 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
    'document.addEventListener("keydown", onRwCheckoutKey, true)',
    'document.removeEventListener("keydown", onRwCheckoutKey, true)',
    ".posui-btn--checkout",".posui-btn--review-cancel",".posui-btn--review-cash",".posui-btn--review-transfer",
-   ".posui-btn--cash-cancel",".posui-btn--cash-confirm",".posui-cash-keypad__key",".posui-cash-keypad__cmd"
+   ".posui-btn--cash-cancel",".posui-btn--cash-confirm",".posui-cash-keypad__key",".posui-cash-keypad__cmd",
+   ".posui-btn--transfer-confirm",".posui-btn--payment-notice",
+   'if (action.type !== "checkout" && active === scannerInput) return;',
+   'input.blur(); return;'
   ])expect(source).toContain(snippet);
  });
 });
