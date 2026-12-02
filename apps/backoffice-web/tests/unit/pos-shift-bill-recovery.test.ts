@@ -4,8 +4,8 @@ import {
   newShiftBillRecoveryGrace, readShiftBillRecovery, shiftBillRecoveryHref
 } from "../../src/lib/pos-shift-bill-recovery";
 
-const shiftId = "30a058c1-2b23-4b4c-a521-0a5cf370899c";
-const orderId = "d662bded-1493-4823-b598-10a556fd735f";
+const shiftId = "11111111-2222-4333-8444-555555555555";
+const orderId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
 describe("safe shift → pending bill recovery navigation", () => {
   it("uses an exact order ID and shift ID, not a non-unique bill number", () => {
