@@ -269,6 +269,10 @@ export function WindowsNativePrintAgent() {
       idlePolls = 0;
       const urgent = event?.type === "cpi-windows-print-agent-wake";
       if (urgent && document.visibilityState === "visible") immediateBurstUntil = Math.max(immediateBurstUntil,Date.now() + 3_000);
+      // All explicit CORE print actions (kitchen, drawer, shift, QR, checkout)
+      // get the same bounded foreground burst, without changing idle polling.
+      if(urgent&&authenticatedClaimReady&&authenticatedCoreWarmRenderer&&document.visibilityState==="visible")
+        immediateBurstUntil=Math.max(immediateBurstUntil,Date.now()+5_000);
       if (inFlight) {
         if (urgent) urgentWakePending = true;
         return;

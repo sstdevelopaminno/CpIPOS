@@ -43,7 +43,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
-      "blob": "935de5087bbf9a9bbbe6fc6647b35f496e26bed8"
+      "blob": "025c1566933c2a5fe6f41fb6085cd5000240a83b"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/slip-verify/route.ts",
@@ -159,7 +159,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
-      "blob": "a1bd861b0d14fef0c8dbe518694451999d9c16af"
+      "blob": "66d386eebfbdb1b7ede14e1e8a13433d0cd2bdea"
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-sales-summary-dashboard.tsx",
@@ -259,7 +259,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/printing/windows-native-print-agent.tsx",
-      "blob": "e643ba9b7bfc9ee038d101fefa5d1eb7a401a0ec"
+      "blob": "1f2d1d0b23012da2494779e849c3db1263a92882"
     },
     {
       "path": "apps/backoffice-web/src/lib/native-print-wake.ts",
@@ -451,7 +451,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
-      "blob": "83add9ae03c898adfef1d9e2bb91e86a1f3cec60"
+      "blob": "c051c2a763d3e08e400625246378c4fd63757bcc"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/rw-thermal-layout.ts",
