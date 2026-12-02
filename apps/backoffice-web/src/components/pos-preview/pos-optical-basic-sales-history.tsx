@@ -89,8 +89,8 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
       // A network timeout does not prove the cancellation failed. Reload the
       // authoritative history rather than automatically retrying a mutation.
       setCancelTarget(null);
-      setError(cancelError instanceof Error ? cancelError.message : "Unable to verify cancellation.");
       await refresh();
+      setError(cancelError instanceof Error ? cancelError.message : "Unable to verify cancellation. Please check the bill state before retrying.");
     } finally {
       setCancelBusy(false);
     }
