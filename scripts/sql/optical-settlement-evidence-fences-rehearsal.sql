@@ -98,7 +98,7 @@ begin
   if new.metadata->>'close_reason' is distinct from 'optical_daily_auto_close_midnight' then return new; end if;
   effective_role:=current_setting('role',true);
   if effective_role is distinct from 'service_role'
-    and not (session_user='postgres' and effective_role='none') then
+    and (session_user is distinct from 'postgres' or effective_role is distinct from 'none') then
     raise exception 'OPTICAL_AUTO_CLOSE_WORKER_REQUIRED' using errcode='42501';
   end if;
   cutoff:=(date_trunc('day',old.opened_at at time zone 'Asia/Vientiane')+interval '1 day') at time zone 'Asia/Vientiane';
