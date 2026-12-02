@@ -5,6 +5,7 @@ import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { authorizeOpticalMoreMenu } from "@/lib/server/optical-more-feature-access";
 import { requirePosSession } from "@/lib/pos-session-guard";
+import { loadWindowsThermalProfile } from "@/lib/printing/windows-thermal-profile-service";
 import { queueRoutedReceiptReprint } from "@/lib/printing/routed-print-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { loadFinanceDocument } from "@/lib/server/finance-document-service";
@@ -154,6 +155,7 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       });
       return ok({
         mode: "windows_local_authorized" as const,
+        windows_thermal_profile: await loadWindowsThermalProfile(scope.session,"receipt").catch(()=>null),
         order_id: order.id,
         order_no: order.order_no,
         fallback_to_browser_print: false,

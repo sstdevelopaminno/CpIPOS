@@ -54,3 +54,13 @@ main.receipt img,main.receipt58 img{max-width:100%;height:auto}
 main.receipt .name,main.receipt58 .name,main.receipt .unit,main.receipt58 .unit{overflow-wrap:anywhere;word-break:break-word}
 @media print{main.receipt,main.receipt58{overflow:visible}html,body{overflow:visible!important}}`;
 }
+
+/** Final geometry for known thermal document roots; never changes document data. */
+export function applyWindowsThermalDocumentGeometry(html:string,paper:58|80,layout:{width:number;left:number},kind:"receipt"|"report"|"shift"){
+  if(!Number.isFinite(layout.width)||!Number.isFinite(layout.left)||layout.width<40||layout.width>(paper===80?72:48)||layout.left<0||layout.left+layout.width>paper)return html;
+  if(!/<\/head>/i.test(html))return html;
+  const root=kind==="receipt"?"main.receipt,main.receipt58":"main";
+  const page=html.replace(/(@page\s*\{[^}]*?\bsize\s*:\s*)(?:auto|(?:58|80)\s*mm\s+auto)(?=\s*[;}])/gi,(_,prefix)=>prefix+paper+"mm auto");
+  const css='<style id="windows-final-thermal-geometry">@page{size:'+paper+'mm auto;margin:0}html,body{width:'+paper+'mm!important;margin:0!important;padding:0!important}'+root+'{width:'+layout.width+'mm!important;max-width:'+layout.width+'mm!important;margin:0 0 0 '+layout.left+'mm!important;box-sizing:border-box;overflow-wrap:anywhere}'+(kind==="report"?".kv{grid-template-columns:minmax(0,1fr) minmax(0,48%);gap:1mm}.kv>span,.kv>strong{min-width:0;overflow-wrap:anywhere;word-break:break-word}":"")+'</style>';
+  return page.replace(/<style id="windows-final-thermal-geometry">[\s\S]*?<\/style>/gi,"").replace(/<\/head>/i,css+"</head>");
+}

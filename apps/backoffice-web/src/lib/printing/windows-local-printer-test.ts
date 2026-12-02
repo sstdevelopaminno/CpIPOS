@@ -9,7 +9,7 @@
  * A successful response means Windows accepted a spool job, NOT proof that
  * paper was physically printed. Do not retry automatically.
  */
-import {calibratedWindowsThermalLayout,type WindowsThermalProfile} from "./windows-thermal-profile";
+import {applyWindowsThermalDocumentGeometry,calibratedWindowsThermalLayout,type WindowsThermalProfile} from "./windows-thermal-profile";
 
 type Runtime = {
   bridge_health_url?: string;
@@ -208,7 +208,7 @@ function reserveUniqueWindowsSaleReceipt(orderNo: string) {
 // The caller owns the user action; unknown outcomes must not be auto-retried.
 export async function printWindowsReceiptHtml(
   receiptHtml: string,
-  options: { orderNo?: string | null; reprint?: boolean; plainText?: string | null; renderMode?: "html" | "native_text"; fastHtml?: boolean; verifiedCoreWarm?:boolean; verifiedRwWarm?:boolean } = {}
+  options: { orderNo?: string | null; reprint?: boolean; plainText?: string | null; renderMode?: "html" | "native_text"; fastHtml?: boolean; verifiedCoreWarm?:boolean; verifiedRwWarm?:boolean; thermalProfile?:WindowsThermalProfile|null; thermalPaper?:58|80; thermalDocument?:"receipt"|"report"|"shift" } = {}
 ): Promise<{ printer: string; spoolJobId: string | null }> {
   const runtime = windowsRuntime();
   if (!runtime?.bridge_token || !runtime.bridge_health_url) {
@@ -225,7 +225,7 @@ export async function printWindowsReceiptHtml(
       bridge.username || bridge.password || bridge.search || bridge.hash) {
     throw new Error("ไม่อนุญาตให้ส่งใบเสร็จออกไปยัง Print Bridge ที่ไม่ใช่เครื่องนี้");
   }
-  const content = receiptHtml.trim();
+  let content = receiptHtml.trim();
   if (!content || content.length > 250_000 || !/<html\b/i.test(content)) {
     throw new Error("รูปแบบใบเสร็จไม่ถูกต้อง หรือมีขนาดใหญ่เกินไป");
   }
@@ -233,6 +233,21 @@ export async function printWindowsReceiptHtml(
     "X-CpIPOS-Bridge-Token": runtime.bridge_token,
     "Content-Type": "application/json"
   };
+  let verifiedPrinter:string|null=null;
+  if(options.thermalProfile&&options.thermalPaper&&options.thermalDocument){
+    const profile=options.thermalProfile;
+    if(profile.paper!==options.thermalPaper)throw new Error("เลือกขนาดกระดาษให้ตรงกับเครื่องพิมพ์");
+    let selected=selectedWindowsPrinterName();
+    if(!calibratedWindowsThermalLayout(profile.paper,profile,selected)){
+      const health=await fetch(bridge.toString(),{headers,cache:"no-store",signal:AbortSignal.timeout(3000)});
+      const reply=await health.json() as BridgeResponse<{resolved_printer?:string;selected_printer_valid?:boolean}>;
+      selected=health.ok&&reply.ok&&reply.data?.selected_printer_valid===true?reply.data.resolved_printer??null:null;
+    }
+    const layout=calibratedWindowsThermalLayout(profile.paper,profile,selected);
+    if(!layout)throw new Error("เครื่องพิมพ์ Windows ไม่ตรงกับโปรไฟล์ที่กำหนด");
+    verifiedPrinter=selected;
+    content=applyWindowsThermalDocumentGeometry(content,profile.paper,layout,options.thermalDocument);
+  }
   // WinForms DocumentText uses about:blank as its page URL; relative store
   // logo assets otherwise disappear from printed receipts. Use the current
   // authenticated POS origin as the base, never an untrusted receipt URL.
@@ -251,9 +266,9 @@ export async function printWindowsReceiptHtml(
   // The native bridge already validates the configured, installed printer.
   // The separate GET /printers preflight caused an extra failure point before
   // a single receipt could ever reach POST /print.
-  const nativePrinterName = typeof (runtime as Runtime & { windows_printer?: unknown }).windows_printer === "string"
+  const nativePrinterName = verifiedPrinter ?? (typeof (runtime as Runtime & { windows_printer?: unknown }).windows_printer === "string"
     ? String((runtime as Runtime & { windows_printer?: string }).windows_printer ?? "").trim()
-    : "";
+    : "");
   const textToPrint = (options.plainText?.trim() || windowsReceiptHtmlToText(printableHtml)).slice(0, 14_000);
   if (!textToPrint.trim()) throw new Error("Windows receipt text is empty after rendering");
   // Lab/tenant-scoped opt-in only: the .NET PrintDocument text renderer is

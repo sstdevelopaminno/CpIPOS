@@ -6,12 +6,14 @@ import { requirePosSession, PosGuardError } from "@/lib/pos-session-guard";
 import { fail, ok } from "@/lib/http";
 import { loadPosSalesSummaryData, type PosSalesSummaryFilters } from "@/lib/services/pos-sales-summary-service";
 import { renderSalesPrintHtml, type SalesPrintKind, type SalesPrintLanguage } from "@/lib/printing/sales-summary-report-html";
+import { loadWindowsThermalProfile } from "@/lib/printing/windows-thermal-profile-service";
 import { queueRoutedSalesSummaryReport } from "@/lib/printing/routed-print-service";
 
 export const runtime = "nodejs";
 const KINDS = new Set<SalesPrintKind>(["summary","payments","products","cashiers","sales","sale_row","shift_row"]);
 type Body = {
   mode?: "preview" | "queue";
+  windows_local_bridge?:boolean;
   kind?: string;
   paperWidthMm?: number;
   language?: string;
@@ -72,7 +74,9 @@ export async function POST(req: Request) {
     const preview = render(paper);
     const currentHash = createHash("sha256").update(preview.html).digest("hex");
     if (mode === "preview") {
-      return ok({html:preview.html,title:preview.title,paperWidthMm:paper,previewHash:currentHash,
+      const session=input.windows_local_bridge===true?await requirePosSession():null;
+      const profile=session&&session.session.tenant_id===auth.tenantId&&session.session.branch_id===auth.branchId?await loadWindowsThermalProfile(session.session,"report").catch(()=>null):null;
+      return ok({windows_thermal_profile:profile,html:preview.html,title:preview.title,paperWidthMm:paper,previewHash:currentHash,
         period:{dateFrom:payload.filters.dateFrom,dateTo:payload.filters.dateTo},
         currencyCode:payload.currencyCode});
     }

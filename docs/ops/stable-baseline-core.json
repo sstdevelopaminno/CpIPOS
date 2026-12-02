@@ -17,11 +17,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
-      "blob": "3fcd9e1e4400350a284ab7a10cb98abbc7edaa05"
+      "blob": "a1bd861b0d14fef0c8dbe518694451999d9c16af"
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/sales-summary-print-dialog.tsx",
-      "blob": "6c51d872690679d6f77acd9aa81c960d2faa037a"
+      "blob": "6a3fb3fd40c0df850f2f59d409a4afcaaa984249"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/table-qr-order-modal.tsx",
@@ -33,15 +33,15 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/windows-thermal-profile.ts",
-      "blob": "77da6937121831b6f788b705e05ff51eaed5d549"
+      "blob": "840f696bec76074752a25f81ce252c83b691f1a7"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/windows-thermal-profile-service.ts",
-      "blob": "84674b3857f5dcaeccfc985bb96be9fa40ab3403"
+      "blob": "b1179ebf7ab3c3e63a291313462fae50348c861d"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/windows-local-printer-test.ts",
-      "blob": "ba8ea3a398cb4aa87c881f13c9d3b0e5d82c6113"
+      "blob": "68b9dff4e195fcb6fd561ff9f9e51cec591bae16"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/windows-print/agent/route.ts",

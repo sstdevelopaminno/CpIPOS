@@ -215,3 +215,31 @@ describe("manual Windows sales and historical receipt printing", () => {
     expect(calls).toHaveLength(2);
   });
 });
+
+describe("calibrated Windows manual thermal documents",()=>{
+  const html='<html><head><style>@page{size:80mm auto;margin:0}</style></head><body><main class="receipt58">฿199.00</main></body></html>';
+  const profile={printerName:"XP-80",paper:80 as const,width:62,left:5.5,prewarm:true};
+  it("resolves the actual local printer on a stale bootstrap name and spools calibrated geometry once",async()=>{
+    stubWindowsRuntime();
+    const calls:Array<{url:string;init?:RequestInit}>=[];
+    vi.stubGlobal("fetch",vi.fn(async(url:string,init?:RequestInit)=>{
+      calls.push({url,init});
+      return {ok:true,json:async()=>url.endsWith("/health")?{ok:true,data:{resolved_printer:"XP-80",selected_printer_valid:true}}:{ok:true,data:{printed:true,printer_name:"XP-80",job_id:"manual-geometry",provider:"native_webview2_html_receipt"}}} as Response;
+    }));
+    await printWindowsReceiptHtml(html,{reprint:true,thermalProfile:profile,thermalPaper:80,thermalDocument:"receipt"});
+    expect(calls.map(c=>c.url)).toEqual(["http://127.0.0.1:3210/health","http://127.0.0.1:3210/print"]);
+    const payload=JSON.parse(String(calls[1].init?.body));
+    expect(payload.printer_name).toBe("XP-80");
+    expect(payload.html).toContain("max-width:62mm!important;margin:0 0 0 5.5mm!important");
+    expect(payload.html).toContain("฿199.00");
+  });
+  it("never dispatches on an unrelated printer or mismatched paper",async()=>{
+    stubWindowsRuntime();
+    const fetchMock=vi.fn(async()=>({ok:true,json:async()=>({ok:true,data:{resolved_printer:"Other",selected_printer_valid:true}})}) as Response);
+    vi.stubGlobal("fetch",fetchMock);
+    await expect(printWindowsReceiptHtml(html,{reprint:true,thermalProfile:profile,thermalPaper:58,thermalDocument:"receipt"})).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(printWindowsReceiptHtml(html,{reprint:true,thermalProfile:profile,thermalPaper:80,thermalDocument:"receipt"})).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
