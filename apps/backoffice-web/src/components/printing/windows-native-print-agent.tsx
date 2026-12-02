@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { withWindowsAgentDeadline } from "@/lib/printing/windows-agent-request";
 import type { WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 import { confirmWindowsSpoolAck } from "@/lib/printing/windows-spool-ack-recovery";
-import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup, setCoreWindowsPrintAcceleration, prepareCoreWindowsReceiptLogo } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup, setCoreWindowsPrintAcceleration, prepareCoreWindowsReceiptLogo, prepareRwWindowsReceiptLogo } from "@/lib/printing/windows-local-printer-test";
 
 type Job = {
   id: string;
@@ -14,6 +14,7 @@ type Job = {
   kind: "html" | "cash_drawer";
   render_mode?: "html" | "native_text";
   fast_html?: boolean;
+  rw_fast_document?: boolean;
   sale_receipt?: boolean;
   html: string | null;
   text?: string | null;
@@ -147,6 +148,8 @@ export function WindowsNativePrintAgent() {
             }
             let spoolAccepted = false;
             try {
+              const verifiedRwWarm = job.kind==="html" && job.rw_fast_document===true && job.fast_html===true;
+              if(verifiedRwWarm)prepareRwWindowsReceiptLogo();
               const spoolStarted=performance.now();
               const spool = job.kind === "cash_drawer"
                 ? await openWindowsCashDrawerJob(job.drawer)
@@ -157,7 +160,8 @@ export function WindowsNativePrintAgent() {
                       plainText: job.text ?? null,
                       renderMode: job.render_mode === "native_text" ? "native_text" : "html",
                       fastHtml: job.fast_html === true,
-                      verifiedCoreWarm: authenticatedCoreWarmRenderer && job.fast_html === true
+                      verifiedCoreWarm: authenticatedCoreWarmRenderer && job.fast_html === true,
+                      verifiedRwWarm
                     })
                   : (() => { throw new Error("windows_job_payload_invalid"); })();
               spoolAccepted = true;
@@ -173,6 +177,7 @@ export function WindowsNativePrintAgent() {
               );
               if (acknowledgement.status !== "printed") throw new Error("windows_agent_ack_unconfirmed");
               const ackMs=performance.now()-ackStarted;
+              if(verifiedRwWarm)console.info("[rw-windows-print] timings",{claimMs:Math.round(claimMs),spoolMs:Math.round(spoolMs),ackMs:Math.round(ackMs)});
               if(authenticatedCoreWarmRenderer&&claimMs+spoolMs+ackMs>3000)console.info("[windows-print-agent] slow print timing",{claimMs:Math.round(claimMs),spoolMs:Math.round(spoolMs),ackMs:Math.round(ackMs)});
               // A confirmed spool ACK ends this attempt. Immediately drain the next
               // queued job (often the receipt following a drawer kick), across packages.

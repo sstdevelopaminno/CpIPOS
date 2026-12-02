@@ -48,7 +48,7 @@ describe("shift close product report", () => {
     const bridge=src("lib/printing/windows-local-printer-test.ts");
     expect(bridge).toContain("result.data?.warmed === true");
     expect(bridge).toContain("generation === warmupGeneration");
-    expect(bridge).toContain("options.fastHtml !== false && (options.verifiedCoreWarm === true || warmedRuntimeToken === runtime.bridge_token)");
+    expect(bridge).toContain("options.fastHtml !== false && (options.verifiedCoreWarm === true || options.verifiedRwWarm === true || warmedRuntimeToken === runtime.bridge_token)");
     expect(agent).toContain("verifiedCoreWarm: authenticatedCoreWarmRenderer && job.fast_html === true");
     expect(agent).toContain("response.core_warm_renderer === true && response.prewarm_fast_html === true");
     expect(agent).toContain("resetWindowsHtmlWarmup()");

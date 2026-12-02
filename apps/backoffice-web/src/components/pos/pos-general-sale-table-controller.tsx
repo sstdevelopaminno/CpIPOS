@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { RW_WINDOWS_SCAN_EVENT, RW_LATE_SUFFIX_MS, RW_MAX_WAITING_SCANS, rwCheckoutReady } from "@/lib/retail-wholesale/windows-scan-bridge";
 import { focusRetailScanner } from "@/lib/retail-wholesale/scanner-focus";
 import { rwKeyboardAction, rwWindowsKeyboardEnabled, type RwKeyboardStage } from "@/lib/retail-wholesale/windows-checkout-keyboard";
 import { formatSalesMoney, normalizeSalesCurrency } from "@/lib/pos-money";
@@ -101,7 +102,7 @@ function formatMoney(value: number): string {
   ));
 }
 
-function addLookupProductToReactCart(product: GeneralSaleLookupProduct, quantity = 1): Promise<GeneralSaleAddProductResult["status"] | "timeout"> {
+function addLookupProductToReactCart(product: GeneralSaleLookupProduct, quantity = 1, rw = false): Promise<GeneralSaleAddProductResult["status"] | "timeout"> {
   return new Promise((resolve) => {
     const requestId = createRequestId();
     let settled = false;
@@ -123,7 +124,10 @@ function addLookupProductToReactCart(product: GeneralSaleLookupProduct, quantity
     const timeoutId = window.setTimeout(() => finish("timeout"), CART_BRIDGE_TIMEOUT_MS);
     window.addEventListener(GENERAL_SALE_ADD_PRODUCT_RESULT_EVENT, onResult as EventListener);
     const detail: GeneralSaleAddProductRequest = { requestId, product, quantity };
-    window.dispatchEvent(new CustomEvent<GeneralSaleAddProductRequest>(GENERAL_SALE_ADD_PRODUCT_EVENT, { detail }));
+    window.dispatchEvent(new CustomEvent<GeneralSaleAddProductRequest>(rw ? RW_WINDOWS_SCAN_EVENT : GENERAL_SALE_ADD_PRODUCT_EVENT, { detail }));
+    // The RW owner acknowledges synchronously after committing the cart. If
+    // absent, fail immediately rather than stalling the queue for 1.8s.
+    if (rw && !settled) finish("timeout");
   });
 }
 
@@ -577,8 +581,11 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       event.preventDefault(); event.stopPropagation();
       if (event.repeat || scanBusy || scanQueue.length > 0 || groceryScanTimer !== null) return;
       if (action.type === "checkout") {
-        if (window.performance.now() < rwCheckoutQuietUntil || scannerStatus?.dataset.tone === "error") return;
-        const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".posui-page .posui-btn--checkout")).filter(button => button.getClientRects().length > 0);
+        // Normal scanner suffix was consumed with its SKU; only a possible
+        // late suffix after idle auto-submit needs the short guard.
+        if (!rwCheckoutReady({busy:scanBusy,queued:scanQueue.length,pendingScan:groceryScanTimer!==null,
+          lateSuffixUntil:rwCheckoutQuietUntil,now:window.performance.now(),failed:scannerStatus?.dataset.tone==="error"})) return;
+        const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".posui-cart-panel .posui-btn--checkout")).filter(button => button.getClientRects().length > 0);
         if (buttons.length === 1) clickRwButton(buttons[0]);
         return;
       }
@@ -873,7 +880,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       tableRenderTimer = window.setTimeout(renderTable, delayMs);
     };
 
-    const submitScan = async (rawCode: string, status: HTMLElement, input: HTMLInputElement, submit: HTMLButtonElement, requestedQuantity?: number, requestedQuantityRevision?: number) => {
+    const submitScan = async (rawCode: string, status: HTMLElement, input: HTMLInputElement, submit: HTMLButtonElement, requestedQuantity?: number, requestedQuantityRevision?: number, rwIdleBurst = false) => {
       const amountInput = scannerPanel?.querySelector<HTMLInputElement>('[data-pos-grocery-scan-quantity="1"]');
       const acceptedQuantityRevision = requestedQuantityRevision ?? quantityRevision;
       const quantity = opticalActive ? 1 : (requestedQuantity ?? validatedGroceryScanQuantity(amountInput?.value ?? "1"));
@@ -885,6 +892,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       }
       // A queued scan must not clear the next barcode being typed.
       const fromRetailQueue = !opticalActive && requestedQuantity !== undefined;
+      const rwScan = rwWindowsScannerMode();
       if (!fromRetailQueue && groceryScanTimer !== null) {
         window.clearTimeout(groceryScanTimer);
         groceryScanTimer = null;
@@ -900,12 +908,12 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       if (!fromRetailQueue) input.value = "";
       if (!fromRetailQueue && rwWindowsScannerMode()) {
         clearRwLetterTimer();
-        rwCheckoutQuietUntil = window.performance.now() + 500;
+        rwCheckoutQuietUntil = rwIdleBurst ? window.performance.now() + RW_LATE_SUFFIX_MS : 0;
       }
       opticalPastedCode = false;
       if (!opticalActive) focusRetailScanner(document, input);
       if (scanBusy) {
-        if (scanQueue.length >= MAX_QUEUED_SCANS) {
+        if (scanQueue.length >= (rwWindowsScannerMode() ? RW_MAX_WAITING_SCANS : MAX_QUEUED_SCANS)) {
           status.textContent = copy.queueFull;
           status.dataset.tone = "error";
           return;
@@ -947,7 +955,14 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
           status.dataset.tone = "error";
           return;
         }
-        const bridgeStatus = await addLookupProductToReactCart(product, quantity);
+        if (rwScan && (!rwWindowsShortcutsEnabled() || input !== scannerInput || !input.isConnected || visibleRwDialogs().length)) {
+          status.textContent = copy.addFailed;
+          status.dataset.tone = "error";
+          return;
+        }
+        const bridgeStatus = rwScan
+          ? await addLookupProductToReactCart(product, quantity, true)
+          : await addLookupProductToReactCart(product, quantity);
         if (destroyed || !generalSaleActive) return;
         if (bridgeStatus !== "added") {
           status.textContent = copy.addFailed;
@@ -1180,7 +1195,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
             if (destroyed || opticalActive || !generalSaleActive || input.value.trim() !== raw) return;
             if (rw && (!rwWindowsShortcutsEnabled() || visibleRwDialogs().length)) return;
             groceryFastKeyCount = 0;
-            void submitScan(raw, status, input, submit);
+            void submitScan(raw, status, input, submit, undefined, undefined, rw && !paste);
           }, paste ? 0 : rw ? 120 : OPTICAL_SCAN_IDLE_MS);
         });
         input.addEventListener("blur", () => {

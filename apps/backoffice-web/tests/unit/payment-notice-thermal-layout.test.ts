@@ -19,6 +19,18 @@ describe("payment notice thermal safe area", () => {
     expect(html).toContain("ยังไม่ใช่ใบเสร็จรับเงิน");
     expect(html).not.toContain('class="qr"');
   });
+  it.each(["coreThermal", "rwThermal"] as const)("centers an 80mm %s notice and allocates more width to metadata values", profile => {
+    const html = renderPaymentNoticeHtml({ ...input, paperWidthMm: 80, [profile]: {}, qrDataUri: "data:image/png;base64,YWJj" });
+    expect(html).toContain("--notice-printable-width-mm: 68");
+    expect(html).toContain("width: 68mm; margin: 0 0 0 6mm;");
+    expect(html).toContain("grid-template-columns:minmax(0,35%) minmax(0,1fr)");
+    expect(html).toContain("data:image/png;base64,YWJj");
+    expect(html).toContain("1,234.56");
+  });
+  it("preserves explicit device calibration and its signed offset", () => {
+    const html = renderPaymentNoticeHtml({ ...input, paperWidthMm: 80, coreThermal: { thermalPrintableWidthMm: 60, thermalOffsetMm: -2 } });
+    expect(html).toContain("width: 60mm; margin: 0 0 0 8mm;");
+  });
   it.each([58, 80] as const)("preserves the supplied QR on %i mm", paper => {
     const html = renderPaymentNoticeHtml({ ...input, paperWidthMm: paper, qrDataUri: "data:image/png;base64,YWJj" });
     expect(html).toContain('class="qr"');

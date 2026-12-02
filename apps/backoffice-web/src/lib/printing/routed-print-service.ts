@@ -212,7 +212,7 @@ export async function prepareRoutedSalesReceiptContext(args: {
     rwThermalPrintEnabled(args.auth),
     args.session?loadCoreWindowsPrintScope(args.session):Promise.resolve(null)
   ]);
-  return {routes:windowsCore&&!rwThermal?selectCoreWindowsReceiptRoute(routes,windowsCore):routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore};
+  return {routes:windowsCore&&!rwThermal?selectCoreWindowsReceiptRoute(routes,windowsCore):routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore,rwSessionDeviceCode:args.session?.device_code??null};
 }
 
 export async function queueRoutedSalesReceipt(args: {
@@ -235,7 +235,7 @@ export async function queueRoutedSalesReceipt(args: {
   languageCode?: Language;
   preparedContext?: Awaited<ReturnType<typeof prepareRoutedSalesReceiptContext>>;
 }) {
-  const {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore} =
+  const {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore,rwSessionDeviceCode} =
     args.preparedContext ?? await prepareRoutedSalesReceiptContext(args);
   if (routes.length === 0) return [];
 
@@ -308,6 +308,7 @@ export async function queueRoutedSalesReceipt(args: {
       },
       metadata: {
         request_source: "pos_payment",
+        ...(rwThermal && rwSessionDeviceCode && args.runtimeDeviceCode===rwSessionDeviceCode && asRecord(route.printer.metadata).target_runtime==="windows_native" && asRecord(route.printer.metadata).windows_device_code===rwSessionDeviceCode ? {rw_windows_fast_document:true} : {}),
         language_code: receiptLanguage,
         paper_width_mm: route.printer.paper_width_mm,
         payload_format: "receipt_html_v1",
@@ -369,10 +370,10 @@ export async function queueRoutedPaymentNotice(args: {
   const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
   const jobs = [];
   for (const route of routes) {
-    let html = renderPaymentNoticeHtml({
+    const html = renderPaymentNoticeHtml({
       languageCode:language,currencyCode,
       paperWidthMm: route.printer.paper_width_mm,
-      ...(rwNotice&&isBoundRwNoticeRoute(route)?{rwThermal:rwRouteCalibration(route,args.runtimeDeviceCode)}:{}),
+      ...(rwNotice&&isBoundRwNoticeRoute(route)?{rwThermal:rwRouteCalibration(route,args.runtimeDeviceCode)}:windowsCore&&asRecord(route.printer.metadata).target_runtime==="windows_native"?{coreThermal:rwRouteCalibration(route,windowsCore.deviceCode)}:{}),
       storeName: String(storeProfile?.display_name ?? storeProfile?.name ?? branchName),
       branchName,
       storeAddress: storeProfile?.company_address ?? null,
@@ -390,11 +391,6 @@ export async function queueRoutedPaymentNotice(args: {
       promptPayLabel: args.promptPayLabel ?? null,
       qrDataUri: args.qrDataUri
     });
-    if(windowsCore&&asRecord(route.printer.metadata).target_runtime==="windows_native"){
-      const calibration=rwRouteCalibration(route,windowsCore.deviceCode);
-      const layout=coreWindowsThermalLayout(route.printer.paper_width_mm,calibration.thermalPrintableWidthMm,calibration.thermalOffsetMm);
-      html=html.replace("</head>",`<style>.notice{width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:1.2mm 0 2mm}</style></head>`);
-    }
     jobs.push(...await queueOnRoute({
       auth: args.auth,
       route,
@@ -413,6 +409,7 @@ export async function queueRoutedPaymentNotice(args: {
       },
       metadata: {
         request_source: "pos_payment_notice",
+        ...(rwNotice&&isBoundRwNoticeRoute(route)?{rw_windows_fast_document:true}:{}),
         language_code:language,
         document_type: "payment_notice",
         payment_status: "pending",

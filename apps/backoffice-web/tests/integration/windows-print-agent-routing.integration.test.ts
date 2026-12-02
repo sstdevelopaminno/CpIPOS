@@ -105,7 +105,7 @@ describe("Windows print agent device and receipt safety", () => {
     expect(agentRoute).toContain('windows_print_render_mode === "native_text"');
     expect(agentRoute).toContain('? "native_text" : "html"');
     expect(native).toContain('...(nativeText ? {} : { html: optimizedHtml })');
-    expect(native).toContain('options.verifiedCoreWarm===true&&coreLogoData');
+    expect(native).toContain('(options.verifiedCoreWarm===true||options.verifiedRwWarm===true)&&coreLogoData');
     expect(native).toContain(': printableHtml;');
     expect(native).toContain("native_webview2_html_receipt");
     expect(native).toContain("native_dotnet_print_document");
