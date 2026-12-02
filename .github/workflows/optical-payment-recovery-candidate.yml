@@ -2,7 +2,7 @@ name: Optical Payment Recovery Candidate
 on:
   pull_request:
     branches: [main]
-    paths: ['scripts/sql/optical-payment-role-candidate.sql','scripts/sql/tests/optical-payment-role-*','.github/workflows/optical-payment-recovery-candidate.yml']
+    paths: ['scripts/sql/optical-payment-role-candidate.sql','scripts/sql/tests/optical-payment-role-*','scripts/sql/optical-pending-cancel-candidate.sql','scripts/sql/tests/optical-pending-cancel-*','.github/workflows/optical-payment-recovery-candidate.yml']
   push:
     branches: [hotfix/optical-payment-recovery-654]
 permissions:
@@ -39,3 +39,6 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-payment-role-fixture.sql
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-payment-role-candidate.sql
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-payment-role-assertions.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-pending-cancel-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-pending-cancel-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-pending-cancel-assertions.sql
