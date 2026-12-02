@@ -28,11 +28,12 @@ export function rwKeyboardAction(stage: RwKeyboardStage, event: Key): RwKeyboard
     }
   }
   if (stage !== "cash" || event.key.length !== 1) return null;
-  if (event.code === "NumpadMultiply" || (event.code === "Digit8" && event.shiftKey) || event.key === "*") return { type: "clear" };
+  // A physical digit takes precedence over punctuation produced by Thai layout.
+  if (!event.shiftKey && /^(Digit|Numpad)[0-9]$/.test(event.code)) return { type: "digit", value: event.code.slice(-1) };
+  if (event.code === "NumpadMultiply" || (event.code === "Digit8" && event.shiftKey) || (!event.code && event.key === "*")) return { type: "clear" };
   if (event.code === "NumpadSubtract" || (event.code === "Minus" && !event.shiftKey) ||
       (!event.code && event.key === "-")) return { type: "delete" };
   if (event.shiftKey) return null;
-  if (/^(Digit|Numpad)[0-9]$/.test(event.code)) return { type: "digit", value: event.code.slice(-1) };
   if (event.code === "Period" || event.code === "NumpadDecimal") return { type: "digit", value: "." };
   if (/^[0-9.]$/.test(event.key)) return { type: "digit", value: event.key };
   return null;
