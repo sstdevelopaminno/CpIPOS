@@ -51,6 +51,21 @@ begin
         new.payment_completed_by:=old.payment_completed_by;
     end if;
   end if;
+  -- Once recorded, tender is immutable. Only initial assignment while the
+  -- original Optical shift is open may supplement a committed payment.
+  if tg_op='UPDATE' and old.status::text='completed' and
+    (old.cash_received,old.change_amount) is distinct from (new.cash_received,new.change_amount)
+    and exists(select 1 from public.shifts s where s.id=old.shift_id
+      and s.tenant_id=old.tenant_id and s.branch_id=old.branch_id
+      and s.metadata->>'business_shift_mode'='optical_daily') then
+    if old.cash_received is not null or old.change_amount is not null then
+      raise exception 'OPTICAL_RECEIPT_TENDER_IMMUTABLE';
+    end if;
+    perform app.optical_lock_shift_write_v1(old.shift_id,old.tenant_id,old.branch_id);
+    if new.cash_received is null or new.change_amount is null or new.cash_received<0 or new.change_amount<0
+      or new.cash_received-new.change_amount is distinct from new.paid_total
+      then raise exception 'OPTICAL_RECEIPT_TENDER_INVALID'; end if;
+  end if;
   if tg_op='UPDATE' and
     (old.id,old.tenant_id,old.branch_id,old.shift_id,old.status,old.created_at,
      old.payment_completed_at,old.payment_completed_by,old.paid_total,old.total_amount,old.grand_total,

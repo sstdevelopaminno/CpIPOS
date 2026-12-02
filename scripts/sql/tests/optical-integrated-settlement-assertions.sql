@@ -19,7 +19,17 @@ do $$declare r record;begin
  select * into strict r from app.optical_shift_settlement_v1(public.fixture_id(91),public.fixture_id(10),public.fixture_id(11));
  if (r.legacy_cash,r.legacy_transfer,r.optical_cash,r.drawer_expected) is distinct from (0::numeric,0::numeric,20::numeric,30::numeric)
  then raise exception 'COMBINED_HISTORICAL_SHIFT_TOTAL_INVALID %',r;end if;
+ begin
+  update public.orders set cash_received=151,change_amount=51 where id=public.fixture_id(94);
+  raise exception 'OPEN_SHIFT_TENDER_CHANGED';
+ exception when raise_exception then if sqlerrm<>'OPTICAL_RECEIPT_TENDER_IMMUTABLE' then raise;end if;end;
  update public.shifts set status='closed',expected_cash=170,actual_cash=170,closing_cash=170 where id=public.fixture_id(90);
+ begin
+  update public.orders set cash_received=151,change_amount=51 where id=public.fixture_id(94);
+  raise exception 'CLOSED_SHIFT_TENDER_CHANGED';
+ exception when raise_exception then if sqlerrm<>'OPTICAL_RECEIPT_TENDER_IMMUTABLE' then raise;end if;end;
+ if not exists(select 1 from public.orders where id=public.fixture_id(94) and cash_received=150 and change_amount=50)
+ then raise exception 'ORIGINAL_RECEIPT_TENDER_LOST';end if;
  update public.shifts set status='closed',expected_cash=30,actual_cash=30,closing_cash=30 where id=public.fixture_id(91);
  begin
   update public.shifts set status='closed',expected_cash=10,actual_cash=10,closing_cash=10 where id=public.fixture_id(92);
