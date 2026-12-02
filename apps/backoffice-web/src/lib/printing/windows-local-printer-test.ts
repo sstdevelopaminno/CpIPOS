@@ -51,7 +51,13 @@ export function getCoreWindowsReceiptProfile(){
 let coreLogoData:string|null=null;
 let coreLogoLoading=false;
 export function prepareCoreWindowsReceiptLogo(){
-  if(!hasCoreWindowsPrintAcceleration()||coreLogoData||coreLogoLoading||typeof Image==="undefined")return;
+  if(!hasCoreWindowsPrintAcceleration())return;
+  prepareDefaultWindowsReceiptLogo();
+}
+/** Only called from a server-authorized RW fast-document claim. */
+export function prepareRwWindowsReceiptLogo(){ prepareDefaultWindowsReceiptLogo(); }
+function prepareDefaultWindowsReceiptLogo(){
+  if(coreLogoData||coreLogoLoading||typeof Image==="undefined")return;
   coreLogoLoading=true;
   const image=new Image();
   image.onload=()=>{
@@ -68,6 +74,7 @@ export function prepareCoreWindowsReceiptLogo(){
       if(data.length<=80_000&&data.startsWith("data:image/png;base64,"))coreLogoData=data;
     }catch{/* preserve original logo on failure */}
   };
+  image.onerror=()=>{coreLogoLoading=false;};
   image.src="/brand/cpipos-logo.png";
 }
 let warming: {token:string;generation:number;promise:Promise<void>}|null=null;
@@ -201,7 +208,7 @@ function reserveUniqueWindowsSaleReceipt(orderNo: string) {
 // The caller owns the user action; unknown outcomes must not be auto-retried.
 export async function printWindowsReceiptHtml(
   receiptHtml: string,
-  options: { orderNo?: string | null; reprint?: boolean; plainText?: string | null; renderMode?: "html" | "native_text"; fastHtml?: boolean; verifiedCoreWarm?:boolean } = {}
+  options: { orderNo?: string | null; reprint?: boolean; plainText?: string | null; renderMode?: "html" | "native_text"; fastHtml?: boolean; verifiedCoreWarm?:boolean; verifiedRwWarm?:boolean } = {}
 ): Promise<{ printer: string; spoolJobId: string | null }> {
   const runtime = windowsRuntime();
   if (!runtime?.bridge_token || !runtime.bridge_health_url) {
@@ -235,7 +242,7 @@ export async function printWindowsReceiptHtml(
   const printableHtml = appOrigin && /<img\b[^>]+src=["']\//i.test(content)
     ? content.replace(/<head([^>]*)>/i, `<head$1><base href="${appOrigin}/" />`)
     : content;
-  const candidateHtml=options.verifiedCoreWarm===true&&coreLogoData
+  const candidateHtml=(options.verifiedCoreWarm===true||options.verifiedRwWarm===true)&&coreLogoData
     ? printableHtml.replace(/(<img\b[^>]*?\bsrc=["'])\/brand\/cpipos-logo\.png(["'])/gi,(_match,prefix,suffix)=>prefix+coreLogoData+suffix)
     : printableHtml;
   // An optional image optimization must never make an otherwise valid receipt unprintable.
@@ -271,7 +278,7 @@ export async function printWindowsReceiptHtml(
       body: JSON.stringify({
         ...(nativePrinterName ? { printer_name: nativePrinterName } : {}),
         ...(nativeText ? {} : { html: optimizedHtml }),
-        ...(nativeText ? {} : { fast_html: options.fastHtml !== false && (options.verifiedCoreWarm === true || warmedRuntimeToken === runtime.bridge_token) }),
+        ...(nativeText ? {} : { fast_html: options.fastHtml !== false && (options.verifiedCoreWarm === true || options.verifiedRwWarm === true || warmedRuntimeToken === runtime.bridge_token) }),
         text: textToPrint,
         order_no: options.orderNo ?? null,
         metadata: {
