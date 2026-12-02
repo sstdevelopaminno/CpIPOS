@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {readFileSync} from "node:fs";
-import {coreWindowsThermalLayout,calibratedWindowsThermalLayout,calibrateSalesReportHtml,profileLayout,type WindowsThermalProfile} from "@/lib/printing/windows-thermal-profile";
+import {applyWindowsThermalDocumentGeometry,coreWindowsThermalLayout,calibratedWindowsThermalLayout,calibrateSalesReportHtml,profileLayout,type WindowsThermalProfile} from "@/lib/printing/windows-thermal-profile";
 
 const p:WindowsThermalProfile={printerName:"XP-80",paper:80,...profileLayout(80,62,-6),prewarm:true};
 describe("receipt history and report thermal safe area",()=>{
@@ -62,4 +62,16 @@ describe("core Windows printable width P0",()=>{
   expect(calibratedWindowsThermalLayout(80,{...p,coreWindows:false},"XP-80")).toBeNull();
   expect(calibratedWindowsThermalLayout(80,p,"other")).toBeNull();
  });
+});
+
+describe("final manual thermal geometry",()=>{
+  it.each([["receipt",80,62,5.5],["report",80,62,5.5],["shift",58,45,6.5]] as const)("applies %s exact device geometry without changing the body", (kind,paper,width,left)=>{
+    const source='<html><head><style>@page{size:auto;margin:2mm}main{max-width:56mm}</style></head><body><main class="receipt58">฿199.00</main></body></html>';
+    const html=applyWindowsThermalDocumentGeometry(source,paper,{width,left},kind);
+    expect(html).toContain('@page{size:'+paper+'mm auto;margin:0}');
+    expect(html).toContain('max-width:'+width+'mm!important;margin:0 0 0 '+left+'mm!important');
+    expect(html).toContain('<main class="receipt58">฿199.00</main>');
+    expect(applyWindowsThermalDocumentGeometry(html,paper,{width,left},kind)).toBe(html);
+    expect(applyWindowsThermalDocumentGeometry(source,paper,{width:80,left:9},kind)).toBe(source);
+  });
 });

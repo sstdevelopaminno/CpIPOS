@@ -11,7 +11,7 @@ import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml, selectedWindowsPri
 
 export type SalesPrintTarget = { kind: SalesPrintKind; rowId?: string | null };
 type Period = "filtered" | "day" | "month" | "year" | "range";
-type ApiReply = { data?: { html?: string; title?: string; queued?: boolean; previewHash?: string }; error?: { message?: string; code?: string } };
+type ApiReply = { data?: { html?: string; title?: string; queued?: boolean; previewHash?: string; windows_thermal_profile?:WindowsThermalProfile|null }; error?: { message?: string; code?: string } };
 const kindNames: Record<SalesPrintKind,string> = {
   summary:"สรุปยอดขาย",payments:"ช่องทางชำระเงิน",products:"สินค้าขายดี",
   cashiers:"ประสิทธิภาพพนักงาน",sales:"รายการขาย",sale_row:"บิลขายที่เลือก",shift_row:"กะที่เลือก"
@@ -38,6 +38,7 @@ export function SalesSummaryPrintDialog({
     if(windowsThermalProfile?.prewarm&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName()))void prewarmWindowsHtmlRenderer();
   },[windowsThermalProfile]);
   const [html,setHtml]=useState("");
+  const [freshProfile,setFreshProfile]=useState<WindowsThermalProfile|null>(null);
   const [preparedSignature,setPreparedSignature]=useState("");
   const [previewHash,setPreviewHash]=useState("");
   const [busy,setBusy]=useState(false);
@@ -74,16 +75,17 @@ export function SalesSummaryPrintDialog({
   }
   async function preview() {
     if(busy)return;
-    setBusy(true);setError("");setNotice("");setHtml("");setPreparedSignature("");setPreviewHash("");setAttempted(false);
+    setBusy(true);setError("");setNotice("");setHtml("");setFreshProfile(null);setPreparedSignature("");setPreviewHash("");setAttempted(false);
     const current=signature;
     try{
       const response=await fetch("/api/pos/sales-summary/print",{
         method:"POST",credentials:"same-origin",cache:"no-store",
         headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({mode:"preview",kind,paperWidthMm:paper,language:lang,rowId:target.rowId??null,filters:reportFilters()})
+        body:JSON.stringify({mode:"preview",windows_local_bridge:hasLocalWindowsPrintBridge(),kind,paperWidthMm:paper,language:lang,rowId:target.rowId??null,filters:reportFilters()})
       });
       const json=await response.json().catch(()=>null) as ApiReply|null;
       if(!response.ok||!json?.data?.html||!json.data.previewHash)throw new Error(json?.error?.code??"sales_print_failed");
+      setFreshProfile(json.data.windows_thermal_profile??null);
       setHtml(calibrateSalesReportHtml(json.data.html,paper,windowsThermalProfile,selectedWindowsPrinterName()));
       setPreviewHash(json.data.previewHash);
       setPreparedSignature(current);
@@ -98,7 +100,7 @@ export function SalesSummaryPrintDialog({
       if(hasLocalWindowsPrintBridge()){
         if(windowsThermalProfile?.prewarm&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName()))void prewarmWindowsHtmlRenderer();
         // Explicit manual action only; local Windows spool acceptance is not proof of paper output.
-        const result=await printWindowsReceiptHtml(html,{reprint:true,verifiedCoreWarm:windowsThermalProfile?.coreWarm===true&&Boolean(calibratedWindowsThermalLayout(paper,windowsThermalProfile,selectedWindowsPrinterName()))});
+        const result=await printWindowsReceiptHtml(html,{reprint:true,verifiedCoreWarm:windowsThermalProfile?.coreWarm===true&&Boolean(calibratedWindowsThermalLayout(paper,windowsThermalProfile,selectedWindowsPrinterName())),thermalProfile:freshProfile??windowsThermalProfile,thermalPaper:paper,thermalDocument:"report"});
         setNotice(t("Windows รับงานพิมพ์แล้ว","Windows accepted the print job","Windows ຮັບວຽກພິມແລ້ວ")+" ("+result.printer+") "+t("โปรดตรวจใบกระดาษจริง","Check physical output.","ກະລຸນາກວດຜົນພິມ"));
       }else{
         // Android / browser print agents must have a branch/device-scoped printer route.

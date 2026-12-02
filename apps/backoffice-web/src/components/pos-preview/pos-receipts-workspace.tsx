@@ -116,6 +116,7 @@ type BluetoothReprintResponseBody = {
     order_no?: string;
     message?: string;
     html?: string;
+    windows_thermal_profile?:WindowsThermalProfile|null;
   } | null;
   error?: { message?: string } | null;
 };
@@ -756,7 +757,9 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
             body.data.order_no !== reprint.order.orderNo) {
           throw new Error("ระบบยังไม่ได้อนุมัติการพิมพ์ย้อนหลังผ่าน Windows กรุณาตรวจสิทธิ์และรหัส PIN");
         }
+        const freshProfile=body.data.windows_thermal_profile??windowsThermalProfile;
         const sent = await printWindowsReceiptHtml(receiptHtml!, {
+          thermalProfile:freshProfile,thermalPaper:reprint.paper === "80" ? 80 : 58,thermalDocument:"receipt",
           orderNo: reprint.order.orderNo,
           reprint: true,
           verifiedCoreWarm: windowsThermalProfile?.coreWarm===true&&Boolean(calibratedWindowsThermalLayout(reprint.paper === "80" ? 80 : 58,windowsThermalProfile,selectedWindowsPrinterName()))

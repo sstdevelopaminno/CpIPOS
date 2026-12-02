@@ -4,7 +4,7 @@ import type { PaymentMethod } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
 import type { PosSessionRow } from "@/lib/pos-session-guard";
 import {loadCoreWindowsPrintScope,selectCoreWindowsReceiptRoute,isCoreWindowsLocalAlias,mapCoreWindowsKitchenRoutes,selectCoreWindowsShiftRoute} from "./windows-core-print-scope";
-import {coreWindowsThermalLayout} from "./windows-thermal-profile";
+import {applyWindowsThermalDocumentGeometry,coreWindowsThermalLayout} from "./windows-thermal-profile";
 import { readEnv } from "@/lib/env";
 import { enqueuePrintJob, loadReceiptSellerName, processPrintJob, renderKitchenTicketTemplate } from "@/lib/printing/print-service";
 import { renderLocalizedReceiptText } from "@/lib/printing/receipt-text-localized";
@@ -1004,7 +1004,7 @@ export async function queueRoutedShiftReport(args: {
           printableWidthMm === undefined ? undefined : {printableWidthMm,offsetMm})
       : thermalShift ? renderRwShiftSlip({paper,languageCode:language,currencyCode,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm??(windowsCore&&windowsBound?56:undefined),offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
     const coreReportLayout=windowsCore&&windowsBound?coreWindowsThermalLayout(paper,rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm):null;
-    const calibratedReportHtml=baseReportHtml&&coreReportLayout?baseReportHtml.replace("</head>",`<style>main{width:${coreReportLayout.width}mm;margin:0 0 0 ${coreReportLayout.left}mm;box-sizing:border-box}</style></head>`):baseReportHtml;
+    const calibratedReportHtml=baseReportHtml&&coreReportLayout?applyWindowsThermalDocumentGeometry(baseReportHtml,paper,coreReportLayout,"shift"):baseReportHtml;
     const safeReportHtml = calibratedReportHtml && productHtml
       ? (/<\/main>/i.test(calibratedReportHtml) ? calibratedReportHtml.replace(/<\/main>/i,()=>productHtml+"</main>") : calibratedReportHtml.replace(/<\/body>/i,()=>productHtml+"</body>"))
       : calibratedReportHtml;

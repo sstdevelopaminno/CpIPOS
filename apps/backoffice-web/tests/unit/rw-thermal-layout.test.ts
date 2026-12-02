@@ -22,9 +22,9 @@ describe("CUSTOM RW thermal layout and auto-shift contract",()=>{
   expect(page).toContain("await rwThermalPrintEnabled(");
   expect(page).toContain('.eq("metadata->>windows_device_code", session.device_code)');
   expect(page).toContain('rwThermalLayout(80, metadata?.windows_receipt_printable_mm, metadata?.windows_receipt_offset_mm)');
-  expect(history).toContain('args.rwWindowsLayout ? "80mm" : "58mm"');
+  expect(history).toContain('args.rwWindowsLayout ? (args.rwWindowsLayout.paper??80)+"mm" : "58mm"');
   expect(history).toContain('!viaBluetooth && hasLocalWindowsPrintBridge() ? rwWindowsLayout : null');
-  expect(history).toContain('printWindowsReceiptHtml(receiptHtml, { reprint: true })');
+  expect(history).toContain('printWindowsReceiptHtml(receiptHtml, { reprint: true,thermalProfile:windowsThermalProfile');
   expect(history).toContain('printInFlightRef.current = true');
  });
  it("prints opening float only on open slip and authoritative reconciled fields on close",()=>{

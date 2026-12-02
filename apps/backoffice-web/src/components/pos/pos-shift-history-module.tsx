@@ -4,9 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveShiftCycle, slotLabel, slotWindowLabel } from "@/lib/pos-shift-schedule";
 import { resolveOpticalDailyShift } from "@/lib/pos-optical-daily-shift";
 import { loUi } from "@/lib/lao-pos-ui";
+import type { WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml } from "@/lib/printing/windows-local-printer-test";
 
-type RwWindowsLayout = { width: number; left: number };
+type RwWindowsLayout = { width: number; left: number; paper?:58|80 };
 
 type Lang = "th" | "en" | "lo";
 const SHIFT_LAO_LABELS: Record<string,string> = {
@@ -578,8 +579,8 @@ function buildShiftPeriodReceiptHtml(args: {
     }).join("");
   return `<!doctype html><html><head><meta charset="utf-8" />
 <style>
-@page{size:${args.rwWindowsLayout ? "80mm" : "58mm"} auto;margin:${args.rwWindowsLayout ? "0" : "2mm"}}
-html,body{width:${args.rwWindowsLayout ? "80mm" : "58mm"};margin:0;padding:0;color:#000;font:11px/1.45 Tahoma,'Noto Sans Thai','Segoe UI',sans-serif}
+@page{size:${args.rwWindowsLayout ? (args.rwWindowsLayout.paper??80)+"mm" : "58mm"} auto;margin:${args.rwWindowsLayout ? "0" : "2mm"}}
+html,body{width:${args.rwWindowsLayout ? (args.rwWindowsLayout.paper??80)+"mm" : "58mm"};margin:0;padding:0;color:#000;font:11px/1.45 Tahoma,'Noto Sans Thai','Segoe UI',sans-serif}
 main{width:54mm;margin:0 auto;padding:0.8mm 0}
 ${args.rwWindowsLayout ? `main{box-sizing:border-box;width:${args.rwWindowsLayout.width}mm;margin:0 0 0 ${args.rwWindowsLayout.left}mm;padding:0.8mm 0;overflow-wrap:anywhere}.row strong{white-space:normal;overflow-wrap:anywhere}` : ""}
 h1{font-size:15px;text-align:center;line-height:1.4}
@@ -640,8 +641,8 @@ function buildShiftDetailReceiptHtml(args: {
   return `<!doctype html>
 <html><head><meta charset="utf-8"/>
 <style>
-@page{size:${args.rwWindowsLayout ? "80mm" : "58mm"} auto;margin:${args.rwWindowsLayout ? "0" : "2mm"};}
-html,body{width:${args.rwWindowsLayout ? "80mm" : "58mm"};margin:0;padding:0;color:#000;font:11px/1.35 Tahoma,'Noto Sans Thai','Segoe UI',sans-serif;}
+@page{size:${args.rwWindowsLayout ? (args.rwWindowsLayout.paper??80)+"mm" : "58mm"} auto;margin:${args.rwWindowsLayout ? "0" : "2mm"};}
+html,body{width:${args.rwWindowsLayout ? (args.rwWindowsLayout.paper??80)+"mm" : "58mm"};margin:0;padding:0;color:#000;font:11px/1.35 Tahoma,'Noto Sans Thai','Segoe UI',sans-serif;}
 main{width:54mm;margin:0 auto;padding:0.8mm 0;}
 ${args.rwWindowsLayout ? `main{box-sizing:border-box;width:${args.rwWindowsLayout.width}mm;margin:0 0 0 ${args.rwWindowsLayout.left}mm;padding:0.8mm 0;overflow-wrap:anywhere}.summary span,.summary strong{min-width:0;overflow-wrap:anywhere}.summary strong{text-align:right}` : ""}
 h1,p{margin:0;}
@@ -769,7 +770,7 @@ function shiftSlotWindowLabel(slot:Parameters<typeof slotWindowLabel>[0],lang:La
  return slotWindowLabel(slot,lang==="lo"?"th":lang);
 }
 
-export function PosShiftHistoryModule({ lang, rwWindowsLayout = null }: { lang: Lang; rwWindowsLayout?: RwWindowsLayout | null }) {
+export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThermalProfile=null }: { lang: Lang; rwWindowsLayout?: RwWindowsLayout | null; windowsThermalProfile?:WindowsThermalProfile|null }) {
   const [days, setDays] = useState(30);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -1249,7 +1250,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null }: { lang: 
       printInFlightRef.current = true;
       setBusy("print");
       try {
-        await printWindowsReceiptHtml(receiptHtml, { reprint: true });
+        await printWindowsReceiptHtml(receiptHtml, { reprint: true,thermalProfile:windowsThermalProfile,thermalPaper:nativeLayout.paper??80,thermalDocument:"shift" });
         setPeriodPrintNotice(shiftCaption(lang, "พิมพ์ใบสรุปรวมสำเร็จ", "Period receipt printed."));
       } catch (err) {
         setPeriodPrintNotice(err instanceof Error ? err.message : "Windows print outcome unknown; check printer before retrying.");
@@ -1457,7 +1458,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null }: { lang: 
       printInFlightRef.current = true;
       setBusy("print");
       try {
-        await printWindowsReceiptHtml(receiptHtml.replace("<script>window.print();</script>", ""), { reprint: true });
+        await printWindowsReceiptHtml(receiptHtml.replace("<script>window.print();</script>", ""), { reprint: true,thermalProfile:windowsThermalProfile,thermalPaper:nativeLayout.paper??80,thermalDocument:"shift" });
       } catch (err) {
         setError(err instanceof Error ? err.message : "Windows print outcome unknown; check printer before retrying.");
       } finally {
@@ -1831,7 +1832,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null }: { lang: 
                 <div className="grid grid-cols-2 gap-2">
                   <button type="button" onClick={() => void printPeriodShiftReceipt58(false)} disabled={!payload?.shifts.length || Boolean(busy)}
                     className="min-h-11 rounded-xl border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800 disabled:opacity-50">
-                    {rwWindowsLayout ? shiftCaption(lang, "พิมพ์ยอดรวม 80mm", "Print totals 80mm") : shiftCaption(lang, "พิมพ์ยอดรวม 58mm", "Print totals 58mm")}
+                    {rwWindowsLayout ? shiftCaption(lang, "พิมพ์ยอดรวม "+(rwWindowsLayout.paper??80)+"mm", "Print totals "+(rwWindowsLayout.paper??80)+"mm") : shiftCaption(lang, "พิมพ์ยอดรวม 58mm", "Print totals 58mm")}
                   </button>
                   <button type="button" onClick={() => void printPeriodShiftReceipt58(true)} disabled={!payload?.shifts.length || Boolean(busy)}
                     className="min-h-11 rounded-xl bg-blue-600 px-2 py-2 text-xs font-bold text-white disabled:opacity-50">
@@ -2111,7 +2112,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null }: { lang: 
                       onClick={() => void printSelectedShiftDetail58()}
                       className="h-10 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white disabled:opacity-60"
                     >
-                      {rwWindowsLayout ? shiftCaption(lang, "พิมพ์ 80mm", "Print 80mm") : shiftCaption(lang, "พิมพ์ 58mm", "Print 58mm")}
+                      {rwWindowsLayout ? shiftCaption(lang, "พิมพ์ "+(rwWindowsLayout.paper??80)+"mm", "Print "+(rwWindowsLayout.paper??80)+"mm") : shiftCaption(lang, "พิมพ์ 58mm", "Print 58mm")}
                     </button>
                   ) : null}
                   {modalKind !== "active" && modalKind !== "details" && modalKind !== "summary" ? (
