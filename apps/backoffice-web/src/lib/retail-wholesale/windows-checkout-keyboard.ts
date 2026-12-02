@@ -1,7 +1,7 @@
 /** Keyboard-only RW adapter. No payment/stock/business logic lives here. */
 export type RwKeyboardStage = "sales" | "review" | "cash" | "transfer";
 export type RwKeyboardAction =
-  | { type: "checkout" | "cancel" | "cash" | "transfer" | "close" | "confirm" | "clear" | "delete" }
+  | { type: "checkout" | "cancel" | "cash" | "transfer" | "close" | "confirm" | "clear" | "delete" | "hold" | "held" | "member" | "discount" | "drawer" | "notice" }
   | { type: "digit"; value: string };
 type Key = Pick<KeyboardEvent, "key" | "code" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey" | "isComposing" | "repeat">;
 export function rwWindowsKeyboardEnabled(input: {
@@ -17,9 +17,17 @@ export function rwKeyboardAction(stage: RwKeyboardStage, event: Key): RwKeyboard
   if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return null;
   if (event.key === "Escape" && stage !== "sales") return { type: "close" };
   if (event.key === "Enter" && !event.shiftKey) {
-    return stage === "sales" ? { type: "checkout" } : stage === "cash" ? { type: "confirm" } : null;
+    return stage === "sales" ? { type: "checkout" } : (stage === "cash" || stage === "transfer") ? { type: "confirm" } : null;
   }
   const letter = /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
+  if (stage === "transfer" && event.key === "Shift") return { type: "notice" };
+  if (stage === "sales" && !event.shiftKey) {
+    if (letter === "f") return { type: "hold" };
+    if (letter === "g") return { type: "held" };
+    if (letter === "k") return { type: "member" };
+    if (letter === "j") return { type: "discount" };
+    if (letter === "h") return { type: "drawer" };
+  }
   if (stage === "review" || stage === "cash") {
     if (!event.shiftKey && (letter === "i" || letter === "a")) return { type: "cancel" };
     if (stage === "review" && !event.shiftKey) {
