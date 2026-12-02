@@ -57,6 +57,30 @@ set search_path=pg_catalog,public,app
 as $$
 declare o public.orders%rowtype; was_optical boolean;
 begin
+  if tg_table_name='payments' then
+    if tg_op<>'INSERT' and old.shift_id is not null then
+      select * into o from public.orders where id=old.order_id;
+      if exists(select 1 from public.shifts s where s.id=old.shift_id
+        and s.metadata->>'business_shift_mode'='optical_daily')
+        and (o.id is null or old.shift_id is distinct from o.shift_id
+          or old.tenant_id is distinct from o.tenant_id or old.branch_id is distinct from o.branch_id)
+        then
+          perform app.optical_lock_shift_write_v1(old.shift_id,old.tenant_id,old.branch_id);
+          raise exception 'OPTICAL_PAYMENT_SHIFT_MISMATCH';
+      end if;
+    end if;
+    if tg_op<>'DELETE' and new.shift_id is not null then
+      select * into o from public.orders where id=new.order_id;
+      if exists(select 1 from public.shifts s where s.id=new.shift_id
+        and s.metadata->>'business_shift_mode'='optical_daily')
+        and (o.id is null or new.shift_id is distinct from o.shift_id
+          or new.tenant_id is distinct from o.tenant_id or new.branch_id is distinct from o.branch_id)
+        then
+          perform app.optical_lock_shift_write_v1(new.shift_id,new.tenant_id,new.branch_id);
+          raise exception 'OPTICAL_PAYMENT_SHIFT_MISMATCH';
+      end if;
+    end if;
+  end if;
   -- Paid RPC already committed; adding a matching shift link or other
   -- nonfinancial metadata must not mutate historical cash or timestamps.
   if tg_table_name='payments' and tg_op='UPDATE' then
@@ -380,4 +404,26 @@ end;
 $function$
 ;
 revoke all on function public.optical_auto_close_daily_shifts_v2(integer) from public,anon,authenticated;
+-- Runtime compatibility gate: report only if all expected guards and verifier are present and enabled.
+create or replace function public.optical_atomic_settlement_ready_v1()
+returns boolean language sql stable security invoker
+set search_path=pg_catalog,public,app
+as $
+  select to_regprocedure('app.optical_shift_settlement_v1(uuid,uuid,uuid)') is not null
+  and not exists (
+    select 1 from (values
+      ('public.orders','optical_order_shift_write_guard_v1','app.optical_order_shift_write_guard_v1()'),
+      ('public.payments','optical_payment_shift_write_guard_v1','app.optical_order_bound_shift_write_guard_v1()'),
+      ('public.optical_pos_sale_stock_ledger','optical_stock_ledger_shift_write_guard_v1','app.optical_order_bound_shift_write_guard_v1()'),
+      ('public.optical_payment_ledger','optical_deposit_shift_write_guard_v1','app.optical_deposit_shift_write_guard_v1()'),
+      ('public.shifts','optical_shift_close_atomic_guard_v1','app.optical_shift_close_atomic_guard_v1()')
+    ) expected(rel,trigger_name,fn)
+    where not exists(select 1 from pg_trigger t
+      where t.tgrelid=to_regclass(expected.rel)
+      and t.tgname=expected.trigger_name and t.tgfoid=to_regprocedure(expected.fn)
+      and t.tgenabled in ('O','A') and not t.tgisinternal)
+  );
+$;
+revoke all on function public.optical_atomic_settlement_ready_v1() from public,anon,authenticated;
+grant execute on function public.optical_atomic_settlement_ready_v1() to service_role;
 commit;

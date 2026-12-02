@@ -2,6 +2,10 @@
 do $$
 declare v record; n integer;
 begin
+ if not public.optical_atomic_settlement_ready_v1() then raise exception 'readiness guard missing'; end if;
+ if has_function_privilege('anon','public.optical_atomic_settlement_ready_v1()','execute')
+ or not has_function_privilege('service_role','public.optical_atomic_settlement_ready_v1()','execute')
+ then raise exception 'unexpected readiness RPC privilege'; end if;
  if has_function_privilege('anon','app.optical_shift_settlement_v1(uuid,uuid,uuid)','execute')
  or has_function_privilege('authenticated','app.optical_lock_shift_write_v1(uuid,uuid,uuid)','execute')
  or has_function_privilege('anon','public.optical_auto_close_daily_shifts_v2(integer)','execute')
@@ -45,6 +49,16 @@ begin
  if (select expected_cash from public.optical_shift_auto_close_events where shift_id=app.fixture_id(101))<>10
  or (select actual_cash from public.shifts where id=app.fixture_id(101)) is not null
  then raise exception 'scheduler invented cash'; end if;
+ -- Explicit binding from a standard order to Optical shift is not valid.
+ insert into public.orders(id,tenant_id,branch_id,shift_id,created_at,total_amount,grand_total)
+ values(app.fixture_id(801),app.fixture_id(2),app.fixture_id(211),app.fixture_id(201),'2020-01-01 03:00+00',20,20);
+ begin
+  insert into public.payments(id,tenant_id,branch_id,order_id,shift_id,method,amount,created_at,received_at)
+  values(app.fixture_id(802),app.fixture_id(2),app.fixture_id(211),app.fixture_id(801),app.fixture_id(109),'cash',20,'2020-01-01 03:00+00','2020-01-01 03:00+00');
+  raise exception 'TEST_EXPECTED_EXPLICIT_SHIFT_BLOCKER';
+ exception when insufficient_privilege then
+  if sqlerrm<>'OPTICAL_SHIFT_SCOPE_MISMATCH' then raise; end if;
+ end;
  -- Main/business shift still uses existing workflow (fixture has no old trigger).
  update public.shifts set status='closed',expected_cash=999,actual_cash=123 where id=app.fixture_id(201);
  if (select status from public.shifts where id=app.fixture_id(201))<>'closed' then raise exception 'non Optical behavior changed'; end if;

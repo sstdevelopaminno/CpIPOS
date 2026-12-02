@@ -49,6 +49,10 @@ test "$ready" = "1"
 sql="insert into public.orders(id,tenant_id,branch_id,shift_id,created_at,total_amount,grand_total) values(app.fixture_id(309),app.fixture_id(1),app.fixture_id(119),app.fixture_id(109),'2020-01-01 03:00+00',30,30)"
 if "${P[@]}" -c "$sql" > /tmp/optical_race.log 2>&1; then echo 'concurrent sale unexpectedly succeeded'; exit 1; fi
 grep -q 'could not obtain lock' /tmp/optical_race.log
+# Even a non-Optical order with an explicit Optical payment binding must fail.
+bad="insert into public.payments(id,tenant_id,branch_id,order_id,shift_id,method,amount,created_at,received_at) values(app.fixture_id(809),app.fixture_id(2),app.fixture_id(211),app.fixture_id(801),app.fixture_id(109),'cash',20,'2020-01-01 03:00+00','2020-01-01 03:00+00')"
+if "${P[@]}" -c "$bad" >/tmp/optical_wrong_binding.log 2>&1; then echo 'cross-scope explicit binding unexpectedly succeeded'; exit 1; fi
+grep -q OPTICAL_SHIFT_SCOPE_MISMATCH /tmp/optical_wrong_binding.log
 wait "$closer"
 trap - EXIT
 if "${P[@]}" -c "$sql" > /tmp/optical_closed.log 2>&1; then echo 'post-close sale unexpectedly succeeded'; exit 1; fi

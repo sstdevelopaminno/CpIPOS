@@ -394,6 +394,14 @@ export async function POST(request: Request) {
         return NextResponse.json({data:null,error:{code:"optical_shift_legacy_review_required",
           message:"This shift's Optical identity or currency requires IT review."}},{status:409});
       const retailOrders=legacyOrders.data??[];
+      // Candidate application code may arrive before the audited DB migration.
+      // Never relax the existing retail close guard without the atomic DB fence.
+      if(retailOrders.length>0){
+        const readiness=await supabase.rpc("optical_atomic_settlement_ready_v1");
+        if(readiness.error||readiness.data!==true)
+          return NextResponse.json({data:null,error:{code:"optical_mixed_sales_reconciliation_required",
+            message:"Optical atomic settlement is not installed or verified. Contact IT before closing this shift."}},{status:409});
+      }
       const retailPayments=await collectShiftRowsForIds(retailOrders.map(o=>o.id),(batch,from,to)=>
         supabase.from("payments").select("order_id,method,amount,status,created_at,received_at,shift_id,metadata")
           .eq("tenant_id",sessionScope.tenantId).eq("branch_id",sessionScope.branchId)
