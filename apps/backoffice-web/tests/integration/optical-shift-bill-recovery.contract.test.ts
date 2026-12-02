@@ -32,6 +32,9 @@ describe("Optical pending-bill shift recovery and opening/closing invariants", (
     expect(guard).toContain('if (!opticalPolicy?.enabled) setDismissedBlockerShiftId(shift.id)');
     expect(guard).toContain("if (recoveryUrl) {\n        setDismissedBlockerShiftId(shift.id);");
     expect(guard).toContain("setOpticalPendingRefresh(v=>v+1)");
+    expect(guard).toContain("readShiftBillRecovery(window.location.search)");
+    expect(guard).toContain("direct?.shiftId === shift.id ? direct.orderId : undefined");
+    expect(guard).toContain('hasPendingCloseBlockers || (opticalPolicy?.enabled===true && pathname === "/preview/pos/sales-list")');
     expect(guard).toContain("!verifiedOpticalPending && !opticalPendingFailed");
   });
 

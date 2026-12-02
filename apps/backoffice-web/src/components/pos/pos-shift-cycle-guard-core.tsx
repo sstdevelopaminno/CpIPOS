@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { usePathname, useRouter } from "next/navigation";
 import {
   SHIFT_BILL_RECOVERY_STORAGE_KEY, SHIFT_BILL_RECOVERY_GRACE_MS,
-  isShiftBillRecoveryGraceActive, newShiftBillRecoveryGrace, shiftBillRecoveryHref
+  isShiftBillRecoveryGraceActive, newShiftBillRecoveryGrace, readShiftBillRecovery, shiftBillRecoveryHref
 } from "@/lib/pos-shift-bill-recovery";
 import { resolveOpticalDailyShift, type OpticalCountry } from "@/lib/pos-optical-daily-shift";
 import {
@@ -730,8 +730,13 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     // An Optical bill must be paid or explicitly cancelled by an authorized
     // operator. Never auto-void it from shift close or modify any payment.
     if (opticalPolicy?.enabled) {
+      // A direct recovery link can be opened before the blocker lookup returns.
+      // URL IDs are navigation hints only; the history and cancel APIs retain authorization.
+      const direct = pathname === "/preview/pos/sales-list"
+        ? readShiftBillRecovery(window.location.search) : null;
       const orderId = (shiftBlockers.length ? shiftBlockers : opticalPending?.blockers ?? [])
-        .find((item) => item.order_id)?.order_id;
+        .find((item) => item.order_id)?.order_id
+        ?? (direct?.shiftId === shift.id ? direct.orderId : undefined);
       const recoveryUrl = shiftBillRecoveryHref(shift.id, orderId);
       if (recoveryUrl) {
         setDismissedBlockerShiftId(shift.id);
@@ -916,7 +921,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
               {busy === "continue" ? copy.continuingProgress : copy.continueLabel}
             </button>
           ) : null}
-          {hasPendingCloseBlockers ? (
+          {hasPendingCloseBlockers || (opticalPolicy?.enabled===true && pathname === "/preview/pos/sales-list") ? (
             <button
               type="button"
               onClick={() => handleManageOpenBill()}
