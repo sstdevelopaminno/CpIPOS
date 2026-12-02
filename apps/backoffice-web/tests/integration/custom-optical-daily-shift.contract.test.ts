@@ -53,3 +53,33 @@ describe("CUSTOM Optical shift boundary and legacy isolation contract",()=>{
     expect(history).toContain("buildShiftHistoryPrintHtml");
   });
 });
+
+describe("P0 Optical pending retail order close regression",()=>{
+  it("checks all pending order types in the authenticated Optical daily shift before any cleanup or close",()=>{
+    const close=read("app/api/pos/shifts/close/route.ts");
+    const start=close.indexOf('const opticalDailyShift = opticalPolicy.enabled && shiftMetadata.business_shift_mode === "optical_daily"');
+    const end=close.indexOf('if (shouldClearOpenBills && !opticalDailyShift)',start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const block=close.slice(start,end);
+    expect(block).toContain('if (opticalDailyShift)');
+    expect(block).toContain('.eq("tenant_id",sessionScope.tenantId).eq("branch_id",sessionScope.branchId)');
+    expect(block).toContain('.eq("shift_id",shift.id).not("status","in","(completed,cancelled)")');
+    expect(block).not.toContain('.eq("order_type"');
+    expect(block).toContain('code:"shift_has_open_bills",count,blockers');
+    expect(block).toContain('status:409');
+    expect(block).toContain('status:503');
+    expect(block).not.toContain('.update(');
+    expect(block).not.toContain('.delete(');
+    expect(close).toContain('optical_mixed_sales_reconciliation_required');
+    expect(close).toContain('recycling_shift_requires_explicit_close');
+  });
+  it("keeps the Optical blocker visible in the confirmation modal and releases busy on rejection",()=>{
+    const guard=read("components/pos/pos-shift-cycle-guard-core.tsx");
+    expect(guard).toContain('clear_open_bills: opticalPolicyRef.current?.enabled ? false : clearOpenBills');
+    expect(guard).toContain('opticalPolicy?.enabled && error && !busy');
+    expect(guard).toContain('onClick={handleManageOpenBill}');
+    expect(guard).toContain('if (!(closeError instanceof ShiftGuardApiError)) void loadState()');
+    expect(guard).toContain('if(opticalPolicy?.enabled)return;');
+  });
+});
