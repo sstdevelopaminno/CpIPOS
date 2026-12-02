@@ -194,12 +194,13 @@ begin
      or (o.status::text='cancelled' and
          (o.paid_total<>0 or o.payment_completed_at is not null
           or exists(select 1 from public.payments p where p.order_id=o.id)
-          or exists(select 1 from public.optical_pos_sale_stock_ledger l where l.order_id=o.id)))
+          or exists(select 1 from public.optical_pos_sale_stock_ledger l where l.order_id=o.id)
+          or exists(select 1 from public.transfer_payment_verifications v where v.order_id=o.id)))
      or (o.status::text='completed' and
-         (o.metadata->>'currency_code' is distinct from ccy or o.paid_total<>o.grand_total
-          or o.total_amount<>o.grand_total or o.grand_total<0 or o.payment_completed_at is null
+         (o.metadata->>'currency_code' is distinct from ccy or o.paid_total is null or o.grand_total is null or abs(o.paid_total-o.grand_total)>0.01
+          or o.total_amount is null or abs(o.total_amount-o.grand_total)>0.01 or o.grand_total<0 or o.payment_completed_at is null
           or o.payment_completed_at<s.opened_at or o.payment_completed_at>=cutoff
-          or o.grand_total<>(select coalesce(sum(p.amount),0) from public.payments p
+          or o.paid_total<>(select coalesce(sum(p.amount),0) from public.payments p
             where p.order_id=o.id and p.status='paid')))))
     then raise exception 'OPTICAL_SETTLEMENT_ORDER_NEEDS_REVIEW'; end if;
   if exists(select 1 from public.payments p join public.orders o on o.id=p.order_id

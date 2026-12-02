@@ -6,6 +6,7 @@ create table public.shifts(id uuid primary key,tenant_id uuid,branch_id uuid,sta
 create table public.manager_pin_approvals(id uuid primary key,tenant_id uuid,branch_id uuid,action text,target_table text,target_id uuid,requested_by uuid,approved_by uuid,expires_at timestamptz,consumed_at timestamptz);
 create table public.table_bill_sessions(order_id uuid);
 create table public.kitchen_tickets(order_id uuid);
+create table public.transfer_payment_verifications(order_id uuid,tenant_id uuid,branch_id uuid);
 insert into public.users_profiles values(public.fixture_id(3),true,null);
 insert into public.user_branch_roles values(public.fixture_id(3),public.fixture_id(10),public.fixture_id(11),'manager');
 insert into public.shifts values(public.fixture_id(60),public.fixture_id(10),public.fixture_id(11),'open',public.fixture_id(1),'{"business_shift_mode":"optical_daily"}');

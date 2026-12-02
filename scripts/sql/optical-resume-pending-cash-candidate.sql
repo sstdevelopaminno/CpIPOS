@@ -80,6 +80,7 @@ begin
   or v_order.payment_completed_at is not null or v_order.payment_completed_by is not null
   or v_order.cash_received is not null or v_order.change_amount is not null
   or exists(select 1 from public.payments p where p.order_id=p_order_id)
+  or exists(select 1 from public.transfer_payment_verifications v where v.order_id=p_order_id)
   or exists(select 1 from public.optical_pos_sale_stock_ledger l where l.order_id=p_order_id)
   or exists(select 1 from public.stock_movements m where m.ref_table='orders' and m.ref_id=p_order_id)
   or exists(select 1 from public.table_bill_sessions s where s.order_id=p_order_id)
