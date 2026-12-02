@@ -321,6 +321,7 @@ export const DEFAULT_PACKAGE_CATALOG: PackageCatalogItem[] = [
     extraTerminalPerpetualPrice: 0,
     includedFeatureCodes: [
       "core_pos_sales",
+      "customer_facing_display",
       "stock_management",
       "advanced_sales_reports",
       "receipt_reprint_history",
@@ -360,6 +361,7 @@ export const DEFAULT_PACKAGE_CATALOG: PackageCatalogItem[] = [
     extraTerminalPerpetualPrice: 0,
     includedFeatureCodes: [
       "core_pos_sales",
+      "customer_facing_display",
       "stock_management",
       "delivery_ordering",
       "multi_terminal_sync",

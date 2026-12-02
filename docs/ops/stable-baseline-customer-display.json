@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "group": "customer-display",
+  "baseline": "6ac8e2b1119fb71204c65fc8d472d91ed75e5794",
+  "status": "source-regression-lock-scoped-owner-dine-in-uat-not-full-platform-certification",
+  "files": [
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/customer-display/pairings/claim/route.ts",
+      "blob": "af141b502b0519bb1968a647978a549a8f2f8015"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/customer-display/pairings/route.ts",
+      "blob": "a748e728862d362393f5bbd0a17134ff474d0d01"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/customer-display/route.ts",
+      "blob": "da3507fd2b64dce3ab51a4e8455116a547d10698"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/customer-display/v2/native-state/route.ts",
+      "blob": "9bfd005a7a797549feb65707ac789b105c3c904f"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/customer-display/v2/publish/route.ts",
+      "blob": "493b86a913a1c9e0a7d873de390f35d0c811c5f7"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-live.tsx",
+      "blob": "0e448a9efe9c180746ab6c09b7d632c5637c1fd9"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-native.tsx",
+      "blob": "2d18e4ae0be56b3ecac72fb12aadc8bc56c13ff6"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-payment-observer.tsx",
+      "blob": "ed31ef6c77d8632ea3989b3c0209f968298b622f"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-publisher.tsx",
+      "blob": "1bade821010f0d4dac769f376e03c97bb7805b34"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-screen.tsx",
+      "blob": "08cd5fcb73c905438d239e4760c779c928a35dfb"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-setup.tsx",
+      "blob": "2a8b1b61973e870e79af613b65c95264a9b71644"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-customer-display-publisher.tsx",
+      "blob": "1cdfb07488d8ee1317eaf7f6ed8c9a41cdb1f6ce"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/customer-display-orientation.ts",
+      "blob": "88659eb93898660241329c5855c72973a96e4358"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/customer-display-pairing.ts",
+      "blob": "efcd08ec8965ac820f5a349e2d4f0a24d5683d0d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/customer-display-v2.ts",
+      "blob": "b1fe0963511c450c2d2319d5747c184226ef5d10"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/recycling-customer-display.ts",
+      "blob": "652ade1cebf3dbdcf7706a839661de22d0e7265b"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/subscription-catalog.ts",
+      "blob": "cc24e2700d0836bf6adcf8d2351e10dcb76d08f1"
+    },
+    {
+      "path": "apps/backoffice-web/tests/integration/core-customer-display-events.integration.test.ts",
+      "blob": "0cd68a7cf458e91268ab2f493ef384d8bbcbfea1"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/core-customer-display-checkout.test.ts",
+      "blob": "19955426cc9082d1f293320bed0d768c8b3a7518"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/core-customer-display-entitlement.test.ts",
+      "blob": "d1316e3fc3062e90d30b7f18e189bbc9096ab12f"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/customer-display-instant-reset.test.ts",
+      "blob": "c4790e65ed7c61e35cd09aa15c39104dfdd30a4d"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/customer-display-native-setup.test.ts",
+      "blob": "f4903279f1f251735a92cfaa9aefe88e41649b2a"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/customer-display-orientation.test.ts",
+      "blob": "30dbe2f9c2b6804141bb0a3a6dbbf1e433c7c1dd"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/customer-display-payment-focus.test.ts",
+      "blob": "220254f7551a3be8a13b06cff22cdf318c9d8a13"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/customer-display-v2-dual-screen-contract.test.ts",
+      "blob": "27ad128a3f439ff0e11814f2d06f5d007407d7ae"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/customer-display-v2-live-contract.test.ts",
+      "blob": "7aa2bd544822c25d6e37bd3065ec228c8d629dfd"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/customer-display-v2-visual-preview-contract.test.ts",
+      "blob": "2bac1949e9efa9877850d0fe96ddcd33fe716019"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/customer-display-v2-wake-contract.test.ts",
+      "blob": "ea57e06c87dd6f9b7f122a48c2fc42042ad3d73a"
+    },
+    {
+      "path": "apps/backoffice-web/tests/unit/recycling-customer-display.test.ts",
+      "blob": "c2f632e2278d6a5171c85613e34d0b04d7bf336b"
+    },
+    {
+      "path": "scripts/sql/core-customer-display-entitlement.sql",
+      "blob": "172bb7b6bc8cbba85966d3705937f0f0b6f1fa57"
+    }
+  ]
+}

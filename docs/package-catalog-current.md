@@ -56,3 +56,7 @@ Any package code other than `starter`, `growth`, `business` or `custom` is not c
 - Active package contract, verified paid-grace conditions, authenticated role and tenant isolation remain mandatory.
 - An explicit IT navigation lock may hide a Finance menu but cannot grant Finance to an ineligible package.
 - Finance submenus, real financial records and ledger operations are not yet released.
+
+## Customer Display standard entitlement (2026-12-02)
+
+Customer Display V2 is included in Starter, Growth and Business for their existing authorized sales modes. It does not add modes, branches, POS terminals, or payment provider permissions. Active contract, session, device and feature enforcement remain mandatory; explicit tenant/branch feature overrides remain authoritative. CUSTOM stays contract-controlled. The scoped live catalog DML is documented in `scripts/sql/core-customer-display-entitlement.sql`; execute only against the authorized primary project after the matching display fix is live. Do not run a bulk migration repair. Production mode ceilings must be preserved even if a historical catalog document differs from live metadata.

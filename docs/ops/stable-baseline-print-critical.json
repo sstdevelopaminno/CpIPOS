@@ -183,11 +183,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "f2acc07e80e2aac340144a8d26afc1721a8eb83d"
+      "blob": "a76a63240471065470e98c6313ab5b91bfb3e8b1"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
-      "blob": "29b3251ebe50fd33dadb788ac99b7c63d282942a"
+      "blob": "f6563228ec9c8181fcf95f8ff5c1ae195715a621"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
@@ -519,7 +519,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/subscription-catalog.ts",
-      "blob": "e30065741faf840ef1d4fe310af917c282b476c1"
+      "blob": "cc24e2700d0836bf6adcf8d2351e10dcb76d08f1"
     },
     {
       "path": "apps/backoffice-web/src/lib/table-qr-ordering.ts",

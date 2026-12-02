@@ -76,7 +76,8 @@ describe("P0 Optical pending retail order close regression",()=>{
   });
   it("keeps the Optical blocker visible in the confirmation modal and releases busy on rejection",()=>{
     const guard=read("components/pos/pos-shift-cycle-guard-core.tsx");
-    expect(guard).toContain('clear_open_bills: opticalPolicyRef.current?.enabled ? false : clearOpenBills');
+    expect(guard).toContain('await closeShift(parsed, approvalPin, !opticalPolicyRef.current?.enabled)');
+    expect(guard).toContain('clear_open_bills: clearOpenBills');
     expect(guard).toContain('opticalPolicy?.enabled && error && !busy');
     expect(guard).toContain('onClick={handleManageOpenBill}');
     expect(guard).toContain('if (!(closeError instanceof ShiftGuardApiError)) void loadState()');

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const groups = { core: 15, shared: 14, custom: 13, policy: 8 };
+const groups = { core: 15, shared: 14, custom: 13, policy: 8, "customer-display": 30 };
 const hex = /^[0-9a-f]{40}$/;
 
 function findDrift(entries, readBlob) {
