@@ -55,6 +55,17 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
   expect(handler.indexOf(guard)).toBeLessThan(handler.indexOf("event.preventDefault(); event.stopPropagation();"));
   expect(handler).toContain('stage === "transfer" ? ".posui-btn--transfer-confirm" : ".posui-btn--cash-confirm"');
  });
+ it("preserves native Enter on sales action buttons while allowing scanner checkout",()=>{
+  const source=readFileSync(new URL("../../src/components/pos/pos-general-sale-table-controller.tsx",import.meta.url),"utf8");
+  const start=source.indexOf('const action = rwKeyboardAction("sales", event);');
+  const handler=source.slice(start,source.indexOf("const onRwCheckoutKeyUp =",start));
+  const guard='if (action.type === "checkout" && active !== scannerInput && active?.closest("button,a[href],input,textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[contenteditable]:not([contenteditable=false])")) return;';
+  expect(handler).toContain(guard);
+  expect(handler.indexOf(guard)).toBeLessThan(handler.indexOf("event.preventDefault(); event.stopPropagation();"));
+  expect(handler).toContain("if (scannerInput.value.trim()) return;");
+  expect(handler).toContain('if (action.type !== "checkout" && active === scannerInput) return;');
+  expect(handler).toContain('.posui-btn--checkout');
+ });
  it("uses only the existing buttons; protects scanner suffix, busy queue, disabled buttons and competing dialogs",()=>{
   const source=readFileSync(new URL("../../src/components/pos/pos-general-sale-table-controller.tsx",import.meta.url),"utf8");
   for(const snippet of [
