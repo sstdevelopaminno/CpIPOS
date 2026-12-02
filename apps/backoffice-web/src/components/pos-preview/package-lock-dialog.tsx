@@ -36,11 +36,11 @@ export function PackageLockDialog({ lang, open, onClose }: Props) {
 
   if (!open) return null;
 
-  const title = lang === "th" ? POS_MENU_LOCK_TITLE_TH : POS_MENU_LOCK_TITLE_EN;
-  const body = lang === "th" ? POS_MENU_LOCK_BODY_TH : POS_MENU_LOCK_BODY_EN;
-  const action = lang === "th" ? "รับทราบ" : "Got it";
-  const badge = lang === "th" ? "แพ็กเกจปัจจุบัน" : "Current package";
-  const note = lang === "th" ? "ติดต่อผู้ดูแลระบบ IT เพื่อเปิดใช้งานฟีเจอร์นี้" : "Contact IT support to enable this feature.";
+  const title = lang === "lo" ? "ຟີເຈີນີ້ບໍ່ໄດ້ເປີດໃນແພັກເກດຂອງທ່ານ" : lang === "th" ? POS_MENU_LOCK_TITLE_TH : POS_MENU_LOCK_TITLE_EN;
+  const body = lang === "lo" ? "ແພັກເກດປັດຈຸບັນບໍ່ຮອງຮັບຟີເຈີນີ້" : lang === "th" ? POS_MENU_LOCK_BODY_TH : POS_MENU_LOCK_BODY_EN;
+  const action = lang === "lo" ? "ຮັບຊາບ" : lang === "th" ? "รับทราบ" : "Got it";
+  const badge = lang === "lo" ? "ແພັກເກດປັດຈຸບັນ" : lang === "th" ? "แพ็กเกจปัจจุบัน" : "Current package";
+  const note = lang === "lo" ? "ຕິດຕໍ່ຜູ້ດູແລລະບົບ IT ເພື່ອເປີດໃຊ້ຟີເຈີນີ້" : lang === "th" ? "ติดต่อผู้ดูแลระบบ IT เพื่อเปิดใช้งานฟีเจอร์นี้" : "Contact IT support to enable this feature.";
 
   return (
     <div className="fixed inset-0 z-[90] grid place-items-center bg-slate-950/58 px-4 py-6 backdrop-blur-[2px]" role="presentation" onMouseDown={onClose}>

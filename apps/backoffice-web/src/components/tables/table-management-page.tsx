@@ -142,9 +142,9 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
   const telemetryDisabledRef = useRef(false);
   const telemetryWarnedRef = useRef(false);
 
-  const branchSelectLabel = lang === "th" ? "สาขา" : "Branch";
-  const allBranchesLabel = lang === "th" ? "ทุกสาขา" : "All branches";
-  const chooseBranchFirstLabel = lang === "th" ? "เลือกสาขาก่อนเพิ่ม/แก้ไขโต๊ะ" : "Choose a branch before editing tables";
+  const branchSelectLabel = lang === "lo" ? "ສາຂາ" : lang === "th" ? "สาขา" : "Branch";
+  const allBranchesLabel = lang === "lo" ? "ທຸກສາຂາ" : lang === "th" ? "ทุกสาขา" : "All branches";
+  const chooseBranchFirstLabel = lang === "lo" ? "ເລືອກສາຂາກ່ອນເພີ່ມ/ແກ້ໄຂໂຕະ" : lang === "th" ? "เลือกสาขาก่อนเพิ่ม/แก้ไขโต๊ะ" : "Choose a branch before editing tables";
 
   const selectedActionBranchId = branchFilterId && branchFilterId !== "all" ? branchFilterId : "";
   const canWriteSelectedBranch = Boolean(selectedActionBranchId);
@@ -185,7 +185,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
       const branchScopeResponse = branchScopeResult.response;
       const branchScopeBody = branchScopeResult.body;
       if (!branchScopeResponse.ok || branchScopeBody?.error) {
-        throw new Error(branchScopeBody?.error?.message ?? (lang === "th" ? "โหลดข้อมูลสาขาไม่สำเร็จ" : "Failed to load branch scope."));
+        throw new Error(branchScopeBody?.error?.message ?? (lang === "lo" ? "ໂຫຼດຂໍ້ມູນສາຂາບໍ່ສຳເລັດ" : lang === "th" ? "โหลดข้อมูลสาขาไม่สำเร็จ" : "Failed to load branch scope."));
       }
       const nextBranchOptions = (branchScopeBody?.data?.items ?? []) as BranchScopeItem[];
       const currentBranchId = String(branchScopeBody?.data?.currentBranchId ?? "").trim();
@@ -661,7 +661,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
     event.preventDefault();
     const tableCode = tableForm.table_code.trim();
     if (!tableCode) {
-      setError(lang === "th" ? "กรุณาระบุหมายเลขโต๊ะ" : "Table number is required.");
+      setError(lang === "lo" ? "ກະລຸນາລະບຸໝາຍເລກໂຕະ" : lang === "th" ? "กรุณาระบุหมายเลขโต๊ะ" : "Table number is required.");
       return;
     }
     const payload = {
@@ -717,7 +717,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
       const response = result.response;
       const body = result.body;
       if (!response.ok || body?.error) {
-        throw new Error(body?.error?.message ?? (lang === "th" ? "ลบโต๊ะไม่สำเร็จ" : "Failed to delete table."));
+        throw new Error(body?.error?.message ?? (lang === "lo" ? "ລຶບໂຕະບໍ່ສຳເລັດ" : lang === "th" ? "ลบโต๊ะไม่สำเร็จ" : "Failed to delete table."));
       }
 
       setTables((current) => current.filter((item) => item.id !== table.id));
@@ -730,7 +730,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
         durationMs: performance.now() - startedAt
       });
     } catch (deleteError) {
-      setError(deleteError instanceof Error ? deleteError.message : lang === "th" ? "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ" : "Unknown error");
+      setError(deleteError instanceof Error ? deleteError.message : lang === "lo" ? "ເກີດຂໍ້ຜິດພາດບໍ່ຮູ້ສາເຫດ" : lang === "th" ? "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ" : "Unknown error");
       emitTablePerf({
         event: "action",
         label: "delete-table:failed",
@@ -1145,7 +1145,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
             onClick={navigateBack}
             disabled={saving}
           >
-            {lang === "th" ? "< กลับเมนูเพิ่มเติม" : "< Back to More"}
+            {lang === "lo" ? "< ກັບເມນູເພີ່ມເຕີມ" : lang === "th" ? "< กลับเมนูเพิ่มเติม" : "< Back to More"}
           </button>
           <button
             type="button"
@@ -1432,8 +1432,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
                   <span>{text.tableCode}</span>
                   <input value={text.autoTableCode(nextAutoTableCode)} placeholder={text.tableCode} disabled aria-label={text.tableCode} />
                   <small>
-                    {lang === "th"
-                      ? "เพิ่มโต๊ะใหม่จะรันหมายเลขถัดไปให้อัตโนมัติ"
+                    {lang === "lo" ? "ເພີ່ມໂຕະໃໝ່ຈະສ້າງໝາຍເລກຖັດໄປອັດຕະໂນມັດ" : lang === "th" ? "เพิ่มโต๊ะใหม่จะรันหมายเลขถัดไปให้อัตโนมัติ"
                       : "New tables automatically receive the next table number."}
                   </small>
                 </label>
@@ -1473,8 +1472,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
                     required
                   />
                   <small>
-                    {lang === "th"
-                      ? "ระบบกำหนดเลขรันอัตโนมัติเมื่อเพิ่มโต๊ะ และแก้หมายเลขโต๊ะได้ภายหลัง"
+                    {lang === "lo" ? "ລະບົບສ້າງໝາຍເລກໂຕະອັດຕະໂນມັດ ແລະແກ້ໄຂພາຍຫຼັງໄດ້" : lang === "th" ? "ระบบกำหนดเลขรันอัตโนมัติเมื่อเพิ่มโต๊ะ และแก้หมายเลขโต๊ะได้ภายหลัง"
                       : "The table number is generated automatically on create and can be edited later."}
                   </small>
                 </label>
@@ -1600,7 +1598,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
         <PosManagerApprovalModal
           open
           lang={lang === "lo" ? "en" : lang}
-          title={lang === "th" ? "ยืนยัน PIN ก่อนแก้ไข/ลบโต๊ะ" : "PIN approval required for table edit/delete"}
+          title={lang === "lo" ? "ຢືນຢັນ PIN ກ່ອນແກ້ໄຂ/ລຶບໂຕະ" : lang === "th" ? "ยืนยัน PIN ก่อนแก้ไข/ลบโต๊ะ" : "PIN approval required for table edit/delete"}
           action="table_move_bill"
           targetTable="dining_tables"
           targetId={tableApprovalRequest.tableId}
