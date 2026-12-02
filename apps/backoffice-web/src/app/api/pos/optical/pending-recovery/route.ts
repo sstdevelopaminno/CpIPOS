@@ -43,7 +43,12 @@ export async function GET(request:Request){
       return respond(null,{code:"payment_evidence_unavailable"},503);
     const paidIds=new Set((evidence?.data??[]).map(p=>p.order_id));
     const overdue=Date.now()>=schedule.cutoffAt.getTime();
-    return respond({count:pending.count,page,size,shift_id:shift.id,cutoff_at:schedule.cutoffAt.toISOString(),overdue,currency:policy.currency,
+    // A separate UI rollout gate remains unset until receipt and end-to-end UAT.
+    const resumeCashEnabled=process.env.OPTICAL_RESUME_CASH_V1_ENABLED==="true"
+      && process.env.OPTICAL_RESUME_CASH_UI_V1_ENABLED==="true"
+      && !overdue && policy.country==="LA" && policy.currency==="LAK" && policy.timeZone==="Asia/Vientiane"
+      && scope.session.shift_id===shift.id && scope.permissions.includes("sale:create") && scope.permissions.includes("receipts:view");
+    return respond({count:pending.count,page,size,shift_id:shift.id,cutoff_at:schedule.cutoffAt.toISOString(),overdue,currency:policy.currency,resume_cash_enabled:resumeCashEnabled,
       records:(pending.data??[]).map(o=>({id:o.id,order_no:o.order_no,status:o.status,created_at:o.created_at,
         total:o.grand_total??o.total_amount,paid_total:o.paid_total,has_payment_records:paidIds.has(o.id),
         currency_code:typeof o.metadata?.currency_code==="string" && /^[A-Z]{3}$/.test(o.metadata.currency_code) ? o.metadata.currency_code : null,
