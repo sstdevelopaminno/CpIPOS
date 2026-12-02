@@ -1,5 +1,6 @@
 import { formatPosItemNotesForDisplay } from "@/lib/pos-item-notes";
 import { rwThermalLayout } from "./rw-thermal-layout";
+import { coreWindowsThermalLayout } from "./windows-thermal-profile";
 
 export type PaymentNoticeItem = {
   name: string;
@@ -13,6 +14,7 @@ export type PaymentNoticeHtmlInput = {
   paperWidthMm: 58 | 80;
   /** Server-authorized, device-bound RW only; other notices retain legacy layout. */
   rwThermal?: { thermalPrintableWidthMm?: number; thermalOffsetMm?: number };
+  coreThermal?: { thermalPrintableWidthMm?: number; thermalOffsetMm?: number };
   languageCode?: "th" | "en" | "lo";
   currencyCode?: "THB" | "LAK";
   storeName: string;
@@ -77,8 +79,10 @@ export function renderPaymentNoticeHtml(input: PaymentNoticeHtmlInput) {
     ? { printableMm: 45, basePx: 12.75, titlePx: 16, grandPx: 17, qrMm: 36, logoMaxWidthMm: 30, qtyMm: 8.5, totalMm: 16.5 }
     : { printableMm: 56, basePx: 13.5, titlePx: 19, grandPx: 19, qrMm: 48, logoMaxWidthMm: 42, qtyMm: 11, totalMm: 22 };
   const rw = input.rwThermal ? rwThermalLayout(paper,input.rwThermal.thermalPrintableWidthMm,input.rwThermal.thermalOffsetMm) : null;
-  const printableMm = rw?.width ?? layout.printableMm;
-  const leftMm = rw?.left ?? 1;
+  const core = !rw && input.coreThermal ? coreWindowsThermalLayout(paper,input.coreThermal.thermalPrintableWidthMm,input.coreThermal.thermalOffsetMm) : null;
+  const thermal = rw ?? core;
+  const printableMm = thermal?.width ?? layout.printableMm;
+  const leftMm = thermal?.left ?? 1;
   const logoUrl = clean(input.logoUrl) ?? DEFAULT_RECEIPT_LOGO_URL;
   const storeName = clean(input.storeName) ?? clean(input.branchName) ?? "CpIPOS";
   const tableLabel = clean(input.tableLabel);
@@ -128,7 +132,7 @@ export function renderPaymentNoticeHtml(input: PaymentNoticeHtmlInput) {
     .qr { display: block; width: ${layout.qrMm}mm; height: ${layout.qrMm}mm; margin: 0 auto; object-fit: contain; image-rendering: pixelated; }
     .scan { font-weight: 900; margin-top: .8mm; }
     .hr { border-top: 1px dashed #111; margin: 1.2mm 0; }
-    ${rw ? `.notice{box-sizing:border-box;padding-inline:1mm;overflow-wrap:anywhere}.notice table{max-width:100%;table-layout:fixed}.notice img{max-width:100%;height:auto}.notice .qr{width:min(${layout.qrMm}mm,100%);height:auto;aspect-ratio:1}.notice .col-name{overflow-wrap:anywhere;word-break:break-word}.notice .col-qty{width:18%;overflow-wrap:anywhere}.notice .col-total{width:32%;overflow-wrap:anywhere;word-break:break-word}` : ""}
+    ${thermal ? `.notice{box-sizing:border-box;padding-inline:1mm;overflow-wrap:anywhere}.notice table{max-width:100%;table-layout:fixed}.notice img{max-width:100%;height:auto}.notice .qr{width:min(${layout.qrMm}mm,100%);height:auto;aspect-ratio:1}.notice .col-name{overflow-wrap:anywhere;word-break:break-word}.notice .col-qty{width:18%;overflow-wrap:anywhere}.notice .col-total{width:32%;overflow-wrap:anywhere;word-break:break-word}.notice .meta{display:grid;grid-template-columns:minmax(0,35%) minmax(0,1fr);gap:1mm}.notice .summary-line{display:grid;grid-template-columns:minmax(0,55%) minmax(0,1fr);gap:1mm}.notice .meta>span,.notice .meta>strong,.notice .summary-line>span,.notice .summary-line>strong{display:block;width:auto;min-width:0;overflow-wrap:anywhere}.notice .meta>strong,.notice .summary-line>strong{text-align:right;font-variant-numeric:tabular-nums}` : ""}
   </style>
 </head>
 <body>
