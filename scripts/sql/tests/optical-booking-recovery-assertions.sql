@@ -3,6 +3,16 @@ do $$begin
  if has_function_privilege('authenticated','public.optical_open_with_deposit_due_v1(uuid,uuid,uuid,uuid,uuid,uuid,jsonb,numeric,uuid,uuid,numeric,text,text,uuid,date)','execute') or has_function_privilege('anon','public.optical_open_with_deposit_due_v1(uuid,uuid,uuid,uuid,uuid,uuid,jsonb,numeric,uuid,uuid,numeric,text,text,uuid,date)','execute')
  then raise exception 'BOOKING_ACL_INVALID';end if;
 end$$;
+-- Even an elevated SQL caller with forged legacy claims must not satisfy the
+-- INVOKER guard unless its effective database role is service_role.
+select set_config('request.jwt.claim.role','service_role',false);
+do $begin
+ begin
+  perform * from public.optical_open_with_deposit_due_v1(public.fixture_id(10),public.fixture_id(11),public.fixture_id(1),public.fixture_id(231),public.fixture_id(230),public.fixture_id(1),'[]'::jsonb,0,public.fixture_id(233),public.fixture_id(234),35,'cash',null,null,current_date+1);
+  raise exception 'LEGACY_CLAIM_ACCEPTED';
+ exception when insufficient_privilege then if sqlerrm<>'OPTICAL_DEPOSIT_SERVICE_ROLE_REQUIRED' then raise;end if;end;
+end$;
+reset request.jwt.claim.role;
 set session authorization authenticator;
 set role service_role;
 select set_config('request.jwt.claims','{"role":"service_role"}',false);

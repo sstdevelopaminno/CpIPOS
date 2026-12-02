@@ -16,6 +16,9 @@ insert into public.shifts(id,tenant_id,branch_id,status,opened_by,metadata,opene
  select public.fixture_id(n),public.fixture_id(10),public.fixture_id(11),'open',public.fixture_id(1),'{"business_shift_mode":"optical_daily","optical_country":"LA","optical_currency":"LAK","optical_timezone":"Asia/Vientiane"}',(date_trunc('day',now() at time zone 'Asia/Vientiane') at time zone 'Asia/Vientiane'),10 from unnest(array[231,232])n;
 grant select,insert,update on public.optical_work_orders,public.optical_payment_ledger,public.optical_work_order_lines,public.optical_stock_reservations,public.optical_work_order_events to service_role;
 grant select on public.optical_customers,public.optical_eye_exams to service_role;
+-- Live service_role has SELECT and UPDATE on this table; the INVOKER
+-- booking RPC needs both for SELECT FOR UPDATE and reservation increment.
+grant select,update on public.optical_stock_bins to service_role;
 -- Exact live inner transaction definitions, not mocked. Document numbering and production constraints are not reproduced.
 CREATE OR REPLACE FUNCTION public.optical_create_work_order_tx(p_tenant_id uuid, p_branch_id uuid, p_actor uuid, p_seller_id uuid, p_customer_id uuid, p_eye_exam_id uuid, p_items jsonb, p_discount_lak numeric, p_request_id uuid, p_due_at timestamp with time zone DEFAULT NULL::timestamp with time zone, p_note text DEFAULT NULL::text)
  RETURNS TABLE(work_order_id uuid, duplicate_request boolean)

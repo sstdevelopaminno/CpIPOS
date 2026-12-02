@@ -16,3 +16,6 @@ Initial deposit UI now holds its order/payment UUIDs in tab session storage usin
 
 ## Booking + deposit actual RPC rehearsal
 Read-only catalog confirms legacy single JWT GUC in live optical_open_with_deposit_due_v1 (INVOKER, service-role ACL). Candidate checks current_user, not untrusted claim. Exact live create/post transaction bodies in synthetic fixture; atomic initial deposit wrapper now rejects a changed payment request for an existing booking, keeping the separate balance API. New CI runs first deposit, date, replay, new key refusal, invalid deposit atomic rollback, balance in another synthetic shift, and both settlements; no live financial writes. Document-number triggers, actual PostgREST, production RLS, full schema, collection/stock fulfillment, printer physical UAT not covered. No release until review and CI.
+
+## Booking CI fixture correction
+Exact 3f73bd5 job 143644836425 failed at SELECT FOR UPDATE of optical_stock_bins under service_role. Read-only production privilege catalog confirms service_role already has SELECT/UPDATE/INSERT on that table and required finance tables. Grant only SELECT/UPDATE in synthetic fixture to mirror the INVOKER dependency; no production permission change. Add negative legacy-claim-only caller test before modern effective-role success. Latest CI still required.
