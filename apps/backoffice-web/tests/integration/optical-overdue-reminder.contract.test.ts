@@ -13,7 +13,8 @@ describe("Optical overdue reminder recovery",()=>{
     expect(ui).toContain('result?.shift_id!==opticalPendingShiftId');
     expect(ui).toContain('verifiedOpticalPending?.blockers??[]');
     expect(ui).toContain('กลับไปจัดการบิลค้าง (5 นาที)');
-    expect(ui).toContain('opticalPolicy?.enabled===true && hasOpenBillBlockers');
+    expect(ui).toContain('opticalPolicy?.enabled===true && (hasOpenBillBlockers || (!verifiedOpticalPending && !opticalPendingFailed))');
+    expect(ui).toContain('setShiftBlockerCode(previous=>previous==="shift_has_open_bills"?null:previous)');
     expect(ui).toContain('if(opticalPolicy?.enabled)return;');
     expect(ui).toContain('await closeShift(parsed, approvalPin, !opticalPolicyRef.current?.enabled)');
   });
