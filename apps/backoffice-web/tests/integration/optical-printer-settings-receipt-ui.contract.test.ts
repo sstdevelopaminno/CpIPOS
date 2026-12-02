@@ -17,7 +17,7 @@ describe("Optical work order UI uses existing printer settings",()=>{
  });
  it("selects an enabled receipt printer from the existing branch registry and queues its print job",()=>{
   const handler=src("src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts");
-  expect(handler).toContain('resolvePrinterRoutes({auth,purpose:"work_order",fallbackPurposes:["receipt"],legacyRole:"receipt"})');
+  expect(handler).toContain('resolvePrinterRoutes({auth,purpose:"work_order",fallbackPurposes:["receipt"],legacyRole:"receipt",runtimeDeviceCode})');
   expect(handler).toContain("route.printer.paper_width_mm");
   expect(handler).toContain("routing_printer_device_id");
   expect(handler).toContain("payload_html:html");
@@ -28,9 +28,18 @@ describe("Optical work order UI uses existing printer settings",()=>{
   expect(handler).not.toContain("printReceiptAutomatically");
   const cashier=src("src/components/pos/pos-sales-module.tsx");
   const pickup=src("src/components/pos/pos-optical-pickup-balance-dialog.tsx");
-  expect(cashier).toContain("requestOpticalWorkOrderPrint(workOrderId)");
-  expect(pickup).toContain("requestOpticalWorkOrderPrint(orderId)");
+  expect(cashier).toContain("requestOpticalWorkOrderPrint(workOrderId,opticalLastDepositPaymentId)");
+  expect(pickup).toContain("requestOpticalWorkOrderPrint(orderId,paymentId)");
   expect(pickup).not.toContain("setReceiptWidth");
+  const detail=src("src/components/pos/pos-optical-work-order-detail-dialog.tsx");
+  expect(detail).toContain("requestOpticalWorkOrderPrint(id,latestPaymentId)");
+  expect(handler).toContain('if(!enqueueAttempted)response.headers.set("X-Optical-Print-State","not-enqueued")');
+  expect(handler.indexOf("enqueueAttempted=true;")).toBeLessThan(handler.indexOf("const job=await enqueuePrintJob"));
+  expect(handler).toContain('payment_id="+encodeURIComponent(paymentId)');
+  const client=src("src/lib/printing/optical-work-order-print-client.ts");
+  expect(client).toContain('response.headers.get("X-Optical-Print-State")==="not-enqueued"');
+  expect(client).toContain("sessionStorage.removeItem(storageKey)");
+  expect(client).toContain('sessionStorage.getItem(storageKey)!==null');
 
  });
  it("prints employee display name from saved identity rather than payment received_by UUID",()=>{
