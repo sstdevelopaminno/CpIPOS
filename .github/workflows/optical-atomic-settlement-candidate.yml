@@ -1,0 +1,45 @@
+name: Optical Atomic Settlement Candidate
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/sql/optical-shift-atomic-settlement-candidate.sql'
+      - 'scripts/sql/tests/optical-shift-atomic-*'
+      - '.github/workflows/optical-atomic-settlement-candidate.yml'
+  push:
+    branches: [hotfix/optical-reconciliation-651]
+    paths:
+      - 'scripts/sql/optical-shift-atomic-settlement-candidate.sql'
+      - 'scripts/sql/tests/optical-shift-atomic-*'
+      - '.github/workflows/optical-atomic-settlement-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-optical-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: optical_settlement_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d optical_settlement_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: optical_settlement_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test candidate on isolated synthetic database
+        run: bash scripts/sql/tests/optical-shift-atomic-run.sh

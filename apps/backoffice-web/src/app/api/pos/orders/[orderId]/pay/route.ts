@@ -179,9 +179,15 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
     const cashReceived = method === "cash" ? round2(amount) : null;
     const changeAmount = method === "cash" ? round2(Math.max(0, amount - dueTotal)) : null;
 
-    await supabase
+    if (!(isOptical && paymentResult?.duplicate_request === true)) await supabase
       .from("orders")
-      .update({
+      .update(isOptical ? {
+        pos_session_id: scope.session.id,
+        cashier_user_id: scope.session.user_id,
+        device_code: scope.session.device_code,
+        cash_received: cashReceived,
+        change_amount: changeAmount
+      } : {
         paid_total: round2((orderRow.paid_total ?? 0) + paidAmount),
         pos_session_id: scope.session.id,
         cashier_user_id: scope.session.user_id,
