@@ -2821,7 +2821,8 @@ function PaymentPanel({
   onBack,
   canManage,
   activeBranchId,
-  reportStatus
+  reportStatus,
+  strictRwPersistence = false
 }: {
   labels: Labels;
   lang: Language;
@@ -2832,6 +2833,7 @@ function PaymentPanel({
   canManage: boolean;
   activeBranchId: string | null;
   reportStatus: StatusReporter;
+  strictRwPersistence?: boolean;
 }) {
   const initialPaymentForm = { ...emptyPaymentForm, branch_id: activeBranchId ?? branches[0]?.id ?? "" };
   const fallbackBranchId = activeBranchId ?? branches[0]?.id ?? "";
@@ -2843,6 +2845,11 @@ function PaymentPanel({
   const [isLoadingAccounts, setIsLoadingAccounts] = useState(false);
   const [isQrBusy, setIsQrBusy] = useState(false);
   const loadingAccountsRef = useRef(false);
+  const accountMutationRevision = useRef(0);
+  const rwMutationLock = useRef(false);
+  const [rwError, setRwError] = useState("");
+  const [rwUncertain, setRwUncertain] = useState(false);
+  const rwReadRequired = lang === "th" ? "ยังยืนยันผลบันทึกไม่ได้ กรุณาโหลดรายการจากเซิร์ฟเวอร์ก่อนทำรายการอีกครั้ง" : "Save outcome not confirmed. Reload accounts from the server before trying again.";
   const branchById = useMemo(() => new Map(branches.map((branch) => [branch.id, branch])), [branches]);
   const sortedAccounts = useMemo(
     () =>
@@ -2860,16 +2867,17 @@ function PaymentPanel({
     (updater: (current: PaymentAccountSettings[]) => PaymentAccountSettings[]) => {
       setAccounts((current) => {
         const next = updater(current);
-        writePreviewPaymentAccounts(previewStorageKey, next);
+        if (!strictRwPersistence) writePreviewPaymentAccounts(previewStorageKey, next);
         return next;
       });
     },
-    [previewStorageKey, setAccounts]
+    [previewStorageKey, setAccounts, strictRwPersistence]
   );
 
   const loadAccounts = useCallback(
     (options?: { silent?: boolean }) => {
-      if (loadingAccountsRef.current) return;
+      if (loadingAccountsRef.current || (strictRwPersistence && rwMutationLock.current)) return;
+      const revision = accountMutationRevision.current;
       loadingAccountsRef.current = true;
       setIsLoadingAccounts(true);
       void (async () => {
@@ -2878,14 +2886,18 @@ function PaymentPanel({
             payment_accounts: PaymentAccountSettings[];
             metadata: { payment_accounts_ready: boolean };
           }>(await fetchWithTimeout("/api/pos/settings/payment-accounts", { cache: "no-store" }, 8000));
+          if (strictRwPersistence && revision !== accountMutationRevision.current) return;
+          if (strictRwPersistence && (!data.metadata.payment_accounts_ready || !Array.isArray(data.payment_accounts))) throw new Error("Payment account data unavailable.");
           const nextAccounts = data.payment_accounts ?? [];
           if (data.metadata.payment_accounts_ready || nextAccounts.length > 0) {
             setAccounts(nextAccounts);
-            writePreviewPaymentAccounts(previewStorageKey, nextAccounts);
+            if (strictRwPersistence) { setRwError(""); setRwUncertain(false); signalPaymentSettingsUpdated(); }
+            else writePreviewPaymentAccounts(previewStorageKey, nextAccounts);
           }
         } catch (error) {
           const message = error instanceof Error && error.message === "__request_timeout__" ? labels.requestTimeout : error instanceof Error ? error.message : labels.failed;
-          if (!isRecoverablePaymentAccountError(message) && !options?.silent) {
+          if (strictRwPersistence) { if (revision === accountMutationRevision.current) setRwError(message); }
+          else if (!isRecoverablePaymentAccountError(message) && !options?.silent) {
             reportStatus(message, { popup: true });
           }
         } finally {
@@ -2894,13 +2906,14 @@ function PaymentPanel({
         }
       })();
     },
-    [labels.failed, labels.requestTimeout, previewStorageKey, reportStatus, setAccounts]
+    [labels.failed, labels.requestTimeout, previewStorageKey, reportStatus, setAccounts, strictRwPersistence]
   );
 
   useEffect(() => {
+    if (strictRwPersistence) return;
     const storedAccounts = readPreviewPaymentAccounts(previewStorageKey);
     if (storedAccounts.length > 0) setAccounts(storedAccounts);
-  }, [previewStorageKey, setAccounts]);
+  }, [previewStorageKey, setAccounts, strictRwPersistence]);
 
   useEffect(() => {
     loadAccounts({ silent: true });
@@ -2908,7 +2921,14 @@ function PaymentPanel({
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isBusy) return;
+    if (isBusy || (strictRwPersistence && (rwMutationLock.current || rwUncertain || isLoadingAccounts))) return;
+    if (strictRwPersistence) {
+      setRwError("");
+      if (!form.bank_name.trim() || !form.account_name.trim() || (form.qr_mode === "promptpay_link" ? !buildPromptPayPayload(form.promptpay_phone) : !form.qr_image_url.trim())) {
+        setRwError(lang === "th" ? "กรุณากรอกชื่อธนาคาร ชื่อบัญชี และพร้อมเพย์หรือภาพ QR ให้ครบถ้วน" : "Enter bank name, account name and valid PromptPay or QR image."); return;
+      }
+      rwMutationLock.current = true; accountMutationRevision.current++;
+    }
     const method = form.id ? "PATCH" : "POST";
     const startedAt = Date.now();
     setIsBusy(true);
@@ -2921,6 +2941,7 @@ function PaymentPanel({
             body: JSON.stringify(form)
           }, 8000)
         );
+        if (strictRwPersistence && !data?.account?.id) throw new Error("Payment account write not confirmed.");
         updateAccounts((current) => mergePaymentAccountUpdate(current, data.account));
         signalPaymentSettingsUpdated();
         await keepPopupVisible(startedAt);
@@ -2930,7 +2951,10 @@ function PaymentPanel({
       } catch (error) {
         const isTimeout = error instanceof Error && error.message === "__request_timeout__";
         const message = isTimeout ? labels.requestTimeout : error instanceof Error ? error.message : labels.failed;
-        if (isTimeout || isRecoverablePaymentAccountError(message)) {
+        if (strictRwPersistence) {
+          setRwError(isTimeout ? rwReadRequired : message);
+          setRwUncertain(true);
+        } else if (isTimeout || isRecoverablePaymentAccountError(message)) {
           const fallbackAccount = makePreviewPaymentAccount(form, fallbackBranchId);
           updateAccounts((current) => mergePaymentAccountUpdate(current, fallbackAccount));
           signalPaymentSettingsUpdated();
@@ -2943,22 +2967,25 @@ function PaymentPanel({
           reportStatus(message, { popup: true });
         }
       } finally {
+        rwMutationLock.current = false;
         setIsBusy(false);
       }
     })();
   }
 
   async function deleteAccount(account: PaymentAccountSettings, managerPin: string) {
-    if (isBusy) return;
+    if (isBusy || (strictRwPersistence && (rwMutationLock.current || rwUncertain || isLoadingAccounts))) return;
+    if (strictRwPersistence) { rwMutationLock.current = true; accountMutationRevision.current++; setRwError(""); }
     setIsBusy(true);
     try {
-      await readApiData<{ id: string; deleted: boolean }>(
+      const result = await readApiData<{ id: string; deleted: boolean }>(
         await fetchWithTimeout(`/api/pos/settings/payment-accounts?account_id=${encodeURIComponent(account.id)}`, {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ manager_pin: managerPin })
         }, 8000)
       );
+      if (strictRwPersistence && result?.deleted !== true) throw new Error("Payment account deletion not confirmed.");
       updateAccounts((current) => current.filter((item) => item.id !== account.id));
       signalPaymentSettingsUpdated();
       setDeleteTarget(null);
@@ -2966,7 +2993,8 @@ function PaymentPanel({
     } catch (error) {
       const isTimeout = error instanceof Error && error.message === "__request_timeout__";
       const message = isTimeout ? labels.requestTimeout : error instanceof Error ? error.message : labels.failed;
-      if (isTimeout || isRecoverablePaymentAccountError(message)) {
+      if (strictRwPersistence) { setRwError(isTimeout ? rwReadRequired : message); setRwUncertain(true); setDeleteTarget(null); }
+      else if (isTimeout || isRecoverablePaymentAccountError(message)) {
         updateAccounts((current) => current.filter((item) => item.id !== account.id));
         signalPaymentSettingsUpdated();
         setDeleteTarget(null);
@@ -2976,12 +3004,14 @@ function PaymentPanel({
         throw error;
       }
     } finally {
+      rwMutationLock.current = false;
       setIsBusy(false);
     }
   }
 
   function toggleAccount(account: PaymentAccountSettings) {
-    if (isBusy) return;
+    if (isBusy || (strictRwPersistence && (rwMutationLock.current || rwUncertain || isLoadingAccounts))) return;
+    if (strictRwPersistence) { rwMutationLock.current = true; accountMutationRevision.current++; setRwError(""); }
     const next = { ...paymentToForm(account), is_active: !account.is_active };
     setIsBusy(true);
     void (async () => {
@@ -2993,12 +3023,14 @@ function PaymentPanel({
             body: JSON.stringify(next)
           }, 8000)
         );
+        if (strictRwPersistence && !data?.account?.id) throw new Error("Payment account write not confirmed.");
         updateAccounts((current) => mergePaymentAccountUpdate(current, data.account));
         signalPaymentSettingsUpdated();
       } catch (error) {
         const isTimeout = error instanceof Error && error.message === "__request_timeout__";
         const message = isTimeout ? labels.requestTimeout : error instanceof Error ? error.message : labels.failed;
-        if (isTimeout || isRecoverablePaymentAccountError(message)) {
+        if (strictRwPersistence) { setRwError(isTimeout ? rwReadRequired : message); setRwUncertain(true); }
+        else if (isTimeout || isRecoverablePaymentAccountError(message)) {
           updateAccounts((current) => mergePaymentAccountUpdate(current, makePreviewPaymentAccount(next, fallbackBranchId)));
           signalPaymentSettingsUpdated();
           reportStatus(labels.saved, { popup: true });
@@ -3006,6 +3038,7 @@ function PaymentPanel({
           reportStatus(message, { popup: true });
         }
       } finally {
+        rwMutationLock.current = false;
         setIsBusy(false);
       }
     })();
@@ -3051,11 +3084,13 @@ function PaymentPanel({
             <p className="text-sm font-black text-slate-950">{labels.payments}</p>
             <p className="mt-1 text-xs font-semibold text-slate-500">{sortedAccounts.length} {labels.totalRecords}</p>
           </div>
-          <ActionButton onClick={openCreatePayment} disabled={!canManage || isBusy}>
+          {strictRwPersistence ? <ActionButton variant="plain" onClick={() => loadAccounts()} disabled={isBusy || isLoadingAccounts}>{lang === "th" ? "โหลดรายการใหม่" : "Reload accounts"}</ActionButton> : null}
+          <ActionButton onClick={openCreatePayment} disabled={!canManage || isBusy || (strictRwPersistence && (rwUncertain || isLoadingAccounts))}>
             <Icon name="plus" />
             {labels.addPaymentAccount}
           </ActionButton>
         </div>
+        {strictRwPersistence && rwError ? <p role="alert" className="px-4 py-2 text-sm font-bold text-red-700">{rwError}</p> : null}
         <div className="overflow-x-auto">
           <div className="min-w-[1260px]">
             <div className="grid grid-cols-[1.15fr_1fr_1fr_1fr_1fr_140px_120px] gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3 text-xs font-black text-slate-500">
@@ -3230,8 +3265,10 @@ function PaymentPanel({
             <input type="checkbox" checked={form.is_active} disabled={!canManage || isBusy} onChange={(event) => setForm((current) => ({ ...current, is_active: event.target.checked }))} />
             {labels.active}
           </label>
+          {strictRwPersistence && rwError ? <p role="alert" className="text-sm font-bold text-red-700">{rwError}</p> : null}
+          {strictRwPersistence && rwUncertain ? <ActionButton variant="plain" onClick={closePaymentForm} disabled={isBusy}>{lang === "th" ? "ปิดและโหลดรายการใหม่ก่อนลองอีกครั้ง" : "Close and reload accounts before retrying"}</ActionButton> : null}
           <div className="flex gap-2">
-            <ActionButton type="submit" disabled={!canManage || isBusy || isQrBusy}>
+            <ActionButton type="submit" disabled={!canManage || isBusy || isQrBusy || (strictRwPersistence && (rwUncertain || isLoadingAccounts))}>
               {isBusy ? labels.saving : labels.save}
             </ActionButton>
             <ActionButton variant="plain" onClick={closePaymentForm} disabled={isBusy || isQrBusy}>
@@ -3543,6 +3580,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
   const [pushSettingsOpen, setPushSettingsOpen] = useState(false);
   const [menuPolicy, setMenuPolicy] = useState<Record<string, boolean>>({});
   const [isCustom, setIsCustom] = useState(initialIsCustom);
+  const [rwPaymentPersistence, setRwPaymentPersistence] = useState(false);
   const [policyReady, setPolicyReady] = useState(false);
   const [policyError,setPolicyError]=useState(false);
   const [policyRetry,setPolicyRetry]=useState(0);
@@ -3566,17 +3604,18 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
     async function loadFeatures() {
       try {
         const response = await fetch("/api/pos/features?refresh=1", { cache: "no-store", credentials: "same-origin" });
-        const body = (await response.json().catch(() => null)) as { data?: { features?: Record<string, boolean>; menu_policy?: Record<string, boolean>; is_custom?: boolean } | null } | null;
+        const body = (await response.json().catch(() => null)) as { data?: { features?: Record<string, boolean>; menu_policy?: Record<string, boolean>; is_custom?: boolean; retail_wholesale?: boolean } | null } | null;
         if (!response.ok || !body?.data?.features || !body.data.menu_policy || typeof body.data.is_custom !== "boolean") throw new Error("POS menu policy unavailable");
         if (!cancelled) {
           setPolicyError(false);
           setEnabledFeatures(body.data.features);
           setMenuPolicy(body?.data?.menu_policy ?? {});
           setIsCustom(body?.data?.is_custom === true);
+          setRwPaymentPersistence(body.data.is_custom === true && body.data.retail_wholesale === true);
           setPolicyReady(true);
         }
       } catch {
-        if (!cancelled) {setPolicyReady(false);setPolicyError(true);setEnabledFeatures(null);setView("menu");setLanguagePopupOpen(false);setCurrencyPopupOpen(false);setMenuPlacementPopupOpen(false);setPushSettingsOpen(false);}
+        if (!cancelled) {setRwPaymentPersistence(false);setPolicyReady(false);setPolicyError(true);setEnabledFeatures(null);setView("menu");setLanguagePopupOpen(false);setCurrencyPopupOpen(false);setMenuPlacementPopupOpen(false);setPushSettingsOpen(false);}
       }
     }
     // Refresh the IT menu policy when staff returns to this tab after an IT
@@ -3760,6 +3799,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
             lang={lang}
             accounts={accounts}
             setAccounts={setAccounts}
+            strictRwPersistence={rwPaymentPersistence}
             branches={branches}
             onBack={() => setView("menu")}
             canManage={canManage}
