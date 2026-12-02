@@ -486,7 +486,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
           body: JSON.stringify({
             closing_cash: closingCashValue ?? undefined,
             quick_close: true,
-            clear_open_bills: opticalPolicyRef.current?.enabled ? false : clearOpenBills,
+            clear_open_bills: clearOpenBills,
             manager_pin: approvalPin.trim() || undefined
           })
         },
@@ -608,7 +608,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     setError(null);
     resetShiftBlocker();
     try {
-      await closeShift(parsed, approvalPin);
+      await closeShift(parsed, approvalPin, !opticalPolicyRef.current?.enabled);
       setManagerPin("");
       await logoutToBranchSelection();
     } catch (closeError) {
