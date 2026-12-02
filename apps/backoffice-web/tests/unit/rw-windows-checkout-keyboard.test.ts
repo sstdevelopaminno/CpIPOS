@@ -47,6 +47,14 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
    expect(rwKeyboardAction("cash",key(letter.toLowerCase(),"Key"+letter))).toBeNull();
   }
  });
+ it("preserves native Enter activation on focused payment controls",()=>{
+  const source=readFileSync(new URL("../../src/components/pos/pos-general-sale-table-controller.tsx",import.meta.url),"utf8");
+  const handler=source.slice(source.indexOf("const onRwCheckoutKey ="),source.indexOf("const onRwCheckoutKeyUp ="));
+  const guard='if (action.type === "confirm" && active?.closest("button,a[href],input,textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[contenteditable]:not([contenteditable=false])")) return;';
+  expect(handler).toContain(guard);
+  expect(handler.indexOf(guard)).toBeLessThan(handler.indexOf("event.preventDefault(); event.stopPropagation();"));
+  expect(handler).toContain('stage === "transfer" ? ".posui-btn--transfer-confirm" : ".posui-btn--cash-confirm"');
+ });
  it("uses only the existing buttons; protects scanner suffix, busy queue, disabled buttons and competing dialogs",()=>{
   const source=readFileSync(new URL("../../src/components/pos/pos-general-sale-table-controller.tsx",import.meta.url),"utf8");
   for(const snippet of [
