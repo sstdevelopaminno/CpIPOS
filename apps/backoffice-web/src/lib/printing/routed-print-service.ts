@@ -308,6 +308,7 @@ export async function queueRoutedSalesReceipt(args: {
       },
       metadata: {
         request_source: "pos_payment",
+        ...(rwThermal && args.session?.device_code && args.runtimeDeviceCode===args.session.device_code && asRecord(route.printer.metadata).target_runtime==="windows_native" && asRecord(route.printer.metadata).windows_device_code===args.session.device_code ? {rw_windows_fast_document:true} : {}),
         language_code: receiptLanguage,
         paper_width_mm: route.printer.paper_width_mm,
         payload_format: "receipt_html_v1",
@@ -413,6 +414,7 @@ export async function queueRoutedPaymentNotice(args: {
       },
       metadata: {
         request_source: "pos_payment_notice",
+        ...(rwNotice&&isBoundRwNoticeRoute(route)?{rw_windows_fast_document:true}:{}),
         language_code:language,
         document_type: "payment_notice",
         payment_status: "pending",
