@@ -47,3 +47,6 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-integrated-settlement-fixture.sql
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-shift-atomic-settlement-candidate.sql
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-integrated-settlement-assertions.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-booking-recovery-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-booking-recovery-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-booking-recovery-assertions.sql
