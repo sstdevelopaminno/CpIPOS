@@ -132,7 +132,7 @@ begin
         and p.request_group_id=case when p.method::text='bank_transfer' then v_request else v_request||':optical-cash' end))
      or v_order.paid_total is distinct from (select sum(p.amount) from public.payments p
        where p.tenant_id=p_tenant_id and p.branch_id=p_branch_id and p.order_id=p_order_id)
-     or v_order.paid_total is distinct from v_order.grand_total
+     or abs(v_order.paid_total-coalesce(round(v_order.grand_total,2),round(coalesce(v_order.total_amount,0),2)))>0.01
    then raise exception 'OPTICAL_PAYMENT_SPLIT_REPLAY_MISMATCH';end if;
    return query select v_request,v_order.paid_total,'completed'::text,true;return;
  end if;
