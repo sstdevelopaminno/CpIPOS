@@ -15,7 +15,8 @@ import {
   readCustomerDisplayV2PaymentState,
   resolveCustomerDisplayV2Phase,
   type CustomerDisplayV2Payload,
-  type CustomerDisplayV2PaymentState
+  type CustomerDisplayV2PaymentState,
+  type CoreDisplayPricing
 } from "@/lib/customer-display-v2";
 
 const CART_KEY = "pos_sales_cart_v012";
@@ -51,7 +52,7 @@ type SalesSnapshot = {
   } | null;
 };
 
-type DisplaySaleState = { cart: CartItem[]; orderNo: string | null; paymentOpen: boolean };
+type DisplaySaleState = { cart: CartItem[]; orderNo: string | null; paymentOpen: boolean; pricing?: CoreDisplayPricing; paymentState?: CustomerDisplayV2PaymentState|null };
 
 type ActiveOrder = {
   order_no?: string | null;
@@ -241,7 +242,9 @@ export function PosCustomerDisplayV2Publisher() {
       if ((window.localStorage.getItem(CUSTOMER_DISPLAY_V2_ENABLED_KEY) !== "1" && !isIntegratedWindowsWebPos())) return;
 
       const nowMs = Date.now();
-      const cart = latestSale?.cart ?? readJson<CartItem[]>(CART_KEY) ?? [];
+      const explicitPayment=latestSale?.paymentState;
+      const expiredPaid=explicitPayment?.phase==="paid"&&nowMs-Date.parse(explicitPayment.updated_at)>=CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS;
+      const cart = expiredPaid?[]:(latestSale?.cart ?? readJson<CartItem[]>(CART_KEY) ?? []);
       const activeOrder = latestSale ? { order_no: latestSale.orderNo } : readJson<ActiveOrder>(ACTIVE_ORDER_KEY);
       if (!snapshotCacheRef.current || nowMs - snapshotReadAtRef.current >= STATIC_CONTEXT_REFRESH_MS) {
         snapshotCacheRef.current = readJson<SalesSnapshot>(SALES_SNAPSHOT_KEY);
@@ -260,7 +263,7 @@ export function PosCustomerDisplayV2Publisher() {
       }
 
       const totalFromCart = roundMoney(cart.reduce((sum, item) => sum + normalizeNumber(item.quantity) * normalizeNumber(item.price), 0));
-      const pricing = readPosPricingSummary(totalFromCart);
+      const pricing = expiredPaid?{subtotal_amount:0,discount_amount:0,total_amount:0}:latestSale?.pricing??readPosPricingSummary(totalFromCart);
       const pricingSignature = JSON.stringify(pricing);
       if (previousPricingSignatureRef.current === null) {
         previousPricingSignatureRef.current = pricingSignature;
@@ -269,7 +272,7 @@ export function PosCustomerDisplayV2Publisher() {
         lastActivityAtMs = rememberActivity(nowMs);
       }
 
-      const paymentState = latestSale && !latestSale.paymentOpen ? null : readFreshPaymentState(nowMs);
+      const paymentState = explicitPayment!==undefined?(expiredPaid?null:explicitPayment):(latestSale && !latestSale.paymentOpen ? null : readFreshPaymentState(nowMs));
       const paymentSignature = paymentState
         ? JSON.stringify({ ...paymentState, updated_at: undefined })
         : "none";
@@ -377,7 +380,20 @@ export function PosCustomerDisplayV2Publisher() {
     const onSaleState = (event: Event) => {
       const detail = (event as CustomEvent<DisplaySaleState>).detail;
       if (!detail || !Array.isArray(detail.cart)) return;
+      // Core checkout snapshots supersede the DOM observer. Keep the original
+      // paid timestamp for repeated React renders of the same settled bill.
+      if(detail.paymentState?.phase==="paid"&&latestSale?.paymentState?.phase==="paid"&&detail.paymentState.order_no===latestSale.paymentState.order_no){
+        detail.paymentState={...detail.paymentState,updated_at:latestSale.paymentState.updated_at};
+      }
       latestSale = detail;
+      if(detail.paymentState!==undefined){
+        cancelPaidTimer();
+        window.localStorage.removeItem(CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY);
+        if(detail.paymentState?.phase==="paid"){
+          const remaining=Math.max(0,Date.parse(detail.paymentState.updated_at)+CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS-Date.now());
+          paidTimer=window.setTimeout(()=>{paidTimer=null;publishNow();},remaining);
+        }
+      }
       if (!detail.paymentOpen) {
         cancelPaidTimer();
         window.localStorage.removeItem(CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY);
@@ -385,6 +401,7 @@ export function PosCustomerDisplayV2Publisher() {
       publishNow();
     };
     const onPayment = (event: Event) => {
+      if(latestSale?.paymentState!==undefined)return;
       cancelPaidTimer();
       const detail = (event as CustomEvent<CustomerDisplayV2PaymentState | null>).detail;
       if (!detail) {

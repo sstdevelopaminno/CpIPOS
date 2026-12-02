@@ -175,3 +175,29 @@ export function subscribeCustomerDisplayUpdates(onWake: (channel: string) => voi
     bus?.close();
   };
 }
+
+/** Read-only display snapshot from the currently visible, committed cashier bill.
+ * No pricing mutation, payment request, receipt printing or entitlement grant. */
+export type CoreDisplayBill={order_no:string;items:CustomerDisplayV2ItemPayload[];total_amount:number;discount_amount?:number;tax_total?:number};
+export type CoreDisplayPricing={subtotal_amount:number;discount_amount:number;total_amount:number};
+export type CoreDisplaySaleState={cart:CustomerDisplayV2ItemPayload[];orderNo:string|null;paymentOpen:boolean;pricing:CoreDisplayPricing;paymentState:CustomerDisplayV2PaymentState|null};
+export function buildCoreDisplaySaleState(input:{
+ cart:CustomerDisplayV2ItemPayload[];orderNo:string|null;pricing:CoreDisplayPricing;
+ review:CoreDisplayBill|null;cash:CoreDisplayBill|null;transfer:CoreDisplayBill|null;
+ receipt:(CoreDisplayBill&{payment_method:"cash"|"bank_transfer";cash_received:number;change_amount:number})|null;
+ receiptSaved:boolean;tableUnavailable:boolean;cashReceived:number;qrUrl:string|null;nowIso:string;
+}):CoreDisplaySaleState{
+ const bill=input.receipt??input.cash??input.transfer??input.review;
+ const cart=(bill?bill.items:input.tableUnavailable?[]:input.cart).filter(item=>Number.isFinite(item.quantity)&&item.quantity>0);
+ const pricing=bill?{subtotal_amount:Number(cart.reduce((sum,item)=>sum+item.quantity*item.price,0).toFixed(2)),discount_amount:Number(bill.discount_amount??0),total_amount:bill.total_amount}:input.tableUnavailable?{subtotal_amount:0,discount_amount:0,total_amount:0}:input.pricing;
+ const orderNo=bill?.order_no??(input.tableUnavailable?null:input.orderNo);
+ let paymentState:CustomerDisplayV2PaymentState|null=null;
+ if(input.receipt&&input.receiptSaved){
+  paymentState={phase:"paid",order_no:input.receipt.order_no,total_amount:input.receipt.total_amount,cash_received:input.receipt.payment_method==="cash"?input.receipt.cash_received:null,change_amount:input.receipt.payment_method==="cash"?input.receipt.change_amount:null,payment_method:input.receipt.payment_method,payment_qr_url:null,updated_at:input.nowIso};
+ }else if(!input.receipt&&input.cash){
+  paymentState={phase:"cash",order_no:input.cash.order_no,total_amount:input.cash.total_amount,cash_received:input.cashReceived,change_amount:Math.max(0,Number((input.cashReceived-input.cash.total_amount).toFixed(2))),payment_method:"cash",payment_qr_url:null,updated_at:input.nowIso};
+ }else if(!input.receipt&&input.transfer){
+  paymentState={phase:"qr",order_no:input.transfer.order_no,total_amount:input.transfer.total_amount,cash_received:null,change_amount:null,payment_method:"bank_transfer",payment_qr_url:input.qrUrl,updated_at:input.nowIso};
+ }
+ return {cart,orderNo,paymentOpen:!!paymentState,pricing,paymentState};
+}

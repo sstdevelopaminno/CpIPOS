@@ -5,7 +5,7 @@ import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { RW_WINDOWS_SCAN_EVENT } from "@/lib/retail-wholesale/windows-scan-bridge";
-import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT } from "@/lib/customer-display-v2";
+import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT, buildCoreDisplaySaleState } from "@/lib/customer-display-v2";
 import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration, getCoreWindowsReceiptProfile, primeCoreSaleReceiptLogo } from "@/lib/printing/windows-local-printer-test";
 import Image from "next/image";
 import type { OrderType } from "@pos/shared-types";
@@ -2314,6 +2314,7 @@ export function PosSalesModule({
   const [modeSelectorOpen, setModeSelectorOpen] = useState(false);
   const [salesTopbarCollapsed, setSalesTopbarCollapsed] = useState(false);
   const [enabledFeatures, setEnabledFeatures] = useState<Record<string, boolean> | null>(null);
+  const [standardDisplayPolicy, setStandardDisplayPolicy] = useState(false);
   const [packageLockOpen, setPackageLockOpen] = useState(false);
   const [orderType, setOrderType] = useState<OrderType>("takeaway");
   const [submitting, setSubmitting] = useState(false);
@@ -2597,9 +2598,10 @@ export function PosSalesModule({
     async function loadFeatures() {
       try {
         const response = await fetch("/api/pos/features", { cache: "no-store" });
-        const body = (await response.json().catch(() => null)) as { data?: { features?: Record<string, boolean> } | null } | null;
+        const body = (await response.json().catch(() => null)) as { data?: { features?: Record<string, boolean>; is_custom?: boolean } | null } | null;
         if (!cancelled && !receivedFreshPolicy && response.ok) {
           setEnabledFeatures(body?.data?.features ?? {});
+          setStandardDisplayPolicy(body?.data?.is_custom === false);
         }
       } catch {
         if (!cancelled && !receivedFreshPolicy) setEnabledFeatures({});
@@ -2612,10 +2614,12 @@ export function PosSalesModule({
     const onFreshPolicy = (event: Event) => {
       const snapshot = (event as CustomEvent<{
         features?: Record<string, boolean>;
+        is_custom?: boolean;
       }>).detail;
       if (!snapshot?.features || typeof snapshot.features !== "object") return;
       receivedFreshPolicy = true;
       setEnabledFeatures(snapshot.features);
+      if(typeof snapshot.is_custom==="boolean")setStandardDisplayPolicy(snapshot.is_custom===false);
     };
     window.addEventListener("cpipos:pos-feature-policy-updated", onFreshPolicy);
     void loadFeatures();
@@ -4017,21 +4021,6 @@ export function PosSalesModule({
     };
   }, [transferSlipPreviewUrl]);
 
-  // Customer display receives committed React state without waiting for draft persistence.
-  useEffect(() => {
-    if (!isHydrated || typeof window === "undefined") return;
-    const timer = window.setTimeout(() => {
-      window.dispatchEvent(new CustomEvent(CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT, {
-        detail: {
-          cart,
-          orderNo: activeOrder?.order_no ?? null,
-          paymentOpen: Boolean(cashReviewOrder || transferReviewOrder || receiptSession)
-        }
-      }));
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [cart, activeOrder, cashReviewOrder, transferReviewOrder, receiptSession, isHydrated]);
-
   useEffect(() => {
     if (!isHydrated || typeof window === "undefined") return;
     if (cartPersistTimerRef.current !== null) {
@@ -5122,6 +5111,24 @@ export function PosSalesModule({
   const inetQrUrl = normalizeQrImageSource(inetPaymentIntent?.qr_code);
   const promptPayPhoneDisplay = formatPromptPayPhoneDisplay(activePromptPayPhone);
   const expectedPayeeName = (paymentAccount?.account_name || DEFAULT_PROMPTPAY_PAYEE).trim();
+  // All five ordinary sales modes use the selected bill's own snapshot,
+  // not the unrelated shopping cart or another table's bill-summary DOM.
+  const coreDisplay = standardDisplayPolicy && enabledFeatures?.customer_facing_display === true && !retailWholesale;
+  useEffect(() => {
+    if (!isHydrated || typeof window === "undefined") return;
+    const timer = window.setTimeout(() => {
+      const detail=coreDisplay?buildCoreDisplaySaleState({
+        cart,orderNo:activeOrder?.order_no??dineInSessionBillNo??null,
+        pricing:{subtotal_amount:subtotal,discount_amount:summaryDiscount,total_amount:total},
+        review:reviewOrder,cash:cashReviewOrder,transfer:transferReviewOrder,receipt:receiptSession,receiptSaved,
+        tableUnavailable:orderType==="dine_in"&&(tableBrowserOpen||tableSwitching||!selectedTable?.id),
+        cashReceived,qrUrl:visibleTransferPaymentMode==="inet_nops"?inetQrUrl:promptPayQrUrl,
+        nowIso:new Date().toISOString()
+      }):{cart,orderNo:activeOrder?.order_no??null,paymentOpen:Boolean(cashReviewOrder||transferReviewOrder||receiptSession)};
+      window.dispatchEvent(new CustomEvent(CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT,{detail}));
+    },0);
+    return ()=>window.clearTimeout(timer);
+  },[isHydrated,coreDisplay,cart,activeOrder,dineInSessionBillNo,subtotal,summaryDiscount,total,reviewOrder,cashReviewOrder,transferReviewOrder,receiptSession,receiptSaved,orderType,tableBrowserOpen,tableSwitching,selectedTable?.id,cashReceived,visibleTransferPaymentMode,inetQrUrl,promptPayQrUrl]);
   const currentTransferSlipSignature = `${activePaymentQrMode}:${activePaymentQrMode === "qr_image" ? paymentAccount?.qr_image_url ?? "" : activePromptPayPhone}:${transferPromptPayAmount}`;
   const transferSlipReverifyRequired =
     transferSlipVerified && transferSlipVerifiedAgainst !== null && transferSlipVerifiedAgainst !== currentTransferSlipSignature;
