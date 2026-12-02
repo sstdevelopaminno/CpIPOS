@@ -3,6 +3,7 @@ import {PosGuardError,requireActiveShift,requirePermission,requirePosSession} fr
 import {getSupabaseServiceClient} from "@/lib/supabase-admin";
 import {getTenantPosCurrencyCode} from "@/lib/server/custom-pos-currency";
 import {requireOpticalFinanceModule} from "@/lib/server/optical-finance-policy";
+import {loadPosRuntimeDevicePolicyForSession} from "@/lib/pos-device-status";
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Input={
@@ -26,6 +27,8 @@ export async function POST(request:Request){
   const scope=await requirePosSession();
   requirePermission(scope,"sale:create");
   const {shift}=await requireActiveShift(scope);
+  if(scope.session.role==="staff"&&shift.opened_by!==scope.session.user_id)return fail("optical_shift_owner_required","Staff must use their own shift.",403);
+  if((await loadPosRuntimeDevicePolicyForSession(scope.session)).block_sales)return fail("pos_device_unavailable","POS device is unavailable.",423);
   if(await getTenantPosCurrencyCode(scope.session.tenant_id)!=="LAK")
     return fail("optical_finance_currency_not_ready","Optical finance currently accepts LAK only.",403);
   const [workOrdersAllowed,depositsAllowed]=await Promise.all([
@@ -45,7 +48,7 @@ export async function POST(request:Request){
     !["cash","bank_transfer"].includes(body.method??""))
     return fail("optical_atomic_payment_invalid","Verify items, customer, LAK amount and request IDs.",422);
   if(typeof body.due_date!=="string"||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(body.due_date)||
-     !Number.isFinite(Date.parse(body.due_date+"T12:00:00+07:00"))){
+     !Number.isFinite(Date.parse(body.due_date+"T12:00:00+07:00"))||new Date(body.due_date+"T12:00:00+07:00").toISOString().slice(0,10)!==body.due_date){
      return fail("optical_due_date_required","กรุณาระบุวันนัดรับแว่นให้ถูกต้อง",422);
   }
   const transfer=body.method==="bank_transfer";
