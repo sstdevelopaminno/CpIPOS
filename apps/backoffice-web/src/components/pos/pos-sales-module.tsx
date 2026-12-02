@@ -1766,7 +1766,12 @@ async function fetchJsonWithTimeout<TBody extends ApiErrorBody>(
           requestUrl.includes("/api/pos/sales") || requestUrl.includes("/kitchen-dispatch")
         ) {
           wakeNativePrintAgent();
-          if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+          if(hasLocalWindowsPrintBridge()){
+            // Only a successful payment/notice POST can extend the bounded checkout burst.
+            const path=new URL(requestUrl,window.location.origin).pathname;
+            if(!body.error && (path==="/api/pos/payments" || path==="/api/pos/payment-notice"))window.dispatchEvent(new Event("cpi-windows-sale-print-wake"));
+            else window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+          }
         }
       }
       return { response, body };
@@ -5309,10 +5314,13 @@ export function PosSalesModule({
   }, [heldBillPool, normalizedHeldBillSearch]);
   useEffect(() => {
     if (!receiptSession) return;
+    // RW Windows uses the same durable agent-only auto print path. A hidden
+    // browser receipt frame competes with native rendering after payment.
+    if (retailWholesale && hasLocalWindowsPrintBridge()) return;
     // The native agent owns automatic core receipt printing; avoid a second hidden renderer during payment.
     if (hasCoreWindowsPrintAcceleration()) return;
     void primeReceiptPrintFrameRef.current(receiptSession).catch(() => undefined);
-  }, [receiptSession, lang, sellerName, shift?.status, quickMode, receiptLogoPath, receiptBranchLabel, receiptStoreName, receiptStoreAddress, receiptStorePhone]);
+  }, [receiptSession, lang, sellerName, shift?.status, quickMode, receiptLogoPath, receiptBranchLabel, receiptStoreName, receiptStoreAddress, receiptStorePhone, retailWholesale]);
 
   useEffect(() => {
     return () => {

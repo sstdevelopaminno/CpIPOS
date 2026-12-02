@@ -1,0 +1,561 @@
+{
+  "version": 1,
+  "group": "print-critical",
+  "baseline": "908aa46b1f3c8d260eac8881e56623131effce67",
+  "productionCheckpoint": "c5675ee2606c7c63703020d68bb7666314a5cc5e",
+  "status": "candidate-source-lock-not-physical-certification",
+  "files": [
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/billing/receipts/[receiptId]/route.ts",
+      "blob": "c6a789c5dff0f557d3dc10ce8be0e8c8c05c3940"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/optical/work-orders/[workOrderId]/payments/route.ts",
+      "blob": "65d7ecbc598fd0a7617029bbe488060ba39860ea"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts",
+      "blob": "b03feb5e277d089cd5308f0686dddbfb12091284"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/kitchen-dispatch/route.ts",
+      "blob": "986b4596c0bb11ac43aa0c6770f1f2c968a2de8a"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/pay/route.ts",
+      "blob": "d2b2fd120e9429aa9f30a0990227054672f96cab"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/payment-notice/route.ts",
+      "blob": "1d535747b36ced536fd2c70805fd37b20fa1e3f4"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/payments/inet/qr/route.ts",
+      "blob": "02a658928b2dc2d867813416ac2e48540aaa7df9"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/payments/inet/status/route.ts",
+      "blob": "c9d3c311c87d972ee1c7c324f12bf89387184396"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/payments/native-accounts/route.ts",
+      "blob": "b0050d74692b66fd165ea99b2a70d56f1dcd8d08"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
+      "blob": "935de5087bbf9a9bbbe6fc6647b35f496e26bed8"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/payments/slip-verify/route.ts",
+      "blob": "047900f206e545fce6cf33a7c2d65e8c596fdac4"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/receipts/[orderId]/reprint/route.ts",
+      "blob": "3f96fb5aeeedfac1c55b5987c842ccfa58a8ba95"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/receipts/bluetooth/route.ts",
+      "blob": "1de8b517f332f34afa5e0577c2329a946a1c3e2d"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/receipts/route.ts",
+      "blob": "0b326833e0529d6735a30a9d2ec47cf719d2dc08"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recycling/barcodes/print/route.ts",
+      "blob": "ea661a02f694742fa6c30d1cda6fde9076eb6442"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recycling/receipts/[id]/preview/route.ts",
+      "blob": "62dcb6e64587b5f6e8dd942a28272ae939beea7a"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recycling/receipts/[id]/print/route.ts",
+      "blob": "69c61109abc1d5712823e72e4e766adbc3e67710"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recycling/receipts/batch-preview/route.ts",
+      "blob": "5afd4c08eae674f55dca348c7ba5e9c54e67a269"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recycling/reports/print/route.ts",
+      "blob": "b4695db82a4e5df866fc5fac866443285024bdd1"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recycling/shifts/[shiftId]/open-print/route.ts",
+      "blob": "838a178d1e75cbd43cacb2fcc1838adf6d284d39"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recycling/shifts/current/route.ts",
+      "blob": "02e595bc85d39a52fe806abc0739b06870b79c45"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recycling/shifts/recover/route.ts",
+      "blob": "19e4549ebd7904297119b3d50b367f92154dcc57"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recycling/tax-invoices/[id]/preview/route.ts",
+      "blob": "cca1e72c32888d2e37a5e1f7696ef77360233b8e"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recycling/tax-invoices/route.ts",
+      "blob": "acc44949a92f8ddb63f017d23ac107ca92c54af0"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/sales-summary/print/route.ts",
+      "blob": "7f8774a1697e3d458a58bc032b871ba80ba6fdc7"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/settings/receipt-layout/route.ts",
+      "blob": "7e9b1c7c0302abbf502783afee0cfd0f9de394c1"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/shifts/[shiftId]/print/route.ts",
+      "blob": "26f9a00e4c174eef0d20cb688db1140391b8d057"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/shifts/clear-open-bills/route.ts",
+      "blob": "4c94e061beefa2036b5484f232c1bd9516eadbdb"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/shifts/close/route.ts",
+      "blob": "4a7e50307ee05d3dfe739d342d234d9f3c813faf"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/shifts/current/route.ts",
+      "blob": "1689dafea224f7a99342cb6f7ac280c56b9c81cd"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/shifts/history/route.ts",
+      "blob": "ff81dbfb5af113e36302b9825a0726307b12a2ca"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/shifts/join/route.ts",
+      "blob": "918523195908959f858cd98fece7f855dbe6d0e0"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/shifts/open/route.ts",
+      "blob": "d65876b78fc5b567a7d61231c22cc99bdd6f846c"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
+      "blob": "213ae66f772c148811a332a7d88395aef9b76701"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/tax-invoices/route.ts",
+      "blob": "c8e3437507541d1fcf5b449cfca882bfbfff10b4"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/windows-print/agent/route.ts",
+      "blob": "2ac46d17f548fb2d4b32a4499700bfbe07e3eb3a"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/windows-print/diagnostic/route.ts",
+      "blob": "2e942f92934e8f57861188efa3830778d7893eb3"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/preview/pos/shift/page.tsx",
+      "blob": "31c9ae5c59e8db4bee02da251f0fbd832edd8d42"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
+      "blob": "a1bd861b0d14fef0c8dbe518694451999d9c16af"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos-preview/pos-sales-summary-dashboard.tsx",
+      "blob": "dacb05bcec2da4734fc1f6b3be9bf81c25b3b710"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos-preview/sales-summary-print-dialog.tsx",
+      "blob": "6a3fb3fd40c0df850f2f59d409a4afcaaa984249"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-optical-customer-modal.tsx",
+      "blob": "71dc62acc5d1e686c6e3261cb78e74a18a0ae64d"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-optical-pickup-balance-dialog.tsx",
+      "blob": "ffa71bca591456dd8e15c69d978c01839ca5fc95"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
+      "blob": "062b051dd53273d150aafc5fc64d858df310910c"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
+      "blob": "948425de6e29cc09e1ae9195f3287413e34716b4"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
+      "blob": "858acb5135fe95c496b3f2c94859c9e8bdb6ef7b"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
+      "blob": "7de164d657fc131f72d7df35776020d76fd8ac5c"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-batch-print.tsx",
+      "blob": "523d844cf796ac47b3082c9ed0588fd721d5cd53"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-pos-workspace.tsx",
+      "blob": "7d0c5dd39e89e89398dec2dc6f38edd24c55f990"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-print-receipt-button.tsx",
+      "blob": "fb1b49b7d3d7a548fb9baf49a20ff42d8201817d"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-receipt-dialog.tsx",
+      "blob": "0d5dda0271d2778cad89d6264efc3af8edec1fe2"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-sales-content.tsx",
+      "blob": "09e52178c66750fceed919efc10faaa86d2800de"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-shift-control.tsx",
+      "blob": "36c00e6714b8d977a0e2fa8ab5fe6fe18685c762"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/recycling-summary-print-button.tsx",
+      "blob": "3e1c27d86a39b017c63f2b94760756192904ff07"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/table-qr-order-modal.tsx",
+      "blob": "99ddfaea555927db0236ef55c3a5cd7914418639"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/browser-bluetooth-print-agent.tsx",
+      "blob": "9a32c7e557011ec546e5852b01527a1f5a21c7dd"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/browser-print-agent-alert.tsx",
+      "blob": "aad8aa142c3f7ed0999796417efb395258deaca2"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/browser-print-agent-deploy-reset.tsx",
+      "blob": "20f6648348b26fe60d6cbb856e2d4888c71066b3"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/browser-print-agent-pos-host.tsx",
+      "blob": "17f50663b756bb556a6b1a663c9eaa67b62ccb1d"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/browser-print-agent-serial-recovery.tsx",
+      "blob": "7b27050c99d0034edd928f590cbfd99e9f39a01e"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/browser-print-agent-serial-setup-guard.tsx",
+      "blob": "5d4be22708afef109ad72ebc680b2b0df0871307"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/browser-print-agent.tsx",
+      "blob": "ba014056147ba35c2e93fc8a448544e85102a547"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/browser-print-shared.ts",
+      "blob": "a40022a069f8509936b3afd182e7336d3ba1735c"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/windows-native-print-agent.tsx",
+      "blob": "e643ba9b7bfc9ee038d101fefa5d1eb7a401a0ec"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/native-print-wake.ts",
+      "blob": "92fb80926910fe3b24a340e4c9ae3ce41d32774f"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/optical/optical-deposit-receipt-80mm.ts",
+      "blob": "08799009716c188dc1a2de7cf83ebec9bdd1cbf2"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/optical/optical-receipt-i18n.ts",
+      "blob": "f0ace45132fda86404bb54e81366e2a00c90e786"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos-api-feature-guard.ts",
+      "blob": "84b5764e3e0c59d62adc03c4d113dc5bd6b7b143"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos-feature-map.ts",
+      "blob": "04af9e40ab34c5e028fd5b3c19aa2ce8a76a0f82"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos-general-sale-mode.ts",
+      "blob": "1e99f9d567375fbb37c26c57e7ad564d577b46d5"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos-sales-mode-preferences.ts",
+      "blob": "44709622ee5fda8160c56f2ac832364c359a8fc8"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos-sales-modes.ts",
+      "blob": "38a8a49ef4ac890491c9afdcef19e559f54da70b"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/adapters/bluetooth-bridge-adapter.ts",
+      "blob": "084e93d0775eb46780b680c8465af2c0c63bfe41"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/adapters/bridge-timeout.ts",
+      "blob": "0339367505a28a910858412684f820dd9b8aafab"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/adapters/local-bridge-adapter.ts",
+      "blob": "5c27a88d1c4ac3761599c63566d1ff0191a1f0bb"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/adapters/network-escpos-adapter.ts",
+      "blob": "d91d3a5e243793dc3bcf3cba5e0c661579fa1221"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/adapters/star-webprnt-adapter.ts",
+      "blob": "d53fae1df9c6e2af1ebc72f37b5f85387f95b8f7"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/adapters/types.ts",
+      "blob": "3aaf9cacdb6664ce1ee4945ba75fee47d490f0f5"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/agent-runtime-routing.ts",
+      "blob": "b1875937e4d47ef44a8d668fa7244a99291c1362"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/bridge-contract.ts",
+      "blob": "0ab121d5a61cbd2ae1e52f4c0f1bdcfb498619d5"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/cash-drawer-controller-service.ts",
+      "blob": "ff666a0dca0f69a8a59f1fb91a1b8dcb2cd417b6"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/custom-agreement-document.ts",
+      "blob": "1e8bbe187ecb1012506e013707a37461db410db0"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/custom-receipt-layout.ts",
+      "blob": "b100f8d2a81373d17b0b86411c6212211115644f"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/drawer-event-agent-sync.ts",
+      "blob": "fa7c931ebe42289238408e752367a92a563a3abc"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/expense-voucher-logo.ts",
+      "blob": "d87ad4b6653012786532f950c48bdc6739118de4"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/finance-office-print-html.ts",
+      "blob": "83aeae3a0e7431ded76f66ac262d28b49b9a6b1a"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/kitchen-ticket-html-template.ts",
+      "blob": "1071485040a5b6af69af4f28f45638ec0e253bb4"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/office-document-html.ts",
+      "blob": "b1bd8adb07b6af2a49058da52895f119ab4fc64b"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/optical-work-order-print-client.ts",
+      "blob": "4d244da23578501619bf1f86dd890cb7f74c4f8e"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/payment-notice-html-template.ts",
+      "blob": "317f90afe5ce073cf6bc86b776e2189f966eef9a"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts",
+      "blob": "3b05b78dac19d3dc0b2d005b2b96cc035dd3d4c2"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/print-agent-heartbeat-metadata.ts",
+      "blob": "23209f3515de7fdee5e160630e800dc958053c6c"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/print-agent-service.ts",
+      "blob": "7fae385bed209ce1c3ae643443281fac98841b01"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/print-api-errors.ts",
+      "blob": "f50b5bae829aa0d8d779d92e25c06781ec7fac10"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/print-execution-data-plane.ts",
+      "blob": "4f5b60dab83caac654e72605625292647d6e5e0a"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/print-service.ts",
+      "blob": "d2992f61df153baea49e45be4effb198867a38e4"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/printer-device-registry.ts",
+      "blob": "2cd7efb86dcadd0ce4145275d0a83b10fb76bdf9"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/printer-mdm-auto-registry.ts",
+      "blob": "0b27c80aed74c77bbd515e5b107f3f82fcb44a64"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/printer-routing-service.ts",
+      "blob": "1151a635315164761c7b147c2c01280a0e72bc32"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/printer-settings-auth.ts",
+      "blob": "c091868b9fc8a3b4fe5599667c40e1a1cf65a68d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/receipt-history-lao.ts",
+      "blob": "28ea9d7277f73f3316bcca29f755f6e7caec7c4d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/receipt-html-template.ts",
+      "blob": "903249dba99bdff0cf5c2ecef80a650be88f3b9d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/receipt-text-localized.ts",
+      "blob": "5ed38b9494eaf9fc4fe19fe614aaf1c986b7504b"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-barcode-print-service.ts",
+      "blob": "16c82fd4741d59989d46cefd253322948e5ee3b7"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-batch-receipt-html.ts",
+      "blob": "b1fcca4c0e482c9fde4976ff317acdbc64da6c77"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-browser-thermal-css.ts",
+      "blob": "3fa4b3818112ab50a8e181748ec6e0e4d276d245"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-daily-shift-close-slip.ts",
+      "blob": "a2e440397f4bd09f20aa2eea787b214581148ac9"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-receipt-print-service.ts",
+      "blob": "7cf1603fbc1db623f30effc2d175705b5019b13e"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-report-print-service.ts",
+      "blob": "759794eda33c77508c33dd7774579ebb7d09816d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-shift-open-print-service.ts",
+      "blob": "bad41b47c8ba7ed2845554e869a0b4def1da5403"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/recycling-tax-receipt-note.ts",
+      "blob": "adbbbe16c3f5269bbed6804bb2b5dcea7539089f"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
+      "blob": "83add9ae03c898adfef1d9e2bb91e86a1f3cec60"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/rw-thermal-layout.ts",
+      "blob": "cf4faa5600b3dccf3a4c0ba80efa05439048dcd5"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/sales-summary-report-html.ts",
+      "blob": "ab8a4ab03b69d01d45c4b87addb669ec7a26d92a"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/subscription-receipt-html-template.ts",
+      "blob": "d7049ffb712fa88562dff76d0ba0b8724db18080"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/tax-invoice-print-service.ts",
+      "blob": "de10f0a6204da1e5117afd5152c56cef568db5c8"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-agent-request.ts",
+      "blob": "45a58010a454df6e81b12e22d4b5677ff5658132"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-core-print-scope.ts",
+      "blob": "d08a3c7c7a8065b094110aad1e0a960f0a6e6d78"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-local-printer-test.ts",
+      "blob": "68b9dff4e195fcb6fd561ff9f9e51cec591bae16"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-print-job-policy.ts",
+      "blob": "90086ea216c812a1e108e6c8eab85b5e36b5c9a4"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-spool-ack-recovery.ts",
+      "blob": "caf2ad623a71447b5f31186ff2b254535863cf11"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-thermal-profile-service.ts",
+      "blob": "b1179ebf7ab3c3e63a291313462fae50348c861d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-thermal-profile.ts",
+      "blob": "840f696bec76074752a25f81ce252c83b691f1a7"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/product-profile-policy.ts",
+      "blob": "7ed616da411b3ced599337fd9966a296286d1fcb"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/recycling-barcode-print-layout.ts",
+      "blob": "137c040189558afde0803d0a630dc53670236c74"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/retail-wholesale/profile.ts",
+      "blob": "c18649e0bd38fdff5919b68608f450a6059c1c52"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/server/custom-stock-ui-policy.ts",
+      "blob": "820ca805ed430fd8b7a1d5c023f5557d924a30c8"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/services/kitchen-routing-service.ts",
+      "blob": "8f8edac3127eb123248b296929f913dcbc51992f"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/subscription-catalog.ts",
+      "blob": "e30065741faf840ef1d4fe310af917c282b476c1"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/table-qr-ordering.ts",
+      "blob": "aabaa49a00170104d4a91255f0f81036222163f4"
+    },
+    {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/MainActivity.kt",
+      "blob": "620e19c6aa260ebbbc856a8942778e0fe43526a9"
+    },
+    {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt",
+      "blob": "e981f33c2d5382f377c74bf347247bf65bf659d3"
+    },
+    {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosMdmAgent.kt",
+      "blob": "848e97bf139355fa94a91961b2f4aec736e98826"
+    },
+    {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosPrintAgent.kt",
+      "blob": "848df7dfdbb4ffb19587d65d4559f36f5b77511d"
+    },
+    {
+      "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/LocalPrintBridge.cs",
+      "blob": "37a4b03889e836539ff60103d6593e535419a1bd"
+    },
+    {
+      "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/MainForm.cs",
+      "blob": "957041ff588f44f5fa67f4a883b35eaa4b3bde4a"
+    },
+    {
+      "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/NativePosForm.cs",
+      "blob": "7b2c65f09579bd2664ba58dac52ef7df9d991817"
+    },
+    {
+      "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/WarmHtmlReceiptPrinter.cs",
+      "blob": "960ba3b469f8a9ba182ce3bfe689186687d5d0ba"
+    }
+  ]
+}
