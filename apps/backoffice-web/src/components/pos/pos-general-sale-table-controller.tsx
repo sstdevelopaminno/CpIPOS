@@ -463,7 +463,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       if (dialog) {
         const modal = dialog.querySelector<HTMLElement>(".posui-payment-modal");
         const stage: RwKeyboardStage | null = modal?.classList.contains("posui-payment-modal--review-bill") ? "review"
-          : modal?.classList.contains("posui-payment-modal--cash") ? "cash"
+          : modal?.classList.contains("posui-payment-modal--cash") && !modal.classList.contains("posui-discount-popup") && modal.querySelector(".posui-btn--cash-confirm") ? "cash"
           : modal?.classList.contains("posui-payment-modal--transfer-qr-only") ? "transfer" : null;
         if (!stage || !modal) return;
         const action = rwKeyboardAction(stage, event);
@@ -1504,7 +1504,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         const dialogs = visibleRwDialogs();
         const active = document.activeElement;
         if (dialogs.length === 1 && (active === scannerInput || active === document.body || active === document.documentElement)) {
-          const modal = dialogs[0].querySelector<HTMLElement>(".posui-payment-modal--review-bill, .posui-payment-modal--cash, .posui-payment-modal--transfer-qr-only");
+          const modal = dialogs[0].querySelector<HTMLElement>(".posui-payment-modal--review-bill, .posui-payment-modal--cash:not(.posui-discount-popup):has(.posui-btn--cash-confirm), .posui-payment-modal--transfer-qr-only");
           if (modal) { modal.tabIndex = -1; modal.focus({ preventScroll: true }); scannerNeedsInitialFocus = true; }
         }
       }
