@@ -433,30 +433,84 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     let groceryScanTimer: number | null = null;
     let groceryLastKeyAt = 0;
     let groceryFastKeyCount = 0;
+    let rwLetterTimer: number | null = null;
+    let rwCheckoutQuietUntil = 0;
+    const clearRwLetterTimer = () => {
+      if (rwLetterTimer !== null) window.clearTimeout(rwLetterTimer);
+      rwLetterTimer = null;
+    };
     let quantityRevision = 0;
     const scanQueue: Array<{ code: string; quantity: number; quantityRevision: number }> = [];
     const lookupProductsById = new Map<string, GeneralSaleLookupProduct>();
     const copy = generalSaleUi[lang];
 
-    const rwWindowsScannerTerminatorMode = () => !destroyed && rwWindowsKeyboardEnabled({
+    const rwWindowsScannerMode = () => !destroyed && rwWindowsKeyboardEnabled({
       authorized: accessResolved && generalSaleAllowed && retailWholesale,
       active: generalSaleActive, optical: opticalActive,
       reactMode: document.querySelector(".posui-sales-topbar")?.getAttribute("data-pos-react-sales-mode") ?? null,
       visible: document.visibilityState === "visible", platform: navigator.platform, userAgent: navigator.userAgent
     });
-    const rwWindowsShortcutsEnabled = () => rwKeyboardGrantCurrent && rwWindowsScannerTerminatorMode();
-    const visibleRwDialogs = () => Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog[open], .posui-mode-selector-backdrop, [data-testid="pos-startup-mode-gate"]'))
-      .filter(node => node.getClientRects().length > 0);
+    const rwWindowsShortcutsEnabled = () => rwKeyboardGrantCurrent && rwWindowsScannerMode();
+    const rwCashNoticeSelector = 'div.fixed.inset-0[class~="z-[220]"]';
+    const isRwCashNotice = (node:HTMLElement) => node.matches(rwCashNoticeSelector) &&
+      /^(แจ้งเตือนการชำระเงิน|Payment notice)$/i.test(node.querySelector("h3")?.textContent?.trim()??"");
+    const visibleRwDialogs = () => Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog[open], .posui-mode-selector-backdrop, [data-testid="pos-startup-mode-gate"], '+rwCashNoticeSelector))
+      .filter(node => node.getClientRects().length > 0 && (!node.matches(rwCashNoticeSelector) || isRwCashNotice(node)));
     const clickRwButton = (button: HTMLButtonElement | null | undefined) => {
       if (!button || button.disabled || button.getAttribute("aria-disabled") === "true" || button.getClientRects().length === 0) return;
       button.click();
     };
+    const rwSalesActionButton = (action: string) => {
+      const group = document.querySelector('[data-testid="pos-grocery-bill-actions"]');
+      const labels = {hold:["พักบิล","Hold bill"],held:["บิลพัก","Held bills"],member:["สมาชิก","Member"],discount:["ส่วนลด","Discount"],drawer:["เปิดลิ้นชัก","Open drawer"]};
+      if (!(action in labels)) return null;
+      const names = labels[action as keyof typeof labels];
+      const buttons = Array.from(group?.querySelectorAll<HTMLButtonElement>("button") ?? [])
+        .filter(button => names.includes(button.querySelector("span:last-child")?.textContent?.trim() ?? ""));
+      return buttons.length === 1 ? buttons[0] : null;
+    };
+    // Only known dismiss controls; never click an arbitrary primary/cancel-sale button.
+    const rwPopupCloseButton = (dialog: HTMLElement) => {
+      const selectors = [".posui-btn--review-close", ".posui-transfer-modal__close",
+        ".posui-mode-selector__close", ".posui-held-modal__header > button",
+        ".posui-pin-modal__close", ".posui-cart-drawer__header > button",
+        ".posui-menu-manager__header > button",
+        ".posui-stock-alert__actions > button"];
+      for (const selector of selectors) {
+        const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>(selector)).filter(b=>b.getClientRects().length>0);
+        if (buttons.length === 1) return buttons[0];
+        if (buttons.length > 1) return null;
+      }
+      // Ordinary payment/receipt/member headers can have multiple actions;
+      // only a uniquely identified close label is safe, never confirm/apply.
+      const dismiss = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).filter(b=>
+        b.getClientRects().length>0 && /^(ปิด|ปิดหน้าต่าง|ปิด POP UP|Close|ປິດ|x|×)$/i.test(b.textContent?.trim()??""));
+      if (dismiss.length === 1) return dismiss[0];
+      if (isRwCashNotice(dialog)) {
+        const ok = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).filter(b=>
+          b.getClientRects().length>0 && /^(ตกลง|OK)$/i.test(b.textContent?.trim()??""));
+        if (ok.length === 1) return ok[0];
+      }
+      return null;
+    };
     let rwShiftTarget: { modal: HTMLElement; code: string } | null = null;
     const resetRwShift = () => { rwShiftTarget = null; };
     const onRwCheckoutKey = (event: KeyboardEvent) => {
+      clearRwLetterTimer();
       if (event.key !== "Shift" || event.ctrlKey || event.altKey || event.metaKey) resetRwShift();
       if (!rwWindowsShortcutsEnabled() || event.defaultPrevented) { resetRwShift(); return; }
       const dialogs = visibleRwDialogs();
+      if (event.key === "Escape" && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey && dialogs.length) {
+        // Never close an underlying window while a PIN/other overlay is on top.
+        const hit = document.elementFromPoint(window.innerWidth / 2,window.innerHeight / 2);
+        const top = hit ? dialogs.filter(node=>node.contains(hit)).at(-1) : null;
+        const close = top && rwPopupCloseButton(top);
+        if (close) {
+          event.preventDefault(); event.stopPropagation();
+          if (!event.repeat) { clickRwButton(close); scannerNeedsInitialFocus = true; }
+        }
+        return;
+      }
       if (dialogs.length > 1) return; // PIN, errors and other overlays retain their own keyboard behavior.
       const dialog = dialogs[0];
       const active = document.activeElement;
@@ -497,29 +551,38 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       // Enter activates the focused sales control normally. Only the scanner
       // or neutral page focus may invoke the global checkout shortcut.
       if (action.type === "checkout" && active !== scannerInput && active?.closest("button,a[href],input,textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[contenteditable]:not([contenteditable=false])")) return;
-      // Escape exits the SKU field without clearing it; the cashier can
-      // then use letter shortcuts without intercepting an alphanumeric HID scan.
-      // A completed barcode remains Enter-to-checkout from the scanner.
-      // Nonempty input always belongs to the scanner, including its Enter suffix.
-      // Only a separate Enter with empty input can reach the existing checkout button.
+      // A solitary shortcut letter is deferred briefly in the focused scanner:
+      // an incoming second character or HID terminator cancels it and preserves the SKU.
+      // Never route an Enter suffix to checkout while a scan is pending or settling.
       if (!scannerInput?.isConnected || (active !== scannerInput && active !== document.body && active !== document.documentElement && !active?.closest("[data-testid=\"pos-grocery-bill-actions\"]"))) return;
       if (scannerInput.value.trim()) return;
-      if (action.type !== "checkout" && active === scannerInput) return;
+      if (action.type !== "checkout" && active === scannerInput) {
+        if (event.repeat || scanBusy || scanQueue.length || groceryScanTimer !== null) return;
+        const field = scannerInput;
+        const expected = asciiKeyFromScannerCode(event.code,event.key,event.shiftKey) ?? event.key;
+        if (expected.length !== 1) return;
+        rwLetterTimer = window.setTimeout(() => {
+          rwLetterTimer = null;
+          if (!rwWindowsShortcutsEnabled() || visibleRwDialogs().length || document.activeElement !== field ||
+              !field.isConnected || field.value !== expected || scanBusy || scanQueue.length || groceryScanTimer !== null) return;
+          const button = rwSalesActionButton(action.type);
+          if (!button || button.disabled || button.getAttribute("aria-disabled")==="true" || !button.getClientRects().length) return;
+          field.value = "";
+          groceryFastKeyCount = 0;
+          clickRwButton(button);
+          scannerNeedsInitialFocus = true;
+        }, 180);
+        return;
+      }
       event.preventDefault(); event.stopPropagation();
       if (event.repeat || scanBusy || scanQueue.length > 0 || groceryScanTimer !== null) return;
-      if (scannerStatus?.dataset.tone === "error") return;
       if (action.type === "checkout") {
+        if (window.performance.now() < rwCheckoutQuietUntil || scannerStatus?.dataset.tone === "error") return;
         const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".posui-page .posui-btn--checkout")).filter(button => button.getClientRects().length > 0);
         if (buttons.length === 1) clickRwButton(buttons[0]);
         return;
       }
-      const group = document.querySelector('[data-testid="pos-grocery-bill-actions"]');
-      const labels = {hold:["พักบิล","Hold bill"],held:["บิลพัก","Held bills"],member:["สมาชิก","Member"],discount:["ส่วนลด","Discount"],drawer:["เปิดลิ้นชัก","Open drawer"]};
-      if (!(action.type in labels)) return;
-      const names = labels[action.type as keyof typeof labels];
-      const buttons = Array.from(group?.querySelectorAll<HTMLButtonElement>("button") ?? [])
-        .filter(button => names.includes(button.querySelector("span:last-child")?.textContent?.trim() ?? ""));
-      if (buttons.length === 1) clickRwButton(buttons[0]);
+      clickRwButton(rwSalesActionButton(action.type));
     };
 
     const onRwCheckoutKeyUp = (event: KeyboardEvent) => {
@@ -587,6 +650,8 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       if (groceryScanTimer !== null) window.clearTimeout(groceryScanTimer);
       groceryScanTimer = null;
       groceryFastKeyCount = 0;
+      clearRwLetterTimer();
+      rwCheckoutQuietUntil = 0;
       if (opticalBillScanTimer !== null) {
         window.clearTimeout(opticalBillScanTimer);
         opticalBillScanTimer = null;
@@ -833,6 +898,10 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         return;
       }
       if (!fromRetailQueue) input.value = "";
+      if (!fromRetailQueue && rwWindowsScannerMode()) {
+        clearRwLetterTimer();
+        rwCheckoutQuietUntil = window.performance.now() + 500;
+      }
       opticalPastedCode = false;
       if (!opticalActive) focusRetailScanner(document, input);
       if (scanBusy) {
@@ -1023,6 +1092,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       input.maxLength = 128;
       input.className = "posui-payment-modal__input min-w-0 flex-1";
       input.placeholder = opticalActive ? copy.opticalPlaceholder : copy.groceryPlaceholder;
+      if (!opticalActive && rwWindowsScannerMode()) input.placeholder = lang === "th" ? "ยิงบาร์โค้ดอัตโนมัติ / กรอก SKU" : lang === "lo" ? "ສະແກນບາໂຄດ / SKU" : "Scan barcode automatically / enter SKU";
       input.setAttribute("aria-label", copy.skuAria);
       input.setAttribute("data-pos-general-sale-sku", "1");
       const submit = document.createElement("button");
@@ -1093,25 +1163,28 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
           if (event.key === "Enter") event.stopPropagation();
         });
         input.addEventListener("input", (event) => {
+          if (rwLetterTimer !== null && input.value.length !== 1) clearRwLetterTimer();
           if (groceryScanTimer !== null) window.clearTimeout(groceryScanTimer);
           groceryScanTimer = null;
           const raw = input.value.trim();
           const paste = event instanceof InputEvent &&
             (event.inputType === "insertFromPaste" || (event.data?.length ?? 0) >= 4);
-          // RW Windows uses the explicit scanner Enter/Tab terminator. Disabling
-          // idle auto-submit here avoids mistaking a late HID Enter for checkout.
-          if (rwWindowsScannerTerminatorMode()) return;
-          if (!raw || raw.length < 4 || (!paste && groceryFastKeyCount < 5)) return;
+          // Restore automatic HID burst submission for authorized RW Windows,
+          // including scanners with no suffix. Ordinary SD behavior is unchanged.
+          const rw = rwWindowsScannerMode();
+          if (!raw || raw.length < 4 || (!paste && (rw ? groceryFastKeyCount < 4 : groceryFastKeyCount < 5))) return;
           // Single lookup after a completed scan burst (or paste), never one
           // request per character. A manual SKU remains Enter-to-confirm.
           groceryScanTimer = window.setTimeout(() => {
             groceryScanTimer = null;
-            if (destroyed || opticalActive || !generalSaleActive || rwWindowsScannerTerminatorMode() || input.value.trim() !== raw) return;
+            if (destroyed || opticalActive || !generalSaleActive || input.value.trim() !== raw) return;
+            if (rw && (!rwWindowsShortcutsEnabled() || visibleRwDialogs().length)) return;
             groceryFastKeyCount = 0;
             void submitScan(raw, status, input, submit);
-          }, paste ? 0 : OPTICAL_SCAN_IDLE_MS);
+          }, paste ? 0 : rw ? 120 : OPTICAL_SCAN_IDLE_MS);
         });
         input.addEventListener("blur", () => {
+          clearRwLetterTimer();
           if (groceryScanTimer !== null) window.clearTimeout(groceryScanTimer);
           groceryScanTimer = null;
           groceryFastKeyCount = 0;

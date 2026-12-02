@@ -49,7 +49,7 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
  });
  it("preserves native Enter activation on focused payment controls",()=>{
   const source=readFileSync(new URL("../../src/components/pos/pos-general-sale-table-controller.tsx",import.meta.url),"utf8");
-  const handler=source.slice(source.indexOf("const onRwCheckoutKey ="),source.indexOf("const onRwCheckoutKeyUp ="));
+  const handler=source.slice(source.indexOf("      if (dialog) {",source.indexOf("const onRwCheckoutKey =")),source.indexOf("const onRwCheckoutKeyUp ="));
   const guard='if (action.type === "confirm" && active?.closest("button,a[href],input,textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[contenteditable]:not([contenteditable=false])")) return;';
   expect(handler).toContain(guard);
   expect(handler.indexOf(guard)).toBeLessThan(handler.indexOf("event.preventDefault(); event.stopPropagation();"));
@@ -63,17 +63,25 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
   expect(handler).toContain(guard);
   expect(handler.indexOf(guard)).toBeLessThan(handler.indexOf("event.preventDefault(); event.stopPropagation();"));
   expect(handler).toContain("if (scannerInput.value.trim()) return;");
-  expect(handler).toContain('if (action.type !== "checkout" && active === scannerInput) return;');
+  expect(handler).toContain('if (action.type !== "checkout" && active === scannerInput) {');
   expect(handler).toContain('.posui-btn--checkout');
  });
  it("uses only the existing buttons; protects scanner suffix, busy queue, disabled buttons and competing dialogs",()=>{
   const source=readFileSync(new URL("../../src/components/pos/pos-general-sale-table-controller.tsx",import.meta.url),"utf8");
   for(const snippet of [
    "body.data.is_custom === true && body.data.retail_wholesale === true",
-   "rwKeyboardGrantCurrent && rwWindowsScannerTerminatorMode()",
+   "rwKeyboardGrantCurrent && rwWindowsScannerMode()",
    "if (scannerInput.value.trim()) return;",
    "if (event.repeat || scanBusy || scanQueue.length > 0 || groceryScanTimer !== null) return;",
-   "if (rwWindowsScannerTerminatorMode()) return;",
+   "const rw = rwWindowsScannerMode();",
+   "rw ? groceryFastKeyCount < 4 : groceryFastKeyCount < 5",
+   "paste ? 0 : rw ? 120 : OPTICAL_SCAN_IDLE_MS",
+   "rwCheckoutQuietUntil = window.performance.now() + 500",
+   "window.performance.now() < rwCheckoutQuietUntil",
+   "field.value !== expected",
+   "clearRwLetterTimer();",
+   ".posui-pin-modal__close", ".posui-held-modal__header > button", ".posui-cart-drawer__header > button",
+   "document.elementFromPoint(window.innerWidth / 2,window.innerHeight / 2)",
    "if (dialogs.length > 1) return;",
    "button.disabled || button.getAttribute",
    "if (event.repeat) return;",
@@ -88,7 +96,7 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
    'document.addEventListener("keyup", onRwCheckoutKeyUp, true)',
    'document.removeEventListener("keyup", onRwCheckoutKeyUp, true)',
    "!target.modal.isConnected || !dialogs[0].contains(target.modal)",
-   'if (action.type !== "checkout" && active === scannerInput) return;',
+   'if (action.type !== "checkout" && active === scannerInput) {',
    'input.blur(); return;'
   ])expect(source).toContain(snippet);
  });

@@ -1,4 +1,5 @@
 import { formatPosItemNotesForDisplay } from "@/lib/pos-item-notes";
+import { rwThermalLayout } from "./rw-thermal-layout";
 
 export type PaymentNoticeItem = {
   name: string;
@@ -10,6 +11,8 @@ export type PaymentNoticeItem = {
 
 export type PaymentNoticeHtmlInput = {
   paperWidthMm: 58 | 80;
+  /** Server-authorized, device-bound RW only; other notices retain legacy layout. */
+  rwThermal?: { thermalPrintableWidthMm?: number; thermalOffsetMm?: number };
   languageCode?: "th" | "en" | "lo";
   currencyCode?: "THB" | "LAK";
   storeName: string;
@@ -73,6 +76,9 @@ export function renderPaymentNoticeHtml(input: PaymentNoticeHtmlInput) {
   const layout = paper === 58
     ? { printableMm: 45, basePx: 12.75, titlePx: 16, grandPx: 17, qrMm: 36, logoMaxWidthMm: 30, qtyMm: 8.5, totalMm: 16.5 }
     : { printableMm: 56, basePx: 13.5, titlePx: 19, grandPx: 19, qrMm: 48, logoMaxWidthMm: 42, qtyMm: 11, totalMm: 22 };
+  const rw = input.rwThermal ? rwThermalLayout(paper,input.rwThermal.thermalPrintableWidthMm,input.rwThermal.thermalOffsetMm) : null;
+  const printableMm = rw?.width ?? layout.printableMm;
+  const leftMm = rw?.left ?? 1;
   const logoUrl = clean(input.logoUrl) ?? DEFAULT_RECEIPT_LOGO_URL;
   const storeName = clean(input.storeName) ?? clean(input.branchName) ?? "CpIPOS";
   const tableLabel = clean(input.tableLabel);
@@ -97,7 +103,7 @@ export function renderPaymentNoticeHtml(input: PaymentNoticeHtmlInput) {
     @page { size: ${paper}mm auto; margin: 0; }
     html, body { margin: 0; padding: 0; width: ${paper}mm; background: #fff; color: #000; font-family: "Noto Sans Thai", "Tahoma", "Segoe UI", sans-serif; }
     * { box-sizing: border-box; }
-    .notice { --notice-paper-width-mm: ${paper}; --notice-printable-width-mm: ${layout.printableMm}; width: ${layout.printableMm}mm; margin: 0 0 0 1mm; padding: 1.2mm 0 2mm; font-size: ${layout.basePx}px; line-height: 1.3; }
+    .notice { --notice-paper-width-mm: ${paper}; --notice-printable-width-mm: ${printableMm}; width: ${printableMm}mm; margin: 0 0 0 ${leftMm}mm; padding: 1.2mm 0 2mm; font-size: ${layout.basePx}px; line-height: 1.3; }
     .center { text-align: center; overflow-wrap: anywhere; word-break: break-word; }
     .logo { max-width: ${layout.logoMaxWidthMm}mm; max-height: 12mm; object-fit: contain; }
     .store { font-size: ${layout.titlePx}px; font-weight: 900; }
@@ -122,6 +128,7 @@ export function renderPaymentNoticeHtml(input: PaymentNoticeHtmlInput) {
     .qr { display: block; width: ${layout.qrMm}mm; height: ${layout.qrMm}mm; margin: 0 auto; object-fit: contain; image-rendering: pixelated; }
     .scan { font-weight: 900; margin-top: .8mm; }
     .hr { border-top: 1px dashed #111; margin: 1.2mm 0; }
+    ${rw ? `.notice{box-sizing:border-box;padding-inline:1mm;overflow-wrap:anywhere}.notice table{max-width:100%;table-layout:fixed}.notice img{max-width:100%;height:auto}.notice .qr{width:min(${layout.qrMm}mm,100%);height:auto;aspect-ratio:1}.notice .col-name{overflow-wrap:anywhere;word-break:break-word}.notice .col-qty{width:18%;overflow-wrap:anywhere}.notice .col-total{width:32%;overflow-wrap:anywhere;word-break:break-word}` : ""}
   </style>
 </head>
 <body>
