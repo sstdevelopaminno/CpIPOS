@@ -23,6 +23,10 @@ do $$declare r record;begin
   update public.orders set cash_received=151,change_amount=51 where id=public.fixture_id(94);
   raise exception 'OPEN_SHIFT_TENDER_CHANGED';
  exception when raise_exception then if sqlerrm<>'OPTICAL_RECEIPT_TENDER_IMMUTABLE' then raise;end if;end;
+ -- A split sale's cash snapshot is based on cash tender, not the order total.
+ update public.orders set cash_received=70,change_amount=10 where id=public.fixture_id(95);
+ if not exists(select 1 from public.orders where id=public.fixture_id(95) and cash_received=70 and change_amount=10)
+ then raise exception 'SPLIT_CASH_SNAPSHOT_FAILED';end if;
  update public.shifts set status='closed',expected_cash=170,actual_cash=170,closing_cash=170 where id=public.fixture_id(90);
  begin
   update public.orders set cash_received=151,change_amount=51 where id=public.fixture_id(94);

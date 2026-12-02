@@ -63,7 +63,10 @@ begin
     end if;
     perform app.optical_lock_shift_write_v1(old.shift_id,old.tenant_id,old.branch_id);
     if new.cash_received is null or new.change_amount is null or new.cash_received<0 or new.change_amount<0
-      or new.cash_received-new.change_amount is distinct from new.paid_total
+      or new.cash_received-new.change_amount is distinct from (
+        select coalesce(sum(p.amount),0) from public.payments p
+        where p.order_id=old.id and p.tenant_id=old.tenant_id and p.branch_id=old.branch_id
+          and p.method::text='cash' and p.status='paid')
       then raise exception 'OPTICAL_RECEIPT_TENDER_INVALID'; end if;
   end if;
   if tg_op='UPDATE' and
