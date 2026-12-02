@@ -2,7 +2,7 @@
 -- Historical shifts and unknown currencies require separate audited reconciliation.
 create or replace function public.optical_resume_pending_cash_v1(
  p_tenant_id uuid,p_branch_id uuid,p_shift_id uuid,p_order_id uuid,p_actor uuid,
- p_session_id uuid,p_request_id text,p_cash_received numeric,p_confirm_cash_received boolean
+ p_session_id uuid,p_request_id text,p_cash_received numeric,p_expected_due numeric,p_confirm_cash_received boolean
 ) returns table(order_id uuid,order_status text,total_paid numeric,cash_received numeric,change_amount numeric,duplicate_request boolean)
 language plpgsql security invoker
 set search_path=pg_catalog,public,app
@@ -22,7 +22,9 @@ begin
  if current_user<>'service_role' then raise exception 'OPTICAL_RESUME_SERVICE_ROLE_REQUIRED';end if;
  if p_tenant_id is null or p_branch_id is null or p_shift_id is null or p_order_id is null or p_actor is null or p_session_id is null
   or p_confirm_cash_received is distinct from true or p_request_id is null
-  or p_request_id !~ '^[0-9a-fA-F-]{36}$'
+  or p_request_id !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+  or p_expected_due is null or p_expected_due::text in ('NaN','Infinity','-Infinity')
+  or p_expected_due<=0 or p_expected_due<>trunc(p_expected_due,2) or p_expected_due>=10000000000
   or p_cash_received is null or p_cash_received::text in ('NaN','Infinity','-Infinity')
   or p_cash_received<=0 or p_cash_received<>trunc(p_cash_received,2) or p_cash_received>=10000000000
  then raise exception 'OPTICAL_RESUME_CONFIRMATION_REQUIRED';end if;
@@ -30,7 +32,12 @@ begin
  select * into v_session from public.pos_sessions s where s.id=p_session_id and s.tenant_id=p_tenant_id
   and s.branch_id=p_branch_id and s.user_id=p_actor and s.shift_id=p_shift_id
   and s.status='active' and s.revoked_at is null and s.expires_at>clock_timestamp() for share;
- if not found then raise exception 'OPTICAL_RESUME_SESSION_DENIED';end if;
+ if not found or v_session.role not in ('owner','manager','staff') or not exists(
+ select 1 from public.user_branch_roles r join public.users_profiles u on u.id=r.user_id
+ join public.branches b on b.id=r.branch_id and b.tenant_id=r.tenant_id
+ where r.user_id=p_actor and r.tenant_id=p_tenant_id and r.branch_id=p_branch_id
+ and r.role::text=v_session.role and u.is_active and u.archived_at is null and b.is_active)
+ then raise exception 'OPTICAL_RESUME_SESSION_DENIED';end if;
  -- Lock original order first, same sequence as cancellation. NOWAIT on shift
  -- avoids a deadlock with a settlement transaction holding the shift lock.
  select * into v_order from public.orders o where o.id=p_order_id and o.tenant_id=p_tenant_id
@@ -52,6 +59,7 @@ begin
  then raise exception 'OPTICAL_RESUME_OVERDUE_OR_INVALID_SHIFT';end if;
  if v_session.role='staff' and v_shift.opened_by is distinct from p_actor then raise exception 'OPTICAL_RESUME_SESSION_DENIED';end if;
  v_due:=v_order.grand_total;
+ if v_due is distinct from p_expected_due then raise exception 'OPTICAL_RESUME_STALE_TOTAL';end if;
  v_cash:=p_cash_received;
  v_change:=v_cash-v_due;
  if v_due is null or v_due<=0 or v_change<0 then raise exception 'OPTICAL_RESUME_AMOUNT_INVALID';end if;
@@ -92,11 +100,13 @@ begin
  where o.id=p_order_id and o.tenant_id=p_tenant_id and o.branch_id=p_branch_id and o.shift_id=p_shift_id and o.status::text='completed';
  get diagnostics v_rows=row_count;
  if v_rows<>1 then raise exception 'OPTICAL_RESUME_SNAPSHOT_FAILED';end if;
+ if (v_shift.opened_at at time zone 'Asia/Vientiane')::date is distinct from (clock_timestamp() at time zone 'Asia/Vientiane')::date
+ then raise exception 'OPTICAL_RESUME_OVERDUE_OR_INVALID_SHIFT';end if;
  insert into public.audit_logs(tenant_id,branch_id,actor_user_id,actor_role,action,target_table,target_id,metadata)
  values(p_tenant_id,p_branch_id,p_actor,v_session.role,'optical_pending_cash_resumed','orders',p_order_id,
  jsonb_build_object('request_group_id',v_key,'shift_id',p_shift_id,'cash_received',v_cash,'change_amount',v_change,'currency_code','LAK'));
  return query select p_order_id,'completed'::text,v_due,v_cash,v_change,false;
 end;
 $resume$;
-revoke all on function public.optical_resume_pending_cash_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,numeric,boolean) from public,anon,authenticated;
-grant execute on function public.optical_resume_pending_cash_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,numeric,boolean) to service_role;
+revoke all on function public.optical_resume_pending_cash_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,numeric,numeric,boolean) from public,anon,authenticated;
+grant execute on function public.optical_resume_pending_cash_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,numeric,numeric,boolean) to service_role;

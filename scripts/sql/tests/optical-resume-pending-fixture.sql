@@ -14,5 +14,6 @@ insert into public.orders(id,tenant_id,branch_id,status,subtotal,total_amount,gr
  case when n=82 then '{}'::jsonb else '{"currency_code":"LAK"}'::jsonb end
  from unnest(array[78,79,82,83])n;
 insert into public.order_items select public.fixture_id(n),public.fixture_id(10),public.fixture_id(11),public.fixture_id(30),1,100 from unnest(array[78,79,82,83])n;
-grant select on public.pos_sessions to service_role;
+-- PostgreSQL SELECT FOR SHARE also requires UPDATE privilege.
+grant select,update on public.pos_sessions to service_role;
 grant update on public.payments to service_role;
