@@ -451,8 +451,11 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       if (!button || button.disabled || button.getAttribute("aria-disabled") === "true" || button.getClientRects().length === 0) return;
       button.click();
     };
+    let rwShiftTarget: { modal: HTMLElement; code: string } | null = null;
+    const resetRwShift = () => { rwShiftTarget = null; };
     const onRwCheckoutKey = (event: KeyboardEvent) => {
-      if (!rwWindowsShortcutsEnabled() || event.defaultPrevented) return;
+      if (event.key !== "Shift" || event.ctrlKey || event.altKey || event.metaKey) resetRwShift();
+      if (!rwWindowsShortcutsEnabled() || event.defaultPrevented) { resetRwShift(); return; }
       const dialogs = visibleRwDialogs();
       if (dialogs.length > 1) return; // PIN, errors and other overlays retain their own keyboard behavior.
       const dialog = dialogs[0];
@@ -467,6 +470,12 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         if (!action) return;
         // Never hijack typed references, PINs, file inputs or other forms.
         if (active?.matches("input,textarea,select,[contenteditable]:not([contenteditable=false])") && active !== scannerInput && action.type !== "close") return;
+        if (action.type === "notice") {
+          // Only a standalone Shift press/release prints; Shift+Tab or
+          // Shift+any other key never triggers a notice.
+          if (!event.repeat) rwShiftTarget = { modal, code: event.code };
+          return;
+        }
         event.preventDefault(); event.stopPropagation();
         if (event.repeat) return;
         let button: HTMLButtonElement | null | undefined;
@@ -477,7 +486,6 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         else if (action.type === "cash") button = modal.querySelector<HTMLButtonElement>(".posui-btn--review-cash");
         else if (action.type === "transfer") button = modal.querySelector<HTMLButtonElement>(".posui-btn--review-transfer");
         else if (action.type === "confirm") button = modal.querySelector<HTMLButtonElement>(stage === "transfer" ? ".posui-btn--transfer-confirm" : ".posui-btn--cash-confirm");
-        else if (action.type === "notice") button = modal.querySelector<HTMLButtonElement>(".posui-btn--payment-notice");
         clickRwButton(button);
         return;
       }
@@ -506,6 +514,18 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       const buttons = Array.from(group?.querySelectorAll<HTMLButtonElement>("button") ?? [])
         .filter(button => names.includes(button.querySelector("span:last-child")?.textContent?.trim() ?? ""));
       if (buttons.length === 1) clickRwButton(buttons[0]);
+    };
+
+    const onRwCheckoutKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== "Shift") return;
+      const target = rwShiftTarget;
+      resetRwShift();
+      if (!target || target.code !== event.code || !rwWindowsShortcutsEnabled() || event.defaultPrevented ||
+          event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.isComposing) return;
+      const dialogs = visibleRwDialogs();
+      if (dialogs.length !== 1 || !target.modal.isConnected || !dialogs[0].contains(target.modal)) return;
+      event.preventDefault(); event.stopPropagation();
+      clickRwButton(target.modal.querySelector<HTMLButtonElement>(".posui-btn--payment-notice"));
     };
 
     ensureGeneralSaleStyles();
@@ -1587,6 +1607,8 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
 
     document.addEventListener("click", onTableClick, true);
     document.addEventListener("keydown", onRwCheckoutKey, true);
+    document.addEventListener("keyup", onRwCheckoutKeyUp, true);
+    window.addEventListener("blur", resetRwShift);
     window.addEventListener(POS_STARTUP_MODE_REQUEST_EVENT, onStartupMode as EventListener);
     window.addEventListener("cpipos:optical-handler-ready", scheduleReconcile);
     window.addEventListener(CART_MUTATED_EVENT, onCartMutated);
@@ -1613,6 +1635,9 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       currencyObserver.disconnect();
       document.removeEventListener("click", onTableClick, true);
       document.removeEventListener("keydown", onRwCheckoutKey, true);
+      document.removeEventListener("keyup", onRwCheckoutKeyUp, true);
+      window.removeEventListener("blur", resetRwShift);
+      resetRwShift();
       window.removeEventListener(POS_STARTUP_MODE_REQUEST_EVENT, onStartupMode as EventListener);
       window.removeEventListener("cpipos:optical-handler-ready", scheduleReconcile);
       window.removeEventListener(CART_MUTATED_EVENT, onCartMutated);
