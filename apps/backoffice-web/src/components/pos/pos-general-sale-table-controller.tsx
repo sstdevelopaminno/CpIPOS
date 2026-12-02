@@ -476,19 +476,35 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         else if (action.type === "cancel") button = modal.querySelector<HTMLButtonElement>(stage === "review" ? ".posui-btn--review-cancel" : ".posui-btn--cash-cancel");
         else if (action.type === "cash") button = modal.querySelector<HTMLButtonElement>(".posui-btn--review-cash");
         else if (action.type === "transfer") button = modal.querySelector<HTMLButtonElement>(".posui-btn--review-transfer");
-        else if (action.type === "confirm") button = modal.querySelector<HTMLButtonElement>(".posui-btn--cash-confirm");
+        else if (action.type === "confirm") button = modal.querySelector<HTMLButtonElement>(stage === "transfer" ? ".posui-btn--transfer-confirm" : ".posui-btn--cash-confirm");
+        else if (action.type === "notice") button = modal.querySelector<HTMLButtonElement>(".posui-btn--payment-notice");
         clickRwButton(button);
         return;
       }
-      if (rwKeyboardAction("sales", event)?.type !== "checkout") return;
+      const action = rwKeyboardAction("sales", event);
+      if (!action) return;
+      // Escape exits the SKU field without clearing it; the cashier can
+      // then use letter shortcuts without intercepting an alphanumeric HID scan.
+      // A completed barcode remains Enter-to-checkout from the scanner.
       // Nonempty input always belongs to the scanner, including its Enter suffix.
       // Only a separate Enter with empty input can reach the existing checkout button.
-      if (!scannerInput?.isConnected || (active !== scannerInput && active !== document.body && active !== document.documentElement)) return;
+      if (!scannerInput?.isConnected || (active !== scannerInput && active !== document.body && active !== document.documentElement && !active?.closest("[data-testid=\"pos-grocery-bill-actions\"]"))) return;
       if (scannerInput.value.trim()) return;
+      if (action.type !== "checkout" && active === scannerInput) return;
       event.preventDefault(); event.stopPropagation();
       if (event.repeat || scanBusy || scanQueue.length > 0 || groceryScanTimer !== null) return;
       if (scannerStatus?.dataset.tone === "error") return;
-      const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".posui-page .posui-btn--checkout")).filter(button => button.getClientRects().length > 0);
+      if (action.type === "checkout") {
+        const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".posui-page .posui-btn--checkout")).filter(button => button.getClientRects().length > 0);
+        if (buttons.length === 1) clickRwButton(buttons[0]);
+        return;
+      }
+      const group = document.querySelector('[data-testid="pos-grocery-bill-actions"]');
+      const labels = {hold:["พักบิล","Hold bill"],held:["บิลพัก","Held bills"],member:["สมาชิก","Member"],discount:["ส่วนลด","Discount"],drawer:["เปิดลิ้นชัก","Open drawer"]};
+      if (!(action.type in labels)) return;
+      const names = labels[action.type as keyof typeof labels];
+      const buttons = Array.from(group?.querySelectorAll<HTMLButtonElement>("button") ?? [])
+        .filter(button => names.includes(button.querySelector("span:last-child")?.textContent?.trim() ?? ""));
       if (buttons.length === 1) clickRwButton(buttons[0]);
     };
 
@@ -1012,6 +1028,9 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         // KeyA/KeyB/Digit0 codes. Translate only inside this ASCII barcode field.
         input.addEventListener("keydown", (event) => {
           if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+          if (event.key === "Escape" && rwWindowsShortcutsEnabled() && !input.value.trim() && !scanBusy && scanQueue.length === 0) {
+            event.preventDefault(); event.stopPropagation(); input.blur(); return;
+          }
           // Quantity shortcuts belong only to an empty barcode field, so
           // embedded + / - characters in a SKU remain intact.
           const delta = retailQuantityShortcut(event, input.value);
