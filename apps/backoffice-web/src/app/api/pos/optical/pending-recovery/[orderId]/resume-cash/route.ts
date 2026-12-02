@@ -1,4 +1,6 @@
-import {NextResponse} from "next/server";
+import {after,NextResponse} from "next/server";
+import {getCurrentLanguage} from "@/lib/i18n";
+import {queueVerifiedOpticalRecoveryReceipt} from "@/lib/server/optical-recovery-receipt";
 import {requirePosSession,requireActiveShift,requirePermission,PosGuardError} from "@/lib/pos-session-guard";
 import {FeatureGateError,requireTenantFeature} from "@/lib/feature-gate";
 import {loadPosRuntimeDevicePolicyForSession} from "@/lib/pos-device-status";
@@ -67,9 +69,24 @@ export async function POST(request:Request,context:{params:Promise<{orderId:stri
    return reply(null,"optical_resume_result_unverified",503);
   invalidatePosScopeRuntimeCaches({tenantId,branchId});
   invalidatePosSalesListCacheForScope({tenantId,branchId});
-  // No automatic cash-drawer or print dispatch in this candidate. Receipt UAT is a release gate.
+  // Only a newly committed payment may initiate original receipt dispatch.
+  // Replay never prints or opens a drawer; any print failure is separate from payment.
+  const receiptEnabled=process.env.OPTICAL_RESUME_RECEIPT_V1_ENABLED==="true";
+  const receiptDispatch=result.duplicate_request?"not_repeated":receiptEnabled?"scheduled":"not_enabled";
+  if(receiptEnabled&&!result.duplicate_request){
+   const language=await getCurrentLanguage().catch(()=>"th" as const);
+   after(async()=>{
+    try{
+     await queueVerifiedOpticalRecoveryReceipt({scope,orderId,shiftId:shift.id,requestId,
+      due:body.expected_due as number,cash:body.cash_received as number,language});
+    }catch(error){
+     // Do not disclose customer data, payment details or printer network configuration.
+     console.warn("[optical-recovery] receipt dispatch unverified",{orderId,reason:error instanceof Error&&error.message.startsWith("optical_receipt_")?error.message:"optical_receipt_dispatch_failed"});
+    }
+   });
+  }
   return reply({order_id:result.order_id,order_status:result.order_status,total_paid:Number(result.total_paid),
-   cash_received:Number(result.cash_received),change_amount:Number(result.change_amount),duplicate_request:result.duplicate_request},null);
+   cash_received:Number(result.cash_received),change_amount:Number(result.change_amount),duplicate_request:result.duplicate_request,receipt_dispatch:receiptDispatch},null);
  }catch(error){
   if(error instanceof PosGuardError||error instanceof FeatureGateError)return reply(null,error.code,error.status);
   return reply(null,"optical_resume_result_unverified",503);
