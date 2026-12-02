@@ -1,0 +1,49 @@
+name: Optical Payment Recovery Candidate
+on:
+  pull_request:
+    branches: [main]
+    paths: ['scripts/sql/optical-payment-role-candidate.sql','scripts/sql/tests/optical-payment-role-*','scripts/sql/optical-pending-cancel-candidate.sql','scripts/sql/tests/optical-pending-cancel-*','scripts/sql/optical-resume-pending-cash-candidate.sql','scripts/sql/tests/optical-resume-pending-*','.github/workflows/optical-payment-recovery-candidate.yml']
+  push:
+    branches: [hotfix/optical-payment-recovery-654]
+permissions:
+  contents: read
+jobs:
+  synthetic-payment-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: optical_payment_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d optical_payment_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-only
+      PGDATABASE: optical_payment_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Rehearse existing payment transaction and candidate role gate
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-payment-role-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-payment-role-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-payment-role-assertions.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-pending-cancel-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-pending-cancel-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-pending-cancel-assertions.sql
+          bash scripts/sql/tests/optical-pending-cancel-race.sh
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-payment-role-split-assertions.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-resume-pending-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-resume-pending-cash-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-resume-pending-assertions.sql
