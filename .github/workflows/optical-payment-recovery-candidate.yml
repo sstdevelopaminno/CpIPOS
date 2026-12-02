@@ -42,3 +42,4 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-pending-cancel-fixture.sql
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-pending-cancel-candidate.sql
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-pending-cancel-assertions.sql
+          bash scripts/sql/tests/optical-pending-cancel-race.sh

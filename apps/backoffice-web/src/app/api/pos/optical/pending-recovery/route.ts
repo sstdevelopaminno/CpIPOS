@@ -46,6 +46,7 @@ export async function GET(request:Request){
     return respond({count:pending.count,page,size,shift_id:shift.id,cutoff_at:schedule.cutoffAt.toISOString(),overdue,currency:policy.currency,
       records:(pending.data??[]).map(o=>({id:o.id,order_no:o.order_no,status:o.status,created_at:o.created_at,
         total:o.grand_total??o.total_amount,paid_total:o.paid_total,has_payment_records:paidIds.has(o.id),
+        currency_code:typeof o.metadata?.currency_code==="string" && /^[A-Z]{3}$/.test(o.metadata.currency_code) ? o.metadata.currency_code : null,
         currency_verified:o.metadata?.currency_code===policy.currency}))},null);
   }catch(error){
     if(error instanceof PosGuardError)return respond(null,{code:error.code},error.status);

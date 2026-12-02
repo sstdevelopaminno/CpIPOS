@@ -12,6 +12,13 @@ describe("Optical pending recovery inspection",()=>{
   expect(s).toContain("controller.abort()");
   expect(s).toContain("external tender remains unknown");
   expect(s).not.toContain('method:"POST"');
+  expect(s).toContain('if(page>lastPage){setPage(lastPage);return;}');
+  expect(s).toContain('page>0||data.count>data.size');
+  expect(s).toContain('money(row.total,row.currency_code)');
+  expect(s).toContain('money(row.paid_total,row.currency_code)');
+  expect(s).toContain('Unknown currency');
+  expect(s).not.toContain('data?.currency??');
+  expect(source("app/api/pos/optical/pending-recovery/route.ts")).toContain('currency_code:typeof o.metadata?.currency_code==="string"');
   expect(source("components/pos-preview/pos-optical-basic-sales-history.tsx")).toContain("<PosOpticalPendingRecovery lang={lang} />");
  });
 });
