@@ -33,7 +33,11 @@ SQL
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 ready optical_cancel_first
-if "${P[@]}" -c "set role service_role; select * from public.optical_complete_pos_payment_tx(public.fixture_id(10),public.fixture_id(11),public.fixture_id(76),public.fixture_id(1),'[{\"method\":\"cash\",\"amount\":100}]','race-cancel-first')" >/tmp/optical-pay-race.log 2>&1; then echo 'payment won after cancellation';exit 1;fi
+if "${P[@]}" >/tmp/optical-pay-race.log 2>&1 <<'SQL'
+set role service_role;
+select * from public.optical_complete_pos_payment_tx(public.fixture_id(10),public.fixture_id(11),public.fixture_id(76),public.fixture_id(1),'[{"method":"cash","amount":100}]','race-cancel-first');
+SQL
+then echo 'payment won after cancellation';exit 1;fi
 grep -q OPTICAL_PAYMENT_ORDER_INVALID /tmp/optical-pay-race.log
 wait "$pid"
 trap - EXIT
