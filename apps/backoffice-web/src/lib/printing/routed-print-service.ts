@@ -212,7 +212,7 @@ export async function prepareRoutedSalesReceiptContext(args: {
     rwThermalPrintEnabled(args.auth),
     args.session?loadCoreWindowsPrintScope(args.session):Promise.resolve(null)
   ]);
-  return {routes:windowsCore&&!rwThermal?selectCoreWindowsReceiptRoute(routes,windowsCore):routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore};
+  return {routes:windowsCore&&!rwThermal?selectCoreWindowsReceiptRoute(routes,windowsCore):routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore,rwSessionDeviceCode:args.session?.device_code??null};
 }
 
 export async function queueRoutedSalesReceipt(args: {
@@ -235,7 +235,7 @@ export async function queueRoutedSalesReceipt(args: {
   languageCode?: Language;
   preparedContext?: Awaited<ReturnType<typeof prepareRoutedSalesReceiptContext>>;
 }) {
-  const {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore} =
+  const {routes,currencyCode,receiptLanguage,storeProfile,sellerName,branchNameValue,rwThermal,windowsCore,rwSessionDeviceCode} =
     args.preparedContext ?? await prepareRoutedSalesReceiptContext(args);
   if (routes.length === 0) return [];
 
@@ -308,7 +308,7 @@ export async function queueRoutedSalesReceipt(args: {
       },
       metadata: {
         request_source: "pos_payment",
-        ...(rwThermal && args.session?.device_code && args.runtimeDeviceCode===args.session.device_code && asRecord(route.printer.metadata).target_runtime==="windows_native" && asRecord(route.printer.metadata).windows_device_code===args.session.device_code ? {rw_windows_fast_document:true} : {}),
+        ...(rwThermal && rwSessionDeviceCode && args.runtimeDeviceCode===rwSessionDeviceCode && asRecord(route.printer.metadata).target_runtime==="windows_native" && asRecord(route.printer.metadata).windows_device_code===rwSessionDeviceCode ? {rw_windows_fast_document:true} : {}),
         language_code: receiptLanguage,
         paper_width_mm: route.printer.paper_width_mm,
         payload_format: "receipt_html_v1",

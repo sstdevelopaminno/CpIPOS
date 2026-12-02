@@ -27,7 +27,9 @@ describe("RW rapid scan, checkout and Windows print",()=>{
   const route=read("app/api/pos/windows-print/agent/route.ts");
   const agent=read("components/printing/windows-native-print-agent.tsx");
   const local=read("lib/printing/windows-local-printer-test.ts");
-  expect(service).toContain("rwThermal && args.session?.device_code");
+  expect(service).toContain("rwSessionDeviceCode:args.session?.device_code??null");
+  expect(service).toContain("rwThermal && rwSessionDeviceCode && args.runtimeDeviceCode===rwSessionDeviceCode");
+  expect(service).toContain("windows_device_code===rwSessionDeviceCode");
   expect(service).toContain("rwNotice&&isBoundRwNoticeRoute(route)?{rw_windows_fast_document:true}");
   expect(route).toContain('metadata.rw_windows_fast_document===true');
   expect(route).toContain('metadata.request_source==="pos_payment" || metadata.request_source==="pos_payment_notice"');
