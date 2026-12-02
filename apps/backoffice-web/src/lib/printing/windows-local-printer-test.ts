@@ -77,6 +77,70 @@ function prepareDefaultWindowsReceiptLogo(){
   image.onerror=()=>{coreLogoLoading=false;};
   image.src="/brand/cpipos-logo.png";
 }
+// Checkout-only fallback for the bundled 769KB image. Keep the original
+// shared/RW cache and all HTML/CSS geometry unchanged. Decode the exact same
+// bundled image, shrink only if the lossless PNG exceeds the bridge budget.
+let coreSaleLogoData:string|null=null;
+let coreSaleLogoPending:Promise<string|null>|null=null;
+let coreSaleLogoRetryAfter=0;
+const CORE_SALE_LOGO_WAIT_MS=120;
+const CORE_SALE_LOGO_SRC=/(<img\b[^>]*?\bsrc=["'])\/brand\/cpipos-logo\.png(["'])/gi;
+function prepareCoreSaleReceiptLogo():Promise<string|null>{
+  if(coreLogoData)return Promise.resolve(coreLogoData);
+  if(coreSaleLogoData)return Promise.resolve(coreSaleLogoData);
+  if(coreSaleLogoPending)return coreSaleLogoPending;
+  if(typeof Image==="undefined"||Date.now()<coreSaleLogoRetryAfter)return Promise.resolve(null);
+  const task=new Promise<string|null>(resolve=>{
+    const image=new Image();
+    let settled=false;
+    const finish=(data:string|null)=>{
+      if(settled)return;
+      settled=true;
+      clearTimeout(timeout);
+      image.onload=null;
+      image.onerror=null;
+      if(data)coreSaleLogoData=data;
+      else coreSaleLogoRetryAfter=Date.now()+30_000;
+      resolve(data);
+    };
+    const timeout=setTimeout(()=>finish(null),4000);
+    image.onerror=()=>finish(null);
+    image.onload=()=>{
+      try{
+        if(!image.naturalWidth||!image.naturalHeight){finish(null);return;}
+        const canvas=document.createElement("canvas");
+        // Never drop the logo, substitute another store's logo, or stretch it.
+        // 192px is still greater than the default thermal logo display width.
+        for(const maxPx of [320,256,192]){
+          const scale=Math.min(1,maxPx/Math.max(image.naturalWidth,image.naturalHeight));
+          canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));
+          canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
+          const ctx=canvas.getContext("2d");
+          if(!ctx)break;
+          ctx.drawImage(image,0,0,canvas.width,canvas.height);
+          const data=canvas.toDataURL("image/png");
+          if(data.length<=80_000&&data.startsWith("data:image/png;base64,")){finish(data);return;}
+        }
+      }catch{/* fall back to the original receipt source */}
+      finish(null);
+    };
+    image.src="/brand/cpipos-logo.png";
+  }).catch(()=>{coreSaleLogoRetryAfter=Date.now()+30_000;return null;});
+  coreSaleLogoPending=task;
+  void task.finally(()=>{if(coreSaleLogoPending===task)coreSaleLogoPending=null;});
+  return task;
+}
+/** UI-only preload; authenticated CORE renderer hint, never authorizes a print. */
+export function primeCoreSaleReceiptLogo(){
+  if(hasCoreWindowsPrintAcceleration())void prepareCoreSaleReceiptLogo();
+}
+async function coreSaleReceiptLogoWithinBudget():Promise<string|null>{
+  if(coreLogoData||coreSaleLogoData)return coreLogoData??coreSaleLogoData;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+    return await Promise.race([prepareCoreSaleReceiptLogo(),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),CORE_SALE_LOGO_WAIT_MS);})]);
+  }finally{if(timer!==undefined)clearTimeout(timer);}
+}
 let warming: {token:string;generation:number;promise:Promise<void>}|null=null;
 export function resetWindowsHtmlWarmup(): void {
   warmedRuntimeToken = null;
@@ -208,8 +272,8 @@ function reserveUniqueWindowsSaleReceipt(orderNo: string) {
 // The caller owns the user action; unknown outcomes must not be auto-retried.
 export async function printWindowsReceiptHtml(
   receiptHtml: string,
-  options: { orderNo?: string | null; reprint?: boolean; plainText?: string | null; renderMode?: "html" | "native_text"; fastHtml?: boolean; verifiedCoreWarm?:boolean; verifiedRwWarm?:boolean; thermalProfile?:WindowsThermalProfile|null; thermalPaper?:58|80; thermalDocument?:"receipt"|"report"|"shift" } = {}
-): Promise<{ printer: string; spoolJobId: string | null }> {
+  options: { orderNo?: string | null; reprint?: boolean; plainText?: string | null; renderMode?: "html" | "native_text"; fastHtml?: boolean; verifiedCoreWarm?:boolean; verifiedRwWarm?:boolean; verifiedCoreSale?:boolean; thermalProfile?:WindowsThermalProfile|null; thermalPaper?:58|80; thermalDocument?:"receipt"|"report"|"shift" } = {}
+): Promise<{ printer: string; spoolJobId: string | null; saleLogoEmbedded?:boolean }> {
   const runtime = windowsRuntime();
   if (!runtime?.bridge_token || !runtime.bridge_health_url) {
     throw new Error("กรุณาเปิดหน้าขายในโปรแกรม CpiPOS Windows Web POS เพื่อใช้เครื่องพิมพ์ XP-80C");
@@ -257,11 +321,22 @@ export async function printWindowsReceiptHtml(
   const printableHtml = appOrigin && /<img\b[^>]+src=["']\//i.test(content)
     ? content.replace(/<head([^>]*)>/i, `<head$1><base href="${appOrigin}/" />`)
     : content;
-  const candidateHtml=(options.verifiedCoreWarm===true||options.verifiedRwWarm===true)&&coreLogoData
-    ? printableHtml.replace(/(<img\b[^>]*?\bsrc=["'])\/brand\/cpipos-logo\.png(["'])/gi,(_match,prefix,suffix)=>prefix+coreLogoData+suffix)
+  // Only a server-classified paid CORE sale, never a reprint/QR/shift/CUSTOM.
+  const coreSale=options.verifiedCoreSale===true&&options.verifiedCoreWarm===true&&options.reprint!==true&&options.renderMode!=="native_text";
+  CORE_SALE_LOGO_SRC.lastIndex=0;
+  const hasDefaultLogo=coreSale&&CORE_SALE_LOGO_SRC.test(printableHtml);
+  CORE_SALE_LOGO_SRC.lastIndex=0;
+  const saleLogo=hasDefaultLogo?await coreSaleReceiptLogoWithinBudget():null;
+  // Preserve the established shared renderer gate. The new paid-sale fallback
+  // is independent and never changes logo handling on CUSTOM or other menus.
+  const legacyLogoData=(options.verifiedCoreWarm===true||options.verifiedRwWarm===true)&&coreLogoData ? coreLogoData : null;
+  const logoData=saleLogo??legacyLogoData;
+  const candidateHtml=logoData
+    ? printableHtml.replace(CORE_SALE_LOGO_SRC,(_match,prefix,suffix)=>prefix+logoData+suffix)
     : printableHtml;
   // An optional image optimization must never make an otherwise valid receipt unprintable.
   const optimizedHtml=candidateHtml.length<=250_000?candidateHtml:printableHtml;
+  const saleLogoEmbedded=hasDefaultLogo&&optimizedHtml!==printableHtml;
   if (optimizedHtml.length > 250_000) throw new Error("Windows receipt HTML exceeds the print bridge limit.");
   // The native bridge already validates the configured, installed printer.
   // The separate GET /printers preflight caused an extra failure point before
@@ -319,7 +394,7 @@ export async function printWindowsReceiptHtml(
         ? "Windows PrintDocument ไม่ยืนยันการรับงานพิมพ์ข้อความ"
         : "Windows HTML receipt renderer ไม่ยืนยันการรับงานพิมพ์"));
     }
-    return { printer: payload.data.printer_name ?? nativePrinterName, spoolJobId: payload.data.job_id ?? null };
+    return { printer: payload.data.printer_name ?? nativePrinterName, spoolJobId: payload.data.job_id ?? null, ...(coreSale?{saleLogoEmbedded}:{}) };
   } catch (error) {
     const unknownOutcome = controller.signal.aborted;
     const message = unknownOutcome

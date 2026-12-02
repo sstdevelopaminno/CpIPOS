@@ -258,7 +258,7 @@ export async function POST(req: Request) {
       const timing=asRecord(body.core_print_timing);
       const validMs=(v:unknown):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=0&&v<=60_000;
       const coreTiming=validMs(timing.claim_ms)&&validMs(timing.spool_ms)&&typeof timing.warm_requested==="boolean"&&health.data?.pos_session_id===session.id&&supportsCoreWindowsWarmRenderer(health.data?.runtime_version)&&await coreWindowsRendererHint(session.tenant_id)
-        ?{core_print_timing:{claim_ms:timing.claim_ms,spool_ms:timing.spool_ms,warm_requested:timing.warm_requested}}:{};
+        ?{core_print_timing:{claim_ms:timing.claim_ms,spool_ms:timing.spool_ms,warm_requested:timing.warm_requested,...(typeof timing.sale_logo_embedded==="boolean"?{sale_logo_embedded:timing.sale_logo_embedded}:{})}}:{};
       const rw=asRecord(body.rw_print_timing);
       // Client-reported telemetry only; it never authorizes a job or changes routing.
       const rwTiming=validMs(rw.claim_ms)&&validMs(rw.spool_ms)&&rw.warm_requested===true&&health.data?.pos_session_id===session.id&&supportsCoreWindowsWarmRenderer(health.data?.runtime_version)&&profiles.some(p=>p.printer_role==="receipt"&&asRecord(p.metadata).windows_html_fast_renderer===true)
