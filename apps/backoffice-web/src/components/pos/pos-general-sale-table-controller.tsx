@@ -494,6 +494,9 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       }
       const action = rwKeyboardAction("sales", event);
       if (!action) return;
+      // Enter activates the focused sales control normally. Only the scanner
+      // or neutral page focus may invoke the global checkout shortcut.
+      if (action.type === "checkout" && active !== scannerInput && active?.closest("button,a[href],input,textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[contenteditable]:not([contenteditable=false])")) return;
       // Escape exits the SKU field without clearing it; the cashier can
       // then use letter shortcuts without intercepting an alphanumeric HID scan.
       // A completed barcode remains Enter-to-checkout from the scanner.
