@@ -897,12 +897,10 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         input.focus();
         return;
       }
-      if (!fromRetailQueue) {
-        input.value = "";
-        if (rwWindowsScannerMode()) {
-          clearRwLetterTimer();
-          rwCheckoutQuietUntil = window.performance.now() + 500;
-        }
+      if (!fromRetailQueue) input.value = "";
+      if (!fromRetailQueue && rwWindowsScannerMode()) {
+        clearRwLetterTimer();
+        rwCheckoutQuietUntil = window.performance.now() + 500;
       }
       opticalPastedCode = false;
       if (!opticalActive) focusRetailScanner(document, input);
@@ -1093,8 +1091,8 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       input.setAttribute("autocapitalize", "characters");
       input.maxLength = 128;
       input.className = "posui-payment-modal__input min-w-0 flex-1";
-      input.placeholder = opticalActive ? copy.opticalPlaceholder : rwWindowsScannerMode() ?
-        (lang === "th" ? "ยิงบาร์โค้ดอัตโนมัติ / กรอก SKU" : lang === "lo" ? "ສະແກນບາໂຄດ / SKU" : "Scan barcode automatically / enter SKU") : copy.groceryPlaceholder;
+      input.placeholder = opticalActive ? copy.opticalPlaceholder : copy.groceryPlaceholder;
+      if (!opticalActive && rwWindowsScannerMode()) input.placeholder = lang === "th" ? "ยิงบาร์โค้ดอัตโนมัติ / กรอก SKU" : lang === "lo" ? "ສະແກນບາໂຄດ / SKU" : "Scan barcode automatically / enter SKU";
       input.setAttribute("aria-label", copy.skuAria);
       input.setAttribute("data-pos-general-sale-sku", "1");
       const submit = document.createElement("button");
@@ -1174,7 +1172,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
           // Restore automatic HID burst submission for authorized RW Windows,
           // including scanners with no suffix. Ordinary SD behavior is unchanged.
           const rw = rwWindowsScannerMode();
-          if (!raw || raw.length < 4 || (!paste && groceryFastKeyCount < (rw ? 4 : 5))) return;
+          if (!raw || raw.length < 4 || (!paste && (rw ? groceryFastKeyCount < 4 : groceryFastKeyCount < 5))) return;
           // Single lookup after a completed scan burst (or paste), never one
           // request per character. A manual SKU remains Enter-to-confirm.
           groceryScanTimer = window.setTimeout(() => {
