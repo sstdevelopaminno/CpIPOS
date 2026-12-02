@@ -359,7 +359,7 @@ export async function queueRoutedPaymentNotice(args: {
     asRecord(route.printer.metadata).target_runtime==="windows_native" &&
     asRecord(route.printer.metadata).windows_device_code===args.session.device_code);
   const rwNotice=!windowsCore && Boolean(args.auth.tenantId) && routes.some(isBoundRwNoticeRoute) &&
-    await getCustomPosStockUiMode(args.auth.tenantId!,{strictWrite:true})==="retail_wholesale";
+    await getCustomPosStockUiMode(args.auth.tenantId!).catch(()=>"legacy")==="retail_wholesale";
 
   const [storeProfile, sellerName, branchNameValue, language, currencyCode] = await Promise.all([
     loadReceiptStoreProfile(args.auth.tenantId!),
