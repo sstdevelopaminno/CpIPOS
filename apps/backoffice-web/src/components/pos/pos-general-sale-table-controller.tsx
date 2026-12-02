@@ -125,6 +125,9 @@ function addLookupProductToReactCart(product: GeneralSaleLookupProduct, quantity
     window.addEventListener(GENERAL_SALE_ADD_PRODUCT_RESULT_EVENT, onResult as EventListener);
     const detail: GeneralSaleAddProductRequest = { requestId, product, quantity };
     window.dispatchEvent(new CustomEvent<GeneralSaleAddProductRequest>(rw ? RW_WINDOWS_SCAN_EVENT : GENERAL_SALE_ADD_PRODUCT_EVENT, { detail }));
+    // The RW owner acknowledges synchronously after committing the cart. If
+    // absent, fail immediately rather than stalling the queue for 1.8s.
+    if (rw && !settled) finish("timeout");
   });
 }
 
@@ -889,6 +892,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       }
       // A queued scan must not clear the next barcode being typed.
       const fromRetailQueue = !opticalActive && requestedQuantity !== undefined;
+      const rwScan = rwWindowsScannerMode();
       if (!fromRetailQueue && groceryScanTimer !== null) {
         window.clearTimeout(groceryScanTimer);
         groceryScanTimer = null;
@@ -951,7 +955,12 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
           status.dataset.tone = "error";
           return;
         }
-        const bridgeStatus = rwWindowsScannerMode()
+        if (rwScan && (!rwWindowsShortcutsEnabled() || input !== scannerInput || !input.isConnected || visibleRwDialogs().length)) {
+          status.textContent = copy.addFailed;
+          status.dataset.tone = "error";
+          return;
+        }
+        const bridgeStatus = rwScan
           ? await addLookupProductToReactCart(product, quantity, true)
           : await addLookupProductToReactCart(product, quantity);
         if (destroyed || !generalSaleActive) return;
