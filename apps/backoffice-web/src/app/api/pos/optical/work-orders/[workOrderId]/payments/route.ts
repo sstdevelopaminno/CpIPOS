@@ -3,13 +3,18 @@ import { PosGuardError, requireActiveShift, requirePermission, requirePosSession
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import {getTenantPosCurrencyCode} from "@/lib/server/custom-pos-currency";
 import { requireOpticalFinanceModule } from "@/lib/server/optical-finance-policy";
+import {loadPosRuntimeDevicePolicyForSession} from "@/lib/pos-device-status";
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function POST(request:Request,{params}:{params:Promise<{workOrderId:string}>}) {
   try {
+    if(request.headers.get("origin")!==new URL(request.url).origin)return fail("optical_origin_denied","Invalid payment origin.",403);
+    if(!request.headers.get("content-type")?.toLowerCase().includes("application/json"))return fail("optical_payment_content_type","JSON required.",415);
     const scope=await requirePosSession();
     requirePermission(scope,"sale:create");
     const {shift}=await requireActiveShift(scope);
+    if(scope.session.role==="staff"&&shift.opened_by!==scope.session.user_id)return fail("optical_shift_owner_required","Staff must use their own shift.",403);
+    if((await loadPosRuntimeDevicePolicyForSession(scope.session)).block_sales)return fail("pos_device_unavailable","POS device is unavailable.",423);
     if (await getTenantPosCurrencyCode(scope.session.tenant_id)!=="LAK") return fail("optical_finance_currency_not_ready","Deposit finance is currently LAK-only.",403);
     if(!await requireOpticalFinanceModule(scope.session.tenant_id,"optical_deposit"))
       return fail("optical_deposit_disabled","Deposit payments require IT approval.",403);
