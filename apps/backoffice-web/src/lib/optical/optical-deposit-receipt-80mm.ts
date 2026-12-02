@@ -23,6 +23,7 @@ export type OpticalDepositReceipt80mmInput = {
   storePhone?: string | null;
   storeLogoUrl?: string | null;
   paymentMethod: "cash" | "bank_transfer";
+  receivedThisPayment?: number;
   customerLabel?: string | null;
   receiptWidthMm?: 58 | 80;
   pickupDateIso?: string | null;
@@ -47,6 +48,9 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
   const lang=input.language??"th";
   const t=opticalReceiptLabels(lang);
   const remaining = bill.totalAmount - bill.paidAmount;
+  const received=input.receivedThisPayment;
+  if(received!==undefined&&(!Number.isFinite(received)||received<=0||received>bill.paidAmount))throw Error("optical_receipt_invalid_payment_amount");
+  const receivedLabel=lang==="lo"?"ຮັບເງິນຄັ້ງນີ້":lang==="en"?"Received this payment":"รับเงินครั้งนี้";
   if(bill.paidAmount<=0||bill.paidAmount>bill.totalAmount||
      bill.status==="cancelled"||bill.status==="void"){
     throw new Error("optical_receipt_requires_confirmed_payment");
@@ -111,6 +115,7 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
       <hr><table><thead><tr><th>${t.items}</th><th class="num">${t.qty}</th><th class="num">${t.price}</th></tr></thead>
       <tbody>${rows}</tbody></table>
       <div class="line"><span>${t.total}</span><strong>${money(bill.totalAmount,currency)}</strong></div>
+      ${received!==undefined?`<div class="line bold"><span>${receivedLabel}</span><strong>${money(received,currency)}</strong></div>`:""}
       <div class="line"><span>${t.paid}</span><strong>${money(bill.paidAmount,currency)}</strong></div>
       <div class="line bold"><span>${t.remainder}</span><strong>${money(Math.max(0,remaining),currency)}</strong></div>
       ${input.pickupDateIso?`<p class="bold">${t.due}: ${escapeHtml(input.pickupDateIso.slice(0,10))}</p>`:""}
