@@ -35,7 +35,15 @@ describe("Optical finance V1 staged integration",()=>{
   expect(dialog).not.toContain('manager_verified:managerVerified');
   expect(dialog).toContain("ยังไม่บันทึกรับเงินจริง");
   expect(panel).toContain('customerId: string');
-  expect(sale).toContain('opticalDepositAttemptsRef.current.get(signature)');
+  expect(sale).toContain('reserveOpticalDepositAttempt(attemptScope,signature)');
+  expect(sale).toContain('releaseRejectedOpticalDepositAttempt(attemptScope,attempt,response)');
+  expect(sale).toContain('completeOpticalDepositAttempt(attemptScope,attempt)');
+  expect(sale).toContain('remainder!==total-amount');
+  expect(sale).toContain('Number(paid.data.paid_total)!==amount');
+  const recovery=file("lib/optical-deposit-attempt.ts");
+  expect(recovery).toContain('sessionStorage.setItem(key(scope),JSON.stringify(saved))');
+  expect(recovery).toContain('saved.digest!==digest');
+  expect(recovery).toContain('attempt.retry||response.ok');
   expect(sale).toContain('order_request_id:attempt.orderId');
   expect(sale).toContain('payment_request_id:attempt.paymentId');
   expect(sale).toContain('fetch("/api/pos/optical/deposits"');
