@@ -187,7 +187,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
-      "blob": "f6563228ec9c8181fcf95f8ff5c1ae195715a621"
+      "blob": "46271b45554295b68315b8f7e0d3b411fe1c2fee"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
