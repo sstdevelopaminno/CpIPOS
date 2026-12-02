@@ -352,6 +352,15 @@ export async function queueRoutedPaymentNotice(args: {
   }
   if (routes.length === 0) return [];
 
+  // Only a device-bound Windows printer in the server-authorized RW profile
+  // receives this notice geometry. Do not alter the existing Core or other paths.
+  const isBoundRwNoticeRoute=(route:ResolvedPrinterRoute)=>Boolean(args.session?.device_code &&
+    args.runtimeDeviceCode===args.session.device_code &&
+    asRecord(route.printer.metadata).target_runtime==="windows_native" &&
+    asRecord(route.printer.metadata).windows_device_code===args.session.device_code);
+  const rwNotice=!windowsCore && Boolean(args.auth.tenantId) && routes.some(isBoundRwNoticeRoute) &&
+    await getCustomPosStockUiMode(args.auth.tenantId!,{strictWrite:true})==="retail_wholesale";
+
   const [storeProfile, sellerName, branchNameValue, language, currencyCode] = await Promise.all([
     loadReceiptStoreProfile(args.auth.tenantId!),
     loadReceiptSellerName(args.auth, args.auth.userId, { seller_name: args.sellerName ?? null }),
@@ -363,6 +372,7 @@ export async function queueRoutedPaymentNotice(args: {
     let html = renderPaymentNoticeHtml({
       languageCode:language,currencyCode,
       paperWidthMm: route.printer.paper_width_mm,
+      ...(rwNotice&&isBoundRwNoticeRoute(route)?{rwThermal:rwRouteCalibration(route,args.runtimeDeviceCode)}:{}),
       storeName: String(storeProfile?.display_name ?? storeProfile?.name ?? branchName),
       branchName,
       storeAddress: storeProfile?.company_address ?? null,
