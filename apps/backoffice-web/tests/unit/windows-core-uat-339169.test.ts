@@ -49,6 +49,17 @@ describe("339169 Windows UAT regressions",()=>{
   expect(route).toContain("coreWindowsRendererHint(session.tenant_id)");
   expect(route).toContain("meta.windows_html_fast_renderer!==false");
   const profiles=read("lib/printing/windows-thermal-profile-service.ts");
-  expect(profiles).toContain("printerName:core?.selectedPrinter??p.printer_name");
+  expect(profiles).toContain("printerName:physical");
+  expect(profiles).toContain('getPrimarySupabaseServiceClient()');
+  expect(profiles).toContain('.eq("tenant_id",session.tenant_id)');
+  expect(profiles).toContain('.eq("branch_id",session.branch_id)');
+  expect(profiles).toContain('.eq("pos_device_id",session.device_id)');
+  expect(profiles).toContain('.eq("pos_session_id",session.id)');
+  expect(profiles).toContain('.eq("metadata->>windows_device_code",session.device_code)');
+  expect(profiles).toContain('peripheral.selected_printer_valid!==true');
+  expect(profiles).toContain('Date.now()-Date.parse(health.data.last_seen_at)>180_000');
+  expect(profiles).toContain('candidates.length!==1');
+  expect(profiles).toContain('meta.windows_html_fast_renderer!==false&&supportsCoreWindowsWarmRenderer(core?.runtimeVersion)');
+  expect(profiles).not.toContain("printerName:core?.selectedPrinter??p.printer_name");
  });
 });
