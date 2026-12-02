@@ -37,7 +37,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
-      "blob": "ab1245317926960e4666f3f5a77e5a8c8a5e7307"
+      "blob": "6e80ff2a40698811fbe205eefee1e9f810acc9e7"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-service.ts",
