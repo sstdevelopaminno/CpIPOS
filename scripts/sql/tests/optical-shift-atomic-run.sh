@@ -57,4 +57,25 @@ wait "$closer"
 trap - EXIT
 if "${P[@]}" -c "$sql" > /tmp/optical_closed.log 2>&1; then echo 'post-close sale unexpectedly succeeded'; exit 1; fi
 grep -q OPTICAL_SHIFT_NOT_ACTIVE /tmp/optical_closed.log
+# A non-Optical parent has an in-flight child payment. Rebinding that parent
+# into a same-scope Optical shift is forbidden regardless of the child state.
+PGAPPNAME=optical_test_import_writer "${P[@]}" <<'SQL' &
+begin;
+insert into public.payments(id,tenant_id,branch_id,order_id,method,amount,created_at,received_at)
+values(app.fixture_id(810),app.fixture_id(1),app.fixture_id(119),app.fixture_id(803),'cash',20,'2020-01-01 03:00+00','2020-01-01 03:00+00');
+select pg_sleep(4);
+rollback;
+SQL
+writer=$!
+trap 'kill "$writer" 2>/dev/null || true' EXIT
+ready=0
+for attempt in {1..40}; do
+  if [[ "$("${P[@]}" -Atc "select count(*) from pg_stat_activity where application_name='optical_test_import_writer' and wait_event='PgSleep'")" = "1" ]]; then ready=1; break; fi
+  sleep 0.1
+done
+test "$ready" = "1"
+if "${P[@]}" -c "update public.orders set shift_id=app.fixture_id(109) where id=app.fixture_id(803)" >/tmp/optical_import.log 2>&1; then echo 'concurrent import unexpectedly succeeded'; exit 1; fi
+grep -Eq 'OPTICAL_SHIFT_NOT_ACTIVE|OPTICAL_ORDER_SHIFT_IDENTITY_IMMUTABLE' /tmp/optical_import.log
+wait "$writer"
+trap - EXIT
 "${P[@]}" -c "select 'Optical candidate concurrency tests passed'"

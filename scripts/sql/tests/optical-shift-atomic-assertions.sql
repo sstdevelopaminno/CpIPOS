@@ -45,6 +45,25 @@ begin
  exception when check_violation then
   if sqlerrm<>'OPTICAL_SHIFT_NOT_ACTIVE' then raise; end if;
  end;
+ -- Block standalone identity changes and financial breakdown mutations.
+ begin
+  update public.shifts set metadata=metadata-'business_shift_mode' where id=app.fixture_id(102);
+  raise exception 'TEST_EXPECTED_IDENTITY_BLOCKER';
+ exception when raise_exception then
+  if sqlerrm<>'OPTICAL_SETTLEMENT_SHIFT_IDENTITY_CHANGED' then raise; end if;
+ end;
+ begin
+  update public.shifts set status='open' where id=app.fixture_id(102);
+  raise exception 'TEST_EXPECTED_REOPEN_BLOCKER';
+ exception when raise_exception then
+  if sqlerrm<>'OPTICAL_SETTLEMENT_SHIFT_REOPEN_FORBIDDEN' then raise; end if;
+ end;
+ begin
+  update public.orders set subtotal=subtotal+10 where id=app.fixture_id(302);
+  raise exception 'TEST_EXPECTED_BREAKDOWN_BLOCKER';
+ exception when check_violation then
+  if sqlerrm<>'OPTICAL_SHIFT_NOT_ACTIVE' then raise; end if;
+ end;
  -- Legitimate nonfinancial post-payment linkage is not a new financial event.
  update public.payments set shift_id=app.fixture_id(102),metadata='{"source":"test"}' where id=app.fixture_id(401);
  begin
@@ -54,9 +73,8 @@ begin
   if sqlerrm<>'OPTICAL_SHIFT_NOT_ACTIVE' then raise; end if;
  end;
  -- Worker must skip each malformed or unsettled old shift, not abort batch.
- -- Reserve 108..110 for separate connection tests by making their opening
- -- business day current before running the scheduler.
- update public.shifts set opened_at=now() where id in (app.fixture_id(108),app.fixture_id(109),app.fixture_id(110));
+ -- Reserved shifts 108..110 have queued fixture orders, so the scheduler
+ -- must leave them open without altering their persisted business identity.
  perform * from public.optical_auto_close_daily_shifts_v2(20);
  if (select status from public.shifts where id=app.fixture_id(101))<>'closed'
  or (select count(*) from public.shifts where id in (app.fixture_id(103),app.fixture_id(104),app.fixture_id(105),app.fixture_id(106),app.fixture_id(107)) and status='open')<>5
@@ -86,6 +104,12 @@ begin
  exception when raise_exception then
   if sqlerrm<>'OPTICAL_PAYMENT_SHIFT_MISMATCH' then raise; end if;
  end;
+ begin
+  update public.orders set shift_id=app.fixture_id(109) where id=app.fixture_id(803);
+  raise exception 'TEST_EXPECTED_IMPORT_BLOCKER';
+ exception when raise_exception then
+  if sqlerrm<>'OPTICAL_ORDER_SHIFT_IDENTITY_IMMUTABLE' then raise; end if;
+ end;
  -- Main/business shift still uses existing workflow (fixture has no old trigger).
  -- Ordinary package timestamps must not be normalized by the Optical fence.
  update public.orders set status='completed',paid_total=20,payment_completed_at='2020-01-01 03:00+00'
@@ -96,8 +120,5 @@ begin
  update public.shifts set status='closed',expected_cash=999,actual_cash=123 where id=app.fixture_id(201);
  if (select status from public.shifts where id=app.fixture_id(201))<>'closed' then raise exception 'non Optical behavior changed'; end if;
 end $$;
--- Restore known past business day for the concurrency tests.
-update public.shifts set opened_at='2020-01-01 01:00+00' where id in (app.fixture_id(108),app.fixture_id(109),app.fixture_id(110));
--- Create financial evidence while open for concurrency tests.
-insert into public.orders(id,tenant_id,branch_id,shift_id,status,created_at,payment_completed_at,paid_total,total_amount,grand_total,metadata)
-values(app.fixture_id(308),app.fixture_id(1),app.fixture_id(118),app.fixture_id(108),'queued','2020-01-01 02:00+00',null,0,30,30,'{"currency_code":"LAK"}');
+-- Synthetic queued zero-value blockers for 109/110 are legitimately cancelled.
+update public.orders set status='cancelled' where id in (app.fixture_id(310),app.fixture_id(311));

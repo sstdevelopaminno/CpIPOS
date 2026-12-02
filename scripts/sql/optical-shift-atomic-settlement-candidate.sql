@@ -39,10 +39,10 @@ begin
       and (old.payment_completed_at,old.payment_completed_by) is distinct from
           (new.payment_completed_at,new.payment_completed_by)
       and (old.id,old.tenant_id,old.branch_id,old.shift_id,old.status,old.created_at,
-           old.paid_total,old.total_amount,old.grand_total,old.metadata->>'currency_code')
+           old.paid_total,old.total_amount,old.grand_total,old.subtotal,old.discount_amount,old.gp_amount,old.tax_total,old.metadata->>'currency_code')
           is not distinct from
           (new.id,new.tenant_id,new.branch_id,new.shift_id,new.status,new.created_at,
-           new.paid_total,new.total_amount,new.grand_total,new.metadata->>'currency_code')
+           new.paid_total,new.total_amount,new.grand_total,new.subtotal,new.discount_amount,new.gp_amount,new.tax_total,new.metadata->>'currency_code')
       and exists(select 1 from public.shifts s where s.id=old.shift_id
         and s.tenant_id=old.tenant_id and s.branch_id=old.branch_id
         and s.metadata->>'business_shift_mode'='optical_daily')
@@ -53,12 +53,12 @@ begin
   end if;
   if tg_op='UPDATE' and
     (old.id,old.tenant_id,old.branch_id,old.shift_id,old.status,old.created_at,
-     old.payment_completed_at,old.paid_total,old.total_amount,old.grand_total,
-     old.metadata->>'currency_code')
+     old.payment_completed_at,old.payment_completed_by,old.paid_total,old.total_amount,old.grand_total,
+     old.subtotal,old.discount_amount,old.gp_amount,old.tax_total,old.metadata->>'currency_code')
     is not distinct from
     (new.id,new.tenant_id,new.branch_id,new.shift_id,new.status,new.created_at,
-     new.payment_completed_at,new.paid_total,new.total_amount,new.grand_total,
-     new.metadata->>'currency_code')
+     new.payment_completed_at,new.payment_completed_by,new.paid_total,new.total_amount,new.grand_total,
+     new.subtotal,new.discount_amount,new.gp_amount,new.tax_total,new.metadata->>'currency_code')
     then return new; end if;
   if tg_op<>'INSERT' then
     was_optical:=app.optical_lock_shift_write_v1(old.shift_id,old.tenant_id,old.branch_id);
@@ -68,7 +68,12 @@ begin
       then raise exception 'OPTICAL_ORDER_SHIFT_IDENTITY_IMMUTABLE'; end if;
   end if;
   if tg_op='DELETE' then return old; end if;
-  perform app.optical_lock_shift_write_v1(new.shift_id,new.tenant_id,new.branch_id);
+  was_optical:=app.optical_lock_shift_write_v1(new.shift_id,new.tenant_id,new.branch_id);
+  if was_optical and tg_op='UPDATE' then
+    if (old.id,old.tenant_id,old.branch_id,old.shift_id) is distinct from
+       (new.id,new.tenant_id,new.branch_id,new.shift_id)
+    then raise exception 'OPTICAL_ORDER_SHIFT_IDENTITY_IMMUTABLE'; end if;
+  end if;
   return new;
 end; $$;
 revoke all on function app.optical_order_shift_write_guard_v1() from public,anon,authenticated;
@@ -238,14 +243,23 @@ set search_path=pg_catalog,public,app
 as $$
 declare v record;
 begin
+  -- Protect both transitions into and out of the persisted Optical identity.
+  -- No status-only trigger: a separate metadata UPDATE must not disable the fence.
+  if old.metadata->>'business_shift_mode'='optical_daily'
+     or new.metadata->>'business_shift_mode'='optical_daily' then
+    if (new.id,new.tenant_id,new.branch_id,new.opening_cash,new.opened_at,
+        new.metadata->>'business_shift_mode',new.metadata->>'optical_currency',
+        new.metadata->>'optical_timezone',new.metadata->>'optical_country')
+       is distinct from
+       (old.id,old.tenant_id,old.branch_id,old.opening_cash,old.opened_at,
+        old.metadata->>'business_shift_mode',old.metadata->>'optical_currency',
+        old.metadata->>'optical_timezone',old.metadata->>'optical_country')
+       then raise exception 'OPTICAL_SETTLEMENT_SHIFT_IDENTITY_CHANGED'; end if;
+    if old.status::text='closed' and new.status::text<>'closed'
+       then raise exception 'OPTICAL_SETTLEMENT_SHIFT_REOPEN_FORBIDDEN'; end if;
+  end if;
   if old.status::text='open' and new.status::text='closed'
      and old.metadata->>'business_shift_mode'='optical_daily' then
-    if (new.id,new.tenant_id,new.branch_id,new.opening_cash,new.opened_at)
-       is distinct from (old.id,old.tenant_id,old.branch_id,old.opening_cash,old.opened_at)
-       or new.metadata->>'business_shift_mode' is distinct from 'optical_daily'
-       or new.metadata->>'optical_currency' is distinct from old.metadata->>'optical_currency'
-       or new.metadata->>'optical_timezone' is distinct from old.metadata->>'optical_timezone'
-       then raise exception 'OPTICAL_SETTLEMENT_SHIFT_IDENTITY_CHANGED'; end if;
     select * into strict v from app.optical_shift_settlement_v1(old.id,old.tenant_id,old.branch_id);
     if new.metadata->>'close_reason'='optical_daily_auto_close_midnight' then
       if new.expected_cash is not null or new.actual_cash is not null or new.closing_cash is not null
@@ -273,7 +287,7 @@ drop trigger if exists optical_deposit_shift_write_guard_v1 on public.optical_pa
 create trigger optical_deposit_shift_write_guard_v1 before insert or update or delete on public.optical_payment_ledger
 for each row execute function app.optical_deposit_shift_write_guard_v1();
 drop trigger if exists optical_shift_close_atomic_guard_v1 on public.shifts;
-create trigger optical_shift_close_atomic_guard_v1 before update of status on public.shifts
+create trigger optical_shift_close_atomic_guard_v1 before update on public.shifts
 for each row execute function app.optical_shift_close_atomic_guard_v1();
 -- Candidate replacement of the live v2 worker: same schedule, same opt-in,
 -- same event shape; invalid settlement now skips this shift before writing.

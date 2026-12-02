@@ -17,7 +17,9 @@ create table public.shifts(id uuid primary key,tenant_id uuid not null,branch_id
 create table public.orders(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,
  shift_id uuid not null references public.shifts(id),status public.order_status not null default 'queued',
  created_at timestamptz not null,payment_completed_at timestamptz,payment_completed_by uuid,cash_received numeric,change_amount numeric,paid_total numeric not null default 0,
- total_amount numeric not null,grand_total numeric not null,metadata jsonb not null default '{}');
+ total_amount numeric not null,grand_total numeric not null,subtotal numeric not null default 0,
+ discount_amount numeric not null default 0,gp_amount numeric not null default 0,tax_total numeric not null default 0,
+ metadata jsonb not null default '{}');
 create table public.payments(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,
  order_id uuid not null references public.orders(id),shift_id uuid,method public.payment_method not null,
  amount numeric not null,status text not null default 'paid',created_at timestamptz not null,received_at timestamptz not null,
@@ -57,7 +59,10 @@ values
 (app.fixture_id(304),app.fixture_id(1),app.fixture_id(114),app.fixture_id(104),'queued','2020-01-01 02:00+00',null,0,30,30,'{}'),
 (app.fixture_id(305),app.fixture_id(1),app.fixture_id(115),app.fixture_id(105),'completed','2020-01-01 02:00+00','2020-01-01 03:00+00',50,50,50,'{}'),
 (app.fixture_id(306),app.fixture_id(1),app.fixture_id(116),app.fixture_id(106),'cancelled','2020-01-01 02:00+00',null,0,30,30,'{}'),
-(app.fixture_id(307),app.fixture_id(1),app.fixture_id(117),app.fixture_id(107),'completed','2020-01-01 02:00+00','2020-01-01 03:00+00',30,30,30,'{"currency_code":"LAK"}');
+(app.fixture_id(307),app.fixture_id(1),app.fixture_id(117),app.fixture_id(107),'completed','2020-01-01 02:00+00','2020-01-01 03:00+00',30,30,30,'{"currency_code":"LAK"}'),
+(app.fixture_id(308),app.fixture_id(1),app.fixture_id(118),app.fixture_id(108),'queued','2020-01-01 02:00+00',null,0,30,30,'{"currency_code":"LAK"}'),
+(app.fixture_id(310),app.fixture_id(1),app.fixture_id(119),app.fixture_id(109),'queued','2020-01-01 02:00+00',null,0,0,0,'{}'),
+(app.fixture_id(311),app.fixture_id(1),app.fixture_id(120),app.fixture_id(110),'queued','2020-01-01 02:00+00',null,0,0,0,'{}');
 insert into public.payments(id,tenant_id,branch_id,order_id,shift_id,method,amount,created_at,received_at)
 values
 (app.fixture_id(401),app.fixture_id(1),app.fixture_id(112),app.fixture_id(302),null,'cash',60,'2020-01-01 03:00+00','2020-01-01 03:00+00'),
