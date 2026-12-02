@@ -2,7 +2,9 @@
 import { coreWindowsReceiptFitCss } from "@/lib/printing/windows-thermal-profile";
 import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { flushSync } from "react-dom";
+import { RW_WINDOWS_SCAN_EVENT } from "@/lib/retail-wholesale/windows-scan-bridge";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT } from "@/lib/customer-display-v2";
 import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration, getCoreWindowsReceiptProfile } from "@/lib/printing/windows-local-printer-test";
 import Image from "next/image";
@@ -46,6 +48,9 @@ import type { PosStartupSalesMode } from "@/lib/pos-sales-mode-preferences";
 import {
   GENERAL_SALE_ACTIVATE_BASE_MODE_EVENT,
   GENERAL_SALE_LAST_SCANNED_EVENT,
+  GENERAL_SALE_ADD_PRODUCT_RESULT_EVENT,
+  type GeneralSaleAddProductRequest,
+  type GeneralSaleAddProductResult,
   type GeneralSaleLastScannedProduct,
   OPTICAL_ACTIVATE_BASE_MODE_EVENT,
   OPTICAL_DEACTIVATE_BASE_MODE_EVENT
@@ -2560,6 +2565,7 @@ export function PosSalesModule({
   const tableContextVersionRef = useRef(0);
   const selectedTableRef = useRef<DiningTableItem | null>(null);
   const cartRef = useRef<CartItem[]>([]);
+  const rwScanAddRef = useRef<((product:ProductRow,quantity:number)=>boolean)|null>(null);
   const dineInDraftByTableIdRef = useRef<Record<string, CartItem[]>>({});
   const committedDineInCartByTableIdRef = useRef<Record<string, CartItem[]>>({});
   const previousOrderTypeRef = useRef<OrderType>("takeaway");
@@ -5803,6 +5809,45 @@ export function PosSalesModule({
     }
     return addCartLine(product, { quantity });
   }
+
+  // RW uses the sale owner rather than a hidden/re-rendering catalog listener.
+  // The ref is refreshed only on committed React renders. Acknowledgement is
+  // emitted after the actual cart commit so stock caps and checkout see it.
+  useLayoutEffect(() => {
+    if (!retailWholesale || opticalRetailActive || startupRetailKind !== "general_sale" ||
+        quickMode !== "home" || !/^Win/i.test(navigator.platform) && !/Windows NT/i.test(navigator.userAgent)) {
+      rwScanAddRef.current = null;
+      return;
+    }
+    cartRef.current = cart;
+    rwScanAddRef.current = (product,quantity) => {
+      if (isBusy || checkoutRequestLockRef.current || reviewOrder || cashReviewOrder || transferReviewOrder || receiptSession) return false;
+      return addToCart(product,quantity);
+    };
+  });
+  useLayoutEffect(() => {
+    if (!retailWholesale) return;
+    const receive = (event:Event) => {
+      const detail = (event as CustomEvent<GeneralSaleAddProductRequest>).detail;
+      const requestId = String(detail?.requestId ?? "").trim();
+      if (!requestId) return;
+      let status:GeneralSaleAddProductResult["status"] = "invalid";
+      const product = detail?.product;
+      const quantity = Number(detail?.quantity ?? 1);
+      if (product?.id && Number.isSafeInteger(quantity) && quantity>=1 && quantity<=9999) {
+        if (!rwScanAddRef.current || product.is_active===false || product.is_out_of_stock===true) status="unavailable";
+        else {
+          try {
+            // One event, one commit, one ACK. Never replay a failed/unknown add.
+            flushSync(() => { status=rwScanAddRef.current?.(product,quantity)===true?"added":"unavailable"; });
+          } catch { status="invalid"; }
+        }
+      }
+      window.dispatchEvent(new CustomEvent<GeneralSaleAddProductResult>(GENERAL_SALE_ADD_PRODUCT_RESULT_EVENT,{detail:{requestId,status}}));
+    };
+    window.addEventListener(RW_WINDOWS_SCAN_EVENT,receive);
+    return () => { window.removeEventListener(RW_WINDOWS_SCAN_EVENT,receive); rwScanAddRef.current=null; };
+  },[retailWholesale]);
 
   function removeFromCart(cartLineId: string) {
     markDineInCashierCartMutation();
