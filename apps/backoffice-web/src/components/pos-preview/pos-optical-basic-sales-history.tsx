@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Language } from "@/lib/i18n";
 import { formatSalesMoney } from "@/lib/pos-money";
+import { PosOpticalPendingRecovery } from "@/components/pos-preview/pos-optical-pending-recovery";
 import type { PosSalesBranchOption, PosSalesListRecord } from "@/lib/services/pos-sales-list-service";
 
 type History = { records: PosSalesListRecord[]; branches: PosSalesBranchOption[] };
@@ -41,6 +42,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
     return () => document.removeEventListener("visibilitychange", listener);
   }, [refresh]);
   return <main className="h-full min-h-0 overflow-y-auto bg-slate-50 p-4">
+    <PosOpticalPendingRecovery lang={lang} />
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><h1 className="text-xl font-bold text-slate-950">{th ? "รายการขายร้านแว่นตา" : "Optical sales history"}</h1>
