@@ -1,5 +1,5 @@
 -- Candidate only. Do not apply to production before approved migration rehearsal.
--- Live function definition captured 2026-12-02; only role guard is replaced.
+-- Live Optical function captured 2026-12-02; scoped role and split-tender corrections.
 CREATE OR REPLACE FUNCTION public.optical_complete_pos_payment_tx(p_tenant_id uuid, p_branch_id uuid, p_order_id uuid, p_received_by uuid, p_payment_lines jsonb, p_request_group_id text DEFAULT NULL::text)
  RETURNS TABLE(payment_group_id text, total_paid numeric, order_status text, duplicate_request boolean)
  LANGUAGE plpgsql
@@ -17,6 +17,10 @@ declare
  v_bin public.optical_stock_bins%rowtype;
  v_payment record;
  v_request text;
+ v_line_count integer;
+ v_existing_count integer;
+ v_rows integer;
+ v_existing_group text;
 begin
  -- Require POS backend service-role identity. End users must call authenticated API.
  if current_setting('role',true) is distinct from 'service_role'
@@ -25,6 +29,18 @@ begin
    or p_request_group_id is null or length(btrim(p_request_group_id))<8
  then raise exception 'OPTICAL_PAYMENT_SCOPE_REQUIRED';end if;
  v_request:=btrim(p_request_group_id);
+ -- The current POS supports cash and bank_transfer. One row per method is
+ -- required so the existing transfer-verification lookup remains unambiguous.
+ if p_payment_lines is null or jsonb_typeof(p_payment_lines) is distinct from 'array'
+ then raise exception 'OPTICAL_PAYMENT_LINES_INVALID';end if;
+ v_line_count:=jsonb_array_length(p_payment_lines);
+ if v_line_count not between 1 and 2 or exists(
+  select 1 from jsonb_array_elements(p_payment_lines) x
+  where jsonb_typeof(x) is distinct from 'object'
+   or x->>'method' is null or x->>'method' not in ('cash','bank_transfer')
+   or jsonb_typeof(x->'amount') is distinct from 'number')
+  or (select count(distinct x->>'method') from jsonb_array_elements(p_payment_lines) x)<>v_line_count
+ then raise exception 'OPTICAL_PAYMENT_LINES_INVALID';end if;
  select r.role::text into v_role from public.user_branch_roles r
  join public.users_profiles u on u.id=r.user_id
  join public.branches b on b.id=r.branch_id and b.tenant_id=r.tenant_id
@@ -94,9 +110,46 @@ begin
    and l.stock_bin_id=v_bin.id and l.quantity=v_item.qty)
   then raise exception 'OPTICAL_PAYMENT_LEDGER_REPLAY_MISMATCH';end if;
  end loop;
+ -- The shared unique index allows only one row per nonnull request group.
+ -- Reuse its complete financial validation and atomic insertion with NULL
+ -- groups for a new split, then assign separate identifiers in this transaction.
+ -- Keep the original key on bank_transfer for the existing verification link.
+ select count(*) into v_existing_count from public.payments p
+ where p.tenant_id=p_tenant_id and p.branch_id=p_branch_id and p.order_id=p_order_id;
+ if v_ledger>0 and (v_line_count=2 or v_existing_count>1) then
+   select min(l.paid_request_group_id) into v_existing_group
+   from public.optical_pos_sale_stock_ledger l where l.tenant_id=p_tenant_id
+    and l.branch_id=p_branch_id and l.order_id=p_order_id;
+   if v_line_count<>2 or v_existing_count<>2 or v_existing_group is distinct from v_request
+     or v_order.status::text<>'completed' or v_order.payment_completed_at is null
+     or exists(select 1 from public.optical_pos_sale_stock_ledger l where l.tenant_id=p_tenant_id
+       and l.branch_id=p_branch_id and l.order_id=p_order_id and l.paid_request_group_id is distinct from v_request)
+     or exists(select 1 from jsonb_array_elements(p_payment_lines) x where not exists(
+       select 1 from public.payments p where p.tenant_id=p_tenant_id and p.branch_id=p_branch_id
+        and p.order_id=p_order_id and p.method::text=x->>'method'
+        and p.amount=round((x->>'amount')::numeric,2)
+        and p.reference_no is not distinct from nullif(x->>'reference_no','')
+        and p.request_group_id=case when p.method::text='bank_transfer' then v_request else v_request||':optical-cash' end))
+     or v_order.paid_total is distinct from (select sum(p.amount) from public.payments p
+       where p.tenant_id=p_tenant_id and p.branch_id=p_branch_id and p.order_id=p_order_id)
+     or v_order.paid_total is distinct from v_order.grand_total
+   then raise exception 'OPTICAL_PAYMENT_SPLIT_REPLAY_MISMATCH';end if;
+   return query select v_request,v_order.paid_total,'completed'::text,true;return;
+ end if;
  select * into v_payment from app.complete_pos_payment_tx(
-   p_tenant_id,p_branch_id,p_order_id,p_received_by,p_payment_lines,v_request);
+   p_tenant_id,p_branch_id,p_order_id,p_received_by,p_payment_lines,
+   case when v_line_count=2 then null else v_request end);
  if not found then raise exception 'OPTICAL_PAYMENT_RESULT_EMPTY';end if;
+ if v_line_count=2 then
+   if v_payment.duplicate_request is distinct from false or v_ledger<>0 or v_existing_count<>0
+   then raise exception 'OPTICAL_PAYMENT_SPLIT_REPLAY_MISMATCH';end if;
+   update public.payments p set request_group_id=case when p.method::text='bank_transfer' then v_request else v_request||':optical-cash' end
+   where p.tenant_id=p_tenant_id and p.branch_id=p_branch_id and p.order_id=p_order_id
+    and p.request_group_id is null and p.method::text in ('cash','bank_transfer');
+   get diagnostics v_rows=row_count;
+   if v_rows<>2 then raise exception 'OPTICAL_PAYMENT_SPLIT_LINK_FAILED';end if;
+   v_payment.payment_group_id:=v_request;
+ end if;
  if v_ledger>0 then
    if v_payment.duplicate_request is distinct from true then
      raise exception 'OPTICAL_PAYMENT_LEDGER_EXISTS_WITH_NEW_PAYMENT';end if;

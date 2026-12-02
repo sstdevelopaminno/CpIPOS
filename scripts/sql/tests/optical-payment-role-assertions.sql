@@ -39,9 +39,9 @@ do $$declare r record;begin
   raise exception 'WRONG_PLAN_ALLOWED';
  exception when raise_exception then if sqlerrm<>'OPTICAL_PAYMENT_CONTRACT_NOT_LAK' then raise;end if;end;
  begin
-  perform * from public.optical_complete_pos_payment_tx(public.fixture_id(10),public.fixture_id(11),public.fixture_id(51),public.fixture_id(1),'[{"method":"cash","amount":60},{"method":"bank_transfer","amount":40}]','test-split-known-blocker');
-  raise exception 'EXPECTED_PRODUCTION_UNIQUE_CONSTRAINT';
- exception when unique_violation then null;end;
+  perform * from public.optical_complete_pos_payment_tx(public.fixture_id(10),public.fixture_id(11),public.fixture_id(51),public.fixture_id(1),'[{"method":"cash","amount":60},{"method":"bank_transfer","amount":30}]','test-split-invalid-total');
+  raise exception 'INVALID_SPLIT_ACCEPTED';
+ exception when raise_exception then if sqlerrm<>'PAYMENT_TOTAL_MISMATCH' then raise;end if;end;
 end$$;
 -- Legacy claim format remains compatible; database role is the authority.
 select set_config('request.jwt.claims','',false);
@@ -58,4 +58,4 @@ do $$begin
  if (select count(*) from public.payments)<>2 or (select count(*) from public.optical_pos_sale_stock_ledger)<>2 or (select on_hand from public.optical_stock_bins where id=public.fixture_id(40))<>8 then raise exception 'PAYMENT_STOCK_ATOMICITY_FAILED';end if;
  if exists(select 1 from public.orders where id in (public.fixture_id(51),public.fixture_id(53)) and (status<>'queued' or paid_total<>0)) then raise exception 'FAILED_PAYMENT_CHANGED_ORDER';end if;
 end$$;
-select 'PASS: role gate, scoped cash/transfer, replay, denied actor/plan, atomic rollback; split tender remains a release blocker' as result;
+select 'PASS: role gate, scoped cash/transfer, replay, denied actor/plan, atomic rollback; invalid split total rolled back' as result;
