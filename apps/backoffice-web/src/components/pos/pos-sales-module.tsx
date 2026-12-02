@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from "react-dom";
 import { RW_WINDOWS_SCAN_EVENT } from "@/lib/retail-wholesale/windows-scan-bridge";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT } from "@/lib/customer-display-v2";
-import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration, getCoreWindowsReceiptProfile } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration, getCoreWindowsReceiptProfile, primeCoreSaleReceiptLogo } from "@/lib/printing/windows-local-printer-test";
 import Image from "next/image";
 import type { OrderType } from "@pos/shared-types";
 import { ErrorState, LoadingState } from "@/components/backoffice/list-state";
@@ -7675,6 +7675,7 @@ export function PosSalesModule({
   // This hint never queues, pays, opens the drawer or submits a print.
   function primeWindowsCheckoutPrint() {
     if (typeof window !== "undefined" && hasLocalWindowsPrintBridge()) {
+      primeCoreSaleReceiptLogo();
       window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
     }
   }

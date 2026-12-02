@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { withWindowsAgentDeadline } from "@/lib/printing/windows-agent-request";
 import type { WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 import { confirmWindowsSpoolAck } from "@/lib/printing/windows-spool-ack-recovery";
-import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup, setCoreWindowsPrintAcceleration, prepareCoreWindowsReceiptLogo, prepareRwWindowsReceiptLogo } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup, setCoreWindowsPrintAcceleration, prepareCoreWindowsReceiptLogo, prepareRwWindowsReceiptLogo, primeCoreSaleReceiptLogo } from "@/lib/printing/windows-local-printer-test";
 
 type Job = {
   id: string;
@@ -151,6 +151,7 @@ export function WindowsNativePrintAgent() {
             let spoolAccepted = false;
             try {
               const verifiedRwWarm = job.kind==="html" && job.rw_fast_document===true && job.fast_html===true;
+              const verifiedCoreSale=job.kind==="html"&&job.sale_receipt===true&&job.reprint!==true&&authenticatedCoreWarmRenderer&&job.fast_html===true;
               if(verifiedRwWarm)prepareRwWindowsReceiptLogo();
               const spoolStarted=performance.now();
               const spool = job.kind === "cash_drawer"
@@ -163,7 +164,8 @@ export function WindowsNativePrintAgent() {
                       renderMode: job.render_mode === "native_text" ? "native_text" : "html",
                       fastHtml: job.fast_html === true,
                       verifiedCoreWarm: authenticatedCoreWarmRenderer && job.fast_html === true,
-                      verifiedRwWarm
+                      verifiedRwWarm,
+                      verifiedCoreSale
                     })
                   : (() => { throw new Error("windows_job_payload_invalid"); })();
               spoolAccepted = true;
@@ -172,7 +174,7 @@ export function WindowsNativePrintAgent() {
               const ackPayload = {
                 action: "ack", job_id: job.id, agent_attempt_id: job.agent_attempt_id,
                 provider_job_id: spool.spoolJobId,
-                ...(authenticatedCoreWarmRenderer?{core_print_timing:{claim_ms:Math.round(claimMs),spool_ms:Math.round(spoolMs),warm_requested:job.kind==="html"&&job.fast_html===true}}:{}),
+                ...(authenticatedCoreWarmRenderer?{core_print_timing:{claim_ms:Math.round(claimMs),spool_ms:Math.round(spoolMs),warm_requested:job.kind==="html"&&job.fast_html===true,...(verifiedCoreSale&&"saleLogoEmbedded" in spool&&typeof spool.saleLogoEmbedded==="boolean"?{sale_logo_embedded:spool.saleLogoEmbedded}:{})}}:{}),
                 ...(verifiedRwWarm?{rw_print_timing:{claim_ms:Math.round(claimMs),spool_ms:Math.round(spoolMs),warm_requested:true}}:{})
               };
               const acknowledgement = await confirmWindowsSpoolAck(
@@ -287,6 +289,12 @@ export function WindowsNativePrintAgent() {
       wake(new Event("cpi-windows-print-agent-wake"));
       if (authenticatedClaimReady && enrolledFastPrinter && document.visibilityState==="visible")
         immediateBurstUntil=Math.max(immediateBurstUntil,Date.now()+5_000);
+      // The paid CORE checkout can enqueue both drawer and receipt after commit.
+      // Only this existing foreground event extends the burst, not idle or other menus.
+      if(authenticatedClaimReady&&authenticatedCoreWarmRenderer&&document.visibilityState==="visible"){
+        primeCoreSaleReceiptLogo();
+        immediateBurstUntil=Math.max(immediateBurstUntil,Date.now()+8_000);
+      }
     }
     function onVisibilityChange() {
       if (document.visibilityState === "visible") wake();
