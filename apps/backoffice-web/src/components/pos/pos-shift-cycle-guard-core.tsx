@@ -206,6 +206,9 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
   const [dismissedBlockerShiftId, setDismissedBlockerShiftId] = useState<string | null>(null);
   const [phase, setPhase] = useState<ShiftGuardPhase>("on_time");
   const [opticalPolicy,setOpticalPolicy]=useState<OpticalGuardPolicy|null>(null);
+  const [opticalPending,setOpticalPending]=useState<{shiftId:string;count:number;blockers:ShiftOpenBillBlocker[]}|null>(null);
+  const [opticalPendingFailed,setOpticalPendingFailed]=useState(false);
+  const [opticalPendingRefresh,setOpticalPendingRefresh]=useState(0);
   const opticalPolicyRef=useRef<OpticalGuardPolicy|null>(null);
   const [shift, setShift] = useState<{
     id: string;
@@ -649,6 +652,27 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
         setBusy(null);
       });
   }, [closeShift, cycle, loadState, needsManagerApproval, phase, opticalPolicy, rememberBlockerFromError, resetShiftBlocker, shift, toErrorMessage]);
+  // Read-only, bounded check only for the expired Optical shift. No extra
+  // request or idle polling for any other sales mode.
+  const opticalPendingShiftId=opticalPolicy?.enabled && phase!=="on_time" ? shift?.id : undefined;
+  useEffect(()=>{
+    if(!opticalPendingShiftId || dismissedBlockerShiftId===opticalPendingShiftId)return;
+    let cancelled=false;
+    setOpticalPending(null);
+    setOpticalPendingFailed(false);
+    void fetchJsonWithTimeout("/api/pos/optical/shift-close-blockers",{cache:"no-store"},10000)
+      .then(({response,body})=>{
+        if(cancelled)return;
+        const result=body?.data as {shift_id?:string;count?:number;blockers?:ShiftOpenBillBlocker[]}|null;
+        if(!response.ok||result?.shift_id!==opticalPendingShiftId||
+          typeof result.count!=="number"||!Array.isArray(result.blockers)){
+          setOpticalPendingFailed(true);return;
+        }
+        setOpticalPending({shiftId:opticalPendingShiftId,count:result.count,blockers:result.blockers});
+      }).catch(()=>{if(!cancelled)setOpticalPendingFailed(true);});
+    return ()=>{cancelled=true;};
+  },[opticalPendingShiftId,dismissedBlockerShiftId,opticalPendingRefresh]);
+
   function handleManageOpenBill() {
     if (!shift || busy) return;
     setShowCloseModal(false);
@@ -660,10 +684,13 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
 
   const opticalManualCloseRequired=opticalPolicy?.enabled===true && !opticalPolicy.automaticClosureReady;
   const forceClose = (phase === "urgent" || phase === "auto_close") && !needsManagerApproval;
-  const hasOpenBillBlockers = shiftBlockerCode === "shift_has_open_bills" && shiftBlockers.length > 0;
+  const verifiedOpticalPending=opticalPolicy?.enabled && opticalPending?.shiftId===shift.id ? opticalPending:null;
+  const visibleBlockers=shiftBlockerCode==="shift_has_open_bills" && shiftBlockers.length>0
+    ? shiftBlockers : verifiedOpticalPending?.blockers??[];
+  const hasOpenBillBlockers=visibleBlockers.length>0;
   if (dismissedBlockerShiftId === shift.id && hasOpenBillBlockers) return null;
 
-  const openBillTarget = formatOpenBillTarget(shiftBlockers[0]);
+  const openBillTarget = formatOpenBillTarget(visibleBlockers[0]);
   const progressText =
     busy === "continue"
         ? copy.continuingProgress
@@ -733,10 +760,34 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
             {opticalManualCloseRequired
               ? (lang==="th"?"ครบวันทำการแล้ว · โปรดนับเงินสดและปิดกะรายวัน (ตัวจัดตารางงานเซิร์ฟเวอร์ยังไม่เปิดใช้งาน)":"Business day ended · Count cash and close the daily shift; server job is pending.")
               : opticalPolicy?.enabled
-                ? (lang==="th"?"ถึงเวลาปิดกะรายวันแล้ว · ระบบเซิร์ฟเวอร์กำลังตรวจยอดและปิดกะอัตโนมัติ":"Daily cutoff reached · Server is reconciling and closing this Optical shift.")
+                ? (lang==="th"?"ครบกำหนดปิดกะรายวันแล้ว · ต้องตรวจสอบรายการค้างก่อนปิดกะ":"Daily cutoff reached · Pending sales must be checked before closing.")
                 : copy.autoClosing}
           </p> : null}
         </div>
+
+        {opticalPolicy?.enabled ? (
+          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950" role="status" aria-live="polite">
+            {hasOpenBillBlockers ? <>
+              <p className="font-bold">{lang==="th"?"ยังปิดกะไม่ได้ — มีรายการขายค้าง":"Shift cannot close — pending sales"}</p>
+              <p className="mt-1">{lang==="th"?"ตรวจสอบการชำระเงิน หรือยกเลิกบิลตามสิทธิ์ก่อนปิดกะ ห้ามสร้างรายการขายใหม่ระหว่างจัดการบิลค้าง":"Verify payment or cancel with permission before closing. Do not create new sales while resolving pending bills."}</p>
+              <ul className="mt-2 space-y-1">
+                {visibleBlockers.slice(0,5).map((bill,index)=><li key={bill.order_id??index} className="flex justify-between gap-2">
+                  <span>{bill.order_no??bill.order_id??"-"} · {bill.status??"-"}</span>
+                  <strong>{bill.total==null?"-":formatMoney(Number(bill.total),lang)} {opticalPolicy.country==="LA"?"LAK":""}</strong>
+                </li>)}
+              </ul>
+              {verifiedOpticalPending && verifiedOpticalPending.count>5 ? <p>{lang==="th"?"จำนวนบิลค้างทั้งหมด":"Total pending bills"}: {verifiedOpticalPending.count}</p>:null}
+            </>: opticalPendingFailed ?
+              <p>{lang==="th"?"ยังตรวจสอบรายการค้างไม่ได้ กรุณาตรวจสอบอีกครั้ง":"Unable to verify pending sales. Please retry."}</p>:
+              verifiedOpticalPending ?
+                <p>{lang==="th"?"ไม่พบบิลค้างจากการตรวจสอบล่าสุด ระบบจะตรวจสอบยอดอีกครั้งเมื่อยืนยันปิดกะ":"No pending bills found in the latest check. Closing will revalidate the ledger."}</p>:
+                <p>{lang==="th"?"กำลังตรวจสอบรายการขายค้าง...":"Checking pending sales..."}</p>}
+            <button type="button" disabled={Boolean(busy)||logoutBusy} onClick={()=>setOpticalPendingRefresh(v=>v+1)}
+              className="mt-2 rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold">
+              {lang==="th"?"ตรวจสอบอีกครั้ง":"Check again"}
+            </button>
+          </div>
+        ):null}
 
         {needsManagerApproval ? (
           <label className="mt-3 grid gap-1 text-sm font-semibold text-slate-700">
@@ -799,7 +850,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
               disabled={Boolean(busy)}
               className="min-h-10 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-60"
             >
-              {openBillTarget ? `${copy.manageOpenBillLabel} ${openBillTarget}` : copy.manageOpenBillLabel}
+              {opticalPolicy?.enabled ? (lang==="th"?"กลับไปจัดการบิลค้าง (5 นาที)":"Resolve pending bills (5 min)") : openBillTarget ? `${copy.manageOpenBillLabel} ${openBillTarget}` : copy.manageOpenBillLabel}
             </button>
           ) : null}
           {allowClearOpenBills ? (
@@ -821,7 +872,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
           <button
             type="button"
             onClick={() => setShowCloseModal(true)}
-            disabled={Boolean(busy)}
+            disabled={Boolean(busy) || (opticalPolicy?.enabled===true && hasOpenBillBlockers)}
             className="h-10 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-60"
           >
             {busy && busy !== "continue" ? copy.closingProgress : copy.closeLabel}
