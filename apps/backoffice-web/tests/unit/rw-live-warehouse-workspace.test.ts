@@ -18,6 +18,26 @@ describe("RW warehouse workspace",()=>{
   expect(api).toContain('p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId');
   expect(api).toContain('k!=="page"&&k!=="q"');
  });
+ it("loads procurement and transfer only after visiting an enabled tab, preserving mounted drafts",()=>{
+  const ui=read("components/pos-preview/rw-warehouse-live-workspace.tsx");
+  expect(ui).toContain("useState({procurement:false,transfer:false})");
+  expect(ui).toContain("if(next===tab||!items.some(item=>item.key===next&&item.enabled))return;");
+  expect(ui).toContain('if(next==="transfer")setVisited(v=>({...v,transfer:true}));');
+  expect(ui).toContain('if(next==="master"||next==="purchase"||next==="receive")setVisited(v=>({...v,procurement:true}));');
+  expect(ui).toContain('visited.procurement&&(master||purchasing||receipt)&&<div hidden={tab!=="master"&&tab!=="purchase"&&tab!=="receive"}>');
+  expect(ui).toContain('visited.transfer&&transfer&&<div hidden={tab!=="transfer"}>');
+  expect(ui).not.toContain('setVisited({procurement:false,transfer:false})');
+ });
+ it("bounds overview GET without showing zero stock or accepting stale responses",()=>{
+  const ui=read("components/pos-preview/rw-warehouse-live-workspace.tsx");
+  expect(ui).toContain('if(!canRead||tab!=="overview")return;');
+  expect(ui).toContain("const deadline=window.setTimeout(()=>{if(c.signal.aborted)return;c.abort();setData(null);setFailed(true);},12000);");
+  expect(ui).toContain('cache:"no-store",signal:c.signal');
+  expect(ui).toContain("if(!c.signal.aborted){setData(parsed);setFailed(false);}");
+  expect(ui).toContain(".finally(()=>window.clearTimeout(deadline))");
+  expect(ui).toContain("return()=>{window.clearTimeout(deadline);c.abort();};");
+  expect(ui).toContain('aria-busy={canRead&&!current&&!failed}');
+ });
  it("removes the technical banner but retains live gate and pending command retry",()=>{
   const ui=read("components/pos-preview/rw-warehouse-live-workspace.tsx");
   expect(ui).not.toContain("ยังไม่เปิดรับ/โอนสินค้าจริง");
