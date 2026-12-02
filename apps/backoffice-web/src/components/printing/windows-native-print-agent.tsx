@@ -116,6 +116,8 @@ export function WindowsNativePrintAgent() {
         }
         if (response.prewarm_fast_html === true && !warmRequested) {
           warmRequested = true;
+          // Preload the bundled logo while idle, not at the first verified sale claim.
+          prepareRwWindowsReceiptLogo();
           void prewarmWindowsHtmlRenderer();
         }
         const jobs = response.jobs ?? [];
@@ -170,7 +172,8 @@ export function WindowsNativePrintAgent() {
               const ackPayload = {
                 action: "ack", job_id: job.id, agent_attempt_id: job.agent_attempt_id,
                 provider_job_id: spool.spoolJobId,
-                ...(authenticatedCoreWarmRenderer?{core_print_timing:{claim_ms:Math.round(claimMs),spool_ms:Math.round(spoolMs),warm_requested:job.kind==="html"&&job.fast_html===true}}:{})
+                ...(authenticatedCoreWarmRenderer?{core_print_timing:{claim_ms:Math.round(claimMs),spool_ms:Math.round(spoolMs),warm_requested:job.kind==="html"&&job.fast_html===true}}:{}),
+                ...(verifiedRwWarm?{rw_print_timing:{claim_ms:Math.round(claimMs),spool_ms:Math.round(spoolMs),warm_requested:true}}:{})
               };
               const acknowledgement = await confirmWindowsSpoolAck(
                 () => command(ackPayload, abort.signal), abort.signal
@@ -265,7 +268,7 @@ export function WindowsNativePrintAgent() {
       priorityPollUntil = Date.now() + 16_000;
       idlePolls = 0;
       const urgent = event?.type === "cpi-windows-print-agent-wake";
-      if (urgent && document.visibilityState === "visible") immediateBurstUntil = Date.now() + 3_000;
+      if (urgent && document.visibilityState === "visible") immediateBurstUntil = Math.max(immediateBurstUntil,Date.now() + 3_000);
       if (inFlight) {
         if (urgent) urgentWakePending = true;
         return;
@@ -273,6 +276,13 @@ export function WindowsNativePrintAgent() {
       if (timer) clearTimeout(timer);
       nextPollAt = Date.now() + (urgent ? 0 : 150);
       timer = setTimeout(() => { void poll(); }, urgent ? 0 : 150);
+    }
+    function wakeCommittedSale() {
+      // Checkout responses may precede durable receipt enqueue. Retain the
+      // existing single-flight 250ms burst a little longer for enrolled printers only.
+      wake(new Event("cpi-windows-print-agent-wake"));
+      if (authenticatedClaimReady && enrolledFastPrinter && document.visibilityState==="visible")
+        immediateBurstUntil=Math.max(immediateBurstUntil,Date.now()+5_000);
     }
     function onVisibilityChange() {
       if (document.visibilityState === "visible") wake();
@@ -296,6 +306,7 @@ export function WindowsNativePrintAgent() {
     window.addEventListener("pointerdown", onCashierActivity, { passive: true });
     window.addEventListener("keydown", onCashierActivity);
     window.addEventListener("cpi-windows-print-agent-wake", wake);
+    window.addEventListener("cpi-windows-sale-print-wake", wakeCommittedSale);
     window.addEventListener("cpi-windows-fast-print-prime", primeFastPrint);
     window.addEventListener("focus", wake);
     window.addEventListener("online", onConnectivityRestored);
@@ -310,6 +321,7 @@ export function WindowsNativePrintAgent() {
       window.removeEventListener("keydown", onCashierActivity);
       window.removeEventListener("cpi-windows-fast-print-prime", primeFastPrint);
       window.removeEventListener("cpi-windows-print-agent-wake", wake);
+      window.removeEventListener("cpi-windows-sale-print-wake", wakeCommittedSale);
       window.removeEventListener("focus", wake);
       window.removeEventListener("online", onConnectivityRestored);
       window.removeEventListener("pageshow", onConnectivityRestored);

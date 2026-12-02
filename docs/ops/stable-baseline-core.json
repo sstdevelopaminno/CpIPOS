@@ -5,7 +5,7 @@
   "files": [
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "5e711280718937b27e9851ff51a56caed17a7fcf"
+      "blob": "948425de6e29cc09e1ae9195f3287413e34716b4"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
@@ -13,7 +13,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/printing/windows-native-print-agent.tsx",
-      "blob": "98b7b1cf9324256919cad6198243defeab8e9042"
+      "blob": "e643ba9b7bfc9ee038d101fefa5d1eb7a401a0ec"
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
@@ -45,7 +45,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/windows-print/agent/route.ts",
-      "blob": "f1916ef72e1bed4d3d3fe508a1a505b82746bff7"
+      "blob": "2ac46d17f548fb2d4b32a4499700bfbe07e3eb3a"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/windows-print-job-policy.ts",
