@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useState} from "react";
+import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
 import type {Language} from "@/lib/i18n";
 import {opticalDetailText,opticalDetailStatus,opticalDetailDate} from "@/lib/optical-detail-i18n";
 type WorkOrder={id:string;status:string;currency_code:string;total_amount:number;paid_total:number;accepted_at:string;due_at:string|null;note:string|null};
@@ -32,7 +33,8 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
  const [action,setAction]=useState<"date"|"cancel"|null>(null);
  const [due,setDue]=useState(""),[note,setNote]=useState(""),[managerPin,setManagerPin]=useState("");
  const [printer,setPrinter]=useState<PrinterInfo|null>(null),[printing,setPrinting]=useState(false);
- const previewUrl=`/api/pos/optical/work-orders/${encodeURIComponent(id)}/deposit-receipt?width=${printer?.paper_width_mm===58?58:80}`;
+ const latestPaymentId=info?.order.id===id?info.payments[0]?.id:null;
+ const previewUrl=`/api/pos/optical/work-orders/${encodeURIComponent(id)}/deposit-receipt?width=${printer?.paper_width_mm===58?58:80}${latestPaymentId?"&payment_id="+encodeURIComponent(latestPaymentId):""}`;
  useEffect(()=>{
   let live=true;setInfo(null);setError("");setNotice("");setAction(null);
   setPrinter(null);setManagerPin("");
@@ -81,14 +83,11 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
  };
  const print=async()=>{
   if(printing||!printer?.configured){setError(txt("ยังไม่ได้กำหนดเครื่องพิมพ์ใบเสร็จในเมนูตั้งค่าเครื่องพิมพ์ของสาขา"));return;}
+  if(!latestPaymentId){setError(txt("ยังไม่มีประวัติรับเงิน"));return;}
   setPrinting(true);setError("");setNotice("");
   try{
-   const response=await fetch(`/api/pos/optical/work-orders/${encodeURIComponent(id)}/print`,{
-     method:"POST",credentials:"same-origin",headers:{"X-Optical-Print-Request":crypto.randomUUID()}
-   });
-   const body=await response.json() as {data?:{queued:number};error?:{message?:string}};
-   if(!response.ok)throw new Error(body.error?.message??txt("ส่งคิวพิมพ์ไม่สำเร็จ"));
-   setNotice(lang==="lo"?`ສົ່ງໃບສັ່ງງານເຂົ້າຄິວເຄື່ອງພິມ ${printer.printer_name??""} ${body.data?.queued??1} ສະບັບ (ລໍຖ້າ Print Agent)`:lang==="en"?`Queued ${body.data?.queued??1} work-order copies for printer ${printer.printer_name??""} (awaiting Print Agent)`:`ส่งใบงานไปยังคิวเครื่องพิมพ์ ${printer.printer_name??""} แล้ว ${body.data?.queued??1} ฉบับ (รอ Print Agent ดำเนินการ)`);
+   const result=await requestOpticalWorkOrderPrint(id,latestPaymentId);
+   setNotice(lang==="lo"?`ສົ່ງໃບສັ່ງງານເຂົ້າຄິວເຄື່ອງພິມ ${printer.printer_name??""} ${result.queued} ສະບັບ (ລໍຖ້າ Print Agent)`:lang==="en"?`Queued ${result.queued} work-order copies for printer ${printer.printer_name??""} (awaiting Print Agent)`:`ส่งใบงานไปยังคิวเครื่องพิมพ์ ${printer.printer_name??""} แล้ว ${result.queued} ฉบับ (รอ Print Agent ดำเนินการ)`);
   }catch(e){setError(e instanceof Error?e.message:txt("ไม่สามารถส่งงานพิมพ์"));}
   finally{setPrinting(false);}
  };
@@ -156,7 +155,7 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
          <div className="flex flex-wrap gap-2">
            {paid>0?<a href={previewUrl} target="_blank" rel="noopener noreferrer"
              className="rounded-lg border border-emerald-300 bg-white px-4 py-2 text-center text-sm font-semibold text-emerald-800">{txt("ดูตัวอย่างใบงาน")}</a>:null}
-           <button type="button" disabled={paid<=0||printing||!printer?.configured}
+           <button type="button" disabled={paid<=0||printing||!printer?.configured||!latestPaymentId}
              onClick={()=>void print()} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
              {printing?txt("กำลังส่งคิวพิมพ์..."):txt("พิมพ์ตามการตั้งค่าเครื่องพิมพ์")}</button>
          </div>
