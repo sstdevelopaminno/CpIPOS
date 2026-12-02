@@ -74,7 +74,7 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
    "if (scannerInput.value.trim()) return;",
    "if (event.repeat || scanBusy || scanQueue.length > 0 || groceryScanTimer !== null) return;",
    "const rw = rwWindowsScannerMode();",
-   "groceryFastKeyCount < (rw ? 4 : 5)",
+   "rw ? groceryFastKeyCount < 4 : groceryFastKeyCount < 5",
    "paste ? 0 : rw ? 120 : OPTICAL_SCAN_IDLE_MS",
    "rwCheckoutQuietUntil = window.performance.now() + 500",
    "window.performance.now() < rwCheckoutQuietUntil",
