@@ -468,6 +468,9 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         if (!stage || !modal) return;
         const action = rwKeyboardAction(stage, event);
         if (!action) return;
+        // Enter must activate an explicitly focused control, not silently confirm payment.
+        // Global confirm is available only from neutral focus (e.g. the modal itself).
+        if (action.type === "confirm" && active?.closest("button,a[href],input,textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[contenteditable]:not([contenteditable=false])")) return;
         // Never hijack typed references, PINs, file inputs or other forms.
         if (active?.matches("input,textarea,select,[contenteditable]:not([contenteditable=false])") && active !== scannerInput && action.type !== "close") return;
         if (action.type === "notice") {
