@@ -6,12 +6,12 @@ end$$;
 -- Even an elevated SQL caller with forged legacy claims must not satisfy the
 -- INVOKER guard unless its effective database role is service_role.
 select set_config('request.jwt.claim.role','service_role',false);
-do $begin
+do $$begin
  begin
   perform * from public.optical_open_with_deposit_due_v1(public.fixture_id(10),public.fixture_id(11),public.fixture_id(1),public.fixture_id(231),public.fixture_id(230),public.fixture_id(1),'[]'::jsonb,0,public.fixture_id(233),public.fixture_id(234),35,'cash',null,null,current_date+1);
   raise exception 'LEGACY_CLAIM_ACCEPTED';
  exception when insufficient_privilege then if sqlerrm<>'OPTICAL_DEPOSIT_SERVICE_ROLE_REQUIRED' then raise;end if;end;
-end$;
+end$$;
 reset request.jwt.claim.role;
 set session authorization authenticator;
 set role service_role;
