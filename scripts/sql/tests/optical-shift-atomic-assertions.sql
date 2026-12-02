@@ -30,6 +30,21 @@ begin
  end;
  update public.shifts set status='closed',expected_cash=90,actual_cash=90,closing_cash=90 where id=app.fixture_id(102);
  if (select status from public.shifts where id=app.fixture_id(102))<>'closed' then raise exception 'manual close failed'; end if;
+ -- Shared API post-RPC snapshot must preserve the first completion time,
+ -- even after close, without changing the immutable amount.
+ update public.orders set cash_received=60,change_amount=0,
+  payment_completed_at='2020-01-02 01:00+00',payment_completed_by=app.fixture_id(888)
+ where id=app.fixture_id(302);
+ if not exists(select 1 from public.orders where id=app.fixture_id(302)
+   and payment_completed_at='2020-01-01 03:00+00' and payment_completed_by is null
+   and paid_total=100 and cash_received=60 and change_amount=0)
+ then raise exception 'Optical snapshot changed financial timestamp or did not save'; end if;
+ begin
+  update public.orders set paid_total=101,payment_completed_at=now() where id=app.fixture_id(302);
+  raise exception 'TEST_EXPECTED_FINANCIAL_MUTATION_BLOCKER';
+ exception when check_violation then
+  if sqlerrm<>'OPTICAL_SHIFT_NOT_ACTIVE' then raise; end if;
+ end;
  -- Legitimate nonfinancial post-payment linkage is not a new financial event.
  update public.payments set shift_id=app.fixture_id(102),metadata='{"source":"test"}' where id=app.fixture_id(401);
  begin
@@ -72,6 +87,12 @@ begin
   if sqlerrm<>'OPTICAL_PAYMENT_SHIFT_MISMATCH' then raise; end if;
  end;
  -- Main/business shift still uses existing workflow (fixture has no old trigger).
+ -- Ordinary package timestamps must not be normalized by the Optical fence.
+ update public.orders set status='completed',paid_total=20,payment_completed_at='2020-01-01 03:00+00'
+ where id=app.fixture_id(801);
+ update public.orders set payment_completed_at='2020-01-01 04:00+00' where id=app.fixture_id(801);
+ if (select payment_completed_at from public.orders where id=app.fixture_id(801))<>'2020-01-01 04:00+00'::timestamptz
+ then raise exception 'non Optical timestamp unexpectedly changed'; end if;
  update public.shifts set status='closed',expected_cash=999,actual_cash=123 where id=app.fixture_id(201);
  if (select status from public.shifts where id=app.fixture_id(201))<>'closed' then raise exception 'non Optical behavior changed'; end if;
 end $$;

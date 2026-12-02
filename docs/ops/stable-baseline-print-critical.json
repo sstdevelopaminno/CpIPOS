@@ -43,7 +43,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
-      "blob": "4db51b27e9f78f3c80a0d5c4bd577d9f5676fe7a"
+      "blob": "025c1566933c2a5fe6f41fb6085cd5000240a83b"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/slip-verify/route.ts",

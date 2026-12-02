@@ -228,16 +228,9 @@ export async function POST(req: Request) {
     const duplicatePaymentReplay = txResult.data.duplicate_request === true;
     const receivedAmount = cashReceivedAmount;
     // Never trust a browser-supplied change amount or count transfer funds as cash.
-    const opticalAtomicCommitted = "optical_atomic_committed" in txResult.data && txResult.data.optical_atomic_committed === true;
-    // The Optical RPC owns paid status, amount and completion time. Never move
-    // its financial cutoff timestamp after commit, including an idempotent replay.
-    const { error: orderSnapshotUpdateError } = opticalAtomicCommitted && duplicatePaymentReplay
-      ? { error: null }
-      : await supabase
+    const { error: orderSnapshotUpdateError } = await supabase
       .from("orders")
-      .update(opticalAtomicCommitted
-        ? { cash_received: receivedAmount, change_amount: changeAmount }
-        : { cash_received: receivedAmount, change_amount: changeAmount, payment_completed_at: new Date().toISOString(), payment_completed_by: auth.userId })
+      .update({ cash_received: receivedAmount, change_amount: changeAmount, payment_completed_at: new Date().toISOString(), payment_completed_by: auth.userId })
       .eq("tenant_id", auth.tenantId!)
       .eq("branch_id", auth.branchId!)
       .eq("id", body.order_id);

@@ -30,6 +30,27 @@ set search_path=pg_catalog,public,app
 as $$
 declare was_optical boolean;
 begin
+  -- The locked shared checkout API writes a display snapshot after the atomic
+  -- payment RPC commits. Its second timestamp is not a financial event.
+  -- Preserve the original completed timestamp/actor ONLY when every other
+  -- settlement field is identical and the persisted shift is scoped Optical.
+  if tg_op='UPDATE' then
+    if old.status::text='completed' and old.payment_completed_at is not null
+      and (old.payment_completed_at,old.payment_completed_by) is distinct from
+          (new.payment_completed_at,new.payment_completed_by)
+      and (old.id,old.tenant_id,old.branch_id,old.shift_id,old.status,old.created_at,
+           old.paid_total,old.total_amount,old.grand_total,old.metadata->>'currency_code')
+          is not distinct from
+          (new.id,new.tenant_id,new.branch_id,new.shift_id,new.status,new.created_at,
+           new.paid_total,new.total_amount,new.grand_total,new.metadata->>'currency_code')
+      and exists(select 1 from public.shifts s where s.id=old.shift_id
+        and s.tenant_id=old.tenant_id and s.branch_id=old.branch_id
+        and s.metadata->>'business_shift_mode'='optical_daily')
+      then
+        new.payment_completed_at:=old.payment_completed_at;
+        new.payment_completed_by:=old.payment_completed_by;
+    end if;
+  end if;
   if tg_op='UPDATE' and
     (old.id,old.tenant_id,old.branch_id,old.shift_id,old.status,old.created_at,
      old.payment_completed_at,old.paid_total,old.total_amount,old.grand_total,
@@ -408,7 +429,7 @@ revoke all on function public.optical_auto_close_daily_shifts_v2(integer) from p
 create or replace function public.optical_atomic_settlement_ready_v1()
 returns boolean language sql stable security invoker
 set search_path=pg_catalog,public,app
-as $
+as $ready$
   select to_regprocedure('app.optical_shift_settlement_v1(uuid,uuid,uuid)') is not null
   and not exists (
     select 1 from (values
@@ -423,7 +444,7 @@ as $
       and t.tgname=expected.trigger_name and t.tgfoid=to_regprocedure(expected.fn)
       and t.tgenabled in ('O','A') and not t.tgisinternal)
   );
-$;
+$ready$;
 revoke all on function public.optical_atomic_settlement_ready_v1() from public,anon,authenticated;
 grant execute on function public.optical_atomic_settlement_ready_v1() to service_role;
 commit;

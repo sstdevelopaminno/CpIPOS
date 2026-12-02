@@ -16,7 +16,7 @@ create table public.shifts(id uuid primary key,tenant_id uuid not null,branch_id
  expected_cash numeric,actual_cash numeric,closing_cash numeric);
 create table public.orders(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,
  shift_id uuid not null references public.shifts(id),status public.order_status not null default 'queued',
- created_at timestamptz not null,payment_completed_at timestamptz,paid_total numeric not null default 0,
+ created_at timestamptz not null,payment_completed_at timestamptz,payment_completed_by uuid,cash_received numeric,change_amount numeric,paid_total numeric not null default 0,
  total_amount numeric not null,grand_total numeric not null,metadata jsonb not null default '{}');
 create table public.payments(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,
  order_id uuid not null references public.orders(id),shift_id uuid,method public.payment_method not null,
