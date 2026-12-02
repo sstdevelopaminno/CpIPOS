@@ -17,7 +17,7 @@ describe("Optical work order UI uses existing printer settings",()=>{
  });
  it("selects an enabled receipt printer from the existing branch registry and queues its print job",()=>{
   const handler=src("src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts");
-  expect(handler).toContain('resolvePrinterRoutes({auth,purpose:"work_order",fallbackPurposes:["receipt"],legacyRole:"receipt"})');
+  expect(handler).toContain('resolvePrinterRoutes({auth,purpose:"work_order",fallbackPurposes:["receipt"],legacyRole:"receipt",runtimeDeviceCode})');
   expect(handler).toContain("route.printer.paper_width_mm");
   expect(handler).toContain("routing_printer_device_id");
   expect(handler).toContain("payload_html:html");
@@ -29,7 +29,9 @@ describe("Optical work order UI uses existing printer settings",()=>{
   const cashier=src("src/components/pos/pos-sales-module.tsx");
   const pickup=src("src/components/pos/pos-optical-pickup-balance-dialog.tsx");
   expect(cashier).toContain("requestOpticalWorkOrderPrint(workOrderId)");
-  expect(pickup).toContain("requestOpticalWorkOrderPrint(orderId)");
+  expect(pickup).toContain("requestOpticalWorkOrderPrint(orderId,paymentId)");
+  expect(handler).toContain("runtimeDeviceCode:scope.session.device_code");
+  expect(handler).toContain("optical_payment_id:payment.id");
   expect(pickup).not.toContain("setReceiptWidth");
 
  });
