@@ -18,7 +18,9 @@ describe("shared committed receipt performance",()=>{
   const s=read("components/printing/windows-native-print-agent.tsx");
   expect(s).toContain("authenticatedClaimReady = true");
   expect(s).toContain('authenticatedClaimReady && document.visibilityState === "visible" && Date.now() < immediateBurstUntil');
-  expect(s).toContain("immediateBurstUntil = Date.now() + 3_000");
+  expect(s).toContain("immediateBurstUntil = Math.max(immediateBurstUntil,Date.now() + 3_000)");
+  expect(s).toContain("Math.max(immediateBurstUntil,Date.now()+5_000)");
+  expect(s).toContain('authenticatedClaimReady && enrolledFastPrinter && document.visibilityState==="visible"');
   expect(s).toContain("nextMs = Math.min(nextMs, 250)");
   expect(s).toContain("if (stopped || inFlight) return;");
   expect(s).toContain("authenticatedClaimReady = false;");
