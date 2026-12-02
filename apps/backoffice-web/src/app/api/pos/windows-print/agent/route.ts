@@ -235,6 +235,12 @@ export async function POST(req: Request) {
             asRecord(assignedProfile?.metadata).windows_print_render_mode === "native_text"
               ? "native_text" : "html",
           fast_html: resolved.kind === "html" && Boolean(assignedProfile&&profileAllowsWarm(assignedProfile)),
+          // The producer marked only an authorized, device-bound RW document.
+          // Do not infer renderer capability from a job or client parameter alone.
+          rw_fast_document: resolved.kind==="html" && metadata.rw_windows_fast_document===true &&
+            (metadata.request_source==="pos_payment" || metadata.request_source==="pos_payment_notice") &&
+            health.data?.pos_session_id===session.id && supportsCoreWindowsWarmRenderer(health.data?.runtime_version) &&
+            Boolean(assignedProfile && asRecord(assignedProfile.metadata).windows_html_fast_renderer===true),
           text: resolved.kind === "html" && typeof job.payload_text === "string" ? job.payload_text.slice(0, 14_000) : null,
           drawer: resolved.kind === "cash_drawer" ? resolved.drawer : null,
           printer_name: connectedPrinter.selected_printer
