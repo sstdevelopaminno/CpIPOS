@@ -3,6 +3,7 @@ import { appendAuditLog } from "@/lib/audit-log";
 import { clearShiftOpenBills, getShiftOpenBillBlockers, ShiftOpenBillsBlockedError, type ShiftOpenBillBlocker } from "@/lib/pos-shift-open-bills";
 import { resolveShiftCycle } from "@/lib/pos-shift-schedule";
 import { resolveOpticalDailyShift } from "@/lib/pos-optical-daily-shift";
+import { reconcileOpticalRetailShift } from "@/lib/optical-shift-retail-reconciliation";
 import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
 import {
   PosGuardError,
@@ -362,6 +363,8 @@ export async function POST(request: Request) {
     // Optical CUSTOM cash and deposits are a separate ledger, not restaurant
     // ingredient/sales totals. Preflight before writing CLOSED to avoid a
     // partially closed shift if financial data is missing or ambiguous.
+    let opticalRetailCash=0;
+    let opticalRetailTransfer=0;
     let opticalCashReceived=0;
     let opticalTransferReceived=0;
     let opticalExpectedCash:number|null=null;
@@ -371,30 +374,53 @@ export async function POST(request: Request) {
         supabase.from("shifts").select("opening_cash,metadata")
           .eq("id",shift.id).eq("tenant_id",sessionScope.tenantId)
           .eq("branch_id",sessionScope.branchId).eq("status","open").maybeSingle(),
-        supabase.from("optical_payment_ledger")
-          .select("amount,method,currency_code,received_at,verified_by,reference_no")
+        collectPagedShiftRows((from,to)=>supabase.from("optical_payment_ledger")
+          .select("id,work_order_id,amount,method,currency_code,received_at,verified_by,reference_no")
           .eq("tenant_id",sessionScope.tenantId).eq("branch_id",sessionScope.branchId)
-          .eq("shift_id",shift.id),
-        supabase.from("orders").select("id")
+          .eq("shift_id",shift.id).order("id").range(from,to)),
+        collectPagedShiftRows((from,to)=>supabase.from("orders")
+          .select("id,status,created_at,payment_completed_at,total_amount,grand_total,paid_total,metadata")
           .eq("tenant_id",sessionScope.tenantId).eq("branch_id",sessionScope.branchId)
-          .eq("shift_id",shift.id).limit(1)
+          .eq("shift_id",shift.id).order("id").range(from,to))
       ]);
       if(shiftSource.error||!shiftSource.data||ledger.error||legacyOrders.error)
         return NextResponse.json({data:null,error:{code:"optical_shift_reconciliation_unavailable",
           message:"Cannot verify the Optical shift ledger; retry or contact IT."}},{status:503});
-      // If a store mixes standard orders with Optical work orders, require
-      // a dedicated cross-ledger settlement rather than risk miscounting.
-      if((legacyOrders.data??[]).length)
-        return NextResponse.json({data:null,error:{code:"optical_mixed_sales_reconciliation_required",
-          message:"This shift contains standard POS orders. Contact IT to reconcile both ledgers before close."}},{status:409});
       priorShiftMetadata=(shiftSource.data.metadata??{}) as Record<string,unknown>;
-      if(priorShiftMetadata.business_shift_mode!=="optical_daily")
+      if(!opticalDailyShift || priorShiftMetadata.business_shift_mode!=="optical_daily" ||
+        !opticalDay || !opticalPolicy.currency ||
+        priorShiftMetadata.optical_currency!==opticalPolicy.currency ||
+        priorShiftMetadata.optical_timezone!==opticalPolicy.timeZone)
         return NextResponse.json({data:null,error:{code:"optical_shift_legacy_review_required",
-          message:"This is a legacy shift; IT must reconcile it before closing."}},{status:409});
+          message:"This shift's Optical identity or currency requires IT review."}},{status:409});
+      const retailOrders=legacyOrders.data??[];
+      const retailPayments=await collectShiftRowsForIds(retailOrders.map(o=>o.id),(batch,from,to)=>
+        supabase.from("payments").select("order_id,method,amount,status,created_at,received_at,shift_id,metadata")
+          .eq("tenant_id",sessionScope.tenantId).eq("branch_id",sessionScope.branchId)
+          .in("order_id",batch).order("id").range(from,to));
+      if(retailPayments.error)
+        return NextResponse.json({data:null,error:{code:"optical_shift_reconciliation_unavailable",
+          message:"Cannot verify Optical retail payments; retry or contact IT."}},{status:503});
+      const retail=reconcileOpticalRetailShift({orders:retailOrders,payments:retailPayments.data??[],
+        shiftId:shift.id,currency:opticalPolicy.currency,openedAt:shift.opened_at,cutoffAt:opticalDay.cutoffAt});
+      if(!retail.ok)
+        return NextResponse.json({data:null,error:{code:"optical_mixed_sales_reconciliation_required",
+          message:"Optical retail payments require reconciliation: "+retail.reason}},{status:409});
+      opticalRetailCash=retail.cash;
+      opticalRetailTransfer=retail.transfer;
+      const workIds=[...new Set((ledger.data??[]).map(row=>row.work_order_id))];
+      const workOrders=await collectShiftRowsForIds(workIds,(batch,from,to)=>
+        supabase.from("optical_work_orders").select("id,currency_code")
+          .eq("tenant_id",sessionScope.tenantId).eq("branch_id",sessionScope.branchId)
+          .in("id",batch).order("id").range(from,to));
+      if(workOrders.error)
+        return NextResponse.json({data:null,error:{code:"optical_shift_reconciliation_unavailable",
+          message:"Cannot verify Optical work orders; retry or contact IT."}},{status:503});
+      const verifiedWorkIds=new Set((workOrders.data??[]).filter(w=>w.currency_code===opticalPolicy.currency).map(w=>w.id));
       for(const row of ledger.data??[]){
         const amount=Number(row.amount);
         const received=Date.parse(String(row.received_at));
-        if(!Number.isFinite(amount)||amount<=0||!Number.isFinite(received)||
+        if(!verifiedWorkIds.has(row.work_order_id)||!Number.isFinite(amount)||amount<=0||!Number.isFinite(received)||
           received<Date.parse(shift.opened_at)||
           (opticalDay && received>=opticalDay.cutoffAt.getTime())||
           row.currency_code!==opticalPolicy.currency ||
@@ -405,11 +431,11 @@ export async function POST(request: Request) {
         if(row.method==="cash")opticalCashReceived+=amount;
         else opticalTransferReceived+=amount;
       }
-      const openingCash=Number(shiftSource.data.opening_cash??0);
-      if(!Number.isFinite(openingCash)||openingCash<0)
+      const openingCash=Number(shiftSource.data.opening_cash);
+      if(shiftSource.data.opening_cash===null||!Number.isFinite(openingCash)||openingCash<0)
         return NextResponse.json({data:null,error:{code:"optical_shift_opening_cash_invalid",
           message:"Opening cash must be reconciled before shift close."}},{status:409});
-      opticalExpectedCash=Number((openingCash+opticalCashReceived).toFixed(2));
+      opticalExpectedCash=Number((openingCash+opticalRetailCash+opticalCashReceived).toFixed(2));
     }
     // Preserve the original business_shift_mode and branch/day metadata on a
     // manual Recycling close. Previously only Optical retained shift metadata,
@@ -489,6 +515,8 @@ export async function POST(request: Request) {
               Math.abs(Math.round(closingCash*100)-recyclingShift.expectedCashMinor)<=0
           } : {}),
           ...(opticalPolicy.enabled ? {
+            optical_retail_cash_received:opticalRetailCash,
+            optical_retail_transfer_received:opticalRetailTransfer,
             optical_cash_received:opticalCashReceived,
             optical_transfer_received:opticalTransferReceived,
             optical_expected_cash:opticalExpectedCash,
