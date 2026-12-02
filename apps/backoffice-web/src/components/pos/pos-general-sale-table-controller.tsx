@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { focusRetailScanner } from "@/lib/retail-wholesale/scanner-focus";
+import { rwKeyboardAction, rwWindowsKeyboardEnabled, type RwKeyboardStage } from "@/lib/retail-wholesale/windows-checkout-keyboard";
 import { formatSalesMoney, normalizeSalesCurrency } from "@/lib/pos-money";
 import { generalSaleUi, type GeneralSaleLanguage } from "@/lib/pos-general-sale-i18n";
 import { POS_MODE_FEATURES } from "@/lib/pos-feature-map";
@@ -435,6 +436,59 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     const scanQueue: Array<{ code: string; quantity: number; quantityRevision: number }> = [];
     const lookupProductsById = new Map<string, GeneralSaleLookupProduct>();
     const copy = generalSaleUi[lang];
+
+    const rwWindowsShortcutsEnabled = () => !destroyed && rwWindowsKeyboardEnabled({
+      authorized: accessResolved && generalSaleAllowed && retailWholesale,
+      active: generalSaleActive, optical: opticalActive,
+      reactMode: document.querySelector(".posui-sales-topbar")?.getAttribute("data-pos-react-sales-mode") ?? null,
+      visible: document.visibilityState === "visible", platform: navigator.platform, userAgent: navigator.userAgent
+    });
+    const visibleRwDialogs = () => Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog[open], .posui-mode-selector-backdrop, [data-testid="pos-startup-mode-gate"]'))
+      .filter(node => node.getClientRects().length > 0);
+    const clickRwButton = (button: HTMLButtonElement | null | undefined) => {
+      if (!button || button.disabled || button.getAttribute("aria-disabled") === "true" || button.getClientRects().length === 0) return;
+      button.click();
+    };
+    const onRwCheckoutKey = (event: KeyboardEvent) => {
+      if (!rwWindowsShortcutsEnabled() || event.defaultPrevented) return;
+      const dialogs = visibleRwDialogs();
+      if (dialogs.length > 1) return; // PIN, errors and other overlays retain their own keyboard behavior.
+      const dialog = dialogs[0];
+      const active = document.activeElement;
+      if (dialog) {
+        const modal = dialog.querySelector<HTMLElement>(".posui-payment-modal");
+        const stage: RwKeyboardStage | null = modal?.classList.contains("posui-payment-modal--review-bill") ? "review"
+          : modal?.classList.contains("posui-payment-modal--cash") ? "cash"
+          : modal?.classList.contains("posui-payment-modal--transfer-qr-only") ? "transfer" : null;
+        if (!stage || !modal) return;
+        const action = rwKeyboardAction(stage, event);
+        if (!action) return;
+        // Never hijack typed references, PINs, file inputs or other forms.
+        if (active?.matches("input,textarea,select,[contenteditable]:not([contenteditable=false])") && active !== scannerInput && action.type !== "close") return;
+        event.preventDefault(); event.stopPropagation();
+        if (event.repeat) return;
+        let button: HTMLButtonElement | null | undefined;
+        if (action.type === "digit") button = Array.from(modal.querySelectorAll<HTMLButtonElement>(".posui-cash-keypad__key")).find(key => key.textContent?.trim() === action.value);
+        else if (action.type === "clear" || action.type === "delete") button = modal.querySelectorAll<HTMLButtonElement>(".posui-cash-keypad__foot .posui-cash-keypad__cmd")[action.type === "clear" ? 0 : 1];
+        else if (action.type === "close") button = modal.querySelector<HTMLButtonElement>(stage === "review" ? ".posui-btn--review-close" : stage === "cash" ? ".posui-payment-modal__header button" : ".posui-transfer-modal__close");
+        else if (action.type === "cancel") button = modal.querySelector<HTMLButtonElement>(stage === "review" ? ".posui-btn--review-cancel" : ".posui-btn--cash-cancel");
+        else if (action.type === "cash") button = modal.querySelector<HTMLButtonElement>(".posui-btn--review-cash");
+        else if (action.type === "transfer") button = modal.querySelector<HTMLButtonElement>(".posui-btn--review-transfer");
+        else if (action.type === "confirm") button = modal.querySelector<HTMLButtonElement>(".posui-btn--cash-confirm");
+        clickRwButton(button);
+        return;
+      }
+      if (rwKeyboardAction("sales", event)?.type !== "checkout") return;
+      // Nonempty input always belongs to the scanner, including its Enter suffix.
+      // Only a separate Enter with empty input can reach the existing checkout button.
+      if (!scannerInput?.isConnected || (active !== scannerInput && active !== document.body && active !== document.documentElement)) return;
+      if (scannerInput.value.trim()) return;
+      event.preventDefault(); event.stopPropagation();
+      if (event.repeat || scanBusy || scanQueue.length > 0 || groceryScanTimer !== null) return;
+      if (scannerStatus?.dataset.tone === "error") return;
+      const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".posui-page .posui-btn--checkout")).filter(button => button.getClientRects().length > 0);
+      if (buttons.length === 1) clickRwButton(buttons[0]);
+    };
 
     ensureGeneralSaleStyles();
     try {
@@ -997,12 +1051,15 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
           const raw = input.value.trim();
           const paste = event instanceof InputEvent &&
             (event.inputType === "insertFromPaste" || (event.data?.length ?? 0) >= 4);
+          // RW Windows uses the explicit scanner Enter/Tab terminator. Disabling
+          // idle auto-submit here avoids mistaking a late HID Enter for checkout.
+          if (rwWindowsShortcutsEnabled()) return;
           if (!raw || raw.length < 4 || (!paste && groceryFastKeyCount < 5)) return;
           // Single lookup after a completed scan burst (or paste), never one
           // request per character. A manual SKU remains Enter-to-confirm.
           groceryScanTimer = window.setTimeout(() => {
             groceryScanTimer = null;
-            if (destroyed || opticalActive || !generalSaleActive || input.value.trim() !== raw) return;
+            if (destroyed || opticalActive || !generalSaleActive || rwWindowsShortcutsEnabled() || input.value.trim() !== raw) return;
             groceryFastKeyCount = 0;
             void submitScan(raw, status, input, submit);
           }, paste ? 0 : OPTICAL_SCAN_IDLE_MS);
@@ -1423,6 +1480,8 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
 
     async function loadAccess() {
       const sequence = ++accessSequence;
+      // Fail closed for new RW shortcuts while refreshing the server grant.
+      retailWholesale = false;
       let shouldRetryPending = false;
       try {
         const response = await fetch("/api/pos/features?refresh=1", {
@@ -1494,6 +1553,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     // Supabase every few seconds on tablets left open throughout the day.
 
     document.addEventListener("click", onTableClick, true);
+    document.addEventListener("keydown", onRwCheckoutKey, true);
     window.addEventListener(POS_STARTUP_MODE_REQUEST_EVENT, onStartupMode as EventListener);
     window.addEventListener("cpipos:optical-handler-ready", scheduleReconcile);
     window.addEventListener(CART_MUTATED_EVENT, onCartMutated);
@@ -1519,6 +1579,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       observer.disconnect();
       currencyObserver.disconnect();
       document.removeEventListener("click", onTableClick, true);
+      document.removeEventListener("keydown", onRwCheckoutKey, true);
       window.removeEventListener(POS_STARTUP_MODE_REQUEST_EVENT, onStartupMode as EventListener);
       window.removeEventListener("cpipos:optical-handler-ready", scheduleReconcile);
       window.removeEventListener(CART_MUTATED_EVENT, onCartMutated);
