@@ -470,6 +470,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     const rwPopupCloseButton = (dialog: HTMLElement) => {
       const selectors = [".posui-btn--review-close", ".posui-transfer-modal__close",
         ".posui-mode-selector__close", ".posui-held-modal__header > button",
+        ".posui-pin-modal__close", ".posui-cart-drawer__header > button",
         ".posui-menu-manager__header > button",
         ".posui-payment-modal--receipt-final .posui-payment-modal__header button:not(.posui-btn--ghost)",
         ".posui-payment-modal__header > button",
@@ -479,7 +480,10 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         if (buttons.length === 1) return buttons[0];
         if (buttons.length > 1) return null;
       }
-      return null;
+      // Member maintenance has a single explicit close button and no header.
+      const dismiss = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).filter(b=>
+        b.getClientRects().length>0 && /^(ปิด|ปิด POP UP|Close|ປິດ)$/i.test(b.textContent?.trim()??""));
+      return dismiss.length === 1 ? dismiss[0] : null;
     };
     let rwShiftTarget: { modal: HTMLElement; code: string } | null = null;
     const resetRwShift = () => { rwShiftTarget = null; };
@@ -490,8 +494,8 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       const dialogs = visibleRwDialogs();
       if (event.key === "Escape" && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey && dialogs.length) {
         // Never close an underlying window while a PIN/other overlay is on top.
-        const focused = dialogs.filter(node=>node.contains(document.activeElement));
-        const top = dialogs.length === 1 ? dialogs[0] : focused.length === 1 && focused[0] === dialogs[dialogs.length-1] ? focused[0] : null;
+        const hit = document.elementFromPoint(window.innerWidth / 2,window.innerHeight / 2);
+        const top = hit ? dialogs.filter(node=>node.contains(hit)).at(-1) : null;
         const close = top && rwPopupCloseButton(top);
         if (close) {
           event.preventDefault(); event.stopPropagation();
@@ -887,7 +891,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       }
       if (!fromRetailQueue) {
         input.value = "";
-        if (rwWindowsShortcutsEnabled()) {
+        if (rwWindowsScannerMode()) {
           clearRwLetterTimer();
           rwCheckoutQuietUntil = window.performance.now() + 500;
         }
@@ -1081,7 +1085,8 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       input.setAttribute("autocapitalize", "characters");
       input.maxLength = 128;
       input.className = "posui-payment-modal__input min-w-0 flex-1";
-      input.placeholder = opticalActive ? copy.opticalPlaceholder : copy.groceryPlaceholder;
+      input.placeholder = opticalActive ? copy.opticalPlaceholder : rwWindowsScannerMode() ?
+        (lang === "th" ? "ยิงบาร์โค้ดอัตโนมัติ / กรอก SKU" : lang === "lo" ? "ສະແກນບາໂຄດ / SKU" : "Scan barcode automatically / enter SKU") : copy.groceryPlaceholder;
       input.setAttribute("aria-label", copy.skuAria);
       input.setAttribute("data-pos-general-sale-sku", "1");
       const submit = document.createElement("button");
@@ -1152,6 +1157,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
           if (event.key === "Enter") event.stopPropagation();
         });
         input.addEventListener("input", (event) => {
+          if (rwLetterTimer !== null && input.value.length !== 1) clearRwLetterTimer();
           if (groceryScanTimer !== null) window.clearTimeout(groceryScanTimer);
           groceryScanTimer = null;
           const raw = input.value.trim();
@@ -1159,7 +1165,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
             (event.inputType === "insertFromPaste" || (event.data?.length ?? 0) >= 4);
           // Restore automatic HID burst submission for authorized RW Windows,
           // including scanners with no suffix. Ordinary SD behavior is unchanged.
-          const rw = rwWindowsShortcutsEnabled();
+          const rw = rwWindowsScannerMode();
           if (!raw || raw.length < 4 || (!paste && groceryFastKeyCount < (rw ? 4 : 5))) return;
           // Single lookup after a completed scan burst (or paste), never one
           // request per character. A manual SKU remains Enter-to-confirm.
