@@ -14,6 +14,7 @@ export function PosOpticalPickupBalanceDialog({data,onClose,onSettled}:{
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const [remaining,setRemaining]=useState(data.remaining_amount);
   const [settled,setSettled]=useState(false);
+  const [paymentId,setPaymentId]=useState<string|null>(null);
   const [printing,setPrinting]=useState(false),[printNotice,setPrintNotice]=useState("");
   const requestId=useRef(crypto.randomUUID());
   const orderId=data.bill.id;
@@ -26,18 +27,19 @@ export function PosOpticalPickupBalanceDialog({data,onClose,onSettled}:{
         method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({request_id:requestId.current,amount_lak:remaining,method:"cash"})
       });
-      const body=await res.json() as {data?:{remaining_amount:number};error?:{message?:string}};
-      if(!res.ok||!body.data)throw new Error(body.error?.message||"ไม่สามารถบันทึกรับยอดค้างชำระ");
+      const body=await res.json() as {data?:{remaining_amount:number;payment_id:string;paid_total:number};error?:{message?:string}};
+      if(!res.ok||!body.data||typeof body.data.payment_id!=="string"||Number(body.data.remaining_amount)!==0||Number(body.data.paid_total)!==Number(data.bill.total_amount))throw new Error(body.error?.message||"ยังยืนยันผลรับเงินไม่ได้ ห้ามรับเงินซ้ำ กรุณาตรวจสอบประวัติ");
+      setPaymentId(body.data.payment_id);
       setRemaining(Number(body.data.remaining_amount));
       setSettled(true);onSettled(orderId);
     }catch(e){setError(e instanceof Error?e.message:"บันทึกยอดคงเหลือไม่สำเร็จ");}
     finally{setBusy(false);}
   }
   async function print(){
-    if(printing)return;
+    if(printing||!paymentId)return;
     setPrinting(true);setError("");setPrintNotice("");
     try{
-      const result=await requestOpticalWorkOrderPrint(orderId);
+      const result=await requestOpticalWorkOrderPrint(orderId,paymentId);
       setPrintNotice(`ส่งใบเสร็จ ${result.queued} ฉบับเข้าคิวเครื่องพิมพ์ที่ตั้งค่าไว้แล้ว`);
     }catch(e){setError(e instanceof Error?e.message:"ไม่สามารถส่งพิมพ์ได้ กรุณาตรวจสอบการตั้งค่าเครื่องพิมพ์");}
     finally{setPrinting(false);}
@@ -71,7 +73,7 @@ export function PosOpticalPickupBalanceDialog({data,onClose,onSettled}:{
       </p>}
       {printNotice?<p role="status" className="mt-3 text-sm text-emerald-700">{printNotice}</p>:null}
       <footer className="mt-4 flex flex-wrap items-end justify-end gap-2">
-        {settled?<a href={`/api/pos/optical/work-orders/${encodeURIComponent(orderId)}/deposit-receipt`}
+        {settled?<a href={`/api/pos/optical/work-orders/${encodeURIComponent(orderId)}/deposit-receipt?payment_id=${encodeURIComponent(paymentId??"")}`}
           target="_blank" rel="noopener noreferrer" className="rounded-lg border border-emerald-300 px-4 py-2 text-sm text-emerald-800">
           ดูตัวอย่างใบเสร็จ</a>:null}
         <button type="button" onClick={onClose} disabled={busy} className="rounded-lg border px-4 py-2">ปิด</button>
