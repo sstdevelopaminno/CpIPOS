@@ -63,6 +63,8 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
    ".posui-btn--checkout",".posui-btn--review-cancel",".posui-btn--review-cash",".posui-btn--review-transfer",
    ".posui-btn--cash-cancel",".posui-btn--cash-confirm",".posui-cash-keypad__key",".posui-cash-keypad__cmd",
    ".posui-btn--transfer-confirm",".posui-btn--payment-notice",
+   '!modal.classList.contains("posui-discount-popup") && modal.querySelector(".posui-btn--cash-confirm")',
+   ".posui-payment-modal--cash:not(.posui-discount-popup):has(.posui-btn--cash-confirm)",
    'if (event.key !== "Shift" || event.ctrlKey || event.altKey || event.metaKey) resetRwShift();',
    'document.addEventListener("keyup", onRwCheckoutKeyUp, true)',
    'document.removeEventListener("keyup", onRwCheckoutKeyUp, true)',
