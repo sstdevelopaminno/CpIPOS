@@ -665,10 +665,15 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
         if(cancelled)return;
         const result=body?.data as {shift_id?:string;count?:number;blockers?:ShiftOpenBillBlocker[]}|null;
         if(!response.ok||result?.shift_id!==opticalPendingShiftId||
-          typeof result.count!=="number"||!Array.isArray(result.blockers)){
+          typeof result.count!=="number"||!Number.isInteger(result.count)||result.count<0||
+          !Array.isArray(result.blockers)||(result.count>0&&result.blockers.length===0)){
           setOpticalPendingFailed(true);return;
         }
         setOpticalPending({shiftId:opticalPendingShiftId,count:result.count,blockers:result.blockers});
+        // Refresh stale close-response blockers after the cashier resolves them.
+        setShiftBlockerCode(previous=>previous==="shift_has_open_bills"?null:previous);
+        setShiftBlockers([]);
+        if(result.count===0)setError(null);
       }).catch(()=>{if(!cancelled)setOpticalPendingFailed(true);});
     return ()=>{cancelled=true;};
   },[opticalPendingShiftId,dismissedBlockerShiftId,opticalPendingRefresh]);
@@ -872,7 +877,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
           <button
             type="button"
             onClick={() => setShowCloseModal(true)}
-            disabled={Boolean(busy) || (opticalPolicy?.enabled===true && hasOpenBillBlockers)}
+            disabled={Boolean(busy) || (opticalPolicy?.enabled===true && (hasOpenBillBlockers || (!verifiedOpticalPending && !opticalPendingFailed)))}
             className="h-10 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-60"
           >
             {busy && busy !== "continue" ? copy.closingProgress : copy.closeLabel}
