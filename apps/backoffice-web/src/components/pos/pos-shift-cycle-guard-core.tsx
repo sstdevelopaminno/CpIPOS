@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   SHIFT_BILL_RECOVERY_STORAGE_KEY, SHIFT_BILL_RECOVERY_GRACE_MS,
   isShiftBillRecoveryGraceActive, newShiftBillRecoveryGrace, shiftBillRecoveryHref
@@ -203,6 +203,7 @@ class ShiftGuardApiError extends Error {
 
 export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<null | "continue" | "clear_continue" | "close" | "autoclose">(null);
   const [logoutBusy, setLogoutBusy] = useState(false);
@@ -697,7 +698,9 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
   // request or idle polling for any other sales mode.
   const opticalPendingShiftId=opticalPolicy?.enabled && phase!=="on_time" ? shift?.id : undefined;
   useEffect(()=>{
-    if(!opticalPendingShiftId || dismissedBlockerShiftId===opticalPendingShiftId)return;
+    if(!opticalPendingShiftId)return;
+    // A restored UI grace must never suppress the actual pending-bill check.
+    // Otherwise a remount has neither the blocker data nor a recovery button.
     let cancelled=false;
     setOpticalPending(null);
     setOpticalPendingFailed(false);
@@ -717,13 +720,13 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
         if(result.count===0)setError(null);
       }).catch(()=>{if(!cancelled)setOpticalPendingFailed(true);});
     return ()=>{cancelled=true;};
-  },[opticalPendingShiftId,dismissedBlockerShiftId,opticalPendingRefresh]);
+  },[opticalPendingShiftId,opticalPendingRefresh]);
 
   function handleManageOpenBill() {
     if (!shift || busy) return;
     setShowCloseModal(false);
     setError(null);
-    setDismissedBlockerShiftId(shift.id);
+    if (!opticalPolicy?.enabled) setDismissedBlockerShiftId(shift.id);
     // An Optical bill must be paid or explicitly cancelled by an authorized
     // operator. Never auto-void it from shift close or modify any payment.
     if (opticalPolicy?.enabled) {
@@ -731,6 +734,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
         .find((item) => item.order_id)?.order_id;
       const recoveryUrl = shiftBillRecoveryHref(shift.id, orderId);
       if (recoveryUrl) {
+        setDismissedBlockerShiftId(shift.id);
         try {
           const grace = newShiftBillRecoveryGrace(shift.id);
           if (grace) window.sessionStorage.setItem(SHIFT_BILL_RECOVERY_STORAGE_KEY, JSON.stringify(grace));
@@ -738,6 +742,9 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
           // Client storage is optional; navigation still proceeds.
         }
         router.push(recoveryUrl);
+      } else {
+        // No exact order: do not invent an identifier or hide the blocker.
+        setOpticalPendingRefresh(v=>v+1);
       }
     }
   }
@@ -750,7 +757,11 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
   const hasOpenBillBlockers = shiftBlockerCode === "shift_has_open_bills" && shiftBlockers.length > 0;
   const visibleBlockers=hasOpenBillBlockers ? shiftBlockers : verifiedOpticalPending?.blockers??[];
   const hasPendingCloseBlockers=hasOpenBillBlockers || (opticalPolicy?.enabled===true && visibleBlockers.length>0);
-  if (dismissedBlockerShiftId === shift.id && hasPendingCloseBlockers) return null;
+  // On the recovery screen, the bounded grace also covers the initial read.
+  // On all other Optical screens keep the server blocker visible and recheck.
+  if (dismissedBlockerShiftId === shift.id && (opticalPolicy?.enabled
+    ? pathname === "/preview/pos/sales-list"
+    : hasPendingCloseBlockers)) return null;
 
   const openBillTarget = formatOpenBillTarget(visibleBlockers[0]);
   const progressText =

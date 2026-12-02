@@ -24,6 +24,17 @@ describe("Optical pending-bill shift recovery and opening/closing invariants", (
     expect(normalHistory).toContain("row.id, row.billNo");
   });
 
+  it("does not deadlock pending lookup when recovery grace is restored on remount", () => {
+    expect(guard).toContain("if(!opticalPendingShiftId)return;");
+    expect(guard).not.toContain("if(!opticalPendingShiftId || dismissedBlockerShiftId===opticalPendingShiftId)return;");
+    expect(guard).toContain("},[opticalPendingShiftId,opticalPendingRefresh]);");
+    expect(guard).toContain('pathname === "/preview/pos/sales-list"');
+    expect(guard).toContain('if (!opticalPolicy?.enabled) setDismissedBlockerShiftId(shift.id)');
+    expect(guard).toContain("if (recoveryUrl) {\n        setDismissedBlockerShiftId(shift.id);");
+    expect(guard).toContain("setOpticalPendingRefresh(v=>v+1)");
+    expect(guard).toContain("!verifiedOpticalPending && !opticalPendingFailed");
+  });
+
   it("Optical basic history retains normal read-only reporting; only targeted recovery has an authorized cancellation", () => {
     expect(basicHistory).toContain("readShiftBillRecovery(window.location.search)");
     expect(basicHistory).toContain("item.id === recovery.orderId && item.shiftId === recovery.shiftId");
