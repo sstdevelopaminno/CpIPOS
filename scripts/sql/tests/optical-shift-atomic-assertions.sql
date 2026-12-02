@@ -59,6 +59,18 @@ begin
  exception when insufficient_privilege then
   if sqlerrm<>'OPTICAL_SHIFT_SCOPE_MISMATCH' then raise; end if;
  end;
+ -- Same tenant/branch but different order shift must also be rejected.
+ insert into public.shifts(id,tenant_id,branch_id,opened_at,opening_cash)
+ values(app.fixture_id(210),app.fixture_id(1),app.fixture_id(119),'2020-01-01 01:00+00',10);
+ insert into public.orders(id,tenant_id,branch_id,shift_id,created_at,total_amount,grand_total)
+ values(app.fixture_id(803),app.fixture_id(1),app.fixture_id(119),app.fixture_id(210),'2020-01-01 03:00+00',20,20);
+ begin
+  insert into public.payments(id,tenant_id,branch_id,order_id,shift_id,method,amount,created_at,received_at)
+  values(app.fixture_id(804),app.fixture_id(1),app.fixture_id(119),app.fixture_id(803),app.fixture_id(109),'cash',20,'2020-01-01 03:00+00','2020-01-01 03:00+00');
+  raise exception 'TEST_EXPECTED_SAME_SCOPE_EXPLICIT_SHIFT_BLOCKER';
+ exception when raise_exception then
+  if sqlerrm<>'OPTICAL_PAYMENT_SHIFT_MISMATCH' then raise; end if;
+ end;
  -- Main/business shift still uses existing workflow (fixture has no old trigger).
  update public.shifts set status='closed',expected_cash=999,actual_cash=123 where id=app.fixture_id(201);
  if (select status from public.shifts where id=app.fixture_id(201))<>'closed' then raise exception 'non Optical behavior changed'; end if;
