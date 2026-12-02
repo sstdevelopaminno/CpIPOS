@@ -125,7 +125,7 @@ function prepareCoreSaleReceiptLogo():Promise<string|null>{
       finish(null);
     };
     image.src="/brand/cpipos-logo.png";
-  });
+  }).catch(()=>{coreSaleLogoRetryAfter=Date.now()+30_000;return null;});
   coreSaleLogoPending=task;
   void task.finally(()=>{if(coreSaleLogoPending===task)coreSaleLogoPending=null;});
   return task;
@@ -327,7 +327,10 @@ export async function printWindowsReceiptHtml(
   const hasDefaultLogo=coreSale&&CORE_SALE_LOGO_SRC.test(printableHtml);
   CORE_SALE_LOGO_SRC.lastIndex=0;
   const saleLogo=hasDefaultLogo?await coreSaleReceiptLogoWithinBudget():null;
-  const logoData=saleLogo??((options.verifiedCoreWarm===true||options.verifiedRwWarm===true)?coreLogoData:null);
+  // Preserve the established shared renderer gate. The new paid-sale fallback
+  // is independent and never changes logo handling on CUSTOM or other menus.
+  const legacyLogoData=(options.verifiedCoreWarm===true||options.verifiedRwWarm===true)&&coreLogoData ? coreLogoData : null;
+  const logoData=saleLogo??legacyLogoData;
   const candidateHtml=logoData
     ? printableHtml.replace(CORE_SALE_LOGO_SRC,(_match,prefix,suffix)=>prefix+logoData+suffix)
     : printableHtml;
