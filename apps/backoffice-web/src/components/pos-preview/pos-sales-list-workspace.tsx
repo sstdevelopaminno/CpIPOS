@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
 import { downloadExcelCsv } from "@/lib/excel-csv";
 import { formatSalesMoney, type SalesCurrencyCode } from "@/lib/pos-money";
+import { readShiftBillRecovery } from "@/lib/pos-shift-bill-recovery";
 import type { Language } from "@/lib/i18n";
 import {loUi} from "@/lib/lao-pos-ui";
 import type { PosSalesBranchOption, PosSalesListRecord, PosSalesShiftOption } from "@/lib/services/pos-sales-list-service";
@@ -83,6 +84,7 @@ export function PosSalesListWorkspace({
   const [liveShiftOptions, setLiveShiftOptions] = useState(shiftOptions);
   const [selectedBranchId, setSelectedBranchId] = useState("all");
   const [query, setQuery] = useState("");
+  const [recoveryShiftId, setRecoveryShiftId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<"all" | SaleStatus>("all");
   const [paymentFilter, setPaymentFilter] = useState<"all" | PaymentStatus>("all");
   const [shiftFilter, setShiftFilter] = useState("all");
@@ -114,6 +116,20 @@ export function PosSalesListWorkspace({
   const effectiveBranchId = canViewAllBranches ? selectedBranchId : normalizedBranchId;
   const branchMap = useMemo(() => new Map(liveBranchOptions.map((branch) => [branch.id, branch])), [liveBranchOptions]);
   const pauseRefresh = Boolean(selectedDetailRow || billItemsOpen || pinAction || editTarget || filterPopupOpen);
+
+  useEffect(() => {
+    // Exact order UUIDs disambiguate repeated printed bill numbers across
+    // tenants. This affects the view only, not authorization or payment state.
+    const recovery = readShiftBillRecovery(window.location.search);
+    if (!recovery) return;
+    setRecoveryShiftId(recovery.shiftId);
+    setQuery(recovery.orderId);
+    setShiftFilter(recovery.shiftId);
+    setQuickRange("all"); // Pending bills may belong to an older business day.
+    setStatusFilter("open");
+    setPaymentFilter("unpaid");
+  }, []);
+
 
   const loadLatest = useCallback(async () => {
     const response = await fetch(refreshEndpoint, { cache: "no-store" });
@@ -166,7 +182,7 @@ export function PosSalesListWorkspace({
     return records.filter((row) => {
       const rowDate = bangkokDate(row.openedAt);
       const branchMatch = effectiveBranchId === "all" || row.branchId === effectiveBranchId;
-      const queryMatch = !normalized || [row.billNo, row.tableLabel, row.customerName, row.cashier].some((value) => String(value ?? "").toLowerCase().includes(normalized));
+      const queryMatch = !normalized || [row.id, row.billNo, row.tableLabel, row.customerName, row.cashier].some((value) => String(value ?? "").toLowerCase().includes(normalized));
       const statusMatch = statusFilter === "all" || row.saleStatus === statusFilter;
       const paymentMatch = paymentFilter === "all" || row.paymentStatus === paymentFilter;
       const shiftMatch = shiftFilter === "all" || row.shiftId === shiftFilter;
@@ -346,6 +362,18 @@ export function PosSalesListWorkspace({
             {th ? "มีหลายสกุลเงินในช่วงที่เลือก: แสดงยอดแยกตามสกุลเงินของแต่ละบิล ไม่รวมยอด THB, LAK และ USD เข้าด้วยกัน" :
               "Multiple currencies: totals are separated by each bill's recorded currency, never added together."}
           </p>
+        ) : null}
+        {recoveryShiftId ? (
+          <div role="status" className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+            <span>
+              {lang === "lo"
+                ? "ກຳລັງກວດສອບບິນຄ້າງຈາກກະເກົ່າ: ກວດກາການຊຳລະ ຫຼືໃຫ້ຜູ້ມີສິດຍົກເລີກດ້ວຍ PIN ກ່ອນປິດກະ"
+                : ui("กำลังจัดการบิลค้างจากกะเดิม: ตรวจสอบการรับชำระก่อน หรือให้ผู้มีสิทธิ์ยกเลิกด้วย PIN แล้วกลับไปปิดกะ", "Review the previous shift's pending bill. Verify payment or cancel with manager PIN before closing the shift.")}
+            </span>
+            <a href="/preview/pos/shift" className="inline-flex min-h-10 items-center rounded-lg border border-amber-300 bg-white px-3 font-bold text-amber-900 hover:bg-amber-100">
+              {lang === "lo" ? "ກັບໄປປິດກະ" : ui("กลับไปตรวจปิดกะ", "Return to shift close")}
+            </a>
+          </div>
         ) : null}
         {notice || mutationError ? <div className={`mt-3 rounded-xl border px-3 py-2 text-sm font-semibold ${mutationError ? "border-red-200 bg-red-50 text-red-700" : "border-green-200 bg-green-50 text-green-700"}`}>{mutationError || notice}</div> : null}
 

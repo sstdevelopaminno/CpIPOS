@@ -1,5 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
+import { readShiftBillRecovery } from "@/lib/pos-shift-bill-recovery";
 import type { Language } from "@/lib/i18n";
 import { formatSalesMoney } from "@/lib/pos-money";
 import type { PosSalesBranchOption, PosSalesListRecord } from "@/lib/services/pos-sales-list-service";
@@ -15,6 +17,10 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
   const [branch, setBranch] = useState("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [recovery, setRecovery] = useState<{ shiftId: string; orderId: string } | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<PosSalesListRecord | null>(null);
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelNotice, setCancelNotice] = useState("");
   const locale = lang === "lo" ? "lo-LA" : lang === "en" ? "en-US" : "th-TH";
   const th = lang !== "en";
   const formatDate = useMemo(() => new Intl.DateTimeFormat(locale, {
@@ -23,8 +29,18 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
   const branches = useMemo(() => new Map(history.branches.map(item => [item.id, item.name])), [history.branches]);
   const rows = useMemo(() => history.records.filter(item =>
     (branch === "all" || item.branchId === branch) &&
-    (!query || [item.billNo, item.customerName, item.cashier].some(v => v.toLowerCase().includes(query.toLowerCase())))
+    (!query || [item.id, item.billNo, item.customerName, item.cashier].some(v => v.toLowerCase().includes(query.toLowerCase())))
   ).slice(0, 500), [history.records, query, branch]);
+  const recoveryBill = recovery
+    ? history.records.find(item => item.id === recovery.orderId && item.shiftId === recovery.shiftId) ?? null
+    : null;
+  useEffect(() => {
+    const target = readShiftBillRecovery(window.location.search);
+    if (!target) return;
+    setRecovery(target);
+    setQuery(target.orderId); // Exact ID prevents matching reused bill numbers.
+  }, []);
+
   const refresh = useCallback(async () => {
     setBusy(true); setError("");
     try {
@@ -36,6 +52,49 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
       setError(err instanceof Error ? err.message : "Unable to refresh sales history");
     } finally { setBusy(false); }
   }, []);
+  async function cancelPendingBill(approvalId: string) {
+    if (!cancelTarget || cancelBusy) return;
+    setCancelBusy(true);
+    setError("");
+    setCancelNotice("");
+    const orderId = cancelTarget.id;
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 15000);
+      let response: Response;
+      try {
+        response = await fetch(`/api/pos/orders/${encodeURIComponent(orderId)}/cancel`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            reason: "Authorized operator confirmed unpaid Optical shift bill cancellation",
+            cancellation_approval_id: approvalId
+          })
+        });
+      } finally {
+        window.clearTimeout(timeout);
+      }
+      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; data?: { status?: string } } | null;
+      if (!response.ok || payload?.error || payload?.data?.status !== "cancelled") {
+        throw new Error(payload?.error?.message ?? "Unable to verify bill cancellation.");
+      }
+      setCancelTarget(null);
+      setCancelNotice(lang === "lo" ? "ຍົກເລີກບິນສຳເລັດແລ້ວ ກັບໄປປິດກະ"
+        : lang === "th" ? "ยกเลิกบิลผ่านระบบและคืนสต๊อกสำเร็จ กลับไปตรวจปิดกะอีกครั้ง"
+        : "Order cancelled with stock reconciled. Return to close the shift.");
+      await refresh();
+    } catch (cancelError) {
+      // A network timeout does not prove the cancellation failed. Reload the
+      // authoritative history rather than automatically retrying a mutation.
+      setCancelTarget(null);
+      await refresh();
+      setError(cancelError instanceof Error ? cancelError.message : "Unable to verify cancellation. Please check the bill state before retrying.");
+    } finally {
+      setCancelBusy(false);
+    }
+  }
   useEffect(() => { const listener = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", listener);
     return () => document.removeEventListener("visibilitychange", listener);
@@ -48,6 +107,32 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
         <button type="button" onClick={() => void refresh()} disabled={busy}
           className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{busy ? "..." : th ? "รีเฟรช" : "Refresh"}</button>
       </div>
+      {recovery ? (
+        <div role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+          <p className="font-bold">{th ? "จัดการบิลค้างก่อนปิดกะ" : "Resolve pending bill before shift close"}</p>
+          <p className="mt-1">{th
+            ? "ตรวจสอบว่ายังไม่เคยได้รับเงินจริงก่อนยกเลิก ถ้ามีการรับชำระแล้ว ให้ตรวจสอบกับผู้จัดการแทนการล้างบิล"
+            : "Verify no funds were received before cancelling. If any payment was received, reconcile with a manager instead of voiding the bill."}</p>
+          {recoveryBill ? (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <strong>{recoveryBill.billNo} · {formatSalesMoney(recoveryBill.total, recoveryBill.currencyCode, locale)} · {recoveryBill.saleStatus}</strong>
+              {recoveryBill.saleStatus === "open" && recoveryBill.paymentStatus === "unpaid" ? (
+                <button type="button" disabled={cancelBusy}
+                  className="min-h-10 rounded-lg border border-rose-300 bg-white px-3 text-sm font-bold text-rose-700 disabled:opacity-50"
+                  onClick={() => setCancelTarget(recoveryBill)}>
+                  {th ? "ยกเลิกบิลที่ไม่ได้รับเงินจริง (ยืนยัน PIN)" : "Cancel unpaid bill (manager PIN)"}
+                </button>
+              ) : null}
+              {recoveryBill.saleStatus === "void" ? <p>{th ? "ยกเลิกแล้ว โปรดกลับไปตรวจปิดกะ" : "Bill voided; return to shift close."}</p> : null}
+              {recoveryBill.paymentStatus !== "unpaid" ? <p>{th ? "พบช่องทางชำระเงิน โปรดตรวจสอบรายการรับเงินก่อน" : "Payment information exists; reconcile before taking any action."}</p> : null}
+            </div>
+          ) : <p className="mt-2">{th ? "ไม่พบบิลนี้ในสาขาที่มีสิทธิ์ โปรดตรวจสอบกะหรือให้ผู้จัดการช่วย" : "Bill is not visible in your authorized branch. Contact the manager."}</p>}
+          <a href="/preview/pos/shift" className="mt-3 inline-flex min-h-10 items-center rounded-lg bg-slate-900 px-4 font-bold text-white">
+            {th ? "กลับไปตรวจปิดกะ" : "Return to shift close"}
+          </a>
+        </div>
+      ) : null}
+      {cancelNotice ? <p role="status" className="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">{cancelNotice}</p> : null}
       {error ? <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       <div className="my-4 flex flex-wrap items-center gap-2">
         <input value={query} onChange={event => setQuery(event.target.value)} placeholder={th ? "ค้นหาเลขบิล / ลูกค้า / พนักงาน" : "Search bills, customers, cashiers"}
@@ -80,5 +165,15 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
         </table>
       </div>
     </section>
+    <PosManagerApprovalModal
+      open={Boolean(cancelTarget) && !cancelBusy}
+      title={th ? "ยืนยัน PIN เพื่อยกเลิกบิลค้าง" : "Manager approval to cancel pending bill"}
+      action="cancel_bill"
+      targetTable="orders"
+      targetId={cancelTarget?.id ?? ""}
+      onClose={() => setCancelTarget(null)}
+      onApproved={(approvalId) => { void cancelPendingBill(approvalId); }}
+      lang={lang === "en" ? "en" : "th"}
+    />
   </main>;
 }

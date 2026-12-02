@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveShiftCycle, slotLabel, slotWindowLabel } from "@/lib/pos-shift-schedule";
 import { resolveOpticalDailyShift } from "@/lib/pos-optical-daily-shift";
+import { shiftBillRecoveryHref } from "@/lib/pos-shift-bill-recovery";
 import { loUi } from "@/lib/lao-pos-ui";
 import type { WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml } from "@/lib/printing/windows-local-printer-test";
@@ -783,6 +784,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<BusyState>(null);
   const [error, setError] = useState<string | null>(null);
+  const [closeRecoveryHref, setCloseRecoveryHref] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [openingCash, setOpeningCash] = useState("");
   const [closingCash, setClosingCash] = useState("");
@@ -1187,6 +1189,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
     }
     setBusy("close");
     setError(null);
+    setCloseRecoveryHref(null);
     setMessage(null);
     try {
       window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
@@ -1199,6 +1202,9 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
       if (!closeRes.ok || !closeBody?.data) {
         const code = String(closeBody?.error?.code ?? "");
         if (code === "shift_has_open_bills") {
+          const blocker = closeBody?.error?.blockers?.find(item => Boolean(item.order_id));
+          const link = shiftBillRecoveryHref(sessionShift.id, blocker?.order_id);
+          setCloseRecoveryHref(link);
           throw new Error(
             formatOpenBillBlockers(closeBody?.error?.blockers, lang) ??
               (shiftCaption(lang, "ยังมีบิลค้างอยู่ในหน้าขาย กรุณากลับไปชำระหรือยกเลิกบิลให้เรียบร้อยก่อนปิดกะ", "There are open bills in sales. Please pay or cancel them before closing this shift."))
@@ -1206,6 +1212,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
         }
         throw new Error(closeBody?.error?.message ?? "Close shift failed.");
       }
+      setCloseRecoveryHref(null);
       setMessage(text.shiftClosed);
       setCloseReceipt(closeBody.data);
       setReceiptPrintJobs([]);
@@ -1785,6 +1792,12 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
               <p className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-bold leading-5 text-rose-700">
                 {error}
               </p>
+            ) : null}
+            {modalKind === "close" && closeRecoveryHref ? (
+              <a href={closeRecoveryHref}
+                className="mt-3 inline-flex min-h-11 items-center rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-black text-amber-900 hover:bg-amber-100">
+                {lang === "lo" ? "ໄປຈັດການບິນຄ້າງ" : shiftCaption(lang, "ไปจัดการบิลค้างก่อนปิดกะ", "Resolve pending bill before shift close")}
+              </a>
             ) : null}
 
             {modalKind === "summary" ? (

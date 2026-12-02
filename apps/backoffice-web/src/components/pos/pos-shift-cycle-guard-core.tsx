@@ -1,6 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useRouter } from "next/navigation";
+import {
+  SHIFT_BILL_RECOVERY_STORAGE_KEY, SHIFT_BILL_RECOVERY_GRACE_MS,
+  isShiftBillRecoveryGraceActive, newShiftBillRecoveryGrace, shiftBillRecoveryHref
+} from "@/lib/pos-shift-bill-recovery";
 import { resolveOpticalDailyShift, type OpticalCountry } from "@/lib/pos-optical-daily-shift";
 import {
   resolveShiftCycle,
@@ -197,6 +202,7 @@ class ShiftGuardApiError extends Error {
 }
 
 export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
+  const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<null | "continue" | "clear_continue" | "close" | "autoclose">(null);
   const [logoutBusy, setLogoutBusy] = useState(false);
@@ -316,9 +322,44 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     const timeout = window.setTimeout(() => setError(null), 4200);
     return () => window.clearTimeout(timeout);
   }, [error, shiftBlockerCode]);
+  // Keep the 5-minute recovery window across POS route transitions/reloads.
+  // This only hides the reminder while the user resolves the bill: server-side
+  // shift/payment/stock guards remain authoritative and unchanged.
+  useEffect(() => {
+    if (!shift?.id) return;
+    try {
+      const raw = window.sessionStorage.getItem(SHIFT_BILL_RECOVERY_STORAGE_KEY);
+      const saved: unknown = raw ? JSON.parse(raw) : null;
+      if (isShiftBillRecoveryGraceActive(saved, shift.id)) {
+        setDismissedBlockerShiftId(shift.id);
+      } else if (raw) {
+        window.sessionStorage.removeItem(SHIFT_BILL_RECOVERY_STORAGE_KEY);
+      }
+    } catch {
+      // Storage unavailability must never block access to the POS.
+    }
+  }, [shift?.id]);
+
   useEffect(() => {
     if (!dismissedBlockerShiftId) return;
-    const timeout = window.setTimeout(() => setDismissedBlockerShiftId(null), 5 * 60 * 1000);
+    let graceMs = SHIFT_BILL_RECOVERY_GRACE_MS;
+    try {
+      const raw = window.sessionStorage.getItem(SHIFT_BILL_RECOVERY_STORAGE_KEY);
+      const saved: unknown = raw ? JSON.parse(raw) : null;
+      if (isShiftBillRecoveryGraceActive(saved, dismissedBlockerShiftId)) {
+        graceMs = Math.max(0, (saved as { expiresAt: number }).expiresAt - Date.now());
+      }
+    } catch {
+      // Keep an in-memory fallback.
+    }
+    const timeout = window.setTimeout(() => {
+      setDismissedBlockerShiftId(null);
+      try {
+        window.sessionStorage.removeItem(SHIFT_BILL_RECOVERY_STORAGE_KEY);
+      } catch {
+        // Safe no-op.
+      }
+    }, graceMs);
     return () => window.clearTimeout(timeout);
   }, [dismissedBlockerShiftId]);
 
@@ -683,6 +724,22 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     setShowCloseModal(false);
     setError(null);
     setDismissedBlockerShiftId(shift.id);
+    // An Optical bill must be paid or explicitly cancelled by an authorized
+    // operator. Never auto-void it from shift close or modify any payment.
+    if (opticalPolicy?.enabled) {
+      const orderId = (shiftBlockers.length ? shiftBlockers : opticalPending?.blockers ?? [])
+        .find((item) => item.order_id)?.order_id;
+      const recoveryUrl = shiftBillRecoveryHref(shift.id, orderId);
+      if (recoveryUrl) {
+        try {
+          const grace = newShiftBillRecoveryGrace(shift.id);
+          if (grace) window.sessionStorage.setItem(SHIFT_BILL_RECOVERY_STORAGE_KEY, JSON.stringify(grace));
+        } catch {
+          // Client storage is optional; navigation still proceeds.
+        }
+        router.push(recoveryUrl);
+      }
+    }
   }
 
   if (loading || !shift || !cycle || phase === "on_time") return null;
