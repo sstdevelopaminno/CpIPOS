@@ -451,8 +451,11 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       visible: document.visibilityState === "visible", platform: navigator.platform, userAgent: navigator.userAgent
     });
     const rwWindowsShortcutsEnabled = () => rwKeyboardGrantCurrent && rwWindowsScannerMode();
-    const visibleRwDialogs = () => Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog[open], .posui-mode-selector-backdrop, [data-testid="pos-startup-mode-gate"]'))
-      .filter(node => node.getClientRects().length > 0);
+    const rwCashNoticeSelector = 'div.fixed.inset-0[class~="z-[220]"]';
+    const isRwCashNotice = (node:HTMLElement) => node.matches(rwCashNoticeSelector) &&
+      /^(แจ้งเตือนการชำระเงิน|Payment notice)$/i.test(node.querySelector("h3")?.textContent?.trim()??"");
+    const visibleRwDialogs = () => Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog[open], .posui-mode-selector-backdrop, [data-testid="pos-startup-mode-gate"], '+rwCashNoticeSelector))
+      .filter(node => node.getClientRects().length > 0 && (!node.matches(rwCashNoticeSelector) || isRwCashNotice(node)));
     const clickRwButton = (button: HTMLButtonElement | null | undefined) => {
       if (!button || button.disabled || button.getAttribute("aria-disabled") === "true" || button.getClientRects().length === 0) return;
       button.click();
@@ -472,18 +475,23 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         ".posui-mode-selector__close", ".posui-held-modal__header > button",
         ".posui-pin-modal__close", ".posui-cart-drawer__header > button",
         ".posui-menu-manager__header > button",
-        ".posui-payment-modal--receipt-final .posui-payment-modal__header button:not(.posui-btn--ghost)",
-        ".posui-payment-modal__header > button",
         ".posui-stock-alert__actions > button"];
       for (const selector of selectors) {
         const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>(selector)).filter(b=>b.getClientRects().length>0);
         if (buttons.length === 1) return buttons[0];
         if (buttons.length > 1) return null;
       }
-      // Member maintenance has a single explicit close button and no header.
+      // Ordinary payment/receipt/member headers can have multiple actions;
+      // only a uniquely identified close label is safe, never confirm/apply.
       const dismiss = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).filter(b=>
-        b.getClientRects().length>0 && /^(ปิด|ปิด POP UP|Close|ປິດ)$/i.test(b.textContent?.trim()??""));
-      return dismiss.length === 1 ? dismiss[0] : null;
+        b.getClientRects().length>0 && /^(ปิด|ปิดหน้าต่าง|ปิด POP UP|Close|ປິດ|x|×)$/i.test(b.textContent?.trim()??""));
+      if (dismiss.length === 1) return dismiss[0];
+      if (isRwCashNotice(dialog)) {
+        const ok = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).filter(b=>
+          b.getClientRects().length>0 && /^(ตกลง|OK)$/i.test(b.textContent?.trim()??""));
+        if (ok.length === 1) return ok[0];
+      }
+      return null;
     };
     let rwShiftTarget: { modal: HTMLElement; code: string } | null = null;
     const resetRwShift = () => { rwShiftTarget = null; };
