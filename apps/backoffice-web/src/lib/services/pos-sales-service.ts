@@ -1522,7 +1522,8 @@ export async function executeCompletePosPaymentTransaction(args: {
       payment_group_id: row.payment_group_id,
       total_paid: row.total_paid,
       status: row.order_status,
-      duplicate_request: row.duplicate_request
+      duplicate_request: row.duplicate_request,
+      ...(isOptical ? { optical_atomic_committed: true as const } : {})
     }
   };
 }

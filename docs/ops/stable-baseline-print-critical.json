@@ -23,7 +23,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/pay/route.ts",
-      "blob": "d2b2fd120e9429aa9f30a0990227054672f96cab"
+      "blob": "e55be832d95cd69723aeee2ccad0a4408f8c85d7"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payment-notice/route.ts",
@@ -43,7 +43,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
-      "blob": "025c1566933c2a5fe6f41fb6085cd5000240a83b"
+      "blob": "4db51b27e9f78f3c80a0d5c4bd577d9f5676fe7a"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/slip-verify/route.ts",
