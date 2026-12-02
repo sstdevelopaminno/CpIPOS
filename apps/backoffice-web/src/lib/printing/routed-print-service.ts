@@ -239,6 +239,9 @@ export async function queueRoutedSalesReceipt(args: {
     args.preparedContext ?? await prepareRoutedSalesReceiptContext(args);
   if (routes.length === 0) return [];
 
+  // Cancelled zero-quantity, zero-value lines remain in the order audit, not
+  // the customer receipt. Preserve free positive-quantity items and adjustments.
+  const receiptItems=windowsCore&&!rwThermal?args.items.filter(item=>!(Number(item.quantity)===0&&Number(item.line_total)===0)):args.items;
   const branchName = String(branchNameValue ?? storeProfile?.display_name ?? storeProfile?.name ?? "Branch POS");
   const jobs = [];
   for (const route of routes) {
@@ -251,7 +254,7 @@ export async function queueRoutedSalesReceipt(args: {
       cashier_name: sellerName,
       paid_at_iso: paidAtIso,
       currency: currencyCode,
-      items: args.items.map((item) => ({ name: item.product_name, qty: item.quantity, unit_price: item.unit_price, line_total: item.line_total, note: item.note ?? undefined })),
+      items: receiptItems.map((item) => ({ name: item.product_name, qty: item.quantity, unit_price: item.unit_price, line_total: item.line_total, note: item.note ?? undefined })),
       subtotal: args.order.total_amount + args.order.discount_amount,
       discount_amount: args.order.discount_amount,
       tax_amount: 0,
@@ -276,7 +279,7 @@ export async function queueRoutedSalesReceipt(args: {
       orderNo: args.order.order_no,
       modeLabel: args.order.mode_label ?? "หน้าขาย",
       paidAtIso,
-      items: args.items.map((item) => ({ name: item.product_name, quantity: item.quantity, unitPrice: item.unit_price, lineTotal: item.line_total, note: item.note ?? null })),
+      items: receiptItems.map((item) => ({ name: item.product_name, quantity: item.quantity, unitPrice: item.unit_price, lineTotal: item.line_total, note: item.note ?? null })),
       discountAmount: args.order.discount_amount,
       taxAmount: 0,
       totalAmount: args.order.total_amount,
@@ -299,7 +302,7 @@ export async function queueRoutedSalesReceipt(args: {
         branch_name: branchName,
         order_id: args.order.id,
         order_no: args.order.order_no,
-        items: args.items,
+        items: receiptItems,
         total_amount: args.order.total_amount,
         discount_amount: args.order.discount_amount,
         cash_received: args.order.cash_received ?? null,
@@ -547,6 +550,7 @@ export async function queueRoutedKitchenTicketPrint(args: {
       const calibration=rwRouteCalibration(route,windowsCore.deviceCode);
       const layout=coreWindowsThermalLayout(paperWidth,calibration.thermalPrintableWidthMm,calibration.thermalOffsetMm);
       html=html.replace("</head>",`<style>.ticket{width:${layout.width}mm;margin:0 0 0 ${layout.left}mm;padding:2mm 1mm;overflow-wrap:anywhere}</style></head>`);
+      html=applyWindowsThermalDocumentGeometry(html,paperWidth,layout,"shift");
     }
     printJobs.push(...await queueOnRoute({
       auth: args.auth,

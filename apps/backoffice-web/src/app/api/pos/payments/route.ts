@@ -369,10 +369,17 @@ export async function POST(req: Request) {
             appendPosDeadLetter({ auth, channel: "print", targetTable: "print_jobs", targetId: body.order_id, reason: "print_queue_failed", metadata: { detail: warning, runtime_device_code: scope.session.device_code, deferred: true } });
           });
 
-          // Persist the receipt first. A drawer failure cannot block receipt enqueue,
-          // and a receipt failure still permits the authorized cash drawer command.
-          await receiptTask;
-          await queueDrawer();
+          // Retain the original ordering for non-CORE routes. A failure in either
+          // independent task must not suppress the other authorized command.
+          if(preparedReceipt.context?.windowsCore && !preparedReceipt.context.rwThermal){
+            // The authenticated CORE Windows path already serializes physical jobs
+            // and gives drawer commands queue priority. Do not hold drawer enqueue
+            // behind HTML receipt preparation; both tasks follow committed payment.
+            await Promise.all([receiptTask,queueDrawer()]);
+          }else{
+            await receiptTask;
+            await queueDrawer();
+          }
         }
       } catch (printError) {
         const warning = printError instanceof Error ? printError.message : "print_queue_failed";

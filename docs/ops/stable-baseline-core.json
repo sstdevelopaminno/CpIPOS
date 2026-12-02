@@ -13,11 +13,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/printing/windows-native-print-agent.tsx",
-      "blob": "e643ba9b7bfc9ee038d101fefa5d1eb7a401a0ec"
+      "blob": "1f2d1d0b23012da2494779e849c3db1263a92882"
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
-      "blob": "a1bd861b0d14fef0c8dbe518694451999d9c16af"
+      "blob": "66d386eebfbdb1b7ede14e1e8a13433d0cd2bdea"
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/sales-summary-print-dialog.tsx",

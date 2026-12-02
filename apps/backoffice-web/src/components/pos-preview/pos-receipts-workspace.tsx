@@ -343,6 +343,7 @@ function buildReceiptPrintHtml(args: {
   const printableWidthMm = rwLayout?.width ?? (paperWidthMm === 80 ? 56 : 45);
   const printableLeftMm = rwLayout?.left ?? 1;
   const itemRows = record.items
+    .filter(item=>args.windowsThermalProfile?.coreWindows!==true||Number(item.quantity)!==0||Number(item.line_total)!==0)
     .map((item) => {
       const details = parseReceiptItemDetails(item.notes);
       const detailRows = [
