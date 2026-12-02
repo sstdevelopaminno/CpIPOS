@@ -270,7 +270,36 @@ export async function POST(request: Request) {
       );
     }
 
-    if (shouldClearOpenBills) {
+    // Optical ready-stock checkout uses the internal takeaway order type.
+    // The shared dine-in-only blocker cannot see these queued sales.
+    const opticalDailyShift = opticalPolicy.enabled && shiftMetadata.business_shift_mode === "optical_daily";
+    if (opticalDailyShift) {
+      if (closingCash === null) {
+        return NextResponse.json({data:null,error:{code:"optical_manual_shift_close_required",
+          message:"An Optical shift requires a cashier-confirmed closing cash amount."}},{status:409});
+      }
+      const pending = await supabase.from("orders")
+        .select("id,order_no,status,table_id,total_amount,grand_total", {count:"exact"})
+        .eq("tenant_id",sessionScope.tenantId).eq("branch_id",sessionScope.branchId)
+        .eq("shift_id",shift.id).not("status","in","(completed,cancelled)")
+        .order("created_at",{ascending:true}).limit(5);
+      if(pending.error) {
+        return NextResponse.json({data:null,error:{code:"optical_shift_pending_orders_unavailable",
+          message:"Cannot verify pending Optical sales. Retry or contact IT."}},{status:503});
+      }
+      const blockers:ShiftOpenBillBlocker[]=(pending.data??[]).map(order=>({
+        order_id:order.id,order_no:order.order_no,table_id:order.table_id,table_code:null,
+        status:order.status,total:order.grand_total??order.total_amount??null
+      }));
+      const count=pending.count??blockers.length;
+      if(count>0) {
+        return NextResponse.json({data:null,error:{code:"shift_has_open_bills",count,blockers,
+          message:"Optical sales are pending. Verify payment or explicitly cancel the order before closing the shift."}},{status:409});
+      }
+    }
+
+    // Never run restaurant table cleanup for an authorized Optical daily shift.
+    if (shouldClearOpenBills && !opticalDailyShift) {
       try {
         await clearShiftOpenBills({
           tenantId: sessionScope.tenantId,

@@ -383,6 +383,12 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     (unknownError: unknown) => {
       if (unknownError instanceof Error && unknownError.message === "request_timeout") return copy.requestTimeout;
       if (unknownError instanceof ShiftGuardApiError && unknownError.code === "shift_has_open_bills") {
+        if (opticalPolicyRef.current?.enabled) {
+          const numbers=unknownError.blockers.map(b=>b.order_no??b.order_id).filter(Boolean).join(", ");
+          return lang==="th"
+            ? `มีรายการขายค้าง ${numbers} กรุณาตรวจสอบการชำระเงินหรือยกเลิกบิลโดยผู้มีสิทธิ์ก่อนปิดกะ`
+            : `Pending sales ${numbers}. Verify payment or explicitly cancel with authorization before closing.`;
+        }
         return formatOpenBillBlockers(unknownError.blockers, lang) ?? localizeShiftError(unknownError.message, lang);
       }
       const message = unknownError instanceof Error ? unknownError.message : copy.unknownError;
@@ -602,14 +608,21 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     setError(null);
     resetShiftBlocker();
     try {
-      await closeShift(parsed, approvalPin);
+      await closeShift(parsed, approvalPin, !opticalPolicyRef.current?.enabled);
       setManagerPin("");
       await logoutToBranchSelection();
     } catch (closeError) {
       rememberBlockerFromError(closeError);
       setError(toErrorMessage(closeError));
-      await loadState();
-      setBusy(null);
+      if (opticalPolicyRef.current?.enabled) {
+        // An explicit rejection must immediately release the confirmation UI.
+        // For uncertain network outcomes, refresh the authoritative shift state.
+        setBusy(null);
+        if (!(closeError instanceof ShiftGuardApiError)) void loadState();
+      } else {
+        await loadState();
+        setBusy(null);
+      }
     }
   }
 
@@ -825,6 +838,16 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
           <section className="relative z-[110] max-h-full w-[min(460px,100%)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
           <h4 className="text-lg font-black text-slate-900">{busy === "close" ? copy.closingProgress : copy.closeNowTitle}</h4>
           <p className="mt-1 text-sm text-slate-600">{copy.closeNowDesc}</p>
+          {opticalPolicy?.enabled && error && !busy ? (
+            <div role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">
+              <p>{error}</p>
+              {hasOpenBillBlockers ? (
+                <button type="button" onClick={handleManageOpenBill} className="mt-2 rounded-lg border border-amber-300 bg-white px-3 py-2 text-amber-800">
+                  {openBillTarget ? `${copy.manageOpenBillLabel} ${openBillTarget}` : copy.manageOpenBillLabel}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {busy === "close" ? (
             <div className="mt-3 flex items-center gap-3 rounded-xl border border-blue-100 bg-blue-50 px-3 py-3 text-sm font-semibold text-blue-800">
               <span className="h-5 w-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700" aria-hidden />
