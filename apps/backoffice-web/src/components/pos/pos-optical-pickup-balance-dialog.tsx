@@ -9,7 +9,7 @@ export type OpticalRecalledOrder={
 };
 const money=(x:number)=>Number(x||0).toLocaleString("en-US")+" LAK";
 export function PosOpticalPickupBalanceDialog({data,onClose,onSettled}:{
-  data:OpticalRecalledOrder;onClose:()=>void;onSettled:(id:string)=>void;
+  data:OpticalRecalledOrder;onClose:()=>void;onSettled:(id:string,paymentId:string)=>void;
 }){
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const [remaining,setRemaining]=useState(data.remaining_amount);
@@ -54,7 +54,7 @@ export function PosOpticalPickupBalanceDialog({data,onClose,onSettled}:{
       const body=await res.json() as {data?:{payment_id:string;remaining_amount:number;paid_total:number};error?:{message?:string}};
       if(!res.ok||!body.data||!body.data.payment_id||Number(body.data.remaining_amount)!==0||Number(body.data.paid_total)!==Number(data.bill.total_amount))throw Error("unverified");
       setPaymentId(body.data.payment_id);setRemaining(0);
-      setSettled(true);onSettled(orderId);
+      setSettled(true);onSettled(orderId,body.data.payment_id);
     }catch{setError("ยังยืนยันผลรับเงินไม่ได้ ห้ามรับเงินเพิ่ม ตรวจสอบประวัติ ก่อนส่งคำสั่งเดิมซ้ำ");}
     finally{clearTimeout(timer);inFlight.current=false;setBusy(false);}
   }

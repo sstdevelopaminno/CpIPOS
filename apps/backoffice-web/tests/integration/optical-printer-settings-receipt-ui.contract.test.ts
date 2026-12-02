@@ -28,7 +28,7 @@ describe("Optical work order UI uses existing printer settings",()=>{
   expect(handler).not.toContain("printReceiptAutomatically");
   const cashier=src("src/components/pos/pos-sales-module.tsx");
   const pickup=src("src/components/pos/pos-optical-pickup-balance-dialog.tsx");
-  expect(cashier).toContain("requestOpticalWorkOrderPrint(workOrderId)");
+  expect(cashier).toContain("requestOpticalWorkOrderPrint(workOrderId,opticalLastPaymentId)");
   expect(pickup).toContain("requestOpticalWorkOrderPrint(orderId,paymentId)");
   expect(handler).toContain("runtimeDeviceCode:scope.session.device_code");
   expect(handler).toContain("optical_payment_id:payment.id");

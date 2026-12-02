@@ -61,6 +61,7 @@ import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-s
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
 import { isCashBillConflict, canRecoverCashBill } from "./features/cash-payment-recovery";
 import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
+import {reserveOpticalDepositAttempt,completeOpticalDepositAttempt} from "@/lib/optical-deposit-attempt";
 
 const EXTRA_LAO_SALES_LABELS: Record<string,string> = {
   "ไม่ทราบชื่อผู้ขาย": "ບໍ່ຮູ້ຊື່ຜູ້ຂາຍ",
@@ -2293,9 +2294,9 @@ export function PosSalesModule({
   }, [startupRetailKind, opticalRetailActive, quickMode]);
   const [opticalCustomerOpen, setOpticalCustomerOpen] = useState(false);
   // Stable keys ensure network retries cannot create an extra Optical bill/payment.
-  const opticalDepositAttemptsRef = useRef(new Map<string,{orderId:string;paymentId:string}>());
   const opticalDepositLockedRef = useRef(false);
   const [opticalLastDepositReceiptId,setOpticalLastDepositReceiptId]=useState<string|null>(null);
+  const [opticalLastPaymentId,setOpticalLastPaymentId]=useState<string|null>(null);
   const [opticalRecalledOrder,setOpticalRecalledOrder]=useState<OpticalRecalledOrder|null>(null);
   useEffect(()=>{
     const receive=(event:Event)=>{
@@ -2308,8 +2309,8 @@ export function PosSalesModule({
     return()=>window.removeEventListener("cpipos:optical-pickup-recalled",receive);
   },[]);
   useEffect(()=>{
-    opticalDepositAttemptsRef.current.clear();
     setOpticalLastDepositReceiptId(null);
+    setOpticalLastPaymentId(null);
   },[posScope.tenantId,posScope.branchId]);
   const [modeSelectorOpen, setModeSelectorOpen] = useState(false);
   const [salesTopbarCollapsed, setSalesTopbarCollapsed] = useState(false);
@@ -9466,14 +9467,14 @@ export function PosSalesModule({
        ||!Number.isSafeInteger(amount)||amount<=0||amount>total)
       throw new Error("Verify LAK product prices, discounts and deposit amount before proceeding");
     if(!dueDate||!/^\d{4}-\d{2}-\d{2}$/.test(dueDate))throw new Error("กรุณาเลือกวันที่นัดรับแว่น");
-    const signature=JSON.stringify({customerId,items,subtotal,discount,total,amount,method,dueDate,evidence:evidence?.reference_no??null,branch:posScope.branchId});
-    let attempt=opticalDepositAttemptsRef.current.get(signature);
-    if(!attempt){
-      attempt={orderId:crypto.randomUUID(),paymentId:crypto.randomUUID()};
-      opticalDepositAttemptsRef.current.set(signature,attempt);
-    }
+    const signature=JSON.stringify({customerId,items,subtotal,discount,total,amount,method,dueDate,evidence:evidence?.reference_no??null,branch:posScope.branchId,shift:shift.id});
+    if(!posScope.tenantId||!posScope.branchId)throw Error("Optical scope is unavailable");
+    const attemptScope=posScope.tenantId+":"+posScope.branchId;
     opticalDepositLockedRef.current=true;
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
     try{
+      const attempt=await reserveOpticalDepositAttempt(attemptScope,signature);
+      if(attempt.retry&&!window.confirm("ตรวจสอบประวัติรับมัดจำแล้ว ยืนยันส่งคำสั่งเดิมโดยไม่รับเงินเพิ่ม?"))throw Error("ยกเลิกการส่งคำสั่งเดิม");
       const decode=async(res:Response):Promise<{data?:Record<string,unknown>;error?:{message?:string}}|null>=>{
         const payload=await res.json().catch(()=>null) as {data?:Record<string,unknown>;error?:{message?:string}}|null;
         if(!res.ok)throw new Error(payload?.error?.message||"Optical work-order finance is not ready");
@@ -9482,7 +9483,7 @@ export function PosSalesModule({
       // One server RPC opens/reserves and records the deposit in a single
       // database transaction. A failed payment rolls back stock reservations.
       const paid=await decode(await fetch("/api/pos/optical/deposits",{
-        method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
+        method:"POST",credentials:"same-origin",signal:controller.signal,headers:{"Content-Type":"application/json"},
         body:JSON.stringify({order_request_id:attempt.orderId,payment_request_id:attempt.paymentId,
           customer_id:customerId,items,discount_lak:discount,amount_lak:amount,method,
           due_date:dueDate,reference_no:evidence?.reference_no,manager_verified:evidence?.manager_verified===true})
@@ -9491,12 +9492,17 @@ export function PosSalesModule({
       if(typeof workOrderId!=="string"||typeof paid?.data?.payment_id!=="string")
         throw new Error("Optical deposit and work order were not confirmed");
       const remainder=Number(paid.data.remaining_amount);
+      if(!Number.isSafeInteger(remainder)||remainder!==total-amount||Number(paid.data.paid_total)!==amount)
+        throw Error("ยอดที่บันทึกยังไม่ตรงกับยอดที่ยืนยัน กรุณาตรวจสอบประวัติ ห้ามรับเงินซ้ำ");
       pushSubmitMessage(`Optical ${method==="cash"?"cash":"manually verified bank"} deposit recorded: ₭${amount.toLocaleString("en-US")} · Remaining ₭${remainder.toLocaleString("en-US")}`);
       setCart([]);
       setOpticalLastDepositReceiptId(workOrderId);
-      opticalDepositAttemptsRef.current.delete(signature);
+      setOpticalLastPaymentId(paid.data.payment_id);
+      completeOpticalDepositAttempt(attemptScope,attempt);
+    }catch{
+      throw Error("ยังยืนยันผลรับมัดจำไม่ได้ ห้ามรับเงินเพิ่มหรือสร้างใบงานใหม่ ตรวจสอบประวัติก่อนส่งคำสั่งเดิม");
     }finally{
-      opticalDepositLockedRef.current=false;
+      clearTimeout(timer);opticalDepositLockedRef.current=false;
     }
   }
 
@@ -9533,9 +9539,9 @@ export function PosSalesModule({
             account_number:paymentAccount.account_number,
             qr_image_url:paymentAccount.qr_mode==="qr_image"?paymentAccount.qr_image_url:null
           }:null}
-          onOpticalDepositReceipt={opticalLastDepositReceiptId ? ()=>{
+          onOpticalDepositReceipt={opticalLastDepositReceiptId && opticalLastPaymentId ? ()=>{
             const workOrderId=opticalLastDepositReceiptId;
-            void requestOpticalWorkOrderPrint(workOrderId)
+            void requestOpticalWorkOrderPrint(workOrderId,opticalLastPaymentId)
               .then(({queued})=>pushSubmitMessage(`ส่งใบเสร็จ Optical เข้าคิวพิมพ์ตามการตั้งค่าเครื่องพิมพ์แล้ว ${queued} ฉบับ`))
               .catch(error=>pushSubmitMessage(error instanceof Error?error.message:"ไม่สามารถส่งใบเสร็จเข้าคิวพิมพ์"));
           } : undefined}
@@ -10853,7 +10859,7 @@ export function PosSalesModule({
 
       {opticalRecalledOrder&&opticalRetailActive?<PosOpticalPickupBalanceDialog
         data={opticalRecalledOrder} onClose={()=>setOpticalRecalledOrder(null)}
-        onSettled={orderId=>setOpticalLastDepositReceiptId(orderId)}/>:null}
+        onSettled={(orderId,paymentId)=>{setOpticalLastDepositReceiptId(orderId);setOpticalLastPaymentId(paymentId);}}/>:null}
       <PosHeldBillsModal
         open={heldBillsModalOpen}
         text={text}
