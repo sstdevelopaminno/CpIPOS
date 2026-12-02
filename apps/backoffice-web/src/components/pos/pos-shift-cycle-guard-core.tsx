@@ -690,10 +690,10 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
   const opticalManualCloseRequired=opticalPolicy?.enabled===true && !opticalPolicy.automaticClosureReady;
   const forceClose = (phase === "urgent" || phase === "auto_close") && !needsManagerApproval;
   const verifiedOpticalPending=opticalPolicy?.enabled && opticalPending?.shiftId===shift.id ? opticalPending:null;
-  const visibleBlockers=shiftBlockerCode==="shift_has_open_bills" && shiftBlockers.length>0
-    ? shiftBlockers : verifiedOpticalPending?.blockers??[];
-  const hasOpenBillBlockers=visibleBlockers.length>0;
-  if (dismissedBlockerShiftId === shift.id && hasOpenBillBlockers) return null;
+  const hasOpenBillBlockers = shiftBlockerCode === "shift_has_open_bills" && shiftBlockers.length > 0;
+  const visibleBlockers=hasOpenBillBlockers ? shiftBlockers : verifiedOpticalPending?.blockers??[];
+  const hasPendingCloseBlockers=hasOpenBillBlockers || (opticalPolicy?.enabled===true && visibleBlockers.length>0);
+  if (dismissedBlockerShiftId === shift.id && hasPendingCloseBlockers) return null;
 
   const openBillTarget = formatOpenBillTarget(visibleBlockers[0]);
   const progressText =
@@ -772,7 +772,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
 
         {opticalPolicy?.enabled ? (
           <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950" role="status" aria-live="polite">
-            {hasOpenBillBlockers ? <>
+            {hasPendingCloseBlockers ? <>
               <p className="font-bold">{lang==="th"?"ยังปิดกะไม่ได้ — มีรายการขายค้าง":"Shift cannot close — pending sales"}</p>
               <p className="mt-1">{lang==="th"?"ตรวจสอบการชำระเงิน หรือยกเลิกบิลตามสิทธิ์ก่อนปิดกะ ห้ามสร้างรายการขายใหม่ระหว่างจัดการบิลค้าง":"Verify payment or cancel with permission before closing. Do not create new sales while resolving pending bills."}</p>
               <ul className="mt-2 space-y-1">
@@ -848,7 +848,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
               {busy === "continue" ? copy.continuingProgress : copy.continueLabel}
             </button>
           ) : null}
-          {hasOpenBillBlockers ? (
+          {hasPendingCloseBlockers ? (
             <button
               type="button"
               onClick={() => handleManageOpenBill()}
@@ -877,7 +877,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
           <button
             type="button"
             onClick={() => setShowCloseModal(true)}
-            disabled={Boolean(busy) || (opticalPolicy?.enabled===true && (hasOpenBillBlockers || (!verifiedOpticalPending && !opticalPendingFailed)))}
+            disabled={Boolean(busy) || (opticalPolicy?.enabled===true && (hasPendingCloseBlockers || (!verifiedOpticalPending && !opticalPendingFailed)))}
             className="h-10 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-60"
           >
             {busy && busy !== "continue" ? copy.closingProgress : copy.closeLabel}
@@ -897,7 +897,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
           {opticalPolicy?.enabled && error && !busy ? (
             <div role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">
               <p>{error}</p>
-              {hasOpenBillBlockers ? (
+              {hasPendingCloseBlockers ? (
                 <button type="button" onClick={handleManageOpenBill} className="mt-2 rounded-lg border border-amber-300 bg-white px-3 py-2 text-amber-800">
                   {openBillTarget ? `${copy.manageOpenBillLabel} ${openBillTarget}` : copy.manageOpenBillLabel}
                 </button>
