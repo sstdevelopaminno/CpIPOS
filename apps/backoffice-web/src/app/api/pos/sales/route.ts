@@ -1030,6 +1030,11 @@ export async function GET(request: Request) {
     }
 
     if (opticalLak) {
+      if(recipeProductRowsError||recipeStockRowsError)
+        return fail("optical_stock_catalog_unavailable","Unable to verify Optical product stock mode.",503);
+      // The live Optical payment RPC rejects ANY legacy recipe, including
+      // pseudo-ingredients prefixed STOCK:; mirror that constraint here.
+      const legacyRecipeIds=new Set(((recipeProductRows??[]) as RecipeProductRow[]).map(row=>String(row.product_id)));
       // Each requested product is fail-closed if missing a bin. Paginate by
       // bounded ID chunks to avoid the default PostgREST row cap.
       const ids = opticalMarked.map(row => String(row.id));
@@ -1045,7 +1050,7 @@ export async function GET(request: Request) {
       // Optical checkout, even if recipe stock is available.
       for(const row of catalogRows){
         if(row.metadata?.business_mode!=="optical_retail"||row.metadata?.currency_code!=="LAK"||
-          row.stock_deduction_mode!=="unit_only"||recipeProductIdSet.has(String(row.id)))
+          row.stock_deduction_mode!=="unit_only"||legacyRecipeIds.has(String(row.id)))
           sellableStockByProduct.set(String(row.id),0);
       }
     }
