@@ -81,11 +81,11 @@ describe("Optical booking thermal print route",()=>{
   expect(m.enqueue.mock.calls[0][0].idempotencyKey).toBe("optical:original:"+payment+":1");
  });
  const copyReq=()=>new Request(endpoint+"?payment_id="+payment,{method:"POST",headers:{origin:"https://pos.example","X-Optical-Print-Request":requestId,"X-Optical-Print-Mode":"copy"}});
- function copyHistory(originalStatus:string,existingStatus?:string,unresolved=false){
-  const q=(data:unknown)=>{const x={select:vi.fn(),eq:vi.fn(),maybeSingle:vi.fn(async()=>({data,error:null}))};x.select.mockReturnValue(x);x.eq.mockReturnValue(x);return x;};
+ function copyHistory(originalStatus:string,existingStatus?:string,unresolved=false,predecessorId=requestId){
+  const q=(data:unknown)=>{const x={select:vi.fn(),eq:vi.fn(),order:vi.fn(),limit:vi.fn(),maybeSingle:vi.fn(async()=>({data,error:null}))};for(const fn of [x.select,x.eq,x.order,x.limit])fn.mockReturnValue(x);return x;};
   const outstanding={select:vi.fn(),eq:vi.fn(),neq:vi.fn(),limit:vi.fn(async()=>({data:unresolved?[{id:"pending"}]:[],error:null}))};
   for(const fn of [outstanding.select,outstanding.eq,outstanding.neq])fn.mockReturnValue(outstanding);
-  const sequence=[history(),q({id:"original",status:originalStatus}),q(existingStatus?{id:"copy",status:existingStatus}:null),outstanding];
+  const sequence=[history(),q({id:"original",status:originalStatus}),q(existingStatus?{id:"copy",status:existingStatus}:null),q({id:predecessorId,status:"printed"}),outstanding];
   m.from.mockImplementation((table:string)=>table==="optical_payment_ledger"?ledger():sequence.shift());
  }
  it("queues one marked copy only for a confirmed original and authorized manager",async()=>{
@@ -116,5 +116,35 @@ describe("Optical booking thermal print route",()=>{
   copyHistory("printed",undefined,true);
   expect((await POST(copyReq(),params)).status).toBe(409);
   expect(m.enqueue).not.toHaveBeenCalled();
+ });
+
+ it("rejects a distinct stale copy predecessor even when all jobs are printed",async()=>{
+  copyHistory("printed",undefined,false,"c0000000-0000-4000-8000-000000000004");
+  expect((await POST(copyReq(),params)).status).toBe(409);
+  expect(m.enqueue).not.toHaveBeenCalled();
+ });
+ it("concurrent copy requests for the same predecessor share one database unique slot",async()=>{
+  const rows=new Map<string,{status:string}>();
+  // Simulate two requests reading the same acknowledged predecessor before either insert.
+  m.from.mockImplementation((table:string)=>{
+   if(table==="optical_payment_ledger")return ledger();
+   const eq=vi.fn(),select=vi.fn(),order=vi.fn(),limit=vi.fn(),is=vi.fn(),neq=vi.fn();
+   const filters=new Map<string,string>();
+   const q={select,eq,order,limit,is,neq,maybeSingle:vi.fn(async()=>({data:filters.has("idempotency_key")?(filters.get("idempotency_key")!.startsWith("optical:original:")?{id:requestId,status:"printed"}:null):{id:requestId,status:"printed"},error:null}))};
+   eq.mockImplementation((k:string,v:string)=>{filters.set(k,v);return q;});
+   for(const fn of [select,order,is,neq])fn.mockReturnValue(q);
+   // Both limit(1) history and predecessor query share the same fluent mock.
+   limit.mockImplementation(()=>Object.assign(q,{then:(resolve:(x:unknown)=>void)=>resolve({data:[],error:null})}));
+   return q;
+  });
+  m.receipt.mockImplementation(async()=>new Response('<main class="receipt"><img class="barcode" src="data:image/svg+xml;base64,abc"></main>'));
+  m.enqueue.mockImplementation(async(input:{idempotencyKey:string})=>{
+   const prior=rows.get(input.idempotencyKey);if(prior)return prior;
+   const job={status:"pending"};rows.set(input.idempotencyKey,job);return job;
+  });
+  const results=await Promise.all([POST(copyReq(),params),POST(copyReq(),params)]);
+  expect(results.map(r=>r.status)).toEqual([200,200]);
+  expect(rows.size).toBe(1);
+  expect([...rows.keys()]).toEqual(["optical:copy:"+payment+":"+requestId]);
  });
 });
