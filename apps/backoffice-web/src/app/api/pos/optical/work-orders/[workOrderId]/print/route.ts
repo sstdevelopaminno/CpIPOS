@@ -29,15 +29,28 @@ function errorResponse(e:unknown){
  if(e instanceof PosGuardError)return fail(e.code,e.message,e.status);
  return fail("optical_printer_route_failed","ไม่สามารถตรวจสอบเครื่องพิมพ์ที่ตั้งค่าไว้",503);
 }
-export async function GET(_request:Request,{params}:{params:Promise<{workOrderId:string}>}){
+export async function GET(request:Request,{params}:{params:Promise<{workOrderId:string}>}){
  try{
    const {workOrderId}=await params;
    if(!uuid.test(workOrderId))return fail("invalid_order_id","รหัสใบสั่งงานไม่ถูกต้อง",422);
    const {auth,routes}=await getRoutes();
    const selected=routes[0]??null;
+   const canReprint=["owner","manager"].includes(String(auth.branchRole));
+   let copyAfterJobId:string|null=null;
+   const paymentId=new URL(request.url).searchParams.get("payment_id")?.toLowerCase();
+   if(paymentId!==undefined){
+     if(!canReprint||!uuid.test(paymentId))return fail("optical_reprint_denied","Invalid copy request.",403);
+     const {data,error}=await getSupabaseServiceClient().from("print_jobs").select("id,status")
+       .eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!)
+       .eq("metadata->>optical_work_order_id",workOrderId.toLowerCase()).eq("metadata->>optical_payment_id",paymentId)
+       .eq("metadata->>request_source","optical_work_order_print")
+       .order("created_at",{ascending:false}).order("id",{ascending:false}).limit(1).maybeSingle();
+     if(error)return fail("optical_reprint_history_unavailable","ตรวจสอบประวัติสำเนาไม่ได้",503);
+     if(data?.status==="printed"&&uuid.test(String(data.id)))copyAfterJobId=String(data.id).toLowerCase();
+   }
    const response=ok({
      configured:Boolean(selected),
-     can_reprint:["owner","manager"].includes(String(auth.branchRole)),
+     can_reprint:canReprint,copy_after_job_id:copyAfterJobId,
      paper_width_mm:selected?.printer.paper_width_mm===58?58:80,
      printer_name:selected?.printer.printer_name??null
    });
@@ -96,6 +109,8 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
        .eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).eq("idempotency_key",originalKey)
        .eq("metadata->>optical_work_order_id",workOrderId.toLowerCase()).eq("metadata->>optical_payment_id",paymentId).maybeSingle();
      if(originalError||!original||original.status!=="printed")return reject("optical_reprint_original_unverified","ต้องตรวจสอบผลพิมพ์ต้นฉบับก่อนพิมพ์สำเนา",409);
+     // Request ID is the last acknowledged job ID, not a random UUID. The DB
+     // unique scoped key serializes distinct sessions choosing the same next copy.
      const key=`optical:copy:${paymentId}:${requestId.toLowerCase()}`;
      const {data:existing,error:existingError}=await db.from("print_jobs").select("id,status")
        .eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).eq("idempotency_key",key).maybeSingle();
@@ -104,6 +119,13 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
        if(!["pending","printing","printed"].includes(existing.status))return reject("optical_reprint_outcome_unknown","ตรวจสอบกระดาษและคิวก่อนพิมพ์สำเนาใหม่",409);
        return ok({queued:existing.status==="printed"?0:1,statuses:[existing.status],alreadyPrinted:existing.status==="printed"});
      }
+     const {data:predecessor,error:predecessorError}=await db.from("print_jobs").select("id,status")
+       .eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!)
+       .eq("metadata->>optical_work_order_id",workOrderId.toLowerCase()).eq("metadata->>optical_payment_id",paymentId)
+       .eq("metadata->>request_source","optical_work_order_print")
+       .order("created_at",{ascending:false}).order("id",{ascending:false}).limit(1).maybeSingle();
+     if(predecessorError||!predecessor||predecessor.status!=="printed"||String(predecessor.id).toLowerCase()!==requestId.toLowerCase())
+       return reject("optical_reprint_stale","สถานะคิวเปลี่ยนแล้ว กรุณาตรวจสอบก่อนขอสำเนาใหม่",409);
      const {data:unresolved,error:unresolvedError}=await db.from("print_jobs").select("id")
        .eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!)
        .eq("metadata->>optical_payment_id",paymentId).neq("status","printed").limit(1);
