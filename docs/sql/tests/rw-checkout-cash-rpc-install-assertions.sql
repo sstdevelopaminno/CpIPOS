@@ -104,6 +104,10 @@ begin
  begin perform public.create_pos_order_tx(t,b,'00000000-0000-0000-0000-000000000991',a,'takeaway','pos',null,null,null,null,31.5,0,0,p_items=>'[{"product_id":"00000000-0000-0000-0000-000000000041","quantity":6,"unit_price":5.25}]',p_request_id=>'rw-live:spoof');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_PRICE_PERMIT_REQUIRED' then raise;end if;end;
 end $test$;
 \if :{?rw_commit_clone}
+\else
+\ir rw-cash-intent-reconciliation-fence-assertions.sql
+\endif
+\if :{?rw_commit_clone}
 -- This flag is accepted ONLY in the disposable cloned database above.
 commit;
 \else
