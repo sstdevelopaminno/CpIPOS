@@ -15,7 +15,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts",
-      "blob": "b03feb5e277d089cd5308f0686dddbfb12091284"
+      "blob": "23cbf1303ece70ffce8ab428c04ce09d0a555941"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/kitchen-dispatch/route.ts",
@@ -267,7 +267,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/optical/optical-deposit-receipt-80mm.ts",
-      "blob": "08799009716c188dc1a2de7cf83ebec9bdd1cbf2"
+      "blob": "5df6ed1afd4afcce2b6bb790eb56a9ede19d26db"
     },
     {
       "path": "apps/backoffice-web/src/lib/optical/optical-receipt-i18n.ts",
@@ -359,7 +359,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-work-order-print-client.ts",
-      "blob": "4d244da23578501619bf1f86dd890cb7f74c4f8e"
+      "blob": "da341eba343c13941381c7f8878e4a8a1d949b08"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/payment-notice-html-template.ts",
