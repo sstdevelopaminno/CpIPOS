@@ -22,7 +22,7 @@ export function RwSalesPreview(){
   if(busy.current)return;busy.current=true;setChecking(true);
   try{
    const row=readRwPending(localStorage);if(!row)throw new Error("RW_NO_PENDING");
-   const res=await fetch("/api/pos/rw-checkout?view=status&requestId="+encodeURIComponent(row.requestId),{cache:"no-store"});
+   const res=await fetch("/api/pos/rw-checkout?view=status&requestId="+encodeURIComponent(row.requestId),{cache:"no-store",signal:AbortSignal.timeout(10000)});
    const j=await res.json();
    setBoundaryStatus(res.ok&&j.data?.scopeKey===row.scopeKey&&j.data?.requestId===row.requestId&&j.data?.status==="record_observed_review_required"?"พบข้อมูลที่ต้องตรวจรับ — ห้ามขายซ้ำ":"ยังยืนยันสถานะไม่ได้ — เก็บคำขอเดิมไว้ ห้ามส่งใหม่");
   }catch{setBoundaryStatus("ไม่สามารถตรวจสอบสถานะคำขอเดิมได้");}
@@ -36,19 +36,19 @@ export function RwSalesPreview(){
    if(!currentQuote||!navigator.locks)throw new Error("RW_RECOVERY_LOCK_UNAVAILABLE");
    await navigator.locks.request(RW_RECOVERY_KEY,{ifAvailable:true},async lock=>{
     if(!lock||readRwPending(localStorage))throw new Error("RW_RECOVERY_PENDING");
-    const context=await fetch("/api/pos/rw-checkout?view=context",{cache:"no-store"});
+    const context=await fetch("/api/pos/rw-checkout?view=context",{cache:"no-store",signal:AbortSignal.timeout(10000)});
     const ctx=await context.json();
     if(!context.ok||ctx.data?.checkoutEnabled!==false||ctx.data?.synthetic!==true||typeof ctx.data?.scopeKey!=="string")throw new Error("RW_CONTEXT_UNAVAILABLE");
     const requestId=crypto.randomUUID();
     const intent=buildRwCheckoutIntent({requestId,rules,cart,priceMode,expectedMinor:currentQuote.totalMinor,tender:{cash_minor:currentQuote.totalMinor,transfer_minor:0,cash_received_minor:currentQuote.totalMinor,evidence_id:null},fiscal:{policy_id:policyRef,revision:Number(policyRevision),bill_discount:null,line_discounts:{}}});
-    const q=await fetch("/api/pos/rw-checkout?view=quote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(intent),cache:"no-store"});
+    const q=await fetch("/api/pos/rw-checkout?view=quote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(intent),cache:"no-store",signal:AbortSignal.timeout(10000)});
     const jq=await q.json();const amount=jq.data?.fiscal?.grandTotalMinor;
     if(!q.ok||jq.data?.requestId!==requestId||jq.data?.checkoutEnabled!==false||jq.data?.readOnly!==true||jq.data?.synthetic!==true||typeof amount!=="number"||!Number.isSafeInteger(amount)||amount<1)throw new Error("RW_QUOTE_UNAVAILABLE");
     setServerQuote(amount);
     // The preview does not accept a changed total without operator confirmation.
     if(amount!==intent.expected_minor){setBoundaryStatus("ยอดประเมินจาก Server ต่างจากตะกร้า — ไม่ส่ง Checkout");return;}
     const pending=beginRwPending(localStorage,requestId,ctx.data.scopeKey);setPendingId(requestId);
-    const res=await fetch("/api/pos/rw-checkout",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(intent),cache:"no-store"});
+    const res=await fetch("/api/pos/rw-checkout",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(intent),cache:"no-store",signal:AbortSignal.timeout(10000)});
     const j:unknown=await res.json();const outcome=classifyRwCheckoutBoundary(res.status,j);
     finishRwPending(localStorage,pending,outcome);setPendingId(readRwPending(localStorage)?.requestId??"");
     setBoundaryStatus(outcome==="blocked"?"ระบบปิดการขายจริง (503) — ไม่มีการบันทึกขาย":"ผลตรวจสอบไม่ยืนยัน — ไม่บันทึกหรือส่งซ้ำอัตโนมัติ");

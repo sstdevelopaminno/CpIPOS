@@ -17,6 +17,8 @@ delete from public.rw_live_branch_release where tenant_id='00000000-0000-0000-00
 
 
 alter table public.tenant_subscription_runtime add column lifecycle_status text not null default 'active';
+create table public.tenant_data_lifecycle(tenant_id uuid primary key,data_home text not null,desired_data_home text not null,lifecycle_status text not null,migration_status text not null,access_locked boolean not null,lock_reason text);
+insert into public.tenant_data_lifecycle values('00000000-0000-0000-0000-000000000001','primary','primary','active','idle',false,null);
 alter table public.orders add column pos_session_id uuid,add column device_code text,add column cashier_user_id uuid,add column cash_received numeric,add column change_amount numeric;
 alter table public.payments add column pos_session_id uuid,add column shift_id uuid;
 alter table public.tenants add column display_name text,add column name text,add column company_address text;
@@ -24,7 +26,7 @@ alter table public.branches add column name text;
 alter table public.products add column if not exists name text;
 create table public.tenant_tax_settings(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,is_enabled boolean not null,calculation_base text not null,updated_at timestamptz not null);
 \ir ../../../supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql
-\ir ../release/rw-checkout-cash-rpc-install.sql
+\ir ../../../supabase/migrations/20261203162532_rw_checkout_cash_rpc_dormant.sql
 do $$ begin
  if has_function_privilege('service_role','public.rw_checkout_cash_v1(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,uuid,text)','execute') then raise exception 'RW_CASH_ACL';end if;
  begin perform public.rw_checkout_cash_v1('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000031','00000000-0000-0000-0000-000000000992','00000000-0000-0000-0000-0000000009c1','[{}]',3150,3500,'wholesale','00000000-0000-0000-0000-0000000009a1','2026-12-03T06:00:00Z');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CHECKOUT_NOT_RELEASED' then raise;end if;end;
@@ -42,6 +44,10 @@ insert into public.tenant_tax_settings values('00000000-0000-0000-0000-000000000
 do $test$ declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';s uuid:='00000000-0000-0000-0000-000000000992';req uuid:='00000000-0000-0000-0000-0000000009c1';tax uuid:='00000000-0000-0000-0000-0000000009a1';rev text:='2026-12-03T06:00:00Z';lines jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000041","unit":"carton","quantity":1,"revision":"2026-12-03T06:00:00Z"}]';x jsonb;y jsonb;oid uuid;
 begin
  begin perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3151,3500,'wholesale',tax,rev);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_QUOTE_CONFLICT' then raise;end if;end;
+ begin
+ update public.tenant_data_lifecycle set data_home='trial' where tenant_id=t;
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_DATA_HOME_DENIED' then raise;end if;end;
  x:=public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
  y:=public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);oid:=(x->>'orderId')::uuid;
  if not(x @> '{"paidMinor":3150,"changeMinor":350,"duplicate":false}') or not(y @> '{"duplicate":true}') or x->>'orderId' is distinct from y->>'orderId' or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>12 or (select count(*) from public.payments where order_id=oid)<>1 or exists(select 1 from app.rw_cash_price_permits_v1) then raise exception 'RW_LIVE_CASH_REGRESSION';end if;

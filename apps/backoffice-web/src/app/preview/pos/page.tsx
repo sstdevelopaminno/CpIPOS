@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { PosSalesPageDenied } from "@/lib/pos-sales-page-denial";
 import { PosSalesAccessNotice } from "@/components/pos/pos-sales-access-notice";
@@ -13,6 +14,11 @@ import { requirePosPagePermission } from "@/lib/pos-page-guard";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
 import { authorizeLiveRwCheckoutRead,liveRwCheckoutEnabled } from "@/lib/server/rw-live-checkout";
 import { RwLiveQuotePanel } from "@/components/pos/rw-live-quote-panel";
+import type {PosSessionScope} from "@/lib/pos-session-guard";
+
+async function OptionalRwPanel({scope}:{scope:PosSessionScope}){
+ try{await authorizeLiveRwCheckoutRead(scope);return <RwLiveQuotePanel/>;}catch{return null;}
+}
 
 export const dynamic = "force-dynamic";
 
@@ -47,10 +53,10 @@ export default async function PosPreviewPage() {
   // Only explicitly opted-in, authorized RW branches see the read-only price panel.
   // No change to the existing cashier/cart/payment controllers or other modes.
   const rwRead = liveRwCheckoutEnabled() && (posMenuScope.session.role === "owner" || posMenuScope.session.role === "manager")
-    ? await authorizeLiveRwCheckoutRead(posMenuScope).then(() => true).catch(() => false) : false;
+    ? true : false;
   return (
     <main className="h-full min-h-0 w-full">
-      {rwRead && <RwLiveQuotePanel />}
+      {rwRead && <Suspense fallback={null}><OptionalRwPanel scope={posMenuScope}/></Suspense>}
       <PosCustomerDisplayV2Publisher />
       <PosCustomerDisplayV2PaymentObserver />
       <PosDineInCommitResetBoundary lang={lang} />

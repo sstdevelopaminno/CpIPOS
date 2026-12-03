@@ -3,6 +3,7 @@ import {requirePermission,type PosSessionScope} from "@/lib/pos-session-guard";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 import {liveRwCheckoutReadsEnabled,parseLiveRwTax,strictLiveRwRule,quoteLiveRwCart,parseLiveRwQuote} from "@/lib/retail-wholesale/live-checkout";
 import {parseRwLiveReadiness} from "@/lib/retail-wholesale/live-readiness-policy";
+import {primaryRwLifecycleAllowed,rwCashWriteReleaseAllowed,parseRwLiveCashIntent,rwCashRpcArguments,parseRwCashRpcResult} from "@/lib/retail-wholesale/live-cash-contract";
 
 export function liveRwCheckoutEnabled(){return liveRwCheckoutReadsEnabled({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_CHECKOUT_READ_ENABLED:process.env.RW_LIVE_CHECKOUT_READ_ENABLED});}
 export class LiveRwCheckoutError extends Error{constructor(public code:string,public status:number){super(code);}}
@@ -15,17 +16,19 @@ export async function authorizeLiveRwCheckoutRead(scope:PosSessionScope){
  if(!s.tenant_id||!s.branch_id||!s.user_id||!s.id||!s.device_id||!s.device_code||!s.shift_id||!(s.role==="owner"||s.role==="manager"))return deny();
  // Primary-only read; never use routed trial lease or automatic fallback.
  const db=getPrimarySupabaseServiceClient();
- const gate=await db.rpc("rw_live_readiness_v1",{p_tenant:s.tenant_id,p_branch:s.branch_id,p_actor:s.user_id});
+ const home=await db.from("tenant_data_lifecycle").select("data_home,desired_data_home,lifecycle_status,migration_status,access_locked,lock_reason").eq("tenant_id",s.tenant_id).maybeSingle().abortSignal(AbortSignal.timeout(5000));
+ if(home.error||!primaryRwLifecycleAllowed(home.data))return deny();
+ const gate=await db.rpc("rw_live_readiness_v1",{p_tenant:s.tenant_id,p_branch:s.branch_id,p_actor:s.user_id}).abortSignal(AbortSignal.timeout(5000));
  if(gate.error)return deny();
  const g=parseRwLiveReadiness(gate.data);
  if(!g||!g.readiness_enrolled)return deny();
  const [session,role,device,scopes,shift,runtime]=await Promise.all([
-  db.from("pos_sessions").select("id,device_id,device_code,shift_id,role,status,revoked_at,expires_at").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("user_id",s.user_id).eq("id",s.id).maybeSingle(),
-  db.from("user_branch_roles").select("role").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("user_id",s.user_id).eq("role",s.role).limit(2),
-  db.from("branch_devices").select("id,status,is_active,is_locked,device_code").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("id",s.device_id).maybeSingle(),
-  db.from("pos_user_device_scopes").select("scope_mode,device_id").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("user_id",s.user_id).limit(2),
-  db.from("shifts").select("id,status,device_code").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("id",s.shift_id).maybeSingle(),
-  db.from("tenant_subscription_runtime").select("lifecycle_status,access_locked,lock_reason,expires_at").eq("tenant_id",s.tenant_id).maybeSingle()
+  db.from("pos_sessions").select("id,device_id,device_code,shift_id,role,status,revoked_at,expires_at").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("user_id",s.user_id).eq("id",s.id).maybeSingle().abortSignal(AbortSignal.timeout(5000)),
+  db.from("user_branch_roles").select("role").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("user_id",s.user_id).eq("role",s.role).limit(2).abortSignal(AbortSignal.timeout(5000)),
+  db.from("branch_devices").select("id,status,is_active,is_locked,device_code").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("id",s.device_id).maybeSingle().abortSignal(AbortSignal.timeout(5000)),
+  db.from("pos_user_device_scopes").select("scope_mode,device_id").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("user_id",s.user_id).limit(2).abortSignal(AbortSignal.timeout(5000)),
+  db.from("shifts").select("id,status,device_code").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("id",s.shift_id).maybeSingle().abortSignal(AbortSignal.timeout(5000)),
+  db.from("tenant_subscription_runtime").select("lifecycle_status,access_locked,lock_reason,expires_at").eq("tenant_id",s.tenant_id).maybeSingle().abortSignal(AbortSignal.timeout(5000))
  ]);
  if([session,role,device,scopes,shift,runtime].some(x=>x.error))return unavailable();
  const now=Date.now(),v=session.data,d=device.data,p=scopes.data,sh=shift.data,rt=runtime.data;
@@ -36,21 +39,36 @@ export async function authorizeLiveRwCheckoutRead(scope:PosSessionScope){
 }
 type Context=Awaited<ReturnType<typeof authorizeLiveRwCheckoutRead>>;
 export async function readLiveRwTax(c:Context){
- const r=await c.db.from("tenant_tax_settings").select("id,is_enabled,calculation_base,settings,updated_at").eq("tenant_id",c.session.tenant_id).eq("branch_id",c.session.branch_id).maybeSingle();
+ const r=await c.db.from("tenant_tax_settings").select("id,is_enabled,calculation_base,settings,updated_at").eq("tenant_id",c.session.tenant_id).eq("branch_id",c.session.branch_id).maybeSingle().abortSignal(AbortSignal.timeout(5000));
  if(r.error)return unavailable();
  try{return parseLiveRwTax(r.data);}catch{throw new LiveRwCheckoutError("RW_LIVE_TAX_UNSUPPORTED",409);}
 }
 export async function readLiveRwQuote(c:Context,raw:unknown){
  let input:ReturnType<typeof parseLiveRwQuote>;try{input=parseLiveRwQuote(raw);}catch{throw new LiveRwCheckoutError("RW_LIVE_INVALID_INPUT",422);}
  const {db,session:s}=c;
- const [rows,tax]=await Promise.all([db.from("products").select("id,sku,name,price,metadata,updated_at").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("is_active",true).is("deleted_at",null).in("id",input.lines.map(l=>l.productId)),readLiveRwTax(c)]);
+ const [rows,tax]=await Promise.all([db.from("products").select("id,sku,name,price,metadata,updated_at").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("is_active",true).is("deleted_at",null).in("id",input.lines.map(l=>l.productId)).abortSignal(AbortSignal.timeout(5000)),readLiveRwTax(c)]);
  if(rows.error)return unavailable();
  try{return quoteLiveRwCart(input,(rows.data??[]).map(strictLiveRwRule),tax);}catch{throw new LiveRwCheckoutError("RW_LIVE_QUOTE_CONFLICT",409);}
 }
 export async function readLiveRwSku(c:Context,sku:string){
  if(!sku||sku.length>100||sku!==sku.trim()||/[\x00-\x1f\x7f]/.test(sku))throw new LiveRwCheckoutError("RW_LIVE_INVALID_INPUT",422);
- const r=await c.db.from("products").select("id,sku,name,price,metadata,updated_at").eq("tenant_id",c.session.tenant_id).eq("branch_id",c.session.branch_id).eq("is_active",true).is("deleted_at",null).eq("sku",sku).limit(2);
+ const r=await c.db.from("products").select("id,sku,name,price,metadata,updated_at").eq("tenant_id",c.session.tenant_id).eq("branch_id",c.session.branch_id).eq("is_active",true).is("deleted_at",null).eq("sku",sku).limit(2).abortSignal(AbortSignal.timeout(5000));
  if(r.error)return unavailable();
  if(r.data?.length!==1)throw new LiveRwCheckoutError("RW_LIVE_PRODUCT_UNAVAILABLE",409);
  try{return strictLiveRwRule(r.data[0]);}catch{throw new LiveRwCheckoutError("RW_LIVE_CATALOG_INVALID",409);}
+}
+
+/** Real RPC binding. The source-level lock intentionally prevents dispatch in
+ * this release. Never fall back to shared order/payment endpoints. */
+export async function writeLiveRwCash(c:Context,raw:unknown){
+ if(!rwCashWriteReleaseAllowed())throw new LiveRwCheckoutError("RW_CHECKOUT_NOT_RELEASED",503);
+ let x:ReturnType<typeof parseRwLiveCashIntent>;try{x=parseRwLiveCashIntent(raw);}catch{throw new LiveRwCheckoutError("RW_LIVE_INVALID_INPUT",422);}
+ const {db,session:s}=c;
+ const release=await db.from("rw_checkout_release").select("checkout_enabled,payment_enabled,document_enabled,print_enabled").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).maybeSingle().abortSignal(AbortSignal.timeout(5000));
+ if(release.error||release.data?.checkout_enabled!==true||release.data.payment_enabled!==true||release.data.document_enabled!==false||release.data.print_enabled!==false)throw new LiveRwCheckoutError("RW_CHECKOUT_NOT_RELEASED",503);
+ // Database recomputes prices, authorization, tax, stock and exact replay
+ // atomically. Do not reprice a committed retry using today's catalog.
+ const result=await db.rpc("rw_checkout_cash_v1",rwCashRpcArguments(s,x)).abortSignal(AbortSignal.timeout(15000));
+ if(result.error)throw new LiveRwCheckoutError("RW_LIVE_RESULT_UNKNOWN",503);
+ try{return parseRwCashRpcResult(result.data,x);}catch{throw new LiveRwCheckoutError("RW_LIVE_RESULT_UNKNOWN",503);}
 }

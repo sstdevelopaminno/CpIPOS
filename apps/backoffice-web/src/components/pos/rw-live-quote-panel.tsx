@@ -9,10 +9,10 @@ export function RwLiveQuotePanel(){
  async function quote(){
   if(running.current)return;running.current=true;setBusy(true);setError("");setResult(null);
   try{
-   const p=await fetch(endpoint+"?view=product&sku="+encodeURIComponent(sku.trim()),{cache:"no-store"});const j=await p.json();
+   const p=await fetch(endpoint+"?view=product&sku="+encodeURIComponent(sku.trim()),{cache:"no-store",signal:AbortSignal.timeout(10000)});const j=await p.json();
    if(!p.ok||!j.data)throw new Error("RW_LIVE_PRODUCT_UNAVAILABLE");
    const rule=j.data as LiveRwRule;
-   const q=await fetch(endpoint+"?view=quote",{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",body:JSON.stringify({priceMode:mode,lines:[{productId:rule.id,revision:rule.revision,unit,quantity:Number(qty)}]})});
+   const q=await fetch(endpoint+"?view=quote",{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",signal:AbortSignal.timeout(10000),body:JSON.stringify({priceMode:mode,lines:[{productId:rule.id,revision:rule.revision,unit,quantity:Number(qty)}]})});
    const x=await q.json();if(!q.ok||x.data?.readOnly!==true||x.data?.checkoutEnabled!==false||!Number.isSafeInteger(x.data?.fiscal?.grandTotalMinor)||!Number.isSafeInteger(x.data?.fiscal?.vatMinor))throw new Error(x.error?.code??"RW_LIVE_QUOTE_UNAVAILABLE");
    setResult({name:rule.name,total:x.data.fiscal.grandTotalMinor,vat:x.data.fiscal.vatMinor});
   }catch(e){setError(e instanceof Error?e.message:"RW_LIVE_QUOTE_UNAVAILABLE");}finally{running.current=false;setBusy(false);}

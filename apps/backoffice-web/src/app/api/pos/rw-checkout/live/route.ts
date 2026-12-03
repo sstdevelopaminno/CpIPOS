@@ -1,6 +1,7 @@
 import {requirePosSession,PosGuardError} from "@/lib/pos-session-guard";
 import {ok,fail} from "@/lib/http";
-import {authorizeLiveRwCheckoutRead,liveRwCheckoutEnabled,LiveRwCheckoutError,readLiveRwSku,readLiveRwTax,readLiveRwQuote} from "@/lib/server/rw-live-checkout";
+import {authorizeLiveRwCheckoutRead,liveRwCheckoutEnabled,LiveRwCheckoutError,readLiveRwSku,readLiveRwTax,readLiveRwQuote,writeLiveRwCash} from "@/lib/server/rw-live-checkout";
+import {rwCashWriteReleaseAllowed} from "@/lib/retail-wholesale/live-cash-contract";
 export const dynamic="force-dynamic";
 function nc(r:Response){r.headers.set("Cache-Control","private, no-store, max-age=0");return r;}
 function denied(code:string,status:number){return nc(fail(code,code,status));}
@@ -19,9 +20,9 @@ export async function GET(req:Request){
 export async function POST(req:Request){
  if(!liveRwCheckoutEnabled())return denied("RW_LIVE_READ_DISABLED",503);
  if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return denied("ORIGIN_FORBIDDEN",403);
- // No POST without explicit quote view; no fallback to canonical sales routes.
- const q=new URL(req.url).searchParams;
- if(q.get("view")!=="quote"||Array.from(q.keys()).length!==1)return denied("RW_CHECKOUT_NOT_RELEASED",503);
+ const q=new URL(req.url).searchParams,view=q.get("view");
+ if(Array.from(q.keys()).length!==1||(view!=="quote"&&view!=="cash"))return denied("RW_CHECKOUT_NOT_RELEASED",503);
+ if(view==="cash"&&!rwCashWriteReleaseAllowed())return denied("RW_CHECKOUT_NOT_RELEASED",503);
  try{
   const c=await authorizeLiveRwCheckoutRead(await requirePosSession());
   const size=Number(req.headers.get("content-length")??0);
@@ -29,6 +30,6 @@ export async function POST(req:Request){
   const reader=req.body?.getReader();if(!reader)return denied("RW_LIVE_INVALID_INPUT",422);
   let raw="",total=0,input:unknown;const decoder=new TextDecoder("utf-8",{fatal:true});
   try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>65536){await reader.cancel();return denied("RW_LIVE_INVALID_INPUT",422);}raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();input=JSON.parse(raw);}catch{return denied("RW_LIVE_INVALID_INPUT",422);}finally{reader.releaseLock();}
-  return nc(ok(await readLiveRwQuote(c,input)));
+  return nc(ok(view==='cash'?await writeLiveRwCash(c,input):await readLiveRwQuote(c,input)));
  }catch(e){return error(e);}
 }

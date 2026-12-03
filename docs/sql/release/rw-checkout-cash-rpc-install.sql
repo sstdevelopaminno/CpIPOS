@@ -231,6 +231,8 @@ begin
  select * into rel from public.rw_checkout_release where tenant_id=p_tenant and branch_id=p_branch for share;
  if not found or not rel.checkout_enabled or not rel.payment_enabled or rel.document_enabled or rel.print_enabled then raise exception 'RW_CHECKOUT_NOT_RELEASED';end if;
  perform public.rw_require_live_actor_v1(p_tenant,p_branch,p_actor,false);
+ perform 1 from public.tenant_data_lifecycle where tenant_id=p_tenant and data_home='primary' and desired_data_home='primary' and lifecycle_status='active' and migration_status in ('idle','complete') and not access_locked and lock_reason is null for share;
+ if not found then raise exception 'RW_LIVE_DATA_HOME_DENIED';end if;
  perform 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch and stage='readiness' for share;
  if not found then raise exception 'RW_LIVE_NOT_ENROLLED';end if;
  select * into s from public.pos_sessions where id=p_session and tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor and status='active' and revoked_at is null and expires_at>clock_timestamp() for share;
@@ -306,7 +308,7 @@ begin
   items:=items||jsonb_build_array(jsonb_build_object('id',pid,'name',p.name,'sku',p.sku,'unit',item->>'unit','quantity',qty,'piecesPerUnit',mult,'baseQuantity',base,'unitMinor',selected));
  end loop;
  if gross<>p_expected_minor then raise exception 'RW_LIVE_QUOTE_CONFLICT';end if;
- select jsonb_build_object('display_name',coalesce(nullif(btrim(t.display_name),''),t.name),'branch_name',b.name,'address',t.company_address) into strict seller from public.tenants t join public.branches b on b.tenant_id=t.id where t.id=p_tenant and b.id=p_branch and t.is_active and b.is_active for share of t,b;
+ select jsonb_build_object('display_name',coalesce(nullif(btrim(shop.display_name),''),shop.name),'branch_name',branch.name,'address',shop.company_address) into strict seller from public.tenants shop join public.branches branch on branch.tenant_id=shop.id where shop.id=p_tenant and branch.id=p_branch and shop.is_active and branch.is_active for share of shop,branch;
  if coalesce(btrim(seller->>'display_name'),'')='' or coalesce(btrim(seller->>'branch_name'),'')='' then raise exception 'RW_LIVE_IDENTITY_REQUIRED';end if;
  fiscal:=jsonb_build_object('policyId',p_policy,'revision',p_policy_revision,'vat',jsonb_build_object('mode','disabled','rateBps',0),'subtotalMinor',gross,'lineDiscountMinor',0,'billDiscountMinor',0,'discountMinor',0,'discountedMinor',gross,'taxableBaseMinor',0,'netBeforeTaxMinor',gross,'vatMinor',0,'grandTotalMinor',gross,'canonicalSubtotalMinor',gross,'canonicalDiscountMinor',0,'lines',fiscal_lines);
  select * into strict created from public.create_pos_order_tx(p_tenant,p_branch,s.shift_id,p_actor,'takeaway','pos',null,null,null,null,gross/100,0,0,p_items=>canonical,p_request_id=>k);

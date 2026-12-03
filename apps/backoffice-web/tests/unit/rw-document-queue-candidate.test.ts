@@ -41,6 +41,12 @@ describe("RW print queue contract candidate",()=>{
   expect(assessRwPrintReplay(job,{...job,status:"printed"})).toBe("reuse_acknowledged_job");
   for(const status of ["failed","unknown","timeout","cancelled","unrecognized"])expect(assessRwPrintReplay(job,{...job,status})).toBe("operator_review_required");
  });
+ it("keeps original identity stable across printer reassignment",()=>{
+  const [original]=planRwReceiptQueue(receipt,scope,routes);
+  const [replanned]=planRwReceiptQueue(receipt,scope,[{...routes[0],printerId:"replacement"}]);
+  expect(replanned.idempotencyKey).toBe(original.idempotencyKey);
+  expect(()=>assessRwPrintReplay(replanned,{...original,status:"printed"})).toThrow("RW_PRINT_REPLAY_CONFLICT");
+ });
  it("rejects an existing key with a changed fiscal payload, geometry or printer",()=>{
   const [job]=planRwReceiptQueue(receipt,scope,routes);
   expect(()=>assessRwPrintReplay(job,{...job,status:"pending",payloadJson:{...job.payloadJson,vat_minor:178}})).toThrow("RW_PRINT_REPLAY_CONFLICT");

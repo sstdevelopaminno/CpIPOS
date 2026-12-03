@@ -16,7 +16,7 @@ export function planRwReceiptQueue(s:RwReceiptSnapshot,scope:Scope,routes:Route[
   const html=renderRwCommittedReceipt(s,scope,{paper:r.paper,reprint:copyRequestId!==undefined,printableWidthMm:r.printableWidthMm,offsetMm:r.offsetMm});
   return Array.from({length:r.copies},(_,i)=>({
    orderId:s.orderId,printerId:r.printerId,printerRole:"receipt" as const,
-   idempotencyKey:"rw-receipt:"+digest([scope.tenantId,scope.branchId,s.orderId,r.id,r.printerId,i+1,copyRequestId===undefined?"original":"copy",copyRequestId??""]),
+   idempotencyKey:"rw-receipt:"+digest([scope.tenantId,scope.branchId,s.orderId,r.id,i+1,copyRequestId===undefined?"original":"copy",copyRequestId??""]),
    payloadText:text,payloadJson:{order_id:s.orderId,order_no:s.orderNo,subtotal_minor:s.fiscal.subtotalMinor,discount_minor:s.fiscal.discountMinor,vat_minor:s.fiscal.vatMinor,total_minor:s.paidMinor},
    metadata:{request_source:"rw_candidate",payload_format:"receipt_html_v1",payload_html:html,paper_width_mm:r.paper,copy_number:i+1,copy_count:r.copies,synthetic:true}
   }));
