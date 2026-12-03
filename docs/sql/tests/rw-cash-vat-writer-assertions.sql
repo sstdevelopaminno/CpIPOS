@@ -3,6 +3,8 @@ begin;
 \ir ../rw-cash-vat-writer-fixture.sql
 \ir ../../../supabase/migrations/20260825072057_pos_tax_invoice_registry_v1.sql
 \ir ../rw-cash-credit-note-review-fixture.sql
+\ir ../release/rw-native-vat-evidence-rehearsal.sql
+\ir ../release/rw-fiscal-issuance-dormant-rehearsal.sql
 \ir ../rw-vat-ledger-refund-fixture.sql
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';s uuid:='00000000-0000-0000-0000-000000000992';req uuid:='00000000-0000-0000-0000-0000000009ea';tax uuid:='00000000-0000-0000-0000-0000000009a1';rev text:='2026-12-04T06:00:00Z';lines jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000041","unit":"carton","quantity":1,"revision":"2026-12-03T06:00:00Z"}]';x jsonb;v_order uuid;invoice uuid:='00000000-0000-0000-0000-0000000009eb';recipient uuid:='00000000-0000-0000-0000-0000000009ec';draft uuid:='00000000-0000-0000-0000-0000000009ed'; accountant uuid:='00000000-0000-0000-0000-000000000032'; vatacct uuid:='00000000-0000-0000-0000-0000000009f5'; salej uuid:='00000000-0000-0000-0000-0000000009f6'; refundj uuid:='00000000-0000-0000-0000-0000000009f7'; refundid uuid:='00000000-0000-0000-0000-0000000009f8'; cn uuid:='00000000-0000-0000-0000-0000000009f9'; h text;
@@ -31,6 +33,19 @@ begin
  insert into public.finance_accounting_chart(id,tenant_id,account_code,account_name,account_type,created_by) values(vatacct,t,'FIX-RW-VAT','Synthetic output VAT','liability',accountant);
  insert into public.finance_accounting_periods(tenant_id,branch_id,period_month) values(t,b,date_trunc('month',(clock_timestamp() at time zone 'Asia/Bangkok')::date)::date) on conflict do nothing;
  h:=x->>'snapshotHash';
+ -- A forged native source marker without scoped evidence cannot post.
+ begin
+  insert into public.finance_accounting_documents(tenant_id,branch_id,document_kind,document_no,counterparty_name,document_date,currency,amount_minor,tax_minor,status,request_key,request_snapshot,prepared_by,approved_by,approved_at)
+  values(t,b,'sales_invoice','FORGED-FIXTURE','Synthetic',(clock_timestamp() at time zone 'Asia/Bangkok')::date,'THB',3371,221,'approved',refundid,'{"source":"rw_native_vat_candidate","tax_state":"vat_recorded"}',accountant,a,now());
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_NATIVE_VAT_EVIDENCE_REQUIRED' then raise;end if;end;
+ -- Existing Recycling exception remains usable (rollback dummy row).
+ begin
+  insert into public.finance_accounting_documents(tenant_id,branch_id,document_kind,document_no,counterparty_name,document_date,currency,amount_minor,tax_minor,status,request_key,request_snapshot,prepared_by)
+  values(t,b,'sales_invoice','RCY-FIXTURE-COMPAT','Synthetic',(clock_timestamp() at time zone 'Asia/Bangkok')::date,'THB',3371,221,'draft',refundid,'{"source":"recycling","tax_state":"vat_recorded"}',accountant);
+  raise exception 'FIXTURE_COMPAT_ROLLBACK';
+ exception when others then if sqlerrm<>'FIXTURE_COMPAT_ROLLBACK' then raise;end if;end;
+ if has_table_privilege('service_role','public.rw_native_vat_evidence_candidate_v1','INSERT') or has_table_privilege('authenticated','public.rw_fiscal_issuance_candidate_v1','SELECT') then raise exception 'RW_NATIVE_VAT_ACL';end if;
  begin perform public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,a,vatacct);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_VAT_APPROVAL_REQUIRED' then raise;end if;end;
  if not(public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,accountant,vatacct) @> '{"duplicate":false}') then raise exception 'RW_VAT_GL_POST';end if;
  if not(public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,accountant,vatacct) @> '{"duplicate":true}') then raise exception 'RW_VAT_GL_REPLAY';end if;
@@ -41,6 +56,12 @@ begin
  if not(public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN') @> '{"status":"synthetic_refund_recorded","duplicate":false}') then raise exception 'RW_VAT_REFUND';end if;
  if not(public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN') @> '{"duplicate":true}') then raise exception 'RW_VAT_REFUND_REPLAY';end if;
  if (select count(*) from (select account_id from public.finance_accounting_journal_lines where journal_id in(salej,refundj) group by account_id having sum(debit_minor)=sum(credit_minor)) z)<>5 or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>6 or (select count(*) from public.rw_vat_refund_fixture_v1 where request_id=req)<>1 or (select count(*) from public.payments where order_id=v_order and status='paid' and amount=33.71)<>1 then raise exception 'RW_VAT_REFUND_INVARIANT';end if;
+ if (select count(*) from public.finance_accounting_documents d join public.finance_accounting_journals j on j.document_id=d.id where j.id in(salej,refundj) and d.tax_minor=221 and d.amount_minor=3371 and d.request_snapshot->>'source'='rw_native_vat_candidate')<>2 then raise exception 'RW_NATIVE_TAX_PERSISTENCE';end if;
+ begin update public.finance_accounting_documents set tax_minor=0 where posted_journal_id=salej;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_NATIVE_VAT_IMMUTABLE' then raise;end if;end;
+ begin
+  insert into public.rw_fiscal_issuance_candidate_v1 values(t,b,req,cn,invoice,refundid,'credit_note','SYNTHETIC-CN',3150,221,3150,221,'{}',repeat('a',64),now(),a,accountant);
+  raise exception 'EXPECTED_FAILURE';
+ exception when check_violation then if sqlerrm not like '%rw_fiscal_issuance_candidate_empty_fence%' then raise;end if;end;
  if has_function_privilege('service_role','public.rw_refund_vat_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text)','execute') then raise exception 'RW_VAT_REFUND_ACL';end if;
 end $test$;
 rollback;

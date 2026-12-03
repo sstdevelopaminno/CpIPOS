@@ -1,9 +1,7 @@
 -- Synthetic VAT ledger/refund rehearsal, inside rollback-only marked clone.
 do $guard$ begin if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or (select shobj_description(db.oid,'pg_database') from pg_database db where db.datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if; end $guard$;
--- Do not relax tax_minor=0 for legacy Finance V2 paths, even in rehearsal.
--- Separate append-only fiscal evidence links verified canonical amounts to GL.
--- Finance documents remain tax_minor=0, internal synthetic accounting envelopes,
--- NOT tax invoices or credit notes. Production integration needs reviewed schema.
+-- Native candidate writes real positive tax_minor only under the clone-only
+-- scoped evidence trigger. Documents remain synthetic, not fiscal issuance.
 create table public.rw_vat_ledger_fixture_v1(
  tenant_id uuid not null,branch_id uuid not null,request_id uuid not null,
  event_kind text not null check(event_kind in ('sale','full_refund')),
@@ -76,15 +74,17 @@ begin
  return v;
 end $lines$;
 
-create function app.rw_vat_fixture_gl_v1(q public.rw_checkout_quotes,p_actor uuid,p_accountant uuid,p_key uuid,p_journal uuid,p_lines jsonb,p_cogs bigint,p_source uuid,p_kind text,p_day date)
+create function app.rw_vat_fixture_gl_v1(q public.rw_checkout_quotes,p_actor uuid,p_accountant uuid,p_key uuid,p_journal uuid,p_lines jsonb,p_cogs bigint,p_source uuid,p_kind text,p_day date,p_invoice uuid)
 returns uuid language plpgsql volatile security invoker set search_path=pg_catalog,public,app as $gl$
 declare d uuid;x jsonb;n integer:=0;
 begin
  if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or (select shobj_description(db.oid,'pg_database') from pg_database db where db.datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
  perform 1 from public.finance_accounting_periods where tenant_id=q.tenant_id and branch_id=q.branch_id and period_month=date_trunc('month',p_day)::date and locked_at is null for update;
  if not found then raise exception 'RW_COMPENSATION_PERIOD_CLOSED';end if;
+ insert into public.rw_native_vat_evidence_candidate_v1(tenant_id,branch_id,request_id,finance_request_key,invoice_id,event_kind,order_id,request_hash,net_minor,vat_minor,total_minor,actor_id,accountant_id,source_document_id)
+ values(q.tenant_id,q.branch_id,q.request_id,p_key,p_invoice,p_kind,q.order_id,q.request_hash,q.net_minor,q.vat_minor,q.payable_minor,p_actor,p_accountant,p_source);
  insert into public.finance_accounting_documents(tenant_id,branch_id,document_kind,document_no,counterparty_name,document_date,currency,amount_minor,tax_minor,status,source_document_id,request_key,request_snapshot,prepared_by,approved_by,approved_at,issued_at)
- values(q.tenant_id,q.branch_id,case when p_kind='sale' then 'sales_invoice' else 'payment_voucher' end,'SYNTHETIC-VAT-'||p_key::text,'Synthetic internal envelope - not fiscal document',p_day,'THB',q.payable_minor,0,'issued',p_source,p_key,jsonb_build_object('source','synthetic_vat_ledger','kind',p_kind,'requestId',q.request_id,'orderId',q.order_id,'requestHash',q.request_hash),p_accountant,p_actor,clock_timestamp(),clock_timestamp()) returning id into d;
+ values(q.tenant_id,q.branch_id,case when p_kind='sale' then 'sales_invoice' else 'payment_voucher' end,'SYNTHETIC-VAT-'||p_key::text,'Synthetic internal envelope - not fiscal document',p_day,'THB',q.payable_minor,q.vat_minor,'issued',p_source,p_key,jsonb_build_object('source','rw_native_vat_candidate','tax_state','vat_recorded','kind',p_kind,'requestId',q.request_id,'orderId',q.order_id,'requestHash',q.request_hash,'invoiceId',p_invoice),p_accountant,p_actor,clock_timestamp(),clock_timestamp()) returning id into d;
  insert into public.finance_accounting_document_lines(tenant_id,branch_id,document_id,line_no,description,quantity,unit_minor,line_minor) values(q.tenant_id,q.branch_id,d,1,'Synthetic internal accounting total only',1,q.payable_minor,q.payable_minor);
  insert into public.finance_accounting_journals(id,tenant_id,branch_id,document_id,posting_key,event_type,currency,accounting_date,debit_total_minor,credit_total_minor,posted_by) values(p_journal,q.tenant_id,q.branch_id,d,'synthetic-vat/'||p_kind||'/'||q.request_id::text,'document_issued','THB',p_day,q.payable_minor+p_cogs,q.payable_minor+p_cogs,p_actor);
  for x in select value from jsonb_array_elements(p_lines) loop
@@ -116,7 +116,7 @@ begin
   if old.journal_id<>p_journal or old.snapshot_hash<>h or old.accountant_id<>p_accountant or actual is distinct from lines then raise exception 'RW_VAT_POST_CONFLICT';end if;
   return jsonb_build_object('journalId',p_journal,'duplicate',true);
  end if;
- perform app.rw_vat_fixture_gl_v1(q,p_actor,p_accountant,p_request,p_journal,lines,cogs,null,'sale',(q.created_at at time zone 'Asia/Bangkok')::date);
+ perform app.rw_vat_fixture_gl_v1(q,p_actor,p_accountant,p_request,p_journal,lines,cogs,null,'sale',(q.created_at at time zone 'Asia/Bangkok')::date,p_invoice);
  insert into public.rw_vat_ledger_fixture_v1(tenant_id,branch_id,request_id,event_kind,order_id,invoice_id,journal_id,net_minor,vat_minor,total_minor,rate_bps,cogs_minor,actor_id,session_id,accountant_id,snapshot_hash,evidence_ref) values(p_tenant,p_branch,p_request,'sale',q.order_id,p_invoice,p_journal,q.net_minor,q.vat_minor,q.payable_minor,q.rate_bps,cogs,p_actor,p_session,p_accountant,h,'SYNTHETIC-SALE');
  return jsonb_build_object('journalId',p_journal,'duplicate',false);
 end $sale$;
@@ -152,7 +152,7 @@ begin
  end loop;
  select document_id into strict doc from public.finance_accounting_journals where tenant_id=p_tenant and branch_id=p_branch and id=orig.journal_id;
  lines:=app.rw_vat_fixture_lines_v1(q,orig.cogs_minor,p_vat_account,true);
- perform app.rw_vat_fixture_gl_v1(q,p_actor,p_accountant,p_refund,p_journal,lines,orig.cogs_minor,doc,'full_refund',day);
+ perform app.rw_vat_fixture_gl_v1(q,p_actor,p_accountant,p_refund,p_journal,lines,orig.cogs_minor,doc,'full_refund',day,p_invoice);
  note:='SYNTHETIC-CN-'||p_credit_note::text;
  issued:=proposal||jsonb_build_object('status','synthetic_credit_note_recorded','syntheticNoteNo',note,'creditNoteId',p_credit_note,'refundId',p_refund,'issued',false,'refundRecorded',true,'physicalCashVerified',false,'financePostingAllowed',false);
  insert into public.rw_vat_ledger_fixture_v1(tenant_id,branch_id,request_id,event_kind,order_id,invoice_id,journal_id,original_journal_id,net_minor,vat_minor,total_minor,rate_bps,cogs_minor,actor_id,session_id,accountant_id,snapshot_hash,evidence_ref) values(p_tenant,p_branch,p_request,'full_refund',q.order_id,p_invoice,p_journal,orig.journal_id,q.net_minor,q.vat_minor,q.payable_minor,q.rate_bps,orig.cogs_minor,p_actor,p_session,p_accountant,p_hash,p_evidence);
@@ -160,4 +160,4 @@ begin
  if s.expires_at<=clock_timestamp() then raise exception 'RW_RECONCILE_SCOPE_DENIED';end if;
  return jsonb_build_object('status','synthetic_refund_recorded','refundId',p_refund,'creditNoteId',p_credit_note,'journalId',p_journal,'duplicate',false);
 end $refund$;
-revoke all on function app.rw_vat_fixture_scope_v1(uuid,uuid,uuid,uuid,uuid),app.rw_vat_fixture_lines_v1(public.rw_checkout_quotes,bigint,uuid,boolean),app.rw_vat_fixture_gl_v1(public.rw_checkout_quotes,uuid,uuid,uuid,uuid,jsonb,bigint,uuid,text,date),public.rw_post_vat_sale_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid),public.rw_refund_vat_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text) from public,anon,authenticated,service_role;
+revoke all on function app.rw_vat_fixture_scope_v1(uuid,uuid,uuid,uuid,uuid),app.rw_vat_fixture_lines_v1(public.rw_checkout_quotes,bigint,uuid,boolean),app.rw_vat_fixture_gl_v1(public.rw_checkout_quotes,uuid,uuid,uuid,uuid,jsonb,bigint,uuid,text,date,uuid),public.rw_post_vat_sale_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid),public.rw_refund_vat_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text) from public,anon,authenticated,service_role;
