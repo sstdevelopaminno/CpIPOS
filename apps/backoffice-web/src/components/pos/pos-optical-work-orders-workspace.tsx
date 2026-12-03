@@ -4,7 +4,7 @@ import type {Language} from "@/lib/i18n";
 import {opticalDetailStatus,opticalDetailText} from "@/lib/optical-detail-i18n";
 import {PosOpticalWorkOrderDetailDialog} from "@/components/pos/pos-optical-work-order-detail-dialog";
 
-type Job={id:string;status:string;currency_code:string;total_amount:number;paid_total:number;created_at:string;due_at:string|null;
+type Job={id:string;document_bill_number?:string|null;status:string;currency_code:string;total_amount:number;paid_total:number;created_at:string;due_at:string|null;
   customer:{full_name:string;customer_code:string}|null};
 export function PosOpticalWorkOrdersWorkspace({lang}:{lang:Language}){
   const [jobs,setJobs]=useState<Job[]>([]);
@@ -26,7 +26,7 @@ export function PosOpticalWorkOrdersWorkspace({lang}:{lang:Language}){
   },[th,lo]);
   useEffect(()=>{void refresh();},[refresh]);
   const filtered=useMemo(()=>jobs.filter(job=>
-    [job.id,job.customer?.full_name??"",job.customer?.customer_code??"",job.status]
+    [job.id,job.document_bill_number??"",job.customer?.full_name??"",job.customer?.customer_code??"",job.status]
       .some(x=>x.toLowerCase().includes(search.trim().toLowerCase()))
   ),[jobs,search]);
   return <section data-testid="pos-optical-work-orders-page" className="mx-auto grid max-w-6xl gap-4">
@@ -63,7 +63,7 @@ export function PosOpticalWorkOrdersWorkspace({lang}:{lang:Language}){
             {filtered.map(job=><tr key={job.id} tabIndex={0} onClick={()=>setSelectedOrderId(job.id)}
               onKeyDown={e=>{if(e.key==="Enter")setSelectedOrderId(job.id);}}
               className="cursor-pointer hover:bg-emerald-50">
-              <td className="p-3 font-mono text-xs" title={job.id}>{job.id.slice(0,8).toUpperCase()}</td>
+              <td className="p-3 font-mono text-xs" title={job.id}>{job.document_bill_number??job.id.slice(0,8).toUpperCase()}<span className="block text-xs text-slate-500">{job.document_bill_number?job.id.slice(0,8).toUpperCase():""}</span></td>
               <td className="p-3"><span className="font-semibold">{job.customer?.full_name||"—"}</span><span className="block text-xs text-slate-500">{job.customer?.customer_code||""}</span></td>
               <td className="p-3">{opticalDetailStatus(lang,job.status)}</td>
               <td className="p-3 text-right tabular-nums">{Number(job.total_amount).toLocaleString("en-US")}</td>
