@@ -7160,15 +7160,20 @@ export function PosSalesModule({
     }
   }
   async function verifyOpticalCheckoutStock(items:CartItem[]) {
-    const snapshot=await fetchJsonWithTimeout<{data:PosSalesSnapshot}&ApiErrorBody>(
-      "/api/pos/sales",{cache:"no-store"},12000,0);
+    const query=new URLSearchParams();
+    for(const id of new Set(items.map(item=>item.product_id)))query.append("product_id",id);
+    const snapshot=await fetchJsonWithTimeout<{data:{tenant_id:string;branch_id:string;products:{id:string;stock_on_hand_units:number}[]}}&ApiErrorBody>(
+      "/api/pos/optical/stock/availability?"+query.toString(),{cache:"no-store"},10000,0);
     const fresh=snapshot.body.data;
     if(!snapshot.response.ok||snapshot.body.error||!fresh||
        !posScope.tenantId||!posScope.branchId||fresh.tenant_id!==posScope.tenantId||
-       fresh.branch_id!==posScope.branchId||fresh.inventory_settings?.allow_negative_stock!==false||
-       !Array.isArray(fresh.products))
+       fresh.branch_id!==posScope.branchId||!Array.isArray(fresh.products))
       throw Error(localSaleLabel("ตรวจสอบสต๊อก OPTICAL ไม่ได้ กรุณารีเฟรชก่อนรับเงิน","Unable to verify Optical stock. Refresh before accepting payment."));
-    setProducts(fresh.products);
+    const availability=new Map(fresh.products.map(product=>[product.id,product.stock_on_hand_units]));
+    setProducts(current=>current.map(product=>{
+      const stock=availability.get(product.id);
+      return stock===undefined?product:{...product,stock_on_hand_units:stock,is_out_of_stock:stock<=0};
+    }));
     setAllowNegativeStock(false);
     const unavailable=opticalUnavailableProduct(items,fresh.products);
     if(unavailable){
@@ -7461,8 +7466,8 @@ export function PosSalesModule({
 
   async function retryPendingPaymentSubmit() {
     if(pendingPayment&&(opticalRetailActive||startupMode==="optical_retail"||pendingPayment.idempotencyKey.startsWith("pos-optical-transfer-")||isOpticalPaymentReviewRequired(pendingPayment.last_error))){
-      pushSubmitMessage(localSaleLabel("ตรวจสอบบิลเดิมและเงินที่รับแล้วก่อนดำเนินการต่อ ห้ามรับเงินซ้ำ","Review the original bill and money received before continuing. Do not collect payment twice."));
-      return;
+      // Explicit recovery reuses the persisted request key, never a new payment request.
+      if(!window.confirm(localSaleLabel("ตรวจสอบบิลเดิมและเงินที่รับแล้วก่อนดำเนินการต่อ ห้ามรับเงินซ้ำ","Review the original bill and money received before continuing. Do not collect payment twice.")))return;
     }
     await runPendingPaymentRetry({
       hasPendingPayment: Boolean(pendingPayment),
