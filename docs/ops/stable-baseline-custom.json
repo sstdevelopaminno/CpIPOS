@@ -45,7 +45,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-work-order-print-client.ts",
-      "blob": "da341eba343c13941381c7f8878e4a8a1d949b08"
+      "blob": "7c8e9ccfb59b3f8c9df33323064a5806701dbf1a"
     },
     {
       "path": "apps/backoffice-web/src/lib/server/recycling-pos-service.ts",
