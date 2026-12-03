@@ -77,3 +77,70 @@ do $$begin
  if exists(select 1 from public.orders where id=public.fixture_id(53) and (status<>'queued' or paid_total<>0)) then raise exception 'ZERO_STOCK_MUTATED_ORDER';end if;
 end$$;
 select 'ROLE REHEARSAL: cash, replay, transfer, denied roles/actor, due-date validation, zero stock; split remains blocked' as result;
+
+-- Independent same-tenant branch and second Optical tenant, inside rollback.
+insert into public.users_profiles values(public.fixture_id(3),true,null),(public.fixture_id(4),true,null);
+insert into public.branches values(public.fixture_id(12),public.fixture_id(10),true),(public.fixture_id(31),public.fixture_id(300),true);
+insert into public.user_branch_roles values(public.fixture_id(3),public.fixture_id(10),public.fixture_id(12),'staff'),(public.fixture_id(4),public.fixture_id(300),public.fixture_id(31),'owner');
+insert into public.tenant_subscription_contracts values(public.fixture_id(300),public.fixture_id(100),'active',null,'{"sales_modes":{"optical_retail":true},"pos_currency_code":"LAK"}');
+insert into public.products values
+(public.fixture_id(32),public.fixture_id(10),public.fixture_id(12),'unit_only','{"business_mode":"optical_retail","currency_code":"LAK"}',true,null),
+(public.fixture_id(33),public.fixture_id(300),public.fixture_id(31),'unit_only','{"business_mode":"optical_retail","currency_code":"LAK"}',true,null),
+(public.fixture_id(34),public.fixture_id(10),public.fixture_id(12),'unit_only','{"business_mode":"optical_retail","currency_code":"LAK"}',true,null);
+insert into public.optical_stock_bins values(public.fixture_id(42),public.fixture_id(10),public.fixture_id(12),public.fixture_id(32),5,1,now()),(public.fixture_id(43),public.fixture_id(300),public.fixture_id(31),public.fixture_id(33),7,2,now()),(public.fixture_id(44),public.fixture_id(10),public.fixture_id(11),public.fixture_id(34),9,0,now());
+insert into public.orders(id,tenant_id,branch_id,status,subtotal,total_amount,grand_total) values
+(public.fixture_id(60),public.fixture_id(10),public.fixture_id(12),'queued',100,100,100),
+(public.fixture_id(61),public.fixture_id(300),public.fixture_id(31),'queued',100,100,100),
+(public.fixture_id(62),public.fixture_id(10),public.fixture_id(12),'queued',100,100,100),
+(public.fixture_id(63),public.fixture_id(10),public.fixture_id(12),'queued',100,100,100),
+(public.fixture_id(64),public.fixture_id(10),public.fixture_id(12),'queued',100,100,100);
+insert into public.order_items values
+(public.fixture_id(60),public.fixture_id(10),public.fixture_id(12),public.fixture_id(32),1,100),
+(public.fixture_id(61),public.fixture_id(300),public.fixture_id(31),public.fixture_id(33),1,100),
+(public.fixture_id(62),public.fixture_id(10),public.fixture_id(12),public.fixture_id(30),1,100),
+(public.fixture_id(63),public.fixture_id(10),public.fixture_id(12),public.fixture_id(34),1,100),
+(public.fixture_id(64),public.fixture_id(10),public.fixture_id(12),public.fixture_id(32),1,100);
+set session authorization authenticator;
+set role service_role;
+do $$declare r record;begin
+ begin
+  perform * from public.optical_complete_pos_payment_tx(public.fixture_id(10),public.fixture_id(12),public.fixture_id(60),public.fixture_id(1),'[{"method":"cash","amount":100}]','cross-branch-actor');
+  raise exception 'CROSS_BRANCH_ACTOR_ALLOWED';
+ exception when raise_exception then if sqlerrm<>'OPTICAL_PAYMENT_CASHIER_FORBIDDEN' then raise;end if;end;
+ begin
+  perform * from public.optical_complete_pos_payment_tx(public.fixture_id(10),public.fixture_id(12),public.fixture_id(51),public.fixture_id(3),'[{"method":"cash","amount":100}]','cross-branch-order');
+  raise exception 'CROSS_BRANCH_ORDER_ALLOWED';
+ exception when raise_exception then if sqlerrm<>'OPTICAL_PAYMENT_ORDER_INVALID' then raise;end if;end;
+ begin
+  perform * from public.optical_complete_pos_payment_tx(public.fixture_id(10),public.fixture_id(12),public.fixture_id(62),public.fixture_id(3),'[{"method":"cash","amount":100}]','cross-branch-product');
+  raise exception 'CROSS_BRANCH_PRODUCT_ALLOWED';
+ exception when raise_exception then if sqlerrm<>'OPTICAL_PAYMENT_INVALID_PRODUCT_SCOPE' then raise;end if;end;
+ begin
+  perform * from public.optical_complete_pos_payment_tx(public.fixture_id(10),public.fixture_id(12),public.fixture_id(63),public.fixture_id(3),'[{"method":"cash","amount":100}]','cross-branch-bin');
+  raise exception 'CROSS_BRANCH_STOCK_ALLOWED';
+ exception when raise_exception then if sqlerrm<>'OPTICAL_PAYMENT_STOCK_NOT_RECEIVED' then raise;end if;end;
+ begin
+  perform * from public.optical_complete_pos_payment_tx(public.fixture_id(10),public.fixture_id(12),public.fixture_id(61),public.fixture_id(3),'[{"method":"cash","amount":100}]','cross-tenant-order');
+  raise exception 'CROSS_TENANT_ORDER_ALLOWED';
+ exception when raise_exception then if sqlerrm<>'OPTICAL_PAYMENT_ORDER_INVALID' then raise;end if;end;
+ select * into strict r from public.optical_complete_pos_payment_tx(public.fixture_id(10),public.fixture_id(12),public.fixture_id(60),public.fixture_id(3),'[{"method":"cash","amount":100}]','independent-scope');
+ if r.total_paid is distinct from 100 or r.duplicate_request is distinct from false then raise exception 'BRANCH_PAYMENT_FAILED';end if;
+ select * into strict r from public.optical_complete_pos_payment_tx(public.fixture_id(300),public.fixture_id(31),public.fixture_id(61),public.fixture_id(4),'[{"method":"bank_transfer","amount":100}]','independent-scope');
+ if r.total_paid is distinct from 100 or r.duplicate_request is distinct from false then raise exception 'TENANT_PAYMENT_FAILED';end if;
+end$$;
+reset role;
+reset session authorization;
+do $$begin
+ if (select count(*) from public.payments)<>4 or (select count(*) from public.optical_pos_sale_stock_ledger)<>4
+ or (select on_hand from public.optical_stock_bins where id=public.fixture_id(40))<>8
+ or (select on_hand from public.optical_stock_bins where id=public.fixture_id(42))<>4
+ or (select reserved from public.optical_stock_bins where id=public.fixture_id(42))<>1
+ or (select on_hand from public.optical_stock_bins where id=public.fixture_id(43))<>6
+ or (select reserved from public.optical_stock_bins where id=public.fixture_id(43))<>2
+ or (select on_hand from public.optical_stock_bins where id=public.fixture_id(44))<>9
+ or exists(select 1 from public.orders where id in(public.fixture_id(62),public.fixture_id(63),public.fixture_id(64)) and (status<>'queued' or paid_total<>0))
+ then raise exception 'MULTI_SCOPE_LEDGER_INVARIANT_FAILED';end if;
+ if exists(select 1 from public.payments p join public.orders o on o.id=p.order_id where (p.tenant_id,p.branch_id) is distinct from (o.tenant_id,o.branch_id)) then raise exception 'PAYMENT_SCOPE_LEAK';end if;
+ if exists(select 1 from public.optical_pos_sale_stock_ledger l join public.optical_stock_bins b on b.id=l.stock_bin_id where (l.tenant_id,l.branch_id,l.product_id) is distinct from (b.tenant_id,b.branch_id,b.product_id)) then raise exception 'STOCK_SCOPE_LEAK';end if;
+end$$;
+select 'PASS: independent Optical tenants and branches; wrong actor/order/product/bin denied; unrelated balances unchanged' as result;
