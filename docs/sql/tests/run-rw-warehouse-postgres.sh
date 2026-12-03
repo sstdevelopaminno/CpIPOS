@@ -76,6 +76,7 @@ bash docs/sql/tests/run-rw-credit-concurrency.sh
 
 # Rehearse captured canonical RPCs and price trigger in a minimal fixture, never production.
 "${PSQL[@]}" -f docs/sql/tests/rw-canonical-rpc-fixture.sql
+"${PSQL[@]}" -f docs/sql/tests/rw-checkout-cash-rpc-install-assertions.sql
 "${PSQL[@]}" -f docs/sql/rw-canonical-rpc-test-candidate.sql
 "${PSQL[@]}" -f docs/sql/rw-canonical-fiscal-payment-invariant-candidate.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-canonical-rpc-assertions.sql

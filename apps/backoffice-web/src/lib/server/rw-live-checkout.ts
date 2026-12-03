@@ -6,8 +6,8 @@ import {parseRwLiveReadiness} from "@/lib/retail-wholesale/live-readiness-policy
 
 export function liveRwCheckoutEnabled(){return liveRwCheckoutReadsEnabled({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_CHECKOUT_READ_ENABLED:process.env.RW_LIVE_CHECKOUT_READ_ENABLED});}
 export class LiveRwCheckoutError extends Error{constructor(public code:string,public status:number){super(code);}}
-function deny(){throw new LiveRwCheckoutError("RW_LIVE_SCOPE_DENIED",403);}
-function unavailable(){throw new LiveRwCheckoutError("RW_LIVE_READ_UNAVAILABLE",503);}
+function deny():never{throw new LiveRwCheckoutError("RW_LIVE_SCOPE_DENIED",403);}
+function unavailable():never{throw new LiveRwCheckoutError("RW_LIVE_READ_UNAVAILABLE",503);}
 export async function authorizeLiveRwCheckoutRead(scope:PosSessionScope){
  if(!liveRwCheckoutEnabled())throw new LiveRwCheckoutError("RW_LIVE_READ_DISABLED",503);
  requirePermission(scope,"sale:create");requirePermission(scope,"inventory:view");
