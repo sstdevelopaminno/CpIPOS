@@ -1,3 +1,4 @@
+import {parseRwAcknowledgement,type RwAtomicPaid} from "./live-reconciliation";
 import {rwUuid} from "./canonical-boundary";
 import {parseRwLiveCashIntent,parseRwCashRpcResult} from "./live-cash-contract";
 export const RW_RECOVERY_KEY="cpi-rw-checkout-probe-v1";
@@ -82,4 +83,18 @@ export function acknowledgeRwCash(storage:RecoveryStorage,scopeKey:string,reques
  if(readRwCashGeneration(storage)!==row.intent.requestId)throw new Error("RW_CASH_RECOVERY_STORAGE_FAILED");
  storage.removeItem(RW_CASH_RECOVERY_KEY);
  if(readRwCashJournal(storage)!==null)throw new Error("RW_CASH_RECOVERY_STORAGE_FAILED");
+}
+
+/** Caller holds origin lock. Only exact audited server acknowledgement clears a
+ * matching local intent; no implicit retry, no clearing an unrelated journal. */
+export function clearRwCashAfterServerAck(storage:RecoveryStorage,expected:Pick<RwAtomicPaid,"requestId"|"orderId"|"paidMinor"|"receivedMinor"|"changeMinor">,raw:unknown){
+ const ack=parseRwAcknowledgement(raw,expected);
+ const row=readRwCashJournal(storage);
+ if(!row)return ack;
+ if(row.intent.requestId!==ack.requestId||row.intent.expectedMinor!==ack.paidMinor||row.intent.receivedMinor!==ack.receivedMinor||(row.result&&row.result.orderId!==ack.orderId))throw new Error("RW_CASH_RECOVERY_CONFLICT");
+ storage.setItem(RW_CASH_GENERATION_KEY,row.intent.requestId);
+ if(readRwCashGeneration(storage)!==row.intent.requestId)throw new Error("RW_CASH_RECOVERY_STORAGE_FAILED");
+ storage.removeItem(RW_CASH_RECOVERY_KEY);
+ if(readRwCashJournal(storage)!==null)throw new Error("RW_CASH_RECOVERY_STORAGE_FAILED");
+ return ack;
 }

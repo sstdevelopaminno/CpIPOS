@@ -1,6 +1,6 @@
 import "server-only";
 import {createHash} from "node:crypto";
-import {parseRwReconciliationRequest,reconcileRwObservation,rwExclusiveCashAllowed} from "@/lib/retail-wholesale/live-reconciliation";
+import {parseRwReconciliationRequest,reconcileRwObservation,rwExclusiveCashAllowed,rwAtomicRecoveryReleaseAllowed,parseRwAtomicStatus,parseRwAckInput,parseRwAcknowledgement,parseRwRegistration} from "@/lib/retail-wholesale/live-reconciliation";
 import {requirePermission,type PosSessionScope} from "@/lib/pos-session-guard";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 import {liveRwCheckoutReadsEnabled,parseLiveRwTax,strictLiveRwRule,quoteLiveRwCart,parseLiveRwQuote} from "@/lib/retail-wholesale/live-checkout";
@@ -71,14 +71,19 @@ export async function readLiveRwSku(c:Context,sku:string){
 /** Real RPC binding. The source-level lock intentionally prevents dispatch in
  * this release. Never fall back to shared order/payment endpoints. */
 export async function writeLiveRwCash(c:Context,raw:unknown){
- if(!rwCashWriteReleaseAllowed()||!rwExclusiveCashAllowed())throw new LiveRwCheckoutError("RW_CHECKOUT_NOT_RELEASED",503);
+ if(!rwCashWriteReleaseAllowed()||!rwExclusiveCashAllowed()||!rwAtomicRecoveryReleaseAllowed())throw new LiveRwCheckoutError("RW_CHECKOUT_NOT_RELEASED",503);
  let x:ReturnType<typeof parseRwLiveCashIntent>;try{x=parseRwLiveCashIntent(raw);}catch{throw new LiveRwCheckoutError("RW_LIVE_INVALID_INPUT",422);}
  const {db,session:s}=c;
  const release=await db.from("rw_checkout_release").select("checkout_enabled,payment_enabled,document_enabled,print_enabled").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).abortSignal(AbortSignal.timeout(5000)).maybeSingle();
  if(release.error||release.data?.checkout_enabled!==true||release.data.payment_enabled!==true||release.data.document_enabled!==false||release.data.print_enabled!==false)throw new LiveRwCheckoutError("RW_CHECKOUT_NOT_RELEASED",503);
  // Database recomputes prices, authorization, tax, stock and exact replay
  // atomically. Do not reprice a committed retry using today's catalog.
- const result=await db.rpc("rw_checkout_cash_v1",rwCashRpcArguments(s,x)).abortSignal(AbortSignal.timeout(15000));
+ const args=rwCashRpcArguments(s,x);
+ // Separate database transaction: intent must survive writer rollback or lost response.
+ const registration=await db.rpc("rw_cash_register_intent_v1",args).abortSignal(AbortSignal.timeout(15000));
+ if(registration.error)throw new LiveRwCheckoutError("RW_LIVE_RESULT_UNKNOWN",503);
+ try{parseRwRegistration(registration.data,x.requestId);}catch{throw new LiveRwCheckoutError("RW_LIVE_RESULT_UNKNOWN",503);}
+ const result=await db.rpc("rw_checkout_cash_v1",args).abortSignal(AbortSignal.timeout(15000));
  if(result.error)throw new LiveRwCheckoutError("RW_LIVE_RESULT_UNKNOWN",503);
  try{return parseRwCashRpcResult(result.data,x);}catch{throw new LiveRwCheckoutError("RW_LIVE_RESULT_UNKNOWN",503);}
 }
@@ -120,4 +125,31 @@ export async function readRwExclusiveEnrollment(scope:PosSessionScope){
  if(!r.data)return false;
  if(r.data.stage!=="readiness")return unavailable();
  return true;
+}
+
+function atomicScope(c:Context){
+ if(!rwAtomicRecoveryReleaseAllowed())throw new LiveRwCheckoutError("RW_ATOMIC_NOT_RELEASED",503);
+ const s=c.session;return {p_tenant:s.tenant_id,p_branch:s.branch_id,p_actor:s.user_id,p_session:s.id};
+}
+export async function readLiveRwAtomic(c:Context,raw:unknown){
+ const scope=atomicScope(c);
+ let x:ReturnType<typeof parseRwReconciliationRequest>;try{x=parseRwReconciliationRequest(raw);}catch{throw new LiveRwCheckoutError("RW_LIVE_INVALID_INPUT",422);}
+ const r=await c.db.rpc("rw_cash_reconcile_atomic_v1",{...scope,p_request:x.requestId}).abortSignal(AbortSignal.timeout(10000));
+ if(r.error)return unavailable();
+ try{return parseRwAtomicStatus(r.data,x.requestId);}catch{return unavailable();}
+}
+export async function listLiveRwPending(c:Context){
+ const scope=atomicScope(c),r=await c.db.rpc("rw_cash_pending_v1",scope).abortSignal(AbortSignal.timeout(10000));
+ if(r.error||!Array.isArray(r.data)||r.data.length>1)return unavailable();
+ try{return {items:r.data.map((x:{requestId:unknown;createdAt:unknown})=>{
+  if(typeof x.createdAt!=="string"||!Number.isFinite(Date.parse(x.createdAt)))throw new Error("RW_PENDING_INVALID");
+  return {requestId:parseRwReconciliationRequest({requestId:x.requestId}).requestId,createdAt:x.createdAt};
+ }),readOnly:true};}catch{return unavailable();}
+}
+export async function acknowledgeLiveRwPaid(c:Context,raw:unknown){
+ const scope=atomicScope(c);
+ let x:ReturnType<typeof parseRwAckInput>;try{x=parseRwAckInput(raw);}catch{throw new LiveRwCheckoutError("RW_LIVE_INVALID_INPUT",422);}
+ const r=await c.db.rpc("rw_cash_ack_paid_v1",{...scope,p_request:x.requestId,p_order:x.orderId,p_paid:x.paidMinor,p_received:x.receivedMinor,p_change:x.changeMinor}).abortSignal(AbortSignal.timeout(15000));
+ if(r.error)throw new LiveRwCheckoutError("RW_ACK_UNKNOWN",503);
+ try{return parseRwAcknowledgement(r.data,x);}catch{throw new LiveRwCheckoutError("RW_ACK_UNKNOWN",503);}
 }

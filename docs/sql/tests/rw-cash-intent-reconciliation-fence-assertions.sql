@@ -7,6 +7,7 @@ begin
  x:=public.rw_cash_register_intent_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
  if not(x @> '{"registered":true,"duplicate":false}') then raise exception 'RW_REGISTER';end if;
  if not(public.rw_cash_register_intent_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev) @> '{"duplicate":true}') then raise exception 'RW_REGISTER_REPLAY';end if;
+ begin perform public.rw_cash_ack_paid_v1(t,b,a,s,req,new_session,3150,3500,350);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_ACK_NOT_CONFIRMED' then raise;end if;end;
  if public.rw_cash_reconcile_atomic_v1(t,b,a,s,req)->>'status'<>'registered_unknown' or jsonb_array_length(public.rw_cash_pending_v1(t,b,a,s))<>1 then raise exception 'RW_PENDING_STATUS';end if;
  begin perform public.rw_cash_register_intent_v1(t,b,a,s,req,lines,3150,3600,'wholesale',tax,rev);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INTENT_CONFLICT' then raise;end if;end;
  begin perform public.rw_cash_register_intent_v1(t,b,a,s,new_session,lines,3150,3500,'wholesale',tax,rev);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INTENT_PENDING' then raise;end if;end;
@@ -20,7 +21,22 @@ begin
  if public.rw_cash_reconcile_atomic_v1(t,b,a,new_session,req)->>'status'<>'snapshot_paid' then raise exception 'RW_NEW_SESSION_READ';end if;
  update public.pos_sessions set revoked_at=clock_timestamp() where id=s;
  begin perform public.rw_cash_reconcile_atomic_v1(t,b,a,s,req);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_RECONCILE_SCOPE_DENIED' then raise;end if;end;
- update public.rw_checkout_tenders set tender_hash=repeat('0',64) where tenant_id=t and branch_id=b and request_id=req;
- if public.rw_cash_reconcile_atomic_v1(t,b,a,new_session,req)->>'status'<>'review_required' then raise exception 'RW_ATOMIC_TAMPER';end if;
+ -- Tampered evidence must not release the device (rollback the injected corruption).
+ begin
+  update public.rw_checkout_tenders set tender_hash=repeat('0',64) where tenant_id=t and branch_id=b and request_id=req;
+  if public.rw_cash_reconcile_atomic_v1(t,b,a,new_session,req)->>'status'<>'review_required' then raise exception 'RW_ATOMIC_TAMPER';end if;
+  perform public.rw_cash_ack_paid_v1(t,b,a,new_session,req,oid,3150,3500,350);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_ACK_NOT_CONFIRMED' then raise;end if;end;
+ begin update public.orders set notes='legacy bypass' where id=oid;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LEGACY_MUTATION_DENIED' then raise;end if;end;
+ begin update public.payments set amount=1 where order_id=oid;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LEGACY_MUTATION_DENIED' then raise;end if;end;
+ begin delete from public.order_items where order_id=oid;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LEGACY_MUTATION_DENIED' then raise;end if;end;
+ begin perform public.rw_cash_ack_paid_v1(t,b,a,new_session,req,oid,3150,3500,349);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_ACK_NOT_CONFIRMED' then raise;end if;end;
+ if jsonb_array_length(public.rw_cash_pending_v1(t,b,a,new_session))<>1 then raise exception 'RW_ACK_PREMATURE_CLEAR';end if;
+ x:=public.rw_cash_ack_paid_v1(t,b,a,new_session,req,oid,3150,3500,350);
+ if not(x @> '{"status":"acknowledged_paid","duplicate":false}') or jsonb_array_length(public.rw_cash_pending_v1(t,b,a,new_session))<>0 then raise exception 'RW_ACK_RELEASE';end if;
+ if not(public.rw_cash_ack_paid_v1(t,b,a,new_session,req,oid,3150,3500,350) @> '{"duplicate":true}') or (select count(*) from public.rw_cash_resolution_audit_v1 where request_id=req)<>1 then raise exception 'RW_ACK_REPLAY';end if;
+ if not(public.rw_cash_register_intent_v1(t,b,a,new_session,'00000000-0000-0000-0000-0000000009d3',lines,3150,3500,'wholesale',tax,rev) @> '{"registered":true}') then raise exception 'RW_NEXT_INTENT';end if;
+ if (select count(*) from public.rw_cash_intents_v1 where tenant_id=t and branch_id=b)<>2 or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>6 then raise exception 'RW_ACK_SIDE_EFFECT';end if;
 end $test$;
 select 'RW REGISTER / ATOMIC SNAPSHOT / LEGACY INSERT FENCE REHEARSAL PASSED';
+select 'RW AUDITED ACK / LEGACY MUTATION FENCE REHEARSAL PASSED';

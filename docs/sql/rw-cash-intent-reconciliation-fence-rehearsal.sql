@@ -12,11 +12,11 @@ create table public.rw_cash_intents_v1(
  price_mode text not null check(price_mode in ('retail','wholesale')),policy_id uuid not null,policy_revision text not null check(length(policy_revision) between 1 and 64),
  request_hash text not null check(request_hash ~ '^[0-9a-f]{64}$'),
  created_at timestamptz not null default clock_timestamp(),
+ resolved_at timestamptz,
  primary key(tenant_id,branch_id,request_id)
 );
--- No automatic expiration or deletion. Until an audited resolution protocol
--- exists, a registered device cannot create another intent (deliberate NO-GO).
-create unique index rw_cash_intents_one_device_v1 on public.rw_cash_intents_v1(tenant_id,branch_id,device_id);
+-- Keep resolved identities permanently; only one unresolved intent per device.
+create unique index rw_cash_intents_one_device_v1 on public.rw_cash_intents_v1(tenant_id,branch_id,device_id) where resolved_at is null;
 alter table public.rw_cash_intents_v1 enable row level security;
 revoke all on public.rw_cash_intents_v1 from public,anon,authenticated,service_role;
 
@@ -56,9 +56,10 @@ begin
  select * into i from public.rw_cash_intents_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
  if found then
   if i.request_hash<>h then raise exception 'RW_INTENT_CONFLICT';end if;
+  if i.resolved_at is not null then raise exception 'RW_INTENT_ALREADY_RESOLVED';end if;
   return jsonb_build_object('requestId',p_request,'registered',true,'duplicate',true);
  end if;
- if exists(select 1 from public.rw_cash_intents_v1 where tenant_id=p_tenant and branch_id=p_branch and device_id=s.device_id) then raise exception 'RW_INTENT_PENDING';end if;
+ if exists(select 1 from public.rw_cash_intents_v1 where tenant_id=p_tenant and branch_id=p_branch and device_id=s.device_id and resolved_at is null) then raise exception 'RW_INTENT_PENDING';end if;
  if exists(select 1 from public.rw_checkout_quotes where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request) or exists(select 1 from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id='rw-live:'||p_request::text) then raise exception 'RW_INTENT_CONFLICT';end if;
  insert into public.rw_cash_intents_v1(tenant_id,branch_id,request_id,actor_id,session_id,device_id,shift_id,payload,expected_minor,received_minor,price_mode,policy_id,policy_revision,request_hash)
  values(p_tenant,p_branch,p_request,p_actor,p_session,s.device_id,s.shift_id,p_lines,p_expected_minor,p_received_minor,p_price_mode,p_policy,p_policy_revision,h);
@@ -105,7 +106,7 @@ returns jsonb language plpgsql stable security invoker set search_path=pg_catalo
 declare s public.pos_sessions%rowtype;
 begin
  s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
- return coalesce((select jsonb_agg(jsonb_build_object('requestId',i.request_id,'createdAt',i.created_at)) from public.rw_cash_intents_v1 i where i.tenant_id=p_tenant and i.branch_id=p_branch and i.actor_id=p_actor and i.device_id=s.device_id),'[]'::jsonb);
+ return coalesce((select jsonb_agg(jsonb_build_object('requestId',i.request_id,'createdAt',i.created_at)) from public.rw_cash_intents_v1 i where i.tenant_id=p_tenant and i.branch_id=p_branch and i.actor_id=p_actor and i.device_id=s.device_id and i.resolved_at is null),'[]'::jsonb);
 end $pending$;
 
 -- Guard common canonical table INSERTs, not just web UI. Never enable solely by
@@ -118,7 +119,7 @@ begin
  if tg_table_name='orders' then k:=new.request_id;
  elsif tg_table_name='payments' then oid:=new.order_id;select o.request_id into k from public.orders o where o.tenant_id=new.tenant_id and o.branch_id=new.branch_id and o.id=oid;
  else raise exception 'RW_LEGACY_WRITE_DENIED';end if;
- if k is null or not exists(select 1 from app.rw_cash_price_permits_v1 p join public.rw_cash_intents_v1 i on i.tenant_id=p.tenant_id and i.branch_id=p.branch_id and 'rw-live:'||i.request_id::text=p.request_key and i.actor_id=p.actor_id and i.shift_id=p.shift_id where p.tenant_id=new.tenant_id and p.branch_id=new.branch_id and p.request_key=k and p.transaction_id=txid_current()) then raise exception 'RW_LEGACY_WRITE_DENIED';end if;
+ if k is null or not exists(select 1 from app.rw_cash_price_permits_v1 p join public.rw_cash_intents_v1 i on i.tenant_id=p.tenant_id and i.branch_id=p.branch_id and 'rw-live:'||i.request_id::text=p.request_key and i.actor_id=p.actor_id and i.shift_id=p.shift_id and i.resolved_at is null where p.tenant_id=new.tenant_id and p.branch_id=new.branch_id and p.request_key=k and p.transaction_id=txid_current()) then raise exception 'RW_LEGACY_WRITE_DENIED';end if;
  return new;
 end $fence$;
 create trigger rw_exclusive_order_insert_v1 before insert on public.orders for each row execute function app.rw_exclusive_insert_fence_v1();
@@ -128,9 +129,88 @@ create trigger rw_exclusive_payment_insert_v1 before insert on public.payments f
 -- rolls back the entire existing writer transaction (including payment/stock).
 create function app.rw_registered_quote_fence_v1() returns trigger language plpgsql security invoker set search_path=pg_catalog,public,app as $fence$
 begin
- if not exists(select 1 from public.rw_cash_intents_v1 i where i.tenant_id=new.tenant_id and i.branch_id=new.branch_id and i.request_id=new.request_id and i.request_hash=new.request_hash and i.actor_id=new.actor_id and i.session_id=new.session_id and i.device_id=new.device_id and i.shift_id=new.shift_id) then raise exception 'RW_INTENT_CONFLICT';end if;
+ if not exists(select 1 from public.rw_cash_intents_v1 i where i.tenant_id=new.tenant_id and i.branch_id=new.branch_id and i.request_id=new.request_id and i.request_hash=new.request_hash and i.actor_id=new.actor_id and i.session_id=new.session_id and i.device_id=new.device_id and i.shift_id=new.shift_id and i.resolved_at is null) then raise exception 'RW_INTENT_CONFLICT';end if;
  return new;
 end $fence$;
 create trigger rw_registered_quote_insert_v1 before insert on public.rw_checkout_quotes for each row execute function app.rw_registered_quote_fence_v1();
 
 revoke all on function app.rw_cash_current_scope_v1(uuid,uuid,uuid,uuid),public.rw_cash_register_intent_v1(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,uuid,text),public.rw_cash_reconcile_atomic_v1(uuid,uuid,uuid,uuid,uuid),public.rw_cash_pending_v1(uuid,uuid,uuid,uuid),app.rw_exclusive_insert_fence_v1(),app.rw_registered_quote_fence_v1() from public,anon,authenticated,service_role;
+
+-- Paid acknowledgement only. No cancellation of unknown physical cash.
+create table public.rw_cash_resolution_audit_v1(
+ tenant_id uuid not null,branch_id uuid not null,request_id uuid not null,
+ actor_id uuid not null,session_id uuid not null,device_id uuid not null,shift_id uuid not null,
+ order_id uuid not null,request_hash text not null,
+ evidence jsonb not null check(jsonb_typeof(evidence)='object'),
+ resolved_at timestamptz not null,reason text not null check(reason='paid_operator_ack'),
+ primary key(tenant_id,branch_id,request_id),
+ foreign key(tenant_id,branch_id,request_id) references public.rw_cash_intents_v1 on delete restrict
+);
+alter table public.rw_cash_resolution_audit_v1 enable row level security;
+revoke all on public.rw_cash_resolution_audit_v1 from public,anon,authenticated,service_role;
+create function public.rw_cash_ack_paid_v1(p_tenant uuid,p_branch uuid,p_actor uuid,p_session uuid,p_request uuid,p_order uuid,p_paid bigint,p_received bigint,p_change bigint)
+returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app set lock_timeout='3s' as $ack$
+declare s public.pos_sessions%rowtype;i public.rw_cash_intents_v1%rowtype;v jsonb;stamp timestamptz;prior public.rw_cash_resolution_audit_v1%rowtype;
+begin
+ perform pg_advisory_xact_lock(hashtextextended('rw-checkout-lifecycle-v1:'||p_tenant::text,0));
+ -- Match writer's tenant/session lock order; full lifecycle concurrency remains a release gate.
+ perform 1 from public.rw_checkout_release where tenant_id=p_tenant and branch_id=p_branch and checkout_enabled and payment_enabled and not document_enabled and not print_enabled for share;
+ if not found then raise exception 'RW_CHECKOUT_NOT_RELEASED';end if;
+ perform 1 from public.tenants where id=p_tenant and is_active for update;
+ perform 1 from public.branches where id=p_branch and tenant_id=p_tenant and is_active for share;
+ perform 1 from public.tenant_subscription_contracts where tenant_id=p_tenant for share;
+ perform 1 from public.subscription_packages pkg where exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.package_id=pkg.id) order by pkg.id for share;
+ perform 1 from public.tenant_data_lifecycle where tenant_id=p_tenant for share;
+ perform 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.pos_sessions where id=p_session and tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
+ perform 1 from public.user_branch_roles where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ perform 1 from public.users_profiles where id=p_actor for share;
+ perform 1 from public.branch_devices where id=s.device_id and tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.pos_user_device_scopes where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ perform 1 from public.shifts where id=s.shift_id and tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.tenant_subscription_runtime where tenant_id=p_tenant for share;
+ select * into i from public.rw_cash_intents_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and actor_id=p_actor and device_id=s.device_id for update;
+ if not found then raise exception 'RW_ACK_NOT_CONFIRMED';end if;
+ -- Explicit operator acknowledgement of exact evidence, never just an HTTP success.
+ v:=public.rw_cash_reconcile_atomic_v1(p_tenant,p_branch,p_actor,p_session,p_request);
+ if v->>'status' is distinct from 'snapshot_paid' or p_order is null or p_paid is null or p_received is null or p_change is null or not(v @> jsonb_build_object('orderId',p_order,'paidMinor',p_paid,'receivedMinor',p_received,'changeMinor',p_change)) then raise exception 'RW_ACK_NOT_CONFIRMED';end if;
+ if s.expires_at<=clock_timestamp() or not exists(select 1 from public.tenant_subscription_runtime where tenant_id=p_tenant and expires_at>clock_timestamp()) or not exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.status='active' and (c.ended_at is null or c.ended_at>clock_timestamp())) then raise exception 'RW_RECONCILE_SCOPE_DENIED';end if;
+ if i.resolved_at is not null then
+  select * into prior from public.rw_cash_resolution_audit_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
+  if not found or prior.resolved_at<>i.resolved_at or prior.request_hash<>i.request_hash or prior.evidence is distinct from v then raise exception 'RW_ACK_AUDIT_CONFLICT';end if;
+  return v||jsonb_build_object('status','acknowledged_paid','resolvedAt',prior.resolved_at,'duplicate',true);
+ end if;
+ stamp:=clock_timestamp();
+ insert into public.rw_cash_resolution_audit_v1 values(p_tenant,p_branch,p_request,p_actor,p_session,s.device_id,s.shift_id,p_order,i.request_hash,v,stamp,'paid_operator_ack');
+ update public.rw_cash_intents_v1 set resolved_at=stamp where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and resolved_at is null;
+ if not found then raise exception 'RW_ACK_AUDIT_CONFLICT';end if;
+ return v||jsonb_build_object('status','acknowledged_paid','resolvedAt',stamp,'duplicate',false);
+end $ack$;
+revoke all on function public.rw_cash_ack_paid_v1(uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint) from public,anon,authenticated,service_role;
+
+-- Rehearsal: protect existing rows and scope moves, irrespective of web/native origin.
+-- Historical reserved RW orders remain protected even when release is disabled.
+create function app.rw_exclusive_mutation_fence_v1() returns trigger language plpgsql security invoker set search_path=pg_catalog,public,app as $mut$
+declare k text;old_block boolean;new_block boolean:=false;new_k text;
+begin
+ if tg_table_name='orders' then k:=old.request_id;
+ else select o.request_id into k from public.orders o where o.tenant_id=old.tenant_id and o.branch_id=old.branch_id and o.id=old.order_id;end if;
+ old_block:=coalesce(k like 'rw-live:%',false) or exists(select 1 from public.rw_checkout_release where tenant_id=old.tenant_id and branch_id=old.branch_id and (checkout_enabled or payment_enabled));
+ if tg_op='UPDATE' then
+  if tg_table_name='orders' then new_k:=new.request_id;
+  else select o.request_id into new_k from public.orders o where o.tenant_id=new.tenant_id and o.branch_id=new.branch_id and o.id=new.order_id;end if;
+  new_block:=coalesce(new_k like 'rw-live:%',false) or exists(select 1 from public.rw_checkout_release where tenant_id=new.tenant_id and branch_id=new.branch_id and (checkout_enabled or payment_enabled));
+ end if;
+ if not old_block and not new_block then if tg_op='DELETE' then return old;end if;return new;end if;
+ -- Only same-transaction canonical order/payment updates, with unchanged identity.
+ if tg_op='DELETE' or tg_table_name='order_items' or k is null or k is distinct from new_k then raise exception 'RW_LEGACY_MUTATION_DENIED';end if;
+ if new.tenant_id is distinct from old.tenant_id or new.branch_id is distinct from old.branch_id or new.id is distinct from old.id then raise exception 'RW_LEGACY_MUTATION_DENIED';end if;
+ if tg_table_name='payments' then if new.order_id is distinct from old.order_id then raise exception 'RW_LEGACY_MUTATION_DENIED';end if;end if;
+ if not exists(select 1 from app.rw_cash_price_permits_v1 p join public.rw_cash_intents_v1 i on i.tenant_id=p.tenant_id and i.branch_id=p.branch_id and 'rw-live:'||i.request_id::text=p.request_key and i.resolved_at is null where p.tenant_id=old.tenant_id and p.branch_id=old.branch_id and p.request_key=k and p.transaction_id=txid_current()) then raise exception 'RW_LEGACY_MUTATION_DENIED';end if;
+ return new;
+end $mut$;
+create trigger rw_exclusive_order_mutation_v1 before update or delete on public.orders for each row execute function app.rw_exclusive_mutation_fence_v1();
+create trigger rw_exclusive_payment_mutation_v1 before update or delete on public.payments for each row execute function app.rw_exclusive_mutation_fence_v1();
+create trigger rw_exclusive_item_mutation_v1 before update or delete on public.order_items for each row execute function app.rw_exclusive_mutation_fence_v1();
+revoke all on function app.rw_exclusive_mutation_fence_v1() from public,anon,authenticated,service_role;

@@ -46,3 +46,37 @@ export function chooseRwWorkspace(input:{exclusive:boolean;enrolled:boolean;auth
  return input.cashWriter?"rw_cash":"rw_readonly";
 }
 export function rwExclusiveCashAllowed(){return rwExclusiveRouteReleaseAllowed()&&rwCashWriteReleaseAllowed();}
+
+/** Dormant until reviewed migration, privileges and complete exclusive fences. */
+export function rwAtomicRecoveryReleaseAllowed():boolean{return false;}
+export type RwAtomicPaid={status:"snapshot_paid"|"acknowledged_paid";requestId:string;orderId:string;paidMinor:number;receivedMinor:number;changeMinor:number;resolvedAt?:string;duplicate?:boolean};
+export type RwAtomicStatus=RwAtomicPaid|{status:"unknown"|"registered_unknown"|"review_required";requestId:string};
+export function parseRwAtomicStatus(v:unknown,requestId:string):RwAtomicStatus{
+ const x=row(v);if(!x||x.requestId!==requestId)throw new Error("RW_RECONCILE_UNKNOWN");
+ if(x.status==="unknown"||x.status==="registered_unknown"||x.status==="review_required")return {status:x.status,requestId};
+ const due=minor(x.paidMinor),received=minor(x.receivedMinor),change=minor(x.changeMinor);
+ if((x.status!=="snapshot_paid"&&x.status!=="acknowledged_paid")||due===null||due===0||received===null||change===null||received-due!==change)throw new Error("RW_RECONCILE_UNKNOWN");
+ const result:RwAtomicPaid={status:x.status,requestId,orderId:rwUuid(x.orderId),paidMinor:due,receivedMinor:received,changeMinor:change};
+ if(x.status==="acknowledged_paid"){
+  if(typeof x.resolvedAt!=="string"||!Number.isFinite(Date.parse(x.resolvedAt))||typeof x.duplicate!=="boolean")throw new Error("RW_ACK_UNKNOWN");
+  result.resolvedAt=x.resolvedAt;result.duplicate=x.duplicate;
+ }
+ return result;
+}
+export function parseRwAckInput(v:unknown){
+ const x=row(v),keys=["requestId","orderId","paidMinor","receivedMinor","changeMinor"];
+ if(!x||Object.keys(x).length!==keys.length||keys.some(k=>!Object.hasOwn(x,k)))throw new Error("RW_ACK_INVALID");
+ const requestId=rwUuid(x.requestId).toLowerCase(),orderId=rwUuid(x.orderId).toLowerCase();
+ const paidMinor=minor(x.paidMinor),receivedMinor=minor(x.receivedMinor),changeMinor=minor(x.changeMinor);
+ if(paidMinor===null||paidMinor===0||receivedMinor===null||changeMinor===null||receivedMinor-paidMinor!==changeMinor)throw new Error("RW_ACK_INVALID");
+ return {requestId,orderId,paidMinor,receivedMinor,changeMinor};
+}
+export function parseRwAcknowledgement(v:unknown,expected:ReturnType<typeof parseRwAckInput>){
+ const x=parseRwAtomicStatus(v,expected.requestId);
+ if(x.status!=="acknowledged_paid"||x.orderId!==expected.orderId||x.paidMinor!==expected.paidMinor||x.receivedMinor!==expected.receivedMinor||x.changeMinor!==expected.changeMinor)throw new Error("RW_ACK_UNKNOWN");
+ return x;
+}
+export function parseRwRegistration(v:unknown,requestId:string){
+ const x=row(v);if(!x||x.requestId!==requestId||x.registered!==true||typeof x.duplicate!=="boolean")throw new Error("RW_INTENT_UNKNOWN");
+ return {requestId,registered:true as const,duplicate:x.duplicate};
+}
