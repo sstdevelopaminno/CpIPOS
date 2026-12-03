@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {opticalSellableStock,opticalCheckoutFailure,opticalUnavailableProduct} from "../../src/lib/optical/optical-checkout-guard";
+import {opticalSellableStock,opticalCheckoutFailure,opticalUnavailableProduct,isOpticalPaymentReviewRequired,opticalPaymentOperatorMessage} from "../../src/lib/optical/optical-checkout-guard";
 const bin=(product_id:string,on_hand:number|null,reserved:number|null,currency_code="LAK")=>({product_id,on_hand,reserved,currency_code});
 describe("Optical checkout guard",()=>{
  it("blocks zero stock",()=>expect(opticalSellableStock([bin("a",0,0)],["a"]).get("a")).toBe(0));
@@ -36,5 +36,22 @@ describe("Optical live checkout stock snapshot",()=>{
   const items=[{product_id:"a",quantity:1}];
   for(const products of [[],[{id:"a",stock_on_hand_units:null}],[{id:"a",stock_on_hand_units:1.5}],[{id:"a",stock_on_hand_units:1},{id:"a",stock_on_hand_units:1}]])
    expect(opticalUnavailableProduct(items,products)).toBe("a");
+ });
+});
+
+describe("Optical cashier recovery",()=>{
+ it("classifies invalid order separately without payment fallback",()=>{
+  expect(opticalCheckoutFailure("OPTICAL_PAYMENT_ORDER_INVALID").code).toBe("optical_payment_order_invalid");
+ });
+ it("holds only Optical rejection codes for review",()=>{
+  expect(isOpticalPaymentReviewRequired("optical_atomic_payment_failed: HTTP 409")).toBe(true);
+  expect(isOpticalPaymentReviewRequired("optical_payment_stock_unavailable")).toBe(true);
+  expect(isOpticalPaymentReviewRequired("payment_financial_review_required")).toBe(false);
+  expect(isOpticalPaymentReviewRequired(null)).toBe(false);
+ });
+ it("renders actionable Thai and Lao stock recovery messages",()=>{
+  expect(opticalPaymentOperatorMessage("optical_payment_stock_unavailable","th")).toContain("สต๊อกไม่พอ");
+  expect(opticalPaymentOperatorMessage("optical_payment_stock_unavailable","lo")).toContain("ສິນຄ້າບໍ່ພໍ");
+  expect(opticalPaymentOperatorMessage("optical_payment_order_invalid","en")).toContain("Verify payment history");
  });
 });
