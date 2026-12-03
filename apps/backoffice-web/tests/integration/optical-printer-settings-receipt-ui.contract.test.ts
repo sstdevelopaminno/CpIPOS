@@ -66,7 +66,7 @@ describe("Optical work order UI uses existing printer settings",()=>{
 
  it("queues a new confirmed deposit once, separately from payment success",()=>{
   const handler=src("src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts");
-  const expression=handler.match(/const uuid=(\/.*\/i);/)?.[1];
+  const expression=handler.split("\n").find(line=>line.startsWith("const uuid="))?.slice("const uuid=".length,-1);
   expect(expression).toBeDefined();
   const validator=new RegExp(expression!.slice(1,-2),"i");
   expect(validator.test("1e4823a4-0000-4000-8000-000000000001")).toBe(true);
