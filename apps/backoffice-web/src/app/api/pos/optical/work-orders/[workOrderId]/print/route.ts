@@ -6,7 +6,7 @@ import {resolvePrinterRoutes} from "@/lib/printing/printer-routing-service";
 import {enqueuePrintJob} from "@/lib/printing/print-service";
 import {GET as loadReceipt} from "../deposit-receipt/route";
 
-const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 async function context(){
  const scope=await requirePosSession();
  requirePermission(scope,"receipts:view");
@@ -60,6 +60,7 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
    if(!uuid.test(workOrderId))return reject("invalid_order_id","รหัสใบสั่งงานไม่ถูกต้อง",422);
    const {auth,routes}=await getRoutes();
    if(!routes.length)return reject("receipt_printer_not_configured","กรุณาตั้งค่าเครื่องพิมพ์ใบเสร็จสำหรับสาขานี้ก่อน",409);
+   if(routes.length!==1)return reject("optical_receipt_route_ambiguous","กรุณากำหนดเครื่องพิมพ์ใบจองหลักเพียงเครื่องเดียว",409);
    const requestId=request.headers.get("x-optical-print-request")?.trim();
    if(!requestId||!uuid.test(requestId))return reject("print_request_id_required","Invalid print request id.",422);
    const paymentId=new URL(request.url).searchParams.get("payment_id");
@@ -82,7 +83,8 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
          // Do not link an Optical work-order ID to the ordinary sales_orders FK.
          payloadText:"Optical work order "+workOrderId,
          payloadJson:{optical_work_order_id:workOrderId,optical_payment_id:paymentId,receipt_type:"optical_work_order"},
-         idempotencyKey:`optical:receipt:${paymentId}:${requestId}:${route.printer.id}:${copy}`.slice(0,180),
+         // Original receipt identity is independent of browser/tab or printer changes.
+         idempotencyKey:`optical:original:${paymentId}:${copy}`,
          metadata:{
            payload_html:html,payload_format:"receipt_html_v1",
            request_source:"optical_work_order_print",paper_width_mm:route.printer.paper_width_mm,
@@ -95,7 +97,7 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
        statuses.push(job.status);
      }
    }
-   if(!statuses.length||statuses.some(status=>status==="failed"))return reject("optical_print_outcome_unverified","ตรวจสอบคิวและกระดาษก่อนสั่งพิมพ์อีกครั้ง",409);
+   if(!statuses.length||statuses.some(status=>!["pending","claimed","printed"].includes(status)))return reject("optical_print_outcome_unverified","ตรวจสอบคิวและกระดาษก่อนสั่งพิมพ์อีกครั้ง",409);
    return ok({queued:statuses.length,statuses});
  }catch(e){
    const response=errorResponse(e);
