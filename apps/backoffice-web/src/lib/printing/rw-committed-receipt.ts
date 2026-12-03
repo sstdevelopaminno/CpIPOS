@@ -63,12 +63,12 @@ export function renderRwCommittedReceipt(s:RwReceiptSnapshot,scope:{tenantId:str
  if(paper!==58&&paper!==80&&paper!=="A5"&&paper!=="A4")invalid();
  const method=q.cash&&q.transfer?"เงินสด + เงินโอน":q.cash?"cash":"bank_transfer";
  const modeLabel=s.priceMode==="retail"?"ค้าปลีก":"ค้าส่ง";
- const summary={subtotal:f.subtotalMinor/100,netBeforeTax:f.netBeforeTaxMinor/100,vatLabel:q.vatLabel,cash:q.cash/100,transfer:q.transfer/100,received:q.received/100,change:q.change/100};
+ const detail=[`ยอดสินค้า ${fmt(f.subtotalMinor)}`,`ยอดก่อนภาษี ${fmt(f.netBeforeTaxMinor)}`,`${q.vatLabel} ${fmt(f.vatMinor)}`,...(q.cash?[`ชำระเงินสด ${fmt(q.cash)}`,`รับเงินสด ${fmt(q.received)}`,`เงินทอน ${fmt(q.change)}`]:[]),...(q.transfer?[`ชำระเงินโอน ${fmt(q.transfer)}`]:[])].join(" | ");
  if(paper===58||paper===80){
   const input:ReceiptHtmlInput={paperWidthMm:paper,retailWholesaleThermal:true,thermalPrintableWidthMm:options.printableWidthMm,thermalOffsetMm:options.offsetMm,currencyCode:"THB",languageCode:"th",
    storeName:s.storeName,branchName:s.branchName,sellerName:s.sellerName,storeAddress:s.storeAddress,orderNo:s.orderNo,modeLabel,paidAtIso:s.paidAtIso,
    items:q.items.map(i=>({name:i.name,sku:i.sku,quantity:i.quantity,quantityDisplay:`${i.quantity} ${units[i.unit]}`,unitPrice:i.unitMinor*i.piecesPerUnit/100,unitPriceSuffix:`/${units[i.unit]}`,lineTotal:i.grossMinor/100,note:i.discountMinor?`ส่วนลด ${fmt(i.discountMinor)} บาท`:undefined})),
-   discountAmount:f.discountMinor/100,taxAmount:f.vatMinor/100,totalAmount:f.grandTotalMinor/100,paymentMethod:method,hideCashTenderBreakdown:true,rwFiscalSummary:summary,
+   discountAmount:f.discountMinor/100,taxAmount:f.vatMinor/100,totalAmount:f.grandTotalMinor/100,paymentMethod:method,hideCashTenderBreakdown:true,note:detail,
    documentHeading:"ใบเสร็จรับเงิน",documentNotice:"เอกสารทดสอบ — ไม่ใช่ใบกำกับภาษี",reprint:options.reprint};
   return renderReceiptHtml(input);
  }
