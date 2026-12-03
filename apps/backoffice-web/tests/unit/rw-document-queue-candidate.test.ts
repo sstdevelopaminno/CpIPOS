@@ -1,0 +1,29 @@
+import {describe,it,expect} from "vitest";
+import {quoteRwFiscal} from "../../src/lib/retail-wholesale/fiscal-quote";
+import {planRwReceiptQueue} from "../../src/lib/printing/rw-document-queue-candidate";
+import type {RwReceiptSnapshot} from "../../src/lib/printing/rw-committed-receipt";
+const scope={tenantId:"t",branchId:"b"};
+const receipt:RwReceiptSnapshot={...scope,orderId:"o",orderNo:"RW-1",status:"completed",paidAtIso:"2026-12-03T01:00:00Z",priceMode:"retail",storeName:"Store",branchName:"Branch",sellerName:"Seller",items:[{id:"a",name:"Carton",unit:"carton",quantity:1,piecesPerUnit:6,baseQuantity:6,unitMinor:500}],fiscal:quoteRwFiscal({lines:[{id:"a",grossMinor:3000}],billDiscount:{kind:"percent",bps:1000},vat:{mode:"inclusive",rateBps:700}}),paidMinor:2700,tender:{cashReceivedMinor:3000,changeMinor:300,lines:[{method:"cash",amountMinor:2700}]}};
+const routes=[{...scope,id:"route-1",printerId:"printer-1",paper:58 as const,copies:2,enabled:true},{...scope,id:"route-2",printerId:"printer-2",paper:80 as const,copies:1,enabled:true}];
+describe("RW print queue contract candidate",()=>{
+ it("maps original receipt to stable scoped queue keys per route and copy",()=>{
+  const jobs=planRwReceiptQueue(receipt,scope,routes);
+  expect(jobs).toHaveLength(3);expect(new Set(jobs.map(j=>j.idempotencyKey)).size).toBe(3);
+  expect(planRwReceiptQueue(receipt,scope,routes)).toEqual(jobs);
+  expect(jobs[0].payloadJson).toMatchObject({vat_minor:177,total_minor:2700});
+  expect(jobs[0].payloadText).toContain("TOTAL 27.00");
+ });
+ it("explicit copy retains original order and uses separate repeatable keys",()=>{
+  const jobs=planRwReceiptQueue(receipt,scope,routes,"copy-1");
+  expect(jobs[0].orderId).toBe(receipt.orderId);
+  expect(jobs[0].idempotencyKey).not.toBe(planRwReceiptQueue(receipt,scope,routes)[0].idempotencyKey);
+  expect(jobs).toEqual(planRwReceiptQueue(receipt,scope,routes,"copy-1"));
+  expect(jobs[0].metadata.payload_html).toContain("REPRINT");
+ });
+ it("rejects cross-scope, disabled or duplicate routes and mismatched payment",()=>{
+  expect(()=>planRwReceiptQueue(receipt,scope,[{...routes[0],branchId:"other"}])).toThrow();
+  expect(()=>planRwReceiptQueue(receipt,scope,[{...routes[0],enabled:false}])).toThrow();
+  expect(()=>planRwReceiptQueue(receipt,scope,[routes[0],routes[0]])).toThrow();
+  expect(()=>planRwReceiptQueue({...receipt,paidMinor:2699},scope,routes)).toThrow();
+ });
+});
