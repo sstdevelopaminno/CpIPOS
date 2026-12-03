@@ -1,4 +1,5 @@
 import "server-only";
+import {createHash} from "node:crypto";
 import {requirePermission,type PosSessionScope} from "@/lib/pos-session-guard";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 import {liveRwCheckoutReadsEnabled,parseLiveRwTax,strictLiveRwRule,quoteLiveRwCart,parseLiveRwQuote} from "@/lib/retail-wholesale/live-checkout";
@@ -38,6 +39,14 @@ export async function authorizeLiveRwCheckoutRead(scope:PosSessionScope){
  return {db,session:s};
 }
 type Context=Awaited<ReturnType<typeof authorizeLiveRwCheckoutRead>>;
+/** Binding is not authorization; it only prevents a stale tab from dispatching
+ * under a different authenticated session. All existing server/SQL checks remain. */
+export function rwLiveScopeKey(s:Context["session"]){
+ return createHash("sha256").update(JSON.stringify(["rw-live-v1",s.tenant_id,s.branch_id,s.user_id,s.id,s.device_id,s.device_code,s.shift_id,s.role])).digest("hex");
+}
+export function assertRwLiveScopeBinding(c:Context,header:string|null,required=false){
+ if((required||header!==null)&&header!==rwLiveScopeKey(c.session))throw new LiveRwCheckoutError("RW_LIVE_SCOPE_CHANGED",403);
+}
 export async function readLiveRwTax(c:Context){
  const r=await c.db.from("tenant_tax_settings").select("id,is_enabled,calculation_base,settings,updated_at").eq("tenant_id",c.session.tenant_id).eq("branch_id",c.session.branch_id).abortSignal(AbortSignal.timeout(5000)).maybeSingle();
  if(r.error)return unavailable();

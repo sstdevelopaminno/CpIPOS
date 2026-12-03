@@ -1,6 +1,6 @@
 import {requirePosSession,PosGuardError} from "@/lib/pos-session-guard";
 import {ok,fail} from "@/lib/http";
-import {authorizeLiveRwCheckoutRead,liveRwCheckoutEnabled,LiveRwCheckoutError,readLiveRwSku,readLiveRwTax,readLiveRwQuote,writeLiveRwCash} from "@/lib/server/rw-live-checkout";
+import {authorizeLiveRwCheckoutRead,liveRwCheckoutEnabled,LiveRwCheckoutError,readLiveRwSku,readLiveRwTax,readLiveRwQuote,writeLiveRwCash,assertRwLiveScopeBinding} from "@/lib/server/rw-live-checkout";
 import {rwCashWriteReleaseAllowed} from "@/lib/retail-wholesale/live-cash-contract";
 export const dynamic="force-dynamic";
 function nc(r:Response){r.headers.set("Cache-Control","private, no-store, max-age=0");return r;}
@@ -11,6 +11,7 @@ export async function GET(req:Request){
  if(req.headers.get("sec-fetch-site")==="cross-site")return denied("ORIGIN_FORBIDDEN",403);
  try{
   const c=await authorizeLiveRwCheckoutRead(await requirePosSession());
+  assertRwLiveScopeBinding(c,req.headers.get("x-rw-scope"));
   const q=new URL(req.url).searchParams;
   if(q.get("view")==="context"&&Array.from(q.keys()).length===1)return nc(ok({readOnly:true,checkoutEnabled:false,writerInstalled:false,tax:await readLiveRwTax(c)}));
   if(q.get("view")==="product"&&Array.from(q.keys()).length===2&&q.has("sku"))return nc(ok(await readLiveRwSku(c,q.get("sku")??"")));
@@ -25,6 +26,7 @@ export async function POST(req:Request){
  if(view==="cash"&&!rwCashWriteReleaseAllowed())return denied("RW_CHECKOUT_NOT_RELEASED",503);
  try{
   const c=await authorizeLiveRwCheckoutRead(await requirePosSession());
+  assertRwLiveScopeBinding(c,req.headers.get("x-rw-scope"),view==="cash");
   const size=Number(req.headers.get("content-length")??0);
   if(!Number.isFinite(size)||size<0||size>65536)return denied("RW_LIVE_INVALID_INPUT",422);
   const reader=req.body?.getReader();if(!reader)return denied("RW_LIVE_INVALID_INPUT",422);

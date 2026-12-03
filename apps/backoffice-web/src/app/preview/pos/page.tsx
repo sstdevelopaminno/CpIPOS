@@ -12,13 +12,14 @@ import { RecyclingSalesContent } from "@/components/pos/recycling-sales-content"
 import { getCurrentLanguage } from "@/lib/i18n";
 import { requirePosPagePermission } from "@/lib/pos-page-guard";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
-import { authorizeLiveRwCheckoutRead,liveRwCheckoutEnabled } from "@/lib/server/rw-live-checkout";
+import { authorizeLiveRwCheckoutRead,liveRwCheckoutEnabled,rwLiveScopeKey } from "@/lib/server/rw-live-checkout";
 import { RwLiveQuotePanel } from "@/components/pos/rw-live-quote-panel";
 import type {PosSessionScope} from "@/lib/pos-session-guard";
 
 async function OptionalRwPanel({scope}:{scope:PosSessionScope}){
  try{await authorizeLiveRwCheckoutRead(scope);}catch{return null;}
- return <RwLiveQuotePanel/>;
+ // Explicitly dormant until exclusive RW routing and activation review.
+ return <RwLiveQuotePanel key={rwLiveScopeKey(scope.session)} scopeKey={rwLiveScopeKey(scope.session)} cashEnabled={false}/>;
 }
 
 export const dynamic = "force-dynamic";
@@ -51,7 +52,7 @@ export default async function PosPreviewPage() {
   }
 
   const lang = await getCurrentLanguage();
-  // Only explicitly opted-in, authorized RW branches see the read-only price panel.
+  // Only explicitly opted-in, authorized RW branches see the dormant RW cart and quote panel.
   // No change to the existing cashier/cart/payment controllers or other modes.
   const rwRead = liveRwCheckoutEnabled() && (posMenuScope.session.role === "owner" || posMenuScope.session.role === "manager")
     ? true : false;

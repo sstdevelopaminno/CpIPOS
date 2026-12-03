@@ -1,4 +1,5 @@
 import {rwUuid} from "./canonical-boundary";
+import {parseRwLiveCashIntent,parseRwCashRpcResult} from "./live-cash-contract";
 export const RW_RECOVERY_KEY="cpi-rw-checkout-probe-v1";
 export type RecoveryStorage=Pick<Storage,"getItem"|"setItem"|"removeItem">;
 export type RwPendingProbe={version:1;requestId:string;scopeKey:string;createdAt:string};
@@ -24,4 +25,54 @@ export function finishRwPending(storage:RecoveryStorage,row:RwPendingProbe,resul
  const current=readRwPending(storage);
  if(!current||current.requestId!==row.requestId||current.scopeKey!==row.scopeKey||current.createdAt!==row.createdAt)throw new Error("RW_RECOVERY_CONFLICT");
  if(result==="blocked")storage.removeItem(RW_RECOVERY_KEY);
+}
+
+/** Cash journal is separate from the legacy read-only probe. Caller holds the
+ * origin-wide Web Lock across read, persist, dispatch and confirmation. */
+export const RW_CASH_RECOVERY_KEY="cpi-rw-live-cash-v1";
+export const RW_CASH_RECOVERY_LOCK="cpi-rw-live-cash-v1";
+type CashIntent=ReturnType<typeof parseRwLiveCashIntent>;
+type CashResult=ReturnType<typeof parseRwCashRpcResult>;
+export type RwCashJournal={version:1;scopeKey:string;createdAt:string;intent:CashIntent;result:CashResult|null};
+function journalObject(v:unknown):Record<string,unknown>{
+ if(!v||typeof v!=="object"||Array.isArray(v))throw new Error("RW_CASH_RECOVERY_CORRUPT");
+ return v as Record<string,unknown>;
+}
+export function decodeRwCashJournal(raw:string|null):RwCashJournal|null{
+ if(raw===null)return null;
+ const r=journalObject(JSON.parse(raw));
+ if(r.version!==1||Object.keys(r).length!==5||!Object.hasOwn(r,"result")||typeof r.createdAt!=="string"||!Number.isFinite(Date.parse(r.createdAt)))throw new Error("RW_CASH_RECOVERY_CORRUPT");
+ const intent=parseRwLiveCashIntent(r.intent);
+ return {version:1,scopeKey:scope(r.scopeKey),createdAt:r.createdAt,intent,result:r.result===null?null:parseRwCashRpcResult(r.result,intent)};
+}
+export function readRwCashJournal(storage:RecoveryStorage){return decodeRwCashJournal(storage.getItem(RW_CASH_RECOVERY_KEY));}
+function sameCash(a:RwCashJournal|null,b:RwCashJournal){return a!==null&&JSON.stringify(a)===JSON.stringify(b);}
+function saveCash(storage:RecoveryStorage,row:RwCashJournal){
+ storage.setItem(RW_CASH_RECOVERY_KEY,JSON.stringify(row));
+ if(!sameCash(readRwCashJournal(storage),row))throw new Error("RW_CASH_RECOVERY_STORAGE_FAILED");
+}
+export function beginRwCash(storage:RecoveryStorage,scopeKey:string,raw:unknown,enabled:boolean,now=new Date()){
+ if(!enabled)throw new Error("RW_CHECKOUT_NOT_RELEASED");
+ if(readRwCashJournal(storage))throw new Error("RW_CASH_RECOVERY_PENDING");
+ const row:RwCashJournal={version:1,scopeKey:scope(scopeKey),createdAt:now.toISOString(),intent:parseRwLiveCashIntent(raw),result:null};
+ saveCash(storage,row);return row;
+}
+/** No HTTP failure, timeout, changed session or mismatched reply may erase
+ * the journal. Recovery dispatches the exact original intent, never a new quote. */
+export async function submitRwCash(storage:RecoveryStorage,scopeKey:string,enabled:boolean,post:(intent:CashIntent)=>Promise<unknown>){
+ if(!enabled)throw new Error("RW_CHECKOUT_NOT_RELEASED");
+ const row=readRwCashJournal(storage);
+ if(!row||row.scopeKey!==scope(scopeKey))throw new Error("RW_CASH_RECOVERY_SCOPE_DENIED");
+ if(row.result)return row.result;
+ const result=parseRwCashRpcResult(await post(row.intent),row.intent);
+ if(!sameCash(readRwCashJournal(storage),row))throw new Error("RW_CASH_RECOVERY_CONFLICT");
+ saveCash(storage,{...row,result});
+ return result;
+}
+/** Explicit acknowledgement of a durable confirmed result only. */
+export function acknowledgeRwCash(storage:RecoveryStorage,scopeKey:string,requestId:string){
+ const row=readRwCashJournal(storage);
+ if(!row||row.scopeKey!==scope(scopeKey)||!row.result||row.intent.requestId!==rwUuid(requestId).toLowerCase())throw new Error("RW_CASH_RECOVERY_NOT_CONFIRMED");
+ storage.removeItem(RW_CASH_RECOVERY_KEY);
+ if(readRwCashJournal(storage)!==null)throw new Error("RW_CASH_RECOVERY_STORAGE_FAILED");
 }
