@@ -1,6 +1,7 @@
 "use client";
 import {useState,useRef,useSyncExternalStore} from "react";
 import {parseLiveRwQuote,type LiveRwRule} from "@/lib/retail-wholesale/live-checkout";
+import {parseRwObservedStatus,type RwObservedStatus,parseRwReconciliationRequest} from "@/lib/retail-wholesale/live-reconciliation";
 import {priceMinor} from "@/lib/retail-wholesale/sales-preview";
 import {rwCashWriteReleaseAllowed,parseRwLiveCashIntent} from "@/lib/retail-wholesale/live-cash-contract";
 import {RW_CASH_RECOVERY_KEY,RW_CASH_RECOVERY_LOCK,decodeRwCashJournal,readRwCashJournal,readRwCashGeneration,beginRwCash,submitRwCash,acknowledgeRwCash} from "@/lib/retail-wholesale/checkout-recovery";
@@ -14,8 +15,9 @@ type Line=ReturnType<typeof parseLiveRwQuote>["lines"][number];
 type CartLine=Line&{name:string;sku:string};
 type Quote={generation:string|null;total:number;vat:number;vatDisabled:boolean;policyId:string;policyRevision:string;input:ReturnType<typeof parseLiveRwQuote>};
 const units={piece:"ชิ้น",pack:"แพ็ก",carton:"ลัง"} as const;
-export function RwLiveQuotePanel({scopeKey,cashEnabled}:{scopeKey:string;cashEnabled:boolean}){
+export function RwLiveQuotePanel({scopeKey,cashEnabled,exclusive=false}:{scopeKey:string;cashEnabled:boolean;exclusive?:boolean}){
  const [sku,setSku]=useState(""),[qty,setQty]=useState("1"),[unit,setUnit]=useState<Line["unit"]>("piece"),[mode,setMode]=useState<"retail"|"wholesale">("retail"),[cart,setCart]=useState<CartLine[]>([]),[quoted,setQuoted]=useState<Quote|null>(null),[received,setReceived]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false);
+ const [lookup,setLookup]=useState(""),[observed,setObserved]=useState<RwObservedStatus|null>(null),[recent,setRecent]=useState<{requestId:string;createdAt:string}[]>([]);
  const running=useRef(false);
  const raw=useSyncExternalStore(subscribe,snapshot,serverSnapshot);
  let journal:ReturnType<typeof decodeRwCashJournal>=null,storageError=false;
@@ -73,8 +75,18 @@ export function RwLiveQuotePanel({scopeKey,cashEnabled}:{scopeKey:string;cashEna
   await submitRwCash(localStorage,scopeKey,enabled,i=>request("view=cash",i));
   setCart([]);setQuoted(null);setReceived("");
  }));}
+ function reconcile(requestId:string){void run(async()=>{
+  setObserved(null);
+  const input=parseRwReconciliationRequest({requestId:requestId.trim()});
+  setObserved(parseRwObservedStatus(await request("view=reconcile",input),input.requestId));
+ });}
+ function loadRecent(){void run(async()=>{
+  const r=await request("view=recent");
+  if(r.readOnly!==true||!Array.isArray(r.items)||r.items.length>20)throw new Error("RW_RECONCILE_UNKNOWN");
+  setRecent(r.items.map((x:{requestId:unknown;createdAt:unknown})=>({requestId:parseRwReconciliationRequest({requestId:x.requestId}).requestId,createdAt:typeof x.createdAt==="string"?x.createdAt:""})));
+ });}
  function ack(requestId:string){void run(()=>locked(async()=>{acknowledgeRwCash(localStorage,scopeKey,requestId);setQuoted(null);}));}
- return <details className="absolute right-3 top-3 z-30 max-h-[80vh] w-96 max-w-[95vw] overflow-auto rounded border bg-white p-3 text-sm text-slate-900 shadow">
+ return <details open={exclusive?true:undefined} className={exclusive?"h-full w-full overflow-auto rounded border bg-white p-4 text-sm text-slate-900":"absolute right-3 top-3 z-30 max-h-[80vh] w-96 max-w-[95vw] overflow-auto rounded border bg-white p-3 text-sm text-slate-900 shadow"}>
   <summary className="cursor-pointer font-semibold">RW ตะกร้าค้าปลีก / ค้าส่ง</summary>
   {!enabled&&<p className="my-2 text-xs text-amber-800">ตรวจราคาได้เท่านั้น — ยังไม่เปิดรับเงินจริง ไม่ตัดสต๊อก ไม่พิมพ์ใบเสร็จ</p>}
   {storageError&&<p role="alert">ตรวจสอบที่เก็บธุรกรรมไม่ได้ — ระงับการใช้งาน</p>}
@@ -84,6 +96,18 @@ export function RwLiveQuotePanel({scopeKey,cashEnabled}:{scopeKey:string;cashEna
    <p>ยอด {money(activeJournal.intent.expectedMinor)} บาท</p>
    {activeJournal.result?<><p role="status">ยืนยันแล้ว: {activeJournal.result.orderId} · ทอน {money(activeJournal.result.changeMinor)} บาท</p><button disabled={busy} onClick={()=>ack(activeJournal.intent.requestId)}>รับทราบผล</button></>:<><p role="alert">ยังไม่ทราบผล ห้ามรับเงินหรือสร้างรายการซ้ำ</p><button disabled={!enabled||busy} onClick={retry}>ตรวจผลด้วยคำขอเดิม</button></>}
   </div>}
+  <section className="my-2 grid gap-2 rounded border p-2">
+   <h3 className="font-semibold">ตรวจสอบธุรกรรมจาก Server (อ่านอย่างเดียว)</h3>
+   <p className="text-xs">เฉพาะผู้ใช้งานและเครื่องเดิมในสาขานี้ แม้เปลี่ยน Session ไม่ส่งคำสั่งรับเงิน ไม่ล้างรายการค้าง</p>
+   <label>Request ID <input className="w-full rounded border p-1" maxLength={36} value={lookup} onChange={e=>{setLookup(e.target.value);setObserved(null);}}/></label>
+   <button disabled={busy||!lookup.trim()} onClick={()=>reconcile(lookup)}>ตรวจสอบสถานะ</button>
+   {activeJournal&&<button disabled={busy} onClick={()=>reconcile(activeJournal.intent.requestId)}>ตรวจสอบรายการค้างจาก Server</button>}
+   <button disabled={busy} onClick={loadRecent}>ค้นหารายการล่าสุด 20 รายการ</button>
+   <ul>{recent.map(x=><li key={x.requestId}><button disabled={busy} className="break-all text-left underline" onClick={()=>{setLookup(x.requestId);reconcile(x.requestId);}}>{x.createdAt} · {x.requestId}</button></li>)}</ul>
+   {observed&&<div role="status" className="break-all">
+    {observed.status==="observed_paid"?<>พบหลักฐานชำระ {money(observed.paidMinor!)} บาท · Order {observed.orderId} — ต้องตรวจรับก่อนปิดรายการค้าง</>:observed.status==="review_required"?"ข้อมูลไม่สอดคล้อง ต้องให้ผู้ดูแลตรวจสอบ":"ไม่พบหลักฐานที่ตรวจสอบได้ — ไม่ได้แปลว่ารายการล้มเหลว"}
+   </div>}
+  </section>
   <form className="grid gap-2" onSubmit={e=>{e.preventDefault();add();}}>
    <fieldset disabled={blocked} className="grid gap-2">
     <label>SKU <input className="w-full rounded border p-1" required maxLength={100} value={sku} onChange={e=>setSku(e.target.value)}/></label>

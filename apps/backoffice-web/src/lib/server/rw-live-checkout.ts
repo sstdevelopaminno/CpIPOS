@@ -1,5 +1,6 @@
 import "server-only";
 import {createHash} from "node:crypto";
+import {parseRwReconciliationRequest,reconcileRwObservation,rwExclusiveCashAllowed} from "@/lib/retail-wholesale/live-reconciliation";
 import {requirePermission,type PosSessionScope} from "@/lib/pos-session-guard";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 import {liveRwCheckoutReadsEnabled,parseLiveRwTax,strictLiveRwRule,quoteLiveRwCart,parseLiveRwQuote} from "@/lib/retail-wholesale/live-checkout";
@@ -70,7 +71,7 @@ export async function readLiveRwSku(c:Context,sku:string){
 /** Real RPC binding. The source-level lock intentionally prevents dispatch in
  * this release. Never fall back to shared order/payment endpoints. */
 export async function writeLiveRwCash(c:Context,raw:unknown){
- if(!rwCashWriteReleaseAllowed())throw new LiveRwCheckoutError("RW_CHECKOUT_NOT_RELEASED",503);
+ if(!rwCashWriteReleaseAllowed()||!rwExclusiveCashAllowed())throw new LiveRwCheckoutError("RW_CHECKOUT_NOT_RELEASED",503);
  let x:ReturnType<typeof parseRwLiveCashIntent>;try{x=parseRwLiveCashIntent(raw);}catch{throw new LiveRwCheckoutError("RW_LIVE_INVALID_INPUT",422);}
  const {db,session:s}=c;
  const release=await db.from("rw_checkout_release").select("checkout_enabled,payment_enabled,document_enabled,print_enabled").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).abortSignal(AbortSignal.timeout(5000)).maybeSingle();
@@ -80,4 +81,31 @@ export async function writeLiveRwCash(c:Context,raw:unknown){
  const result=await db.rpc("rw_checkout_cash_v1",rwCashRpcArguments(s,x)).abortSignal(AbortSignal.timeout(15000));
  if(result.error)throw new LiveRwCheckoutError("RW_LIVE_RESULT_UNKNOWN",503);
  try{return parseRwCashRpcResult(result.data,x);}catch{throw new LiveRwCheckoutError("RW_LIVE_RESULT_UNKNOWN",503);}
+}
+
+/** Read only; current authorization must be valid, but historical session may differ.
+ * Restrict to the same actor and device, even for owners. No writer invocation. */
+export async function readLiveRwReconciliation(c:Context,raw:unknown){
+ let input:ReturnType<typeof parseRwReconciliationRequest>;
+ try{input=parseRwReconciliationRequest(raw);}catch{throw new LiveRwCheckoutError("RW_LIVE_INVALID_INPUT",422);}
+ const {db,session:s}=c,requestId=input.requestId;
+ const scope={tenantId:s.tenant_id,branchId:s.branch_id,actorId:s.user_id,deviceId:s.device_id!};
+ const q=await db.from("rw_checkout_quotes").select("tenant_id,branch_id,request_id,order_id,actor_id,session_id,device_id,shift_id,vat_mode,vat_minor,gross_minor,net_minor,discount_minor,payable_minor").eq("tenant_id",scope.tenantId).eq("branch_id",scope.branchId).eq("actor_id",scope.actorId).eq("device_id",scope.deviceId).eq("request_id",requestId).abortSignal(AbortSignal.timeout(5000)).maybeSingle();
+ if(q.error)return unavailable();
+ if(!q.data)return {status:"unknown",requestId} as const;
+ const [t,o,p]=await Promise.all([
+  db.from("rw_checkout_tenders").select("tenant_id,branch_id,request_id,payment_group_key,cash_minor,transfer_minor,received_minor,change_minor").eq("tenant_id",scope.tenantId).eq("branch_id",scope.branchId).eq("request_id",requestId).abortSignal(AbortSignal.timeout(5000)).maybeSingle(),
+  db.from("orders").select("tenant_id,branch_id,id,request_id,status,cashier_user_id,pos_session_id,shift_id,grand_total,paid_total,tax_total,cash_received,change_amount").eq("tenant_id",scope.tenantId).eq("branch_id",scope.branchId).eq("id",q.data.order_id).eq("cashier_user_id",scope.actorId).abortSignal(AbortSignal.timeout(5000)).maybeSingle(),
+  db.from("payments").select("tenant_id,branch_id,order_id,status,method,request_group_id,pos_session_id,shift_id,amount").eq("tenant_id",scope.tenantId).eq("branch_id",scope.branchId).eq("order_id",q.data.order_id).limit(2).abortSignal(AbortSignal.timeout(5000))
+ ]);
+ if(t.error||o.error||p.error)return unavailable();
+ return reconcileRwObservation(scope,requestId,q.data,t.data,o.data,p.data);
+}
+/** Bounded discovery when the browser lost its Request ID. These are only
+ * historical identifiers, not pending intents or proof of successful payment. */
+export async function listLiveRwRecent(c:Context){
+ const {db,session:s}=c;
+ const r=await db.from("rw_checkout_quotes").select("request_id,created_at").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("actor_id",s.user_id).eq("device_id",s.device_id!).order("created_at",{ascending:false}).order("request_id",{ascending:false}).limit(20).abortSignal(AbortSignal.timeout(5000));
+ if(r.error)return unavailable();
+ return {items:(r.data??[]).map(x=>({requestId:parseRwReconciliationRequest({requestId:x.request_id}).requestId,createdAt:x.created_at})),readOnly:true};
 }
