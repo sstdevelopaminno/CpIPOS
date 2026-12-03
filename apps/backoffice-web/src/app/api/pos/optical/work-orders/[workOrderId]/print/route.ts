@@ -97,5 +97,9 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
    }
    if(!statuses.length||statuses.some(status=>status==="failed"))return reject("optical_print_outcome_unverified","ตรวจสอบคิวและกระดาษก่อนสั่งพิมพ์อีกครั้ง",409);
    return ok({queued:statuses.length,statuses});
- }catch(e){return errorResponse(e);}
+ }catch(e){
+   const response=errorResponse(e);
+   if(!enqueueAttempted)response.headers.set("X-Optical-Print-State","not-enqueued");
+   return response;
+ }
 }
