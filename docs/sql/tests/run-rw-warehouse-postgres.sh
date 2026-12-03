@@ -77,6 +77,7 @@ bash docs/sql/tests/run-rw-credit-concurrency.sh
 "${PSQL[@]}" -f docs/sql/rw-canonical-rpc-test-candidate.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-canonical-rpc-assertions.sql
 bash docs/sql/tests/run-rw-canonical-stock-concurrency.sh
+"${PSQL[@]}" -f docs/sql/tests/rw-canonical-fiscal-assertions.sql
 
 # Separate synthetic database; candidate is not applied to any live system.
 "${PSQL[@]}" -c 'create database support_dine_in_test'

@@ -10,7 +10,7 @@ declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-00
  req uuid:='00000000-0000-0000-0000-000000000902';pay uuid:='00000000-0000-0000-0000-000000000903'; oid uuid; r jsonb; legacy record;
  lines jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000041","quantity":1,"unit":"carton","revision":"2026-11-29T00:00:00Z"}]';
 begin
- if has_function_privilege('authenticated','public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text)','EXECUTE') then raise exception 'RW_BROWSER_GRANTED';end if;
+ if has_function_privilege('authenticated','public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text,jsonb)','EXECUTE') then raise exception 'RW_BROWSER_GRANTED';end if;
  begin perform public.rw_canonical_create_test(t,b,a,sh,req,lines,1);raise exception 'EXPECTED_FAILURE';
  exception when others then if sqlerrm<>'RW_QUOTE_TOTAL_MISMATCH' then raise;end if;end;
  begin perform public.rw_canonical_create_test(t,b,a,sh,req,replace(lines::text,'2026-11-29','2026-11-28')::jsonb,2400);raise exception 'EXPECTED_FAILURE';
@@ -45,7 +45,7 @@ begin
  then raise exception 'RW_ATOMIC_CHECKOUT_REPLAY';end if;
  if (select count(*) from public.payments where order_id=oid)<>1 or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>7
  then raise exception 'RW_ATOMIC_CHECKOUT_DUPLICATED';end if;
- if has_function_privilege('authenticated','public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text)','EXECUTE') then raise exception 'RW_BROWSER_GRANTED';end if;
+ if has_function_privilege('authenticated','public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,jsonb)','EXECUTE') then raise exception 'RW_BROWSER_GRANTED';end if;
  -- Explicit retail mode must not apply the wholesale threshold even at six pieces.
  begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000905',lines,2400,2400,'retail');raise exception 'EXPECTED_FAILURE';
  exception when others then if sqlerrm<>'RW_QUOTE_TOTAL_MISMATCH' then raise;end if;end;

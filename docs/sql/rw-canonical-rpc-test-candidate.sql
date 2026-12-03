@@ -1,9 +1,102 @@
 -- Candidate only, installed exclusively in rw_warehouse_test.
 begin;
 do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $guard$;
+-- Synthetic policy projection only: not tenant_tax_settings, not a live migration.
+create table public.rw_canonical_test_fiscal_policy (
+ id uuid primary key,tenant_id uuid not null references public.tenants(id),branch_id uuid references public.branches(id),
+ revision bigint not null check(revision>0),vat_mode text not null check(vat_mode in ('disabled','inclusive','exclusive')),
+ rate_bps integer not null check(rate_bps between 0 and 10000),max_discount_bps integer not null check(max_discount_bps between 0 and 10000),
+ check((vat_mode='disabled')=(rate_bps=0))
+);
+create unique index rw_test_fiscal_tenant on public.rw_canonical_test_fiscal_policy(tenant_id) where branch_id is null;
+create unique index rw_test_fiscal_branch on public.rw_canonical_test_fiscal_policy(tenant_id,branch_id) where branch_id is not null;
+alter table public.rw_canonical_test_fiscal_policy enable row level security;
+revoke all on public.rw_canonical_test_fiscal_policy from public,anon,authenticated,service_role;
+-- Row locking requires UPDATE privilege; grant only the nonfinancial revision column in the disposable fixture.
+grant select,update(revision) on public.rw_canonical_test_fiscal_policy to service_role;
+grant update(subtotal,discount_amount,tax_total,total_amount,grand_total,metadata) on public.orders to service_role;
+
+create function public.rw_fiscal_discount_test(p_base numeric,p_discount jsonb)
+returns numeric language plpgsql immutable security invoker set search_path=pg_catalog,public as $discount$
+declare n numeric;
+begin
+ if p_discount is null or p_discount='null'::jsonb then return 0;end if;
+ if jsonb_typeof(p_discount) is distinct from 'object' then raise exception 'RW_FISCAL_INVALID_DISCOUNT';end if;
+ if p_discount->>'kind'='amount' and p_discount ?& array['kind','minor'] and p_discount-array['kind','minor']='{}'::jsonb and jsonb_typeof(p_discount->'minor')='number' then
+  n:=(p_discount->>'minor')::numeric;
+ elsif p_discount->>'kind'='percent' and p_discount ?& array['kind','bps'] and p_discount-array['kind','bps']='{}'::jsonb and jsonb_typeof(p_discount->'bps')='number' then
+  n:=(p_discount->>'bps')::numeric;
+  if n<>trunc(n) or n not between 0 and 10000 then raise exception 'RW_FISCAL_INVALID_RATE';end if;
+  n:=round(p_base*n/10000);
+ else raise exception 'RW_FISCAL_INVALID_DISCOUNT';end if;
+ if n<>trunc(n) or n<0 or n>p_base then raise exception 'RW_FISCAL_DISCOUNT_EXCEEDS_BASE';end if;
+ return n;
+end $discount$;
+
+create function public.rw_fiscal_snapshot_test(p_tenant uuid,p_branch uuid,p_prepared jsonb,p_request jsonb)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $fiscal$
+declare policy public.rw_canonical_test_fiscal_policy%rowtype; vm text:='disabled'; rate numeric:=0; cap numeric:=0;
+ discounts jsonb:='{}'; bill numeric; gross numeric; line_cut numeric; discounted numeric; tax numeric; net numeric; due numeric; canonical_sub numeric; canonical_cut numeric; details jsonb;
+begin
+ if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ select * into policy from public.rw_canonical_test_fiscal_policy
+ where tenant_id=p_tenant and (branch_id=p_branch or branch_id is null)
+ order by (branch_id is not null) desc limit 1 for share;
+ if found then
+  if p_request is null or jsonb_typeof(p_request) is distinct from 'object' or not(p_request ?& array['policy_id','revision','bill_discount','line_discounts'])
+  or p_request-array['policy_id','revision','bill_discount','line_discounts']<>'{}'::jsonb
+  or jsonb_typeof(p_request->'policy_id') is distinct from 'string' or jsonb_typeof(p_request->'revision') is distinct from 'number'
+  or p_request->>'policy_id' is distinct from policy.id::text or (p_request->>'revision')::numeric is distinct from policy.revision::numeric
+  then raise exception 'RW_FISCAL_POLICY_CONFLICT';end if;
+  vm:=policy.vat_mode;rate:=policy.rate_bps;cap:=policy.max_discount_bps;
+  discounts:=p_request->'line_discounts';
+  if jsonb_typeof(discounts) is distinct from 'object' then raise exception 'RW_FISCAL_INVALID_DISCOUNT';end if;
+  if exists(select 1 from jsonb_object_keys(discounts) d(k) where not exists(select 1 from jsonb_array_elements(p_prepared) x where x->>'product_id'=d.k)) then raise exception 'RW_FISCAL_UNKNOWN_LINE';end if;
+ elsif p_request is not null then raise exception 'RW_FISCAL_POLICY_REQUIRED';end if;
+ select sum((x->>'base')::numeric*(x->>'price')::numeric),
+ sum(public.rw_fiscal_discount_test((x->>'base')::numeric*(x->>'price')::numeric,discounts->(x->>'product_id')))
+ into gross,line_cut from jsonb_array_elements(p_prepared) x;
+ bill:=public.rw_fiscal_discount_test(gross-line_cut,p_request->'bill_discount');
+ if (line_cut+bill)*10000>gross*cap then raise exception 'RW_FISCAL_DISCOUNT_LIMIT';end if;
+ discounted:=gross-line_cut-bill;
+ tax:=case vm when 'exclusive' then round(discounted*rate/10000) when 'inclusive' then round(discounted*rate/(10000+rate)) else 0 end;
+ net:=case when vm='inclusive' then discounted-tax else discounted end;
+ due:=net+tax;
+ if due not between 1 and 999999999999 then raise exception 'RW_FISCAL_INVALID_PAYABLE';end if;
+ -- Candidate projection for the legacy equation subtotal - discount + tax.
+ -- Inclusive catalog gross and gross discount remain in the fiscal snapshot.
+ canonical_sub:=case when vm='inclusive' then gross-round(gross*rate/(10000+rate)) else gross end;
+ canonical_cut:=canonical_sub-net;
+ if canonical_cut<0 then raise exception 'RW_FISCAL_INVALID_PROJECTION';end if;
+ with raw as (
+  select x->>'product_id' as id,(x->>'base')::numeric*(x->>'price')::numeric as amount,
+   public.rw_fiscal_discount_test((x->>'base')::numeric*(x->>'price')::numeric,discounts->(x->>'product_id')) as cut
+  from jsonb_array_elements(p_prepared) x
+ ), weights as (
+  select *,amount-cut as w,floor(bill*(amount-cut)/(gross-line_cut)) as share,
+   row_number() over(order by mod(bill*(amount-cut),gross-line_cut) desc,id collate "C") as rank from raw
+ ), allocated as (
+  select *,share+case when rank<=bill-sum(share) over() then 1 else 0 end as bill_cut from weights
+ ), tax_weights as (
+  select *,w-bill_cut as n,floor(tax*(w-bill_cut)/discounted) as tax_share,
+   row_number() over(order by mod(tax*(w-bill_cut),discounted) desc,id collate "C") as tax_rank from allocated
+ ), tax_alloc as (
+  select *,tax_share+case when tax_rank<=tax-sum(tax_share) over() then 1 else 0 end as line_tax from tax_weights
+ )
+ select jsonb_agg(jsonb_build_object('id',id,'grossMinor',amount,'lineDiscountMinor',cut,'billDiscountMinor',bill_cut,
+  'netBeforeTaxMinor',case when vm='inclusive' then n-line_tax else n end,'vatMinor',line_tax,
+  'grandTotalMinor',case when vm='exclusive' then n+line_tax else n end) order by id collate "C") into details from tax_alloc;
+ return jsonb_build_object('policyId',policy.id,'revision',policy.revision,'vat',jsonb_build_object('mode',vm,'rateBps',rate),
+  'subtotalMinor',gross,'lineDiscountMinor',line_cut,'billDiscountMinor',bill,'discountMinor',line_cut+bill,'discountedMinor',discounted,
+  'taxableBaseMinor',case when vm='disabled' then 0 else net end,'netBeforeTaxMinor',net,'vatMinor',tax,'grandTotalMinor',due,
+  'canonicalSubtotalMinor',canonical_sub,'canonicalDiscountMinor',canonical_cut,'checkoutEligible',true,'lines',details);
+end $fiscal$;
+revoke all on function public.rw_fiscal_discount_test(numeric,jsonb),public.rw_fiscal_snapshot_test(uuid,uuid,jsonb,jsonb) from public,anon,authenticated;
+grant execute on function public.rw_fiscal_discount_test(numeric,jsonb),public.rw_fiscal_snapshot_test(uuid,uuid,jsonb,jsonb) to service_role;
+
 create table public.rw_canonical_test_quotes (
  tenant_id uuid not null,branch_id uuid not null,request_key text not null,actor uuid not null,shift_id uuid not null,
- payload jsonb not null,total_minor bigint not null check(total_minor>0),price_mode text not null check(price_mode in ('retail','wholesale')),primary key(tenant_id,branch_id,request_key)
+ payload jsonb not null,total_minor bigint not null check(total_minor>0),price_mode text not null check(price_mode in ('retail','wholesale')),fiscal_request jsonb,fiscal_snapshot jsonb not null,primary key(tenant_id,branch_id,request_key)
 );
 create table public.rw_canonical_test_quote_lines (
  tenant_id uuid not null,branch_id uuid not null,request_key text not null,product_id uuid not null,ingredient_id uuid not null,
@@ -206,11 +299,11 @@ end;
 $function$;
 
 
-create function public.rw_canonical_create_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_expected_minor bigint,p_price_mode text default 'wholesale')
+create function public.rw_canonical_create_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_expected_minor bigint,p_price_mode text default 'wholesale',p_fiscal_request jsonb default null)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $create$
 declare k text:='rw-test:'||p_id::text; q public.rw_canonical_test_quotes%rowtype; p public.products%rowtype; stock public.ingredients%rowtype;
  item jsonb; pid uuid; iid uuid; qty numeric; mult numeric; base numeric; retail numeric; wholesale numeric; minimum numeric; selected numeric;
- total numeric:=0; cost numeric; prepared jsonb:='[]'; canonical jsonb:='[]'; result record; o public.orders%rowtype;
+ total numeric:=0; cost numeric; prepared jsonb:='[]'; canonical jsonb:='[]'; result record; o public.orders%rowtype; fiscal jsonb; due numeric;
 begin
  if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
  perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,false);
@@ -221,11 +314,11 @@ begin
  perform pg_advisory_xact_lock(hashtextextended('rw-canonical:'||p_tenant::text||':'||p_branch::text||':'||k,0));
  select * into q from public.rw_canonical_test_quotes where tenant_id=p_tenant and branch_id=p_branch and request_key=k;
  if found then
-  if q.actor<>p_actor or q.shift_id<>p_shift or q.payload<>p_lines or q.total_minor<>p_expected_minor or q.price_mode is distinct from p_price_mode then raise exception 'REQUEST_CONFLICT';end if;
+  if q.actor<>p_actor or q.shift_id<>p_shift or q.payload<>p_lines or q.total_minor<>p_expected_minor or q.price_mode is distinct from p_price_mode or q.fiscal_request is distinct from p_fiscal_request then raise exception 'REQUEST_CONFLICT';end if;
   select * into o from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id=k;
   if not found then raise exception 'RW_CANONICAL_LINK_MISSING';end if;
   -- Reconcile persisted line/movement evidence, not today's stock balance.
-  if o.shift_id<>q.shift_id or o.grand_total*100<>q.total_minor or o.tax_total<>0
+  if o.shift_id<>q.shift_id or o.grand_total*100<>q.total_minor or o.tax_total*100<>(q.fiscal_snapshot->>'vatMinor')::numeric or o.subtotal*100<>(q.fiscal_snapshot->>'canonicalSubtotalMinor')::numeric or o.discount_amount*100<>(q.fiscal_snapshot->>'canonicalDiscountMinor')::numeric or o.gp_amount<>0 or o.total_amount*100<>q.total_minor or o.metadata->'rw_fiscal_snapshot' is distinct from q.fiscal_snapshot
   or (select count(*) from public.order_items where tenant_id=p_tenant and branch_id=p_branch and order_id=o.id)<>jsonb_array_length(q.payload)
   or (select count(*) from public.stock_movements where tenant_id=p_tenant and branch_id=p_branch and ref_table='orders' and ref_id=o.id and movement_type='sale_deduction')<>jsonb_array_length(q.payload)
   or (select count(*) from public.rw_canonical_test_quote_lines where tenant_id=p_tenant and branch_id=p_branch and request_key=k)<>jsonb_array_length(q.payload)
@@ -279,14 +372,24 @@ begin
   prepared:=prepared||jsonb_build_array(jsonb_build_object('product_id',pid,'ingredient_id',iid,'revision',p.updated_at,'base',base,'price',selected,'cost',cost,'stock_before',stock.quantity_on_hand));
   canonical:=canonical||jsonb_build_array(jsonb_build_object('product_id',pid,'quantity',base,'unit_price',selected/100));
  end loop;
- if total<>p_expected_minor then raise exception 'RW_QUOTE_TOTAL_MISMATCH';end if;
- insert into public.rw_canonical_test_quotes values(p_tenant,p_branch,k,p_actor,p_shift,p_lines,total::bigint,p_price_mode);
+ fiscal:=public.rw_fiscal_snapshot_test(p_tenant,p_branch,prepared,p_fiscal_request);
+ due:=(fiscal->>'grandTotalMinor')::numeric;
+ if due<>p_expected_minor then raise exception 'RW_QUOTE_TOTAL_MISMATCH';end if;
+ insert into public.rw_canonical_test_quotes values(p_tenant,p_branch,k,p_actor,p_shift,p_lines,due::bigint,p_price_mode,p_fiscal_request,fiscal);
  insert into public.rw_canonical_test_quote_lines
  select p_tenant,p_branch,k,(x->>'product_id')::uuid,(x->>'ingredient_id')::uuid,(x->>'revision')::timestamptz,(x->>'base')::numeric::bigint,(x->>'price')::numeric::bigint,(x->>'cost')::numeric::bigint from jsonb_array_elements(prepared) x;
  select * into strict result from public.create_pos_order_tx(p_tenant,p_branch,p_shift,p_actor,'takeaway','pos',null,null,null,null,total/100,0,0,p_items=>canonical,p_request_id=>k);
  if result.duplicate_request then raise exception 'RW_UNLINKED_CANONICAL_REPLAY';end if;
+ -- Captured create RPC has no tax parameter. Finalize within this same transaction, before payment.
+ update public.orders set subtotal=(fiscal->>'canonicalSubtotalMinor')::numeric/100,
+ discount_amount=(fiscal->>'canonicalDiscountMinor')::numeric/100,tax_total=(fiscal->>'vatMinor')::numeric/100,
+ total_amount=due/100,grand_total=due/100,metadata=metadata||jsonb_build_object('rw_fiscal_snapshot',fiscal)
+ where id=result.order_id and tenant_id=p_tenant and branch_id=p_branch and status='queued';
+ if not found then raise exception 'RW_FISCAL_SNAPSHOT_WRITE_FAILED';end if;
  select * into strict o from public.orders where id=result.order_id and tenant_id=p_tenant and branch_id=p_branch;
- if o.shift_id<>p_shift or o.subtotal*100<>total or o.grand_total*100<>total or o.tax_total<>0 or o.status<>'queued'
+ if o.shift_id<>p_shift or o.subtotal*100<>(fiscal->>'canonicalSubtotalMinor')::numeric or o.grand_total*100<>due
+ or o.tax_total*100<>(fiscal->>'vatMinor')::numeric or o.discount_amount*100<>(fiscal->>'canonicalDiscountMinor')::numeric
+ or o.total_amount*100<>due or o.gp_amount<>0 or o.metadata->'rw_fiscal_snapshot' is distinct from fiscal or o.status<>'queued'
  or (select coalesce(sum(line_total),0)*100 from public.order_items where tenant_id=p_tenant and branch_id=p_branch and order_id=o.id)<>total
  or (select count(*) from public.order_items where tenant_id=p_tenant and branch_id=p_branch and order_id=o.id)<>jsonb_array_length(p_lines)
  or (select count(*) from public.stock_movements where tenant_id=p_tenant and branch_id=p_branch and ref_table='orders' and ref_id=o.id and movement_type='sale_deduction')<>jsonb_array_length(p_lines)
@@ -294,7 +397,7 @@ begin
  or exists(select 1 from public.rw_canonical_test_quote_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.request_key=k
  and (select count(*) from public.stock_movements m where m.tenant_id=p_tenant and m.branch_id=p_branch and m.ref_table='orders' and m.ref_id=o.id and m.ingredient_id=l.ingredient_id and m.movement_type='sale_deduction' and m.quantity_delta=-l.base_quantity)<>1)
  then raise exception 'RW_CANONICAL_RECONCILIATION_FAILED';end if;
- return jsonb_build_object('order_id',o.id,'total_minor',total,'duplicate',false);
+ return jsonb_build_object('order_id',o.id,'total_minor',due,'duplicate',false);
 end $create$;
 
 create function public.rw_canonical_pay_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_order uuid,p_id uuid,p_method text,p_expected_minor bigint)
@@ -308,7 +411,7 @@ begin
  select * into o from public.orders where tenant_id=p_tenant and branch_id=p_branch and id=p_order;
  if not found then raise exception 'ORDER_NOT_FOUND';end if;
  select * into q from public.rw_canonical_test_quotes where tenant_id=p_tenant and branch_id=p_branch and request_key=o.request_id;
- if not found or q.total_minor<>p_expected_minor or o.grand_total*100<>q.total_minor or o.tax_total<>0 then raise exception 'RW_PAYMENT_TOTAL_MISMATCH';end if;
+ if not found or q.total_minor<>p_expected_minor or o.grand_total*100<>q.total_minor or o.tax_total*100<>(q.fiscal_snapshot->>'vatMinor')::numeric or o.subtotal*100<>(q.fiscal_snapshot->>'canonicalSubtotalMinor')::numeric or o.discount_amount*100<>(q.fiscal_snapshot->>'canonicalDiscountMinor')::numeric or o.gp_amount<>0 or o.total_amount*100<>q.total_minor or o.metadata->'rw_fiscal_snapshot' is distinct from q.fiscal_snapshot then raise exception 'RW_PAYMENT_TOTAL_MISMATCH';end if;
  payload:=jsonb_build_array(jsonb_build_object('method',p_method,'amount',q.total_minor::numeric/100));
  select * into prior from public.rw_canonical_test_payment_links where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order;
  if found then
@@ -328,11 +431,11 @@ begin
  then raise exception 'RW_PAYMENT_RECONCILIATION_FAILED';end if;
  return jsonb_build_object('order_id',p_order,'paid_minor',q.total_minor,'duplicate',false);
 end $pay$;
-revoke all on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) from public,anon,authenticated;
-grant execute on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) to service_role;
+revoke all on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text,jsonb),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) from public,anon,authenticated;
+grant execute on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text,jsonb),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) to service_role;
 -- Cash-only end-to-end rehearsal. Canonical create and payment must be in one
 -- transaction. Never install this function in a customer database.
-create function public.rw_canonical_cash_checkout_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_quote_minor bigint,p_tender_minor bigint,p_price_mode text default 'wholesale')
+create function public.rw_canonical_cash_checkout_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_quote_minor bigint,p_tender_minor bigint,p_price_mode text default 'wholesale',p_fiscal_request jsonb default null)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $cash$
 declare created jsonb; paid jsonb; oid uuid; snapshot_cost numeric;
 begin
@@ -341,7 +444,7 @@ begin
  if p_id is null or p_tender_minor is null or p_tender_minor<=0 then raise exception 'RW_INVALID_TENDER';end if;
  -- Both helpers serialize the same request/order. An exception from the
  -- payment step rolls back the created order, quote and stock movements.
- created:=public.rw_canonical_create_test(p_tenant,p_branch,p_actor,p_shift,p_id,p_lines,p_quote_minor,p_price_mode);
+ created:=public.rw_canonical_create_test(p_tenant,p_branch,p_actor,p_shift,p_id,p_lines,p_quote_minor,p_price_mode,p_fiscal_request);
  oid:=(created->>'order_id')::uuid;
  paid:=public.rw_canonical_pay_test(p_tenant,p_branch,p_actor,oid,p_id,'cash',p_tender_minor);
  if (created->>'duplicate')::boolean is distinct from (paid->>'duplicate')::boolean
@@ -352,6 +455,6 @@ begin
  'paid_minor',(paid->>'paid_minor')::bigint,'cogs_snapshot_minor',snapshot_cost,'duplicate',(created->>'duplicate')::boolean,
  'gl_posted',false,'vat_verified',false,'synthetic',true);
 end $cash$;
-revoke all on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text) from public,anon,authenticated;
-grant execute on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text) to service_role;
+revoke all on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,jsonb) from public,anon,authenticated;
+grant execute on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,jsonb) to service_role;
 commit;
