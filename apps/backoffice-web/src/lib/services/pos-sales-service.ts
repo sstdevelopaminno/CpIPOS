@@ -7,6 +7,7 @@ import { attachOrderToTableSession } from "@/lib/services/table-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
 import { requireOpticalRetailEntitlement } from "@/lib/server/optical-entitlement";
+import { opticalCheckoutFailure } from "@/lib/optical/optical-checkout-guard";
 
 type RpcResult<T> = {
   data: T | null;
@@ -1478,8 +1479,7 @@ export async function executeCompletePosPaymentTransaction(args: {
     });
     if (isOptical) {
       // Do not fall back to restaurant recipes after an Optical payment RPC error.
-      return { ok: false as const, code: "optical_atomic_payment_failed", status: 409,
-        message: "Optical stock and payment could not be completed together. No fallback payment was made." };
+      return { ok: false as const, ...opticalCheckoutFailure(error.message) };
     }
     if (parsed.code === "rpc_not_available") {
       return executeCompletePosPaymentDirectFallback({ auth, input, requestGroupId });
