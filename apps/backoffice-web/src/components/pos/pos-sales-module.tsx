@@ -59,10 +59,15 @@ import { beginPosActionTrace, clearPosTraceEvents, endPosActionTrace, readPosTra
 import { naturalCompareTableCode } from "@/lib/table-management";
 import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-snapshot";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
+import { opticalUnavailableProduct,isOpticalPaymentReviewRequired,opticalPaymentOperatorMessage } from "@/lib/optical/optical-checkout-guard";
 import { isCashBillConflict, canRecoverCashBill } from "./features/cash-payment-recovery";
 import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
 
 const EXTRA_LAO_SALES_LABELS: Record<string,string> = {
+  "ตรวจสอบสต๊อก OPTICAL ไม่ได้ กรุณารีเฟรชก่อนรับเงิน":"ກວດສອບສາງ OPTICAL ບໍ່ໄດ້ ກະລຸນາໂຫຼດໃໝ່ກ່ອນຮັບເງິນ",
+  "สินค้าคงเหลือไม่เพียงพอ กรุณาแก้ไขตะกร้าก่อนรับเงิน":"ສິນຄ້າບໍ່ພໍ ກະລຸນາແກ້ໄຂກະຕ່າກ່ອນຮັບເງິນ",
+  "รายการสินค้าเปลี่ยนแปลง กรุณาตรวจสอบตะกร้าใหม่":"ລາຍການສິນຄ້າປ່ຽນແປງ ກະລຸນາກວດສອບກະຕ່າໃໝ່",
+  "ตรวจสอบบิลเดิมและเงินที่รับแล้วก่อนดำเนินการต่อ ห้ามรับเงินซ้ำ":"ກວດສອບບິນເດີມ ແລະ ເງິນທີ່ຮັບແລ້ວກ່ອນ ຫ້າມຮັບເງິນຊ້ຳ",
   "ไม่ทราบชื่อผู้ขาย": "ບໍ່ຮູ້ຊື່ຜູ້ຂາຍ",
   "ไม่ทราบสาขา": "ບໍ່ຮູ້ສາຂາ",
   "ร้านค้า": "ຮ້ານຄ້າ",
@@ -4594,6 +4599,8 @@ export function PosSalesModule({
     if (submitting || cancelBillSubmitting || cashSubmitting || transferSubmitting || receiptSaving || stockAdjusting) return;
     const nextPending = pendingPaymentQueue[0];
     if (!nextPending) return;
+    // Optical rejected/unknown payment outcomes require operator reconciliation, never background replay.
+    if (opticalRetailActive || startupMode==="optical_retail" || nextPending.idempotencyKey.startsWith("pos-optical-transfer-") || isOpticalPaymentReviewRequired(nextPending.last_error)) return;
     const queuedAtMs = new Date(nextPending.queued_at).getTime();
     const retryDelayMs = Math.min(30000, Math.max(1000, 1000 * 2 ** Math.min(6, nextPending.retry_count)));
     if (nextPending.retry_count > 0 && Number.isFinite(queuedAtMs) && nowMs() - queuedAtMs < retryDelayMs) {
@@ -4619,6 +4626,8 @@ export function PosSalesModule({
     isHydrated,
     isOnline,
     pendingPaymentQueue,
+    opticalRetailActive,
+    startupMode,
     submitting,
     cancelBillSubmitting,
     cashSubmitting,
@@ -7150,6 +7159,25 @@ export function PosSalesModule({
         : current);
     }
   }
+  async function verifyOpticalCheckoutStock(items:CartItem[]) {
+    const snapshot=await fetchJsonWithTimeout<{data:PosSalesSnapshot}&ApiErrorBody>(
+      "/api/pos/sales",{cache:"no-store"},12000,0);
+    const fresh=snapshot.body.data;
+    if(!snapshot.response.ok||snapshot.body.error||!fresh||
+       !posScope.tenantId||!posScope.branchId||fresh.tenant_id!==posScope.tenantId||
+       fresh.branch_id!==posScope.branchId||fresh.inventory_settings?.allow_negative_stock!==false||
+       !Array.isArray(fresh.products))
+      throw Error(localSaleLabel("ตรวจสอบสต๊อก OPTICAL ไม่ได้ กรุณารีเฟรชก่อนรับเงิน","Unable to verify Optical stock. Refresh before accepting payment."));
+    setProducts(fresh.products);
+    setAllowNegativeStock(false);
+    const unavailable=opticalUnavailableProduct(items,fresh.products);
+    if(unavailable){
+      const name=items.find(item=>item.product_id===unavailable)?.name??unavailable;
+      showOutOfStockNotice(name);
+      throw Error(localSaleLabel("สินค้าคงเหลือไม่เพียงพอ กรุณาแก้ไขตะกร้าก่อนรับเงิน","Insufficient stock. Correct the cart before accepting payment.")+": "+name);
+    }
+  }
+
   async function handleCheckout() {
     if (isBusy || checkoutRequestLockRef.current) return;
     if (opticalRetailActive && !posCurrencyResolved) {
@@ -7210,6 +7238,12 @@ export function PosSalesModule({
     pushSubmitMessage(text.submitting);
     let payload: PendingSubmit | null = null;
     try {
+      if(opticalRetailActive){
+        const signature=buildCartSignature(cartRef.current);
+        await verifyOpticalCheckoutStock(cartRef.current.map(item=>({...item})));
+        if(signature!==buildCartSignature(cartRef.current))
+          throw Error(localSaleLabel("รายการสินค้าเปลี่ยนแปลง กรุณาตรวจสอบตะกร้าใหม่","Cart changed. Review the items again."));
+      }
       const latestTaxSettings = await refreshTaxSettings();
     const effectiveTaxBreakdown = latestTaxSettings
       ? calculateClientTaxBreakdown(taxBaseTotal, latestTaxSettings)
@@ -7426,6 +7460,10 @@ export function PosSalesModule({
   }
 
   async function retryPendingPaymentSubmit() {
+    if(pendingPayment&&(opticalRetailActive||startupMode==="optical_retail"||pendingPayment.idempotencyKey.startsWith("pos-optical-transfer-")||isOpticalPaymentReviewRequired(pendingPayment.last_error))){
+      pushSubmitMessage(localSaleLabel("ตรวจสอบบิลเดิมและเงินที่รับแล้วก่อนดำเนินการต่อ ห้ามรับเงินซ้ำ","Review the original bill and money received before continuing. Do not collect payment twice."));
+      return;
+    }
     await runPendingPaymentRetry({
       hasPendingPayment: Boolean(pendingPayment),
       isBusy,
@@ -8315,7 +8353,7 @@ export function PosSalesModule({
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-idempotency-key": `pos-payment-${crypto.randomUUID()}`
+            "x-idempotency-key": opticalRetailActive ? `pos-optical-cash-${cashReviewOrder.order_id}` : `pos-payment-${crypto.randomUUID()}`
           },
           body: JSON.stringify({
             order_id: cashReviewOrder.order_id,
@@ -8373,7 +8411,7 @@ export function PosSalesModule({
             return;
           }
         }
-        throw new Error(body.error?.message ?? "Failed to complete payment.");
+        throw new Error(opticalRetailActive && body.error?.code ? `${body.error.code}: ${body.error.message??"Payment failed"}` : body.error?.message ?? "Failed to complete payment.");
       }
 
       const printQueued = Number(body.data?.print_jobs_queued ?? 0) > 0 || body.data?.print_jobs_deferred === true;
@@ -8388,6 +8426,7 @@ export function PosSalesModule({
       receiptErrorRef.current = printWarning;
       setReceiptError(printWarning);
       setBillPaymentMethod("cash");
+      if(opticalRetailActive)setReloadToken(current=>current+1);
       clearClosedBillUiState({ clearReceipt: false, tableId: cashReviewOrder.table_id ?? null, resetDelivery: true });
       pushSubmitMessage(`${text.receiptSaved}: ${cashReviewOrder.order_no}`);
       // Wake the scoped Windows print agent immediately after the server
@@ -8408,7 +8447,8 @@ export function PosSalesModule({
       setReceiptSession(null);
       setReceiptSaved(false);
       setReceiptError(message);
-      setCashError(message);
+      if(opticalRetailActive)setReloadToken(current=>current+1);
+      setCashError(opticalRetailActive?opticalPaymentOperatorMessage(message,lang):message);
       if (!receiptModalClosedRef.current) {
         setCashReviewOrder(cashReviewOrder);
         setCashReceivedInput(received.toFixed(2));
@@ -8522,9 +8562,15 @@ export function PosSalesModule({
       setTransferError(text.transferPaymentSettingsRequiredBody);
       return;
     }
+    if(opticalRetailActive&&!isOnline){setTransferError(text.stillOffline);return;}
+    const existingOpticalPayment=opticalRetailActive?pendingPaymentQueue.find(entry=>entry.payload.order_id===transferReviewOrder.order_id):undefined;
+    if(existingOpticalPayment){
+      setTransferError(localSaleLabel("ตรวจสอบบิลเดิมและเงินที่รับแล้วก่อนดำเนินการต่อ ห้ามรับเงินซ้ำ","Review the original bill and money received before continuing. Do not collect payment twice."));
+      return;
+    }
     if (isOnline) primeWindowsCheckoutPrint();
     const pendingPaymentEntry: PendingPaymentQueueItem = {
-      idempotencyKey: `pos-transfer-${crypto.randomUUID()}`,
+      idempotencyKey: opticalRetailActive ? `pos-optical-transfer-${transferReviewOrder.order_id}` : `pos-transfer-${crypto.randomUUID()}`,
       payload: {
         order_id: transferReviewOrder.order_id,
         order_no: transferReviewOrder.order_no,
@@ -8580,6 +8626,7 @@ export function PosSalesModule({
       receiptModalOpenedAtRef.current = Date.now();
       receiptErrorRef.current = null;
       await submitTransferPayment(pendingPaymentEntry, true);
+      if(opticalRetailActive)setReloadToken(current=>current+1);
       runPostPaymentSideEffects({
         ...paidTransferOrder,
         payment_method: "bank_transfer",
@@ -8594,9 +8641,10 @@ export function PosSalesModule({
       }
     } catch (transferPayError) {
       const rawMessage = transferPayError instanceof Error ? transferPayError.message : "Unknown error";
-      const message = localizeApiMessage(rawMessage);
+      const message = opticalRetailActive?opticalPaymentOperatorMessage(rawMessage,lang):localizeApiMessage(rawMessage);
       markPendingPaymentFailed(pendingPaymentEntry.idempotencyKey, rawMessage);
       markConnectivityFromError(transferPayError);
+      if(opticalRetailActive)setReloadToken(current=>current+1);
       setTransferError(message);
       pushSubmitMessage(message);
     } finally {
