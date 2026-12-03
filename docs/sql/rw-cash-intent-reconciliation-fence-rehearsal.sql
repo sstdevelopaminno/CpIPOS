@@ -1,7 +1,7 @@
 -- REVIEW ONLY. Run inside the existing disposable fixture transaction.
 -- No production migration or EXECUTE grants. Existing canonical writer remains unchanged.
 do $guard$ begin
- if current_database()<>'rw_warehouse_test' or not exists(select 1 from public.rw_checkout_release where approval_ref='SYNTHETIC writer' and checkout_enabled and payment_enabled) then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
+ if not (current_database()='rw_warehouse_test' or (current_database()='rw_cash_auth_test' and inet_server_addr() is not null and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database())='rw-cash-auth-disposable-v1')) or not exists(select 1 from public.rw_checkout_release where approval_ref='SYNTHETIC writer' and checkout_enabled and payment_enabled) then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
 end $guard$;
 create table public.rw_cash_intents_v1(
  tenant_id uuid not null,branch_id uuid not null,request_id uuid not null,
@@ -66,6 +66,18 @@ begin
  return jsonb_build_object('requestId',p_request,'registered',true,'duplicate',false);
 end $reg$;
 
+-- Append-only evidence for owner-attested uncommitted cancellation.
+create table public.rw_cash_cancel_audit_v1(
+ tenant_id uuid not null,branch_id uuid not null,request_id uuid not null,actor_id uuid not null,session_id uuid not null,device_id uuid not null,shift_id uuid not null,
+ request_hash text not null,reason text not null check(length(btrim(reason)) between 8 and 240),
+ cash_disposition text not null check(cash_disposition in ('not_received','returned_in_full')),
+ created_at timestamptz not null,
+ primary key(tenant_id,branch_id,request_id),
+ foreign key(tenant_id,branch_id,request_id) references public.rw_cash_intents_v1 on delete restrict
+);
+alter table public.rw_cash_cancel_audit_v1 enable row level security;
+revoke all on public.rw_cash_cancel_audit_v1 from public,anon,authenticated,service_role;
+
 create function public.rw_cash_reconcile_atomic_v1(p_tenant uuid,p_branch uuid,p_actor uuid,p_session uuid,p_request uuid)
 returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app as $status$
 declare s public.pos_sessions%rowtype;i public.rw_cash_intents_v1%rowtype;q public.rw_checkout_quotes%rowtype;t public.rw_checkout_tenders%rowtype;
@@ -74,6 +86,10 @@ begin
  s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
  select * into i from public.rw_cash_intents_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and actor_id=p_actor and device_id=s.device_id;
  if not found then return unknown_result;end if;
+ if exists(select 1 from public.rw_cash_cancel_audit_v1 c where c.tenant_id=p_tenant and c.branch_id=p_branch and c.request_id=p_request) then
+  if i.resolved_at is not null and exists(select 1 from public.rw_cash_cancel_audit_v1 c where c.tenant_id=p_tenant and c.branch_id=p_branch and c.request_id=p_request and c.request_hash=i.request_hash and c.created_at=i.resolved_at) and not exists(select 1 from public.rw_checkout_quotes where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request) and not exists(select 1 from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id='rw-live:'||p_request::text) then return jsonb_build_object('status','cancelled_uncommitted','requestId',p_request);end if;
+  return review_result;
+ end if;
  select * into q from public.rw_checkout_quotes where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
  if not found then
   if exists(select 1 from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id='rw-live:'||p_request::text) then return review_result;end if;
@@ -215,3 +231,101 @@ create trigger rw_exclusive_order_mutation_v1 before update or delete on public.
 create trigger rw_exclusive_payment_mutation_v1 before update or delete on public.payments for each row execute function app.rw_exclusive_mutation_fence_v1();
 create trigger rw_exclusive_item_mutation_v1 before update or delete on public.order_items for each row execute function app.rw_exclusive_mutation_fence_v1();
 revoke all on function app.rw_exclusive_mutation_fence_v1() from public,anon,authenticated,service_role;
+
+-- Owner only, same registered actor/device; separate from paid refund.
+-- Cash disposition is an operator attestation, not proof of physical cash.
+create function public.rw_cash_cancel_uncommitted_v1(p_tenant uuid,p_branch uuid,p_actor uuid,p_session uuid,p_request uuid,p_reason text,p_disposition text)
+returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app set lock_timeout='3s' as $cancel$
+declare s public.pos_sessions%rowtype;i public.rw_cash_intents_v1%rowtype;prior public.rw_cash_cancel_audit_v1%rowtype;v jsonb;stamp timestamptz;
+begin
+ if p_reason is null or length(btrim(p_reason)) not between 8 and 240 or p_disposition is null or p_disposition not in ('not_received','returned_in_full') then raise exception 'RW_CANCEL_INVALID';end if;
+ perform pg_advisory_xact_lock(hashtextextended('rw-checkout-lifecycle-v1:'||p_tenant::text,0));
+ -- Match writer's tenant/session lock order; full lifecycle concurrency remains a release gate.
+ perform 1 from public.rw_checkout_release where tenant_id=p_tenant and branch_id=p_branch and checkout_enabled and payment_enabled and not document_enabled and not print_enabled for share;
+ if not found then raise exception 'RW_CHECKOUT_NOT_RELEASED';end if;
+ perform 1 from public.tenants where id=p_tenant and is_active for update;
+ perform 1 from public.branches where id=p_branch and tenant_id=p_tenant and is_active for share;
+ perform 1 from public.tenant_subscription_contracts where tenant_id=p_tenant for share;
+ perform 1 from public.subscription_packages pkg where exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.package_id=pkg.id) order by pkg.id for share;
+ perform 1 from public.tenant_data_lifecycle where tenant_id=p_tenant for share;
+ perform 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.pos_sessions where id=p_session and tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
+ perform 1 from public.user_branch_roles where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ perform 1 from public.users_profiles where id=p_actor for share;
+ perform 1 from public.branch_devices where id=s.device_id and tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.pos_user_device_scopes where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ perform 1 from public.shifts where id=s.shift_id and tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.tenant_subscription_runtime where tenant_id=p_tenant for share;
+
+ s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
+ if s.role<>'owner' then raise exception 'RW_CANCEL_OWNER_REQUIRED';end if;
+ select * into i from public.rw_cash_intents_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and actor_id=p_actor and device_id=s.device_id for update;
+ if not found then raise exception 'RW_CANCEL_NOT_CONFIRMED';end if;
+ v:=public.rw_cash_reconcile_atomic_v1(p_tenant,p_branch,p_actor,p_session,p_request);
+ if v->>'status'='cancelled_uncommitted' then
+  select * into prior from public.rw_cash_cancel_audit_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
+  if not found or prior.reason<>btrim(p_reason) or prior.cash_disposition<>p_disposition then raise exception 'RW_CANCEL_CONFLICT';end if;
+  return v||jsonb_build_object('duplicate',true,'resolvedAt',prior.created_at);
+ end if;
+ if i.resolved_at is not null or v->>'status' is distinct from 'registered_unknown' then raise exception 'RW_CANCEL_NOT_CONFIRMED';end if;
+ if s.expires_at<=clock_timestamp() or not exists(select 1 from public.tenant_subscription_runtime where tenant_id=p_tenant and expires_at>clock_timestamp()) or not exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.status='active' and (c.ended_at is null or c.ended_at>clock_timestamp())) then raise exception 'RW_RECONCILE_SCOPE_DENIED';end if;
+ stamp:=clock_timestamp();
+ insert into public.rw_cash_cancel_audit_v1 values(p_tenant,p_branch,p_request,p_actor,p_session,s.device_id,s.shift_id,i.request_hash,btrim(p_reason),p_disposition,stamp);
+ update public.rw_cash_intents_v1 set resolved_at=stamp where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and resolved_at is null;
+ if not found then raise exception 'RW_CANCEL_CONFLICT';end if;
+ return jsonb_build_object('status','cancelled_uncommitted','requestId',p_request,'duplicate',false,'resolvedAt',stamp);
+end $cancel$;
+revoke all on function public.rw_cash_cancel_uncommitted_v1(uuid,uuid,uuid,uuid,uuid,text,text) from public,anon,authenticated,service_role;
+
+-- Paid reversal request is audit evidence only, never a refund or stock/GL write.
+create table public.rw_cash_reversal_review_v1(
+ tenant_id uuid not null,branch_id uuid not null,request_id uuid not null,order_id uuid not null,
+ actor_id uuid not null,session_id uuid not null,device_id uuid not null,shift_id uuid not null,
+ reason text not null check(length(btrim(reason)) between 8 and 240),evidence jsonb not null check(jsonb_typeof(evidence)='object'),created_at timestamptz not null,
+ primary key(tenant_id,branch_id,request_id),
+ foreign key(tenant_id,branch_id,request_id) references public.rw_cash_intents_v1 on delete restrict
+);
+alter table public.rw_cash_reversal_review_v1 enable row level security;
+revoke all on public.rw_cash_reversal_review_v1 from public,anon,authenticated,service_role;
+create function public.rw_cash_request_reversal_v1(p_tenant uuid,p_branch uuid,p_actor uuid,p_session uuid,p_request uuid,p_order uuid,p_reason text)
+returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app set lock_timeout='3s' as $review$
+declare s public.pos_sessions%rowtype;i public.rw_cash_intents_v1%rowtype;v jsonb;prior public.rw_cash_reversal_review_v1%rowtype;stamp timestamptz;
+begin
+ if p_reason is null or length(btrim(p_reason)) not between 8 and 240 or p_order is null then raise exception 'RW_REVERSAL_INVALID';end if;
+ perform pg_advisory_xact_lock(hashtextextended('rw-checkout-lifecycle-v1:'||p_tenant::text,0));
+ -- Match writer's tenant/session lock order; full lifecycle concurrency remains a release gate.
+ perform 1 from public.rw_checkout_release where tenant_id=p_tenant and branch_id=p_branch and checkout_enabled and payment_enabled and not document_enabled and not print_enabled for share;
+ if not found then raise exception 'RW_CHECKOUT_NOT_RELEASED';end if;
+ perform 1 from public.tenants where id=p_tenant and is_active for update;
+ perform 1 from public.branches where id=p_branch and tenant_id=p_tenant and is_active for share;
+ perform 1 from public.tenant_subscription_contracts where tenant_id=p_tenant for share;
+ perform 1 from public.subscription_packages pkg where exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.package_id=pkg.id) order by pkg.id for share;
+ perform 1 from public.tenant_data_lifecycle where tenant_id=p_tenant for share;
+ perform 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.pos_sessions where id=p_session and tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
+ perform 1 from public.user_branch_roles where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ perform 1 from public.users_profiles where id=p_actor for share;
+ perform 1 from public.branch_devices where id=s.device_id and tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.pos_user_device_scopes where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ perform 1 from public.shifts where id=s.shift_id and tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.tenant_subscription_runtime where tenant_id=p_tenant for share;
+
+ s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
+ if s.role<>'owner' then raise exception 'RW_REVERSAL_OWNER_REQUIRED';end if;
+ select * into i from public.rw_cash_intents_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and actor_id=p_actor and device_id=s.device_id for update;
+ if not found then raise exception 'RW_REVERSAL_NOT_CONFIRMED';end if;
+ v:=public.rw_cash_reconcile_atomic_v1(p_tenant,p_branch,p_actor,p_session,p_request);
+ if v->>'status' is distinct from 'snapshot_paid' or v->>'orderId' is distinct from p_order::text then raise exception 'RW_REVERSAL_NOT_CONFIRMED';end if;
+ if s.expires_at<=clock_timestamp() or not exists(select 1 from public.tenant_subscription_runtime where tenant_id=p_tenant and expires_at>clock_timestamp()) or not exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.status='active' and (c.ended_at is null or c.ended_at>clock_timestamp())) then raise exception 'RW_RECONCILE_SCOPE_DENIED';end if;
+ select * into prior from public.rw_cash_reversal_review_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
+ if found then
+  if prior.reason<>btrim(p_reason) or prior.evidence is distinct from v then raise exception 'RW_REVERSAL_CONFLICT';end if;
+  return jsonb_build_object('status','reversal_review_required','requestId',p_request,'orderId',p_order,'duplicate',true,'createdAt',prior.created_at);
+ end if;
+ stamp:=clock_timestamp();
+ insert into public.rw_cash_reversal_review_v1 values(p_tenant,p_branch,p_request,p_order,p_actor,p_session,s.device_id,s.shift_id,btrim(p_reason),v,stamp);
+ return jsonb_build_object('status','reversal_review_required','requestId',p_request,'orderId',p_order,'duplicate',false,'createdAt',stamp);
+end $review$;
+revoke all on function public.rw_cash_request_reversal_v1(uuid,uuid,uuid,uuid,uuid,uuid,text) from public,anon,authenticated,service_role;

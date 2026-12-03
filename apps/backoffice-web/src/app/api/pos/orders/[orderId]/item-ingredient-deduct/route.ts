@@ -1,3 +1,4 @@
+import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import type { OrderType } from "@pos/shared-types";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { appendAuditLog } from "@/lib/audit-log";
@@ -151,6 +152,8 @@ export async function GET(req: Request, context: { params: Promise<{ orderId: st
 export async function POST(req: Request, context: { params: Promise<{ orderId: string }> }) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "sales:enter" });
+    const rwFence=await checkRwLegacyWriteFence(auth.tenantId,auth.branchId);
+    if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
     const supabase = getSupabaseServiceClient();
     const { orderId } = await context.params;
     const parsed = validatePosItemIngredientAdjustment(await req.json().catch(() => null));

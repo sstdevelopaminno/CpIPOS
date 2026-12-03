@@ -56,3 +56,47 @@ test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_checkout_quotes q join
 test "$("${PSQL[@]}" -Atc "select quantity_on_hand=6 from public.ingredients where id='00000000-0000-0000-0000-000000000051'")" = t
 test "$("${PSQL[@]}" -Atc "select revoked_at is not null from public.pos_sessions where id='$session'")" = t
 echo 'RW ACTUAL CASH RPC / SESSION REVOCATION CONCURRENCY PASSED'
+
+# Existing authorization race finished. Re-enable only the synthetic session.
+"${PSQL[@]}" -c "update public.pos_sessions set revoked_at=null where id='$session'"
+# Install rehearsal SQL in the marked clone only (not tracked migrations).
+"${PSQL[@]}" -f docs/sql/rw-cash-intent-reconciliation-fence-rehearsal.sql
+scope="'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000031','$session'"
+cancel_req="00000000-0000-0000-0000-0000000009e1"
+paid_req="00000000-0000-0000-0000-0000000009e2"
+register(){ local id="$1"; local statement="${rpc//$request/$id}"; statement="${statement/rw_checkout_cash_v1/rw_cash_register_intent_v1}"; "${PSQL[@]}" -c "$statement"; }
+cancel_sql(){ printf "select public.rw_cash_cancel_uncommitted_v1(%s,'%s','Fixture cash checked','not_received');" "$scope" "$1"; }
+register "$cancel_req"
+PGAPPNAME=rw_cancel_first "${PSQL[@]}" -c "begin;$(cancel_sql "$cancel_req")select pg_sleep(2);commit;" >"$tmp/cancel-first" 2>&1 &
+first=$!
+wait_event rw_cancel_first "wait_event='PgSleep'"
+PGAPPNAME=rw_writer_after_cancel "${PSQL[@]}" -c "${rpc//$request/$cancel_req}" >"$tmp/writer-after-cancel" 2>&1 &
+second=$!
+wait_event rw_writer_after_cancel "wait_event_type='Lock' and cardinality(pg_blocking_pids(pid))>0"
+wait "$first";first=""
+if wait "$second";then cat "$tmp/writer-after-cancel";exit 1;fi
+second=""
+grep -q 'RW_LEGACY_WRITE_DENIED' "$tmp/writer-after-cancel"
+test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_checkout_quotes where request_id='$cancel_req'")" = 0
+test "$("${PSQL[@]}" -Atc "select quantity_on_hand=6 from public.ingredients where id='00000000-0000-0000-0000-000000000051'")" = t
+test "$("${PSQL[@]}" -Atc "select public.rw_cash_cancel_uncommitted_v1($scope,'$cancel_req','Fixture cash checked','not_received')->>'duplicate'")" = true
+register "$paid_req"
+PGAPPNAME=rw_writer_before_cancel "${PSQL[@]}" -c "begin;${rpc//$request/$paid_req} select pg_sleep(2);commit;" >"$tmp/writer-before-cancel" 2>&1 &
+first=$!
+wait_event rw_writer_before_cancel "wait_event='PgSleep'"
+PGAPPNAME=rw_cancel_after_writer "${PSQL[@]}" -c "$(cancel_sql "$paid_req")" >"$tmp/cancel-after-writer" 2>&1 &
+second=$!
+wait_event rw_cancel_after_writer "wait_event_type='Lock' and cardinality(pg_blocking_pids(pid))>0"
+wait "$first";first=""
+if wait "$second";then cat "$tmp/cancel-after-writer";exit 1;fi
+second=""
+grep -q 'RW_CANCEL_NOT_CONFIRMED' "$tmp/cancel-after-writer"
+test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_checkout_quotes q join public.payments p on p.order_id=q.order_id where q.request_id='$paid_req' and p.amount=31.50")" = 1
+test "$("${PSQL[@]}" -Atc "select quantity_on_hand=0 from public.ingredients where id='00000000-0000-0000-0000-000000000051'")" = t
+order_id="$("${PSQL[@]}" -Atc "select order_id from public.rw_checkout_quotes where request_id='$paid_req'")"
+test "$("${PSQL[@]}" -Atc "select public.rw_cash_request_reversal_v1($scope,'$paid_req','$order_id','Fixture reversal review')->>'status'")" = reversal_review_required
+test "$("${PSQL[@]}" -Atc "select public.rw_cash_request_reversal_v1($scope,'$paid_req','$order_id','Fixture reversal review')->>'duplicate'")" = true
+test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_cash_reversal_review_v1 where request_id='$paid_req'")" = 1
+test "$("${PSQL[@]}" -Atc "select count(*) from public.payments where order_id='$order_id' and status='paid' and amount=31.50")" = 1
+test "$("${PSQL[@]}" -Atc "select quantity_on_hand=0 from public.ingredients where id='00000000-0000-0000-0000-000000000051'")" = t
+echo 'RW CANCELLATION VS WRITER BOTH ORDERINGS / PAID REVERSAL REVIEW PASSED'
