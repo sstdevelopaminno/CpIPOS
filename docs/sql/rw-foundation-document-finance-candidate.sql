@@ -1,5 +1,17 @@
 -- Disposable-only, no posting, enqueue, payment or legal issuance.
 do $$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $$;
+-- Accept scale-bearing integral JSON numbers, never round fractional satang.
+create function public.rw_finance_exact_minor_candidate(p_value jsonb)
+returns bigint language plpgsql immutable security invoker set search_path=pg_catalog as $minor$
+declare n numeric;
+begin
+ if jsonb_typeof(p_value) is distinct from 'number' then raise exception 'RW_FINANCE_INVALID_MINOR';end if;
+ n:=(p_value#>>'{}')::numeric;
+ if n<0 or n>999999999999 or n<>trunc(n) then raise exception 'RW_FINANCE_INVALID_MINOR';end if;
+ return n::bigint;
+end $minor$;
+revoke all on function public.rw_finance_exact_minor_candidate(jsonb) from public,anon,authenticated;
+grant execute on function public.rw_finance_exact_minor_candidate(jsonb) to service_role;
 create table public.rw_finance_sales_test_mapping(
  tenant_id uuid not null,branch_id uuid not null,
  cash_account uuid not null,clearing_account uuid not null,revenue_account uuid not null,
@@ -79,8 +91,8 @@ begin
  select * into m from public.rw_finance_sales_test_mapping where tenant_id=p_tenant and branch_id=p_branch;
  if not found then raise exception 'RW_FINANCE_MAPPING_REQUIRED';end if;
  if (select count(*) from public.finance_accounting_chart a where a.tenant_id=p_tenant and ((a.id in(m.cash_account,m.clearing_account,m.inventory_account) and a.account_type='asset') or (a.id=m.revenue_account and a.account_type='income') or (a.id=m.vat_account and a.account_type='liability') or (a.id=m.cogs_account and a.account_type='expense')))<>6 then raise exception 'RW_FINANCE_MAPPING_INVALID';end if;
- select coalesce(sum((x->>'amountMinor')::bigint) filter(where x->>'method'='cash'),0),coalesce(sum((x->>'amountMinor')::bigint) filter(where x->>'method'='bank_transfer'),0) into cash,transfer from jsonb_array_elements(s->'tender'->'lines') x;
- cogs:=(s->>'cogsMinor')::bigint;
+ select coalesce(sum(public.rw_finance_exact_minor_candidate(x->'amountMinor')) filter(where x->>'method'='cash'),0),coalesce(sum(public.rw_finance_exact_minor_candidate(x->'amountMinor')) filter(where x->>'method'='bank_transfer'),0) into cash,transfer from jsonb_array_elements(s->'tender'->'lines') x;
+ cogs:=public.rw_finance_exact_minor_candidate(s->'cogsMinor');
  select jsonb_agg(jsonb_build_object('accountId',v.account_id,'debitMinor',v.debit,'creditMinor',v.credit,'currency','THB','role',v.role) order by v.seq),sum(v.debit),sum(v.credit) into lines,dr,cr from (values
  (1,m.cash_account,cash,0::bigint,'cash'),(2,m.clearing_account,transfer,0::bigint,'provider_clearing'),
  (3,m.revenue_account,0::bigint,q.net_minor,'sales_revenue'),(4,m.vat_account,0::bigint,q.vat_minor,'output_vat'),

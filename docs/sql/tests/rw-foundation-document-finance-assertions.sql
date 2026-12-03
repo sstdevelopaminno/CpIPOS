@@ -12,6 +12,14 @@ from public.rw_checkout_document_identity d join public.rw_checkout_quotes q usi
 set local role service_role;
 do $test$ declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';acc uuid:='00000000-0000-0000-0000-000000000032';req uuid:='00000000-0000-0000-0000-0000000009a3';s jsonb;j jsonb;inv jsonb;oid uuid;before_gl bigint;
 begin
+ if public.rw_finance_exact_minor_candidate('1000.0000000000000000'::jsonb)<>1000 then raise exception 'RW_FINANCE_INTEGRAL_SCALE';end if;
+ declare v jsonb;
+ begin
+ for v in select value from jsonb_array_elements('[1000.01,-1,1000000000000,"1000",null,{}]'::jsonb) loop
+ begin perform public.rw_finance_exact_minor_candidate(v);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FINANCE_INVALID_MINOR' then raise;end if;end;
+ end loop;
+ end;
  select count(*) into before_gl from public.finance_accounting_journals;
  s:=public.rw_foundation_document_candidate(t,b,a,req);oid:=(s->>'orderId')::uuid;
  if not(s @> '{"paidMinor":2160,"cogsMinor":1200,"fiscal":{"netBeforeTaxMinor":2019,"vatMinor":141},"tender":{"cashReceivedMinor":2000,"changeMinor":840}}') then raise exception 'RW_FOUNDATION_DOCUMENT_RESULT';end if;
