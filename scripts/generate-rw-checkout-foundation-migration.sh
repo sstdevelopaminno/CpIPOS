@@ -11,7 +11,12 @@ mapfile -t files < <(git ls-files --others --exclude-standard supabase/migration
 test "${#files[@]}" = 1
 file="${files[0]}"
 [[ "$file" =~ ^supabase/migrations/([0-9]{14})_rw_checkout_foundation_dormant\.sql$ ]]
-[[ "${BASH_REMATCH[1]}" > "20261203024550" ]]
+version="${BASH_REMATCH[1]}"
+# Keep the live-history floor from the read-only 2026-12-03 audit.
+# Also compare the latest tracked version; never repair/reorder history.
+latest="$(git ls-files supabase/migrations/ | sed -nE 's@^supabase/migrations/([0-9]{12,17})_.*\.sql$@\1@p' | LC_ALL=C sort | tail -1)"
+[[ "$version" > "20261203024550" ]]
+[[ -n "$latest" && "$version" > "$latest" ]]
 cp docs/sql/release/rw-checkout-foundation-install.sql "$file"
 cmp docs/sql/release/rw-checkout-foundation-install.sql "$file"
 printf 'Generated %s; review, full local replay and advisors required. Not applied.\n' "$file"
