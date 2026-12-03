@@ -63,7 +63,7 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
    if(routes.length!==1)return reject("optical_receipt_route_ambiguous","กรุณากำหนดเครื่องพิมพ์ใบจองหลักเพียงเครื่องเดียว",409);
    const requestId=request.headers.get("x-optical-print-request")?.trim();
    if(!requestId||!uuid.test(requestId))return reject("print_request_id_required","Invalid print request id.",422);
-   const paymentId=new URL(request.url).searchParams.get("payment_id");
+   const paymentId=new URL(request.url).searchParams.get("payment_id")?.toLowerCase();
    if(!paymentId||!uuid.test(paymentId))return reject("invalid_payment_id","A confirmed payment ID is required.",422);
    const statuses:string[]=[];
    for(const route of routes){
@@ -97,7 +97,7 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
        statuses.push(job.status);
      }
    }
-   if(!statuses.length||statuses.some(status=>!["pending","claimed","printed"].includes(status)))return reject("optical_print_outcome_unverified","ตรวจสอบคิวและกระดาษก่อนสั่งพิมพ์อีกครั้ง",409);
+   if(!statuses.length||statuses.some(status=>!["pending","printing","printed"].includes(status)))return reject("optical_print_outcome_unverified","ตรวจสอบคิวและกระดาษก่อนสั่งพิมพ์อีกครั้ง",409);
    return ok({queued:statuses.length,statuses});
  }catch(e){
    const response=errorResponse(e);
