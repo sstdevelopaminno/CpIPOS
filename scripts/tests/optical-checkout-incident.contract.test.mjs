@@ -28,3 +28,21 @@ test("Optical payment failure never enters direct fallback",()=>{
  assert.ok(fail>error&&fallback>fail);
  assert.match(body.slice(fail,fallback),/return \{ ok: false as const, \.\.\.opticalCheckoutFailure\(error.message\) \}/);
 });
+
+test("Optical basket preflight uses exact branch and only requested items, not full catalog",()=>{
+ const route=read("app/api/pos/optical/stock/availability/route.ts");
+ assert.match(route,/requirePermission\(scope,"sale:create"\)/);
+ assert.match(route,/requireOpticalRetailEntitlement\(tenantId\)/);
+ assert.match(route,/getTenantPosCurrencyCode\(tenantId\)!=="LAK"/);
+ assert.match(route,/requested.length>100/);
+ assert.equal((route.match(/\.eq\("tenant_id",tenantId\)\.eq\("branch_id",branchId\)/g)||[]).length,3);
+ assert.match(route,/opticalSellableStock\(bins.data\?\?\[\],ids\)/);
+ assert.match(route,/!recipeIds.has\(String\(row.id\)\)/);
+ const ui=read("components/pos/pos-sales-module.tsx");
+ assert.match(ui,/\/api\/pos\/optical\/stock\/availability\?/);
+ assert.match(ui,/fresh.branch_id!==posScope.branchId/);
+ assert.match(ui,/await verifyOpticalCheckoutStock/);
+ assert.match(ui,/isOpticalPaymentReviewRequired\(nextPending.last_error\)\) return/);
+ assert.match(ui,/pos-optical-transfer-\$\{transferReviewOrder.order_id\}/);
+ assert.match(ui,/pos-optical-cash-\$\{cashReviewOrder.order_id\}/);
+});
