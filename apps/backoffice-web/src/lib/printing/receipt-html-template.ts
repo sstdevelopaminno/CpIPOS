@@ -49,6 +49,8 @@ export type ReceiptHtmlInput = {
   /** Scoped thermal layout: only CUSTOM Recycling uses the compact 58/80mm typography. */
   compactRecycling?: boolean;
   retailWholesaleThermal?: boolean;
+  /** Only validated RW receipt adapter supplies these additional display rows. */
+  rwFiscalSummary?: {subtotal:number;netBeforeTax:number;vatLabel:string;cash:number;transfer:number;received:number;change:number};
   coreWindowsThermal?: boolean;
   /** Printer-specific calibration: center narrow Recycling thermal content on 58/80mm media. */
   centerThermalContent?: boolean;
@@ -200,8 +202,13 @@ export function renderReceiptHtml(input: ReceiptHtmlInput) {
   const phone = input.storePhone?.trim() ? `<div class="muted">${escapeHtml(input.storePhone)}</div>` : "";
   const note = input.note?.trim() ? `<div class="hr"></div><div class="note-block"><strong>${L("หมายเหตุ", "Note", "ໝາຍເຫດ")}:</strong> ${escapeHtml(input.note)}</div>` : "";
   const tax = Number(input.taxAmount ?? 0);
-  const taxLine = Math.abs(tax) >= 0.005 ? `<div class="summary-line is-muted"><span>${L("ภาษี","Tax","ພາສີ")}</span><strong>${currencySymbol}${escapeHtml(money(tax, currencyCode))}</strong></div>` : "";
-  const cashLines = input.paymentMethod === "cash" && input.hideCashTenderBreakdown !== true ? `
+  const rwFiscal = rwLayout ? input.rwFiscalSummary : undefined;
+  const rwRow=(label:string,value:number)=>`<div class="summary-line is-muted"><span>${escapeHtml(label)}</span><strong>${currencySymbol}${escapeHtml(money(value,currencyCode))}</strong></div>`;
+  const rwSubtotal=rwFiscal?rwRow(L("ยอดสินค้า","Item subtotal","ຍອດສິນຄ້າ"),rwFiscal.subtotal):"";
+  const rwBase=rwFiscal?rwRow(L("ยอดก่อนภาษี","Net before tax","ຍອດກ່ອນພາສີ"),rwFiscal.netBeforeTax):"";
+  const rwTender=rwFiscal?(rwFiscal.cash>0?rwRow(L("ชำระเงินสด","Cash paid","ຈ່າຍເງິນສົດ"),rwFiscal.cash)+rwRow(L("รับเงินสด","Cash received","ຮັບເງິນສົດ"),rwFiscal.received)+rwRow(L("เงินทอน","Change","ເງິນທອນ"),rwFiscal.change):"")+(rwFiscal.transfer>0?rwRow(L("ชำระเงินโอน","Transfer paid","ໂອນເງິນ"),rwFiscal.transfer):""):"";
+  const taxLine = rwFiscal ? rwRow(rwFiscal.vatLabel,tax) : Math.abs(tax) >= 0.005 ? `<div class="summary-line is-muted"><span>${L("ภาษี","Tax","ພາສີ")}</span><strong>${currencySymbol}${escapeHtml(money(tax, currencyCode))}</strong></div>` : "";
+  const cashLines = !rwFiscal && input.paymentMethod === "cash" && input.hideCashTenderBreakdown !== true ? `
     <div class="summary-line is-aux"><span>${L("รับเงิน","Cash received","ຮັບເງິນ")}</span><strong>${currencySymbol}${escapeHtml(money(input.cashReceived ?? input.totalAmount, currencyCode))}</strong></div>
     <div class="summary-line is-aux"><span>${L("เงินทอน","Change","ເງິນທອນ")}</span><strong>${currencySymbol}${escapeHtml(money(input.changeAmount ?? 0, currencyCode))}</strong></div>` : "";
   const reprintLine = input.reprint ? `<div class="reprint">${L("สำเนาใบเสร็จ", "Receipt copy", "ສຳເນົາໃບຮັບເງິນ")} / REPRINT</div>` : "";
@@ -292,10 +299,12 @@ export function renderReceiptHtml(input: ReceiptHtmlInput) {
     <table><tbody>${itemRows}</tbody></table>
     <div class="hr"></div>
     <div class="summary-line is-heading"><span>${escapeHtml(input.paymentHeading ?? L("ชำระเงิน","Payment","ຊຳລະເງິນ"))}</span><strong>${escapeHtml(paymentLabel(input.paymentMethod, languageCode))}</strong></div>
+    ${rwSubtotal}
     ${!input.compactRecycling || Number(input.discountAmount) !== 0 ? `<div class="summary-line is-muted"><span>${L("ส่วนลด","Discount","ສ່ວນຫຼຸດ")}</span><strong>${currencySymbol}${escapeHtml(money(input.discountAmount, currencyCode))}</strong></div>` : ""}
+    ${rwBase}
     ${taxLine}
     <div class="summary-line grand"><span>${L("ยอดสุทธิ","Net total","ຍອດສຸດທິ")}</span><strong>${currencySymbol}${escapeHtml(money(input.totalAmount, currencyCode))}</strong></div>
-    ${cashLines}
+    ${cashLines}${rwTender}
     ${note}
     <div class="hr"></div>
     ${v?.footer===false&&input.paymentMethod!=="credit"?"":`<div class="foot">${escapeHtml(input.footerText ?? L("ขอบคุณที่ใช้บริการ","Thank you for your purchase","ຂອບໃຈທີ່ໃຊ້ບໍລິການ"))}</div>`}

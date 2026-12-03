@@ -26,11 +26,11 @@ begin
  or gross<=0 or cuts<0 or cuts>gross or due<=0 or net<0 or vat<0
  or cuts is distinct from (s->>'lineDiscountMinor')::numeric+(s->>'billDiscountMinor')::numeric
  or gross-cuts is distinct from (s->>'discountedMinor')::numeric
- or vat is distinct from case vm when 'exclusive' then round((gross-cuts)*rate/10000) when 'inclusive' then round((gross-cuts)*rate/(10000+rate)) else 0 end
- or net is distinct from case when vm='inclusive' then gross-cuts-vat else gross-cuts end
+ or vat is distinct from (case vm when 'exclusive' then round((gross-cuts)*rate/10000) when 'inclusive' then round((gross-cuts)*rate/(10000+rate)) else 0 end)
+ or net is distinct from (case when vm='inclusive' then gross-cuts-vat else gross-cuts end)
  or due is distinct from net+vat or due is distinct from q.total_minor::numeric
- or (s->>'taxableBaseMinor')::numeric is distinct from case when vm='disabled' then 0 else net end
- or cs is distinct from case when vm='inclusive' then gross-round(gross*rate/(10000+rate)) else gross end
+ or (s->>'taxableBaseMinor')::numeric is distinct from (case when vm='disabled' then 0 else net end)
+ or cs is distinct from (case when vm='inclusive' then gross-round(gross*rate/(10000+rate)) else gross end)
  or cd is distinct from cs-net or cd<0
  or o.subtotal*100 is distinct from cs or o.discount_amount*100 is distinct from cd or o.tax_total*100 is distinct from vat
  or o.gp_amount<>0 or o.total_amount*100 is distinct from due or o.grand_total*100 is distinct from due
@@ -50,7 +50,7 @@ begin
    or (select count(*) from jsonb_array_elements(s->'lines') x where x->>'id'=l.product_id::text and (x->>'grossMinor')::numeric=l.base_quantity::numeric*l.unit_minor)<>1))
  or exists(select 1 from jsonb_array_elements(s->'lines') x where
   (x->>'lineDiscountMinor')::numeric<0 or (x->>'billDiscountMinor')::numeric<0 or (x->>'vatMinor')::numeric<0 or (x->>'netBeforeTaxMinor')::numeric<0
-  or (x->>'netBeforeTaxMinor')::numeric is distinct from (x->>'grossMinor')::numeric-(x->>'lineDiscountMinor')::numeric-(x->>'billDiscountMinor')::numeric-case when vm='inclusive' then (x->>'vatMinor')::numeric else 0 end
+  or (x->>'netBeforeTaxMinor')::numeric is distinct from (x->>'grossMinor')::numeric-(x->>'lineDiscountMinor')::numeric-(x->>'billDiscountMinor')::numeric-(case when vm='inclusive' then (x->>'vatMinor')::numeric else 0 end)
   or (x->>'grandTotalMinor')::numeric is distinct from (x->>'netBeforeTaxMinor')::numeric+(x->>'vatMinor')::numeric)
  or (select sum((x->>'lineDiscountMinor')::numeric) from jsonb_array_elements(s->'lines') x) is distinct from (s->>'lineDiscountMinor')::numeric
  or (select sum((x->>'billDiscountMinor')::numeric) from jsonb_array_elements(s->'lines') x) is distinct from (s->>'billDiscountMinor')::numeric
