@@ -28,7 +28,13 @@ describe("Optical work order UI uses existing printer settings",()=>{
   expect(handler).not.toContain("printReceiptAutomatically");
   const cashier=src("src/components/pos/pos-sales-module.tsx");
   const pickup=src("src/components/pos/pos-optical-pickup-balance-dialog.tsx");
-  expect(cashier).toContain("requestOpticalWorkOrderPrint(workOrderId,opticalLastDepositPaymentId)");
+  expect(cashier).toContain("requestOpticalWorkOrderPrint(workOrderId,paymentId)");
+  expect(cashier).toContain("onSettled={(workOrderId,paymentId)=>setOpticalLastReceipt({workOrderId,paymentId})}");
+  expect(cashier).toContain("setOpticalLastReceipt({workOrderId,paymentId:paid.data.payment_id})");
+  expect(cashier).toContain("setOpticalLastReceipt({workOrderId:proof.work_order_id,paymentId:proof.payment_id})");
+  expect(pickup).toContain("onSettled(orderId,body.data.payment_id)");
+  expect(cashier).not.toContain("setOpticalLastDepositReceiptId");
+  expect(cashier).not.toContain("setOpticalLastDepositPaymentId");
   expect(pickup).toContain("requestOpticalWorkOrderPrint(orderId,paymentId)");
   expect(pickup).not.toContain("setReceiptWidth");
   const detail=src("src/components/pos/pos-optical-work-order-detail-dialog.tsx");
