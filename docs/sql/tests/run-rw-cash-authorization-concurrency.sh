@@ -100,3 +100,13 @@ test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_cash_reversal_review_v
 test "$("${PSQL[@]}" -Atc "select count(*) from public.payments where order_id='$order_id' and status='paid' and amount=31.50")" = 1
 test "$("${PSQL[@]}" -Atc "select quantity_on_hand=0 from public.ingredients where id='00000000-0000-0000-0000-000000000051'")" = t
 echo 'RW CANCELLATION VS WRITER BOTH ORDERINGS / PAID REVERSAL REVIEW PASSED'
+
+# A proposed compensation is not a refund or a stock / finance mutation.
+plan_sql="select public.rw_cash_compensation_plan_v1($scope,'$paid_req')"
+test "$("${PSQL[@]}" -Atc "$plan_sql->>'status'")" = compensation_review_required
+test "$("${PSQL[@]}" -Atc "$plan_sql @> '{\"refundMinor\":3150,\"originalCogsMinor\":1200,\"proposedDebitMinor\":4350,\"proposedCreditMinor\":4350,\"executionAllowed\":false,\"stockRestored\":false,\"cashRefundRecorded\":false}'::jsonb")" = t
+test "$("${PSQL[@]}" -Atc "$plan_sql->>'planHash'")" = "$("${PSQL[@]}" -Atc "$plan_sql->>'planHash'")"
+test "$("${PSQL[@]}" -Atc "select has_function_privilege('service_role','public.rw_cash_compensation_plan_v1(uuid,uuid,uuid,uuid,uuid)','execute')")" = f
+test "$("${PSQL[@]}" -Atc "select quantity_on_hand=0 from public.ingredients where id='00000000-0000-0000-0000-000000000051'")" = t
+test "$("${PSQL[@]}" -Atc "select count(*) from public.payments where order_id='$order_id' and status='paid' and amount=31.50")" = 1
+echo 'RW CANONICAL COMPENSATION PLAN / NO MONEY OR STOCK MUTATION PASSED'

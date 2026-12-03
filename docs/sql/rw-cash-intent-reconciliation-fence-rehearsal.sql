@@ -330,3 +330,32 @@ begin
  return jsonb_build_object('status','reversal_review_required','requestId',p_request,'orderId',p_order,'duplicate',false,'createdAt',stamp);
 end $review$;
 revoke all on function public.rw_cash_request_reversal_v1(uuid,uuid,uuid,uuid,uuid,uuid,text) from public,anon,authenticated,service_role;
+
+-- Full-sale compensation planning only. Do not post cash, stock or GL until
+-- an independently verified original journal, return inspection and authorized
+-- refund execution contract exist. No new sales writer or fabricated journal.
+create function public.rw_cash_compensation_plan_v1(p_tenant uuid,p_branch uuid,p_actor uuid,p_session uuid,p_request uuid)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app as $plan$
+declare s public.pos_sessions%rowtype;q public.rw_checkout_quotes%rowtype;r public.rw_cash_reversal_review_v1%rowtype;v jsonb;n bigint;gross numeric;net numeric;tax numeric;due numeric;cogs numeric;items jsonb;proposal jsonb;
+begin
+ s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
+ if s.role<>'owner' then raise exception 'RW_REVERSAL_OWNER_REQUIRED';end if;
+ v:=public.rw_cash_reconcile_atomic_v1(p_tenant,p_branch,p_actor,p_session,p_request);
+ if v->>'status' is distinct from 'snapshot_paid' then raise exception 'RW_COMPENSATION_NOT_CONFIRMED';end if;
+ select * into r from public.rw_cash_reversal_review_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and actor_id=p_actor and device_id=s.device_id;
+ if not found or r.evidence is distinct from v then raise exception 'RW_COMPENSATION_REVIEW_REQUIRED';end if;
+ select * into strict q from public.rw_checkout_quotes where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
+ if r.order_id<>q.order_id or q.vat_mode<>'disabled' or q.discount_minor<>0 then raise exception 'RW_COMPENSATION_UNSUPPORTED';end if;
+ select count(*),sum(l.gross_minor),sum(l.net_minor),sum(l.vat_minor),sum(l.payable_minor),sum(l.cogs_minor),
+ jsonb_agg(jsonb_build_object('productId',l.product_id,'ingredientId',l.ingredient_id,'returnPieces',l.base_quantity,'originalCogsMinor',l.cogs_minor) order by l.product_id)
+ into n,gross,net,tax,due,cogs,items from public.rw_checkout_quote_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.request_id=p_request;
+ if n<>jsonb_array_length(q.payload) or gross is distinct from q.gross_minor::numeric or net is distinct from q.net_minor::numeric or tax is distinct from q.vat_minor::numeric or due is distinct from q.payable_minor::numeric or cogs is null or cogs not between 0 and 999999999999
+ or exists(select 1 from public.rw_checkout_quote_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.request_id=p_request and (l.line_discount_minor<>0 or l.bill_discount_minor<>0 or l.net_minor<>l.gross_minor or l.vat_minor<>0))
+ or (select count(distinct l.ingredient_id) from public.rw_checkout_quote_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.request_id=p_request)<>n
+ or exists(select 1 from public.stock_movements x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.ref_table='orders' and x.ref_id=q.order_id and x.movement_type<>'sale_deduction')
+ then raise exception 'RW_COMPENSATION_EVIDENCE_CONFLICT';end if;
+ proposal:=jsonb_build_object('requestId',p_request,'orderId',q.order_id,'refundMinor',due,'netRevenueMinor',net,'vatMinor',tax,'originalCogsMinor',cogs,'stockReturns',items,'proposedDebitMinor',due+cogs,'proposedCreditMinor',due+cogs,
+ 'status','compensation_review_required','executionAllowed',false,'physicalReturnVerified',false,'originalFinanceJournalVerified',false,'financePostingAllowed',false,'cashRefundRecorded',false,'stockRestored',false);
+ return proposal||jsonb_build_object('planHash',encode(sha256(convert_to(proposal::text,'UTF8')),'hex'));
+end $plan$;
+revoke all on function public.rw_cash_compensation_plan_v1(uuid,uuid,uuid,uuid,uuid) from public,anon,authenticated,service_role;
