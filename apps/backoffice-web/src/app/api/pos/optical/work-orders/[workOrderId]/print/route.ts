@@ -33,10 +33,11 @@ export async function GET(_request:Request,{params}:{params:Promise<{workOrderId
  try{
    const {workOrderId}=await params;
    if(!uuid.test(workOrderId))return fail("invalid_order_id","รหัสใบสั่งงานไม่ถูกต้อง",422);
-   const {routes}=await getRoutes();
+   const {auth,routes}=await getRoutes();
    const selected=routes[0]??null;
    const response=ok({
      configured:Boolean(selected),
+     can_reprint:["owner","manager"].includes(String(auth.branchRole)),
      paper_width_mm:selected?.printer.paper_width_mm===58?58:80,
      printer_name:selected?.printer.printer_name??null
    });
