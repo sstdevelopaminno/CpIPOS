@@ -134,3 +134,6 @@ test "$("${PSQL[@]}" -Atc "select count(*) from public.stock_movements where ref
 test "$("${PSQL[@]}" -Atc "select count(*) from public.payments where order_id='$order_id' and status='paid' and amount=31.50")" = 1
 test "$("${PSQL[@]}" -Atc "select count(*) from (select account_id from public.finance_accounting_journal_lines where journal_id in ('$journal',(select reversal_journal_id from public.rw_cash_compensation_fixture_v1 where request_id='$paid_req')) group by account_id having sum(debit_minor)=sum(credit_minor)) s")" = 4
 echo 'RW SYNTHETIC ORIGINAL GL / ATOMIC STOCK AND JOURNAL COMPENSATION PASSED'
+
+# Replace only inside a rollback transaction in the marked clone. Original migration untouched.
+"${PSQL[@]}" -f docs/sql/tests/rw-cash-vat-writer-assertions.sql

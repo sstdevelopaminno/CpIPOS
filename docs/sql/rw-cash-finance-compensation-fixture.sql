@@ -118,3 +118,42 @@ begin
  return jsonb_build_object('status','synthetic_compensated','reversalId',p_reversal,'journalId',jid,'duplicate',false);
 end $exec$;
 revoke all on function public.rw_cash_original_gl_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid),public.rw_cash_compensate_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text) from public,anon,authenticated,service_role;
+
+-- Source-derived posting in the synthetic clone. Not a production finance approval RPC.
+create function public.rw_cash_post_sale_gl_fixture_v1(p_tenant uuid,p_branch uuid,p_actor uuid,p_session uuid,p_request uuid,p_journal uuid,p_preparer uuid)
+returns uuid language plpgsql volatile security invoker set search_path=pg_catalog,public,app set lock_timeout='3s' as $post$
+declare s public.pos_sessions%rowtype;q public.rw_checkout_quotes%rowtype;m public.rw_cash_gl_mapping_fixture_v1%rowtype;v jsonb;due bigint;cogs bigint;doc uuid;day date;j public.finance_accounting_journals%rowtype;
+begin
+ if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or (select shobj_description(db.oid,'pg_database') from pg_database db where db.datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
+ perform pg_advisory_xact_lock(hashtextextended('rw-checkout-lifecycle-v1:'||p_tenant::text,0));
+ perform 1 from public.tenants where id=p_tenant for update;
+ s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
+ if s.role<>'owner' or p_preparer is null or p_preparer=p_actor or p_journal is null or not exists(select 1 from public.users_profiles where id=p_preparer and is_active) then raise exception 'RW_GL_APPROVAL_REQUIRED';end if;
+ v:=public.rw_cash_reconcile_atomic_v1(p_tenant,p_branch,p_actor,p_session,p_request);
+ if v->>'status' is distinct from 'snapshot_paid' then raise exception 'RW_GL_SALE_REQUIRED';end if;
+ select * into strict q from public.rw_checkout_quotes where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
+ if q.vat_mode<>'disabled' or q.discount_minor<>0 then raise exception 'RW_GL_VAT_NOT_RELEASED';end if;
+ due:=q.payable_minor;
+ select sum(l.cogs_minor) into cogs from public.rw_checkout_quote_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.request_id=p_request;
+ if cogs is null or cogs<=0 then raise exception 'RW_GL_COST_UNSUPPORTED';end if;
+ select * into m from public.rw_cash_gl_mapping_fixture_v1 where tenant_id=p_tenant and branch_id=p_branch for share;
+ if not found or (select count(*) from public.finance_accounting_chart where tenant_id=p_tenant and ((id in(m.cash_id,m.inventory_id) and account_type='asset') or (id=m.revenue_id and account_type='income') or (id=m.cogs_id and account_type='expense')))<>4 then raise exception 'RW_GL_MAPPING_REQUIRED';end if;
+ select * into j from public.finance_accounting_journals where tenant_id=p_tenant and branch_id=p_branch and posting_key='synthetic-rw-sale/'||p_request::text;
+ if found then
+  if j.id<>p_journal then raise exception 'RW_GL_POST_CONFLICT';end if;
+  perform public.rw_cash_original_gl_fixture_v1(p_tenant,p_branch,p_actor,p_session,p_request,p_journal);
+  return j.id;
+ end if;
+ day:=(q.created_at at time zone 'Asia/Bangkok')::date;
+ perform 1 from public.finance_accounting_periods where tenant_id=p_tenant and branch_id=p_branch and period_month=date_trunc('month',day)::date and locked_at is null for update;
+ if not found then raise exception 'RW_COMPENSATION_PERIOD_CLOSED';end if;
+ insert into public.finance_accounting_documents(tenant_id,branch_id,document_kind,document_no,counterparty_name,document_date,currency,amount_minor,tax_minor,status,request_key,request_snapshot,prepared_by,approved_by,approved_at,issued_at)
+ values(p_tenant,p_branch,'sales_invoice','SYNTHETIC-RW-SALE-'||p_request::text,'Synthetic original',day,'THB',due,0,'issued',p_request,jsonb_build_object('source','synthetic_rw_cash_sale','requestId',p_request,'orderId',q.order_id,'requestHash',q.request_hash),p_preparer,p_actor,clock_timestamp(),clock_timestamp()) returning id into doc;
+ insert into public.finance_accounting_document_lines(tenant_id,branch_id,document_id,line_no,description,quantity,unit_minor,line_minor) values(p_tenant,p_branch,doc,1,'Synthetic sale only',1,due,due);
+ insert into public.finance_accounting_journals(id,tenant_id,branch_id,document_id,posting_key,event_type,currency,accounting_date,debit_total_minor,credit_total_minor,posted_by) values(p_journal,p_tenant,p_branch,doc,'synthetic-rw-sale/'||p_request::text,'document_issued','THB',day,due+cogs,due+cogs,p_actor);
+ insert into public.finance_accounting_journal_lines(tenant_id,branch_id,journal_id,line_no,account_id,currency,debit_minor,credit_minor) values(p_tenant,p_branch,p_journal,1,m.cash_id,'THB',due,0),(p_tenant,p_branch,p_journal,2,m.revenue_id,'THB',0,due),(p_tenant,p_branch,p_journal,3,m.cogs_id,'THB',cogs,0),(p_tenant,p_branch,p_journal,4,m.inventory_id,'THB',0,cogs);
+ update public.finance_accounting_documents set posted_journal_id=p_journal,version=version+1 where id=doc;
+ insert into public.finance_accounting_document_events(tenant_id,branch_id,document_id,action,old_status,new_status,actor_user_id,event_payload) values(p_tenant,p_branch,doc,'posted','issued','issued',p_actor,jsonb_build_object('journalId',p_journal,'requestId',p_request));
+ return p_journal;
+end $post$;
+revoke all on function public.rw_cash_post_sale_gl_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid) from public,anon,authenticated,service_role;
