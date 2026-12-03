@@ -1,6 +1,6 @@
 -- Synthetic clone only: no tracked migration, privileges, or production execution.
 -- Use real Finance V2 schema, but require an explicitly attributed synthetic original.
-do $guard$ begin if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if; end $guard$;
+do $guard$ begin if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or (select shobj_description(db.oid,'pg_database') from pg_database db where db.datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if; end $guard$;
 create table public.rw_cash_compensation_fixture_v1(
  tenant_id uuid not null,branch_id uuid not null,request_id uuid not null,order_id uuid not null,
  reversal_id uuid not null,original_journal_id uuid not null,reversal_journal_id uuid not null,
@@ -31,7 +31,7 @@ create function public.rw_cash_original_gl_fixture_v1(p_tenant uuid,p_branch uui
 returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app as $gl$
 declare s public.pos_sessions%rowtype;q public.rw_checkout_quotes%rowtype;j public.finance_accounting_journals%rowtype;d public.finance_accounting_documents%rowtype;m public.rw_cash_gl_mapping_fixture_v1%rowtype;plan jsonb;due bigint;cogs bigint;actual jsonb;expected jsonb;
 begin
- if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
+ if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or (select shobj_description(db.oid,'pg_database') from pg_database db where db.datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
  s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
  if s.role<>'owner' then raise exception 'RW_REVERSAL_OWNER_REQUIRED';end if;
  plan:=public.rw_cash_compensation_plan_v1(p_tenant,p_branch,p_actor,p_session,p_request);
@@ -60,7 +60,7 @@ create function public.rw_cash_compensate_fixture_v1(p_tenant uuid,p_branch uuid
 returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app set lock_timeout='3s' as $exec$
 declare s public.pos_sessions%rowtype;old public.rw_cash_compensation_fixture_v1%rowtype;g jsonb;plan jsonb;line jsonb;item jsonb;stock public.ingredients%rowtype;doc uuid;jid uuid;day date;due bigint;cogs bigint;oid uuid;idx int:=0;period public.finance_accounting_periods%rowtype;original public.finance_accounting_documents%rowtype;reversed jsonb:='[]';
 begin
- if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
+ if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or (select shobj_description(db.oid,'pg_database') from pg_database db where db.datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
  if p_reversal is null or p_hash is null or p_hash !~ '^[0-9a-f]{64}$' or p_evidence is null or p_evidence !~ '^SYNTHETIC-[A-Z0-9-]{8,80}$' then raise exception 'RW_COMPENSATION_INVALID';end if;
  perform pg_advisory_xact_lock(hashtextextended('rw-checkout-lifecycle-v1:'||p_tenant::text,0));
  perform 1 from public.rw_checkout_release where tenant_id=p_tenant and branch_id=p_branch and approval_ref='SYNTHETIC writer' and checkout_enabled and payment_enabled for share;
