@@ -44,16 +44,15 @@ begin
  exception when others then if sqlerrm<>'RW_FISCAL_POLICY_CONFLICT' then raise;end if;end;
  -- Historical receipt uses the committed policy, not the new branch override.
  if public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000952',lines,2600,2600,'retail',old_policy)->>'duplicate'<>'true' then raise exception 'RW_FISCAL_HISTORIC_REPLAY';end if;
- r:=public.rw_canonical_cash_checkout_test(t,b,a,sh,req,lines,2700,2700,'retail',policy);oid:=(r->>'order_id')::uuid;
- select metadata->'rw_fiscal_snapshot' into s from public.orders where id=oid;
- if not(s @> '{"subtotalMinor":3000,"discountMinor":300,"taxableBaseMinor":2523,"vatMinor":177,"grandTotalMinor":2700,"canonicalSubtotalMinor":2804,"canonicalDiscountMinor":281}') or
- (select count(*) from public.orders where id=oid and subtotal=28.04 and discount_amount=2.81 and tax_total=1.77 and grand_total=27 and paid_total=27)<>1
- or (select count(*) from public.order_items where order_id=oid and line_total=30)<>1
- or (select count(*) from public.payments where order_id=oid and amount=27)<>1
- or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>8 then raise exception 'RW_FISCAL_INCLUSIVE_FAILED';end if;
- begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,req,lines,2700,2700,'retail',jsonb_set(policy,'{bill_discount,bps}','900'));raise exception 'EXPECTED_FAILURE';
- exception when others then if sqlerrm<>'REQUEST_CONFLICT' then raise;end if;end;
- -- Allocation vector equivalent to TS half-up/largest-remainder: 3 x 101, discount 1, VAT 21, due 323.
+ -- Inclusive pricing remains calculable, but must not post against the incompatible canonical invariant.
+ s:=public.rw_fiscal_snapshot_test(t,b,'[{"product_id":"00000000-0000-0000-0000-000000000041","base":6,"price":500}]',policy);
+ if not(s @> '{"subtotalMinor":3000,"discountMinor":300,"taxableBaseMinor":2523,"vatMinor":177,"grandTotalMinor":2700}') then raise exception 'RW_FISCAL_INCLUSIVE_QUOTE_FAILED';end if;
+ begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,req,lines,2700,2700,'retail',policy);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_INCLUSIVE_CANONICAL_NOT_RELEASED' then raise;end if;end;
+ if exists(select 1 from public.orders where request_id='rw-test:'||req::text) or exists(select 1 from public.rw_canonical_test_quotes where request_key='rw-test:'||req::text)
+ or exists(select 1 from public.rw_canonical_test_payment_links where request_key='rw-payment:'||req::text)
+ or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>14 then raise exception 'RW_FISCAL_INCLUSIVE_WRITE_LEAK';end if;
+ -- Inclusive largest remainder: 3 x 101, discount 1, VAT 20, due 302.
  s:=public.rw_fiscal_snapshot_test(t,b,'[{"product_id":"A","base":1,"price":101},{"product_id":"B","base":1,"price":101},{"product_id":"C","base":1,"price":101}]',
  jsonb_set(policy,'{bill_discount}','{"kind":"amount","minor":1}'));
  if not(s @> '{"discountMinor":1,"grandTotalMinor":302,"vatMinor":20,"taxableBaseMinor":282}') or s->'lines'->0->>'billDiscountMinor'<>'1' then raise exception 'RW_FISCAL_ALLOCATION_FAILED';end if;

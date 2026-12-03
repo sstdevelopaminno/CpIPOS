@@ -373,6 +373,8 @@ begin
   canonical:=canonical||jsonb_build_array(jsonb_build_object('product_id',pid,'quantity',base,'unit_price',selected/100));
  end loop;
  fiscal:=public.rw_fiscal_snapshot_test(p_tenant,p_branch,prepared,p_fiscal_request);
+ -- Existing canonical payment requires item subtotal = order subtotal. Do not bypass it.
+ if fiscal->'vat'->>'mode'='inclusive' then raise exception 'RW_INCLUSIVE_CANONICAL_NOT_RELEASED';end if;
  due:=(fiscal->>'grandTotalMinor')::numeric;
  if due<>p_expected_minor then raise exception 'RW_QUOTE_TOTAL_MISMATCH';end if;
  insert into public.rw_canonical_test_quotes values(p_tenant,p_branch,k,p_actor,p_shift,p_lines,due::bigint,p_price_mode,p_fiscal_request,fiscal);
@@ -400,39 +402,103 @@ begin
  return jsonb_build_object('order_id',o.id,'total_minor',due,'duplicate',false);
 end $create$;
 
-create function public.rw_canonical_pay_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_order uuid,p_id uuid,p_method text,p_expected_minor bigint)
+-- Synthetic verified transfer evidence, created by fixture owner only.
+-- Never accept QR display or browser-supplied verification as funds received.
+create table public.rw_canonical_test_transfer_evidence (
+ id uuid primary key,tenant_id uuid not null references public.tenants(id),branch_id uuid not null references public.branches(id),
+ request_id uuid not null,amount_minor bigint not null check(amount_minor between 1 and 999999999999),
+ provider_reference text not null unique check(length(btrim(provider_reference)) between 1 and 150),
+ verification_status text not null check(verification_status in ('verified','failed')),
+ expires_at timestamptz not null
+);
+create table public.rw_canonical_test_transfer_uses (
+ evidence_id uuid primary key references public.rw_canonical_test_transfer_evidence(id),
+ tenant_id uuid not null,branch_id uuid not null,request_key text not null,order_id uuid not null,
+ unique(tenant_id,branch_id,request_key),unique(tenant_id,branch_id,order_id)
+);
+alter table public.rw_canonical_test_transfer_evidence enable row level security;
+alter table public.rw_canonical_test_transfer_uses enable row level security;
+revoke all on public.rw_canonical_test_transfer_evidence,public.rw_canonical_test_transfer_uses from public,anon,authenticated,service_role;
+grant select on public.rw_canonical_test_transfer_evidence to service_role;
+grant select,insert on public.rw_canonical_test_transfer_uses to service_role;
+
+create function public.rw_canonical_tender_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_order uuid,p_id uuid,p_expected_minor bigint,p_tender jsonb)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $pay$
-declare k text:='rw-payment:'||p_id::text; o public.orders%rowtype; q public.rw_canonical_test_quotes%rowtype; prior public.rw_canonical_test_payment_links%rowtype; payload jsonb; result record;
+declare k text:='rw-payment:'||p_id::text; o public.orders%rowtype; q public.rw_canonical_test_quotes%rowtype;
+ prior public.rw_canonical_test_payment_links%rowtype; evidence public.rw_canonical_test_transfer_evidence%rowtype;
+ cash_minor numeric; bank_minor numeric; received numeric; change_minor numeric; evidence_id uuid; lines jsonb:='[]'; payload jsonb; result record; replay boolean;
 begin
  if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
  perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,false);
- if p_id is null or p_order is null or p_method is distinct from 'cash' or p_expected_minor is null or p_expected_minor<=0 then raise exception 'RW_PAYMENT_NOT_SUPPORTED';end if;
+ if p_id is null or p_order is null or p_expected_minor is null or p_expected_minor not between 1 and 999999999999
+ or jsonb_typeof(p_tender) is distinct from 'object' or not(p_tender ?& array['cash_minor','transfer_minor','cash_received_minor','evidence_id'])
+ or p_tender-array['cash_minor','transfer_minor','cash_received_minor','evidence_id']<>'{}'::jsonb
+ or jsonb_typeof(p_tender->'cash_minor') is distinct from 'number' or jsonb_typeof(p_tender->'transfer_minor') is distinct from 'number'
+ or jsonb_typeof(p_tender->'cash_received_minor') is distinct from 'number' then raise exception 'RW_INVALID_TENDER';end if;
+ cash_minor:=(p_tender->>'cash_minor')::numeric;bank_minor:=(p_tender->>'transfer_minor')::numeric;received:=(p_tender->>'cash_received_minor')::numeric;
+ if cash_minor<>trunc(cash_minor) or bank_minor<>trunc(bank_minor) or received<>trunc(received)
+ or cash_minor not between 0 and 999999999999 or bank_minor not between 0 and 999999999999 or received not between 0 and 999999999999
+ or (cash_minor=0 and received<>0) then raise exception 'RW_INVALID_TENDER';end if;
+ if cash_minor+bank_minor<>p_expected_minor then raise exception 'RW_PAYMENT_TOTAL_MISMATCH';end if;
+ if received<cash_minor then raise exception 'RW_CASH_INSUFFICIENT';end if;
+ change_minor:=received-cash_minor;
+ if bank_minor>0 then
+  if jsonb_typeof(p_tender->'evidence_id') is distinct from 'string' or (p_tender->>'evidence_id') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then raise exception 'RW_TRANSFER_EVIDENCE_REQUIRED';end if;
+  evidence_id:=(p_tender->>'evidence_id')::uuid;
+ elsif p_tender->'evidence_id' is distinct from 'null'::jsonb then raise exception 'RW_INVALID_TENDER';end if;
  perform pg_advisory_xact_lock(hashtextextended('rw-canonical-pay:'||p_tenant::text||':'||p_branch::text||':'||p_order::text,0));
  select * into o from public.orders where tenant_id=p_tenant and branch_id=p_branch and id=p_order;
  if not found then raise exception 'ORDER_NOT_FOUND';end if;
  select * into q from public.rw_canonical_test_quotes where tenant_id=p_tenant and branch_id=p_branch and request_key=o.request_id;
  if not found or q.total_minor<>p_expected_minor or o.grand_total*100<>q.total_minor or o.tax_total*100<>(q.fiscal_snapshot->>'vatMinor')::numeric or o.subtotal*100<>(q.fiscal_snapshot->>'canonicalSubtotalMinor')::numeric or o.discount_amount*100<>(q.fiscal_snapshot->>'canonicalDiscountMinor')::numeric or o.gp_amount<>0 or o.total_amount*100<>q.total_minor or o.metadata->'rw_fiscal_snapshot' is distinct from q.fiscal_snapshot then raise exception 'RW_PAYMENT_TOTAL_MISMATCH';end if;
- payload:=jsonb_build_array(jsonb_build_object('method',p_method,'amount',q.total_minor::numeric/100));
+ if (bank_minor>0 and q.request_key is distinct from 'rw-test:'||p_id::text) or q.actor<>p_actor then raise exception 'REQUEST_CONFLICT';end if;
  select * into prior from public.rw_canonical_test_payment_links where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order;
- if found then
-  if prior.request_key<>k or prior.actor<>p_actor or prior.payload<>payload then raise exception 'REQUEST_CONFLICT';end if;
-  if o.status<>'completed' or o.paid_total*100<>q.total_minor
-  or (select count(*) from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order)<>1
-  or (select count(*) from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order and request_group_id=k and status='paid' and method='cash' and amount*100=q.total_minor)<>1 then raise exception 'RW_PAYMENT_RECONCILIATION_FAILED';end if;
-  return jsonb_build_object('order_id',p_order,'paid_minor',q.total_minor,'duplicate',true);
+ replay:=found;
+ if replay and (prior.request_key<>k or prior.actor<>p_actor or prior.payload->'tender' is distinct from p_tender) then raise exception 'REQUEST_CONFLICT';end if;
+ if cash_minor>0 then lines:=lines||jsonb_build_array(jsonb_build_object('method','cash','amount',cash_minor/100));end if;
+ if bank_minor>0 then
+  select * into evidence from public.rw_canonical_test_transfer_evidence e where e.id=evidence_id and e.tenant_id=p_tenant and e.branch_id=p_branch and e.request_id=p_id and e.amount_minor=bank_minor and e.verification_status='verified';
+  if not found or (not replay and evidence.expires_at<=now()) then raise exception 'RW_TRANSFER_EVIDENCE_INVALID';end if;
+  lines:=lines||jsonb_build_array(jsonb_build_object('method','bank_transfer','amount',bank_minor/100,'reference_no',evidence.provider_reference));
+  if replay then
+   if not exists(select 1 from public.rw_canonical_test_transfer_uses u where u.evidence_id=evidence.id and u.tenant_id=p_tenant and u.branch_id=p_branch and u.request_key=k and u.order_id=p_order) then raise exception 'RW_TRANSFER_RECONCILIATION_FAILED';end if;
+  else
+   insert into public.rw_canonical_test_transfer_uses values(evidence.id,p_tenant,p_branch,k,p_order) on conflict do nothing;
+   if not found then raise exception 'RW_TRANSFER_ALREADY_USED';end if;
+  end if;
  end if;
- perform 1 from public.shifts where id=o.shift_id and tenant_id=p_tenant and branch_id=p_branch and status='open' for share;
- if not found then raise exception 'SHIFT_NOT_OPEN';end if;
- if o.status<>'queued' or exists(select 1 from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order) then raise exception 'RW_UNLINKED_PAYMENT';end if;
- insert into public.rw_canonical_test_payment_links values(p_tenant,p_branch,k,p_order,p_actor,payload);
- select * into strict result from public.complete_pos_payment_tx(p_tenant,p_branch,p_order,p_actor,payload,k);
- if result.duplicate_request or result.total_paid*100<>q.total_minor or result.order_status<>'completed'
- or (select count(*) from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order and request_group_id=k and status='paid' and method='cash' and amount*100=q.total_minor)<>1
+ payload:=jsonb_build_object('tender',p_tender,'lines',lines,'cashReceivedMinor',received,'changeMinor',change_minor);
+ if replay then
+  if prior.payload is distinct from payload then raise exception 'REQUEST_CONFLICT';end if;
+ else
+  perform 1 from public.shifts where id=o.shift_id and tenant_id=p_tenant and branch_id=p_branch and status='open' for share;
+  if not found then raise exception 'SHIFT_NOT_OPEN';end if;
+  if o.status<>'queued' or exists(select 1 from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order) then raise exception 'RW_UNLINKED_PAYMENT';end if;
+  insert into public.rw_canonical_test_payment_links values(p_tenant,p_branch,k,p_order,p_actor,payload);
+  select * into strict result from public.complete_pos_payment_tx(p_tenant,p_branch,p_order,p_actor,lines,k);
+  if result.duplicate_request or result.total_paid*100<>q.total_minor or result.order_status<>'completed' then raise exception 'RW_PAYMENT_RECONCILIATION_FAILED';end if;
+  update public.orders set metadata=metadata||jsonb_build_object('rw_tender_snapshot',payload) where tenant_id=p_tenant and branch_id=p_branch and id=p_order and status='completed';
+  if not found then raise exception 'RW_PAYMENT_RECONCILIATION_FAILED';end if;
+ end if;
+ select * into strict o from public.orders where tenant_id=p_tenant and branch_id=p_branch and id=p_order;
+ if o.status<>'completed' or o.paid_total*100<>q.total_minor or o.metadata->'rw_tender_snapshot' is distinct from payload
+ or (select count(*) from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order)<>jsonb_array_length(lines)
+ or exists(select 1 from jsonb_array_elements(lines) x where (select count(*) from public.payments p where p.tenant_id=p_tenant and p.branch_id=p_branch and p.order_id=p_order and p.request_group_id=k and p.status='paid' and p.method::text=x->>'method' and p.amount=(x->>'amount')::numeric and p.reference_no is not distinct from x->>'reference_no')<>1)
  then raise exception 'RW_PAYMENT_RECONCILIATION_FAILED';end if;
- return jsonb_build_object('order_id',p_order,'paid_minor',q.total_minor,'duplicate',false);
+ return jsonb_build_object('order_id',p_order,'paid_minor',q.total_minor,'cash_received_minor',received,'change_minor',change_minor,'duplicate',replay);
 end $pay$;
-revoke all on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text,jsonb),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) from public,anon,authenticated;
-grant execute on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text,jsonb),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) to service_role;
+
+-- Compatibility wrapper for the prior cash-only fixture assertions.
+create function public.rw_canonical_pay_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_order uuid,p_id uuid,p_method text,p_expected_minor bigint)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $cashpay$
+begin
+ if p_method is distinct from 'cash' then raise exception 'RW_PAYMENT_NOT_SUPPORTED';end if;
+ return public.rw_canonical_tender_test(p_tenant,p_branch,p_actor,p_order,p_id,p_expected_minor,
+ jsonb_build_object('cash_minor',p_expected_minor,'transfer_minor',0,'cash_received_minor',p_expected_minor,'evidence_id',null));
+end $cashpay$;
+revoke all on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text,jsonb),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint),public.rw_canonical_tender_test(uuid,uuid,uuid,uuid,uuid,bigint,jsonb) from public,anon,authenticated;
+grant execute on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text,jsonb),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint),public.rw_canonical_tender_test(uuid,uuid,uuid,uuid,uuid,bigint,jsonb) to service_role;
+
 -- Cash-only end-to-end rehearsal. Canonical create and payment must be in one
 -- transaction. Never install this function in a customer database.
 create function public.rw_canonical_cash_checkout_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_quote_minor bigint,p_tender_minor bigint,p_price_mode text default 'wholesale',p_fiscal_request jsonb default null)
@@ -457,4 +523,17 @@ begin
 end $cash$;
 revoke all on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,jsonb) from public,anon,authenticated;
 grant execute on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,jsonb) to service_role;
+-- All tenders use the same transaction boundary as cash, with no direct fallback.
+create function public.rw_canonical_tender_checkout_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_quote_minor bigint,p_tender jsonb,p_price_mode text default 'wholesale',p_fiscal_request jsonb default null)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $checkout$
+declare created jsonb; paid jsonb;
+begin
+ if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ created:=public.rw_canonical_create_test(p_tenant,p_branch,p_actor,p_shift,p_id,p_lines,p_quote_minor,p_price_mode,p_fiscal_request);
+ paid:=public.rw_canonical_tender_test(p_tenant,p_branch,p_actor,(created->>'order_id')::uuid,p_id,p_quote_minor,p_tender);
+ if (created->>'duplicate')::boolean is distinct from (paid->>'duplicate')::boolean then raise exception 'RW_CHECKOUT_INCOMPLETE_REPLAY';end if;
+ return paid||jsonb_build_object('total_minor',created->'total_minor','synthetic',true,'gl_posted',false);
+end $checkout$;
+revoke all on function public.rw_canonical_tender_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,jsonb,text,jsonb) from public,anon,authenticated;
+grant execute on function public.rw_canonical_tender_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,jsonb,text,jsonb) to service_role;
 commit;
