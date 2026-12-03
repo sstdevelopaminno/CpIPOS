@@ -230,7 +230,21 @@ begin
  perform pg_advisory_xact_lock(hashtextextended('rw-checkout-lifecycle-v1:'||p_tenant::text,0));
  select * into rel from public.rw_checkout_release where tenant_id=p_tenant and branch_id=p_branch for share;
  if not found or not rel.checkout_enabled or not rel.payment_enabled or rel.document_enabled or rel.print_enabled then raise exception 'RW_CHECKOUT_NOT_RELEASED';end if;
+ -- Lock the existing tenant key before contract reads. The verified live
+ -- contract FK requires a key-share lock on this tenant for new inserts.
+ -- Existing contract/role/scope mutations must also wait on the rows below.
+ perform 1 from public.tenants where id=p_tenant and is_active for update;
+ if not found then raise exception 'RW_LIVE_TENANT_DENIED';end if;
+ perform 1 from public.branches where id=p_branch and tenant_id=p_tenant and is_active for share;
+ if not found then raise exception 'RW_LIVE_BRANCH_DENIED';end if;
+ perform 1 from public.tenant_subscription_contracts where tenant_id=p_tenant for share;
+ perform 1 from public.subscription_packages pkg where exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.package_id=pkg.id) order by pkg.id for share;
  perform public.rw_require_live_actor_v1(p_tenant,p_branch,p_actor,false);
+ -- Existing helper accepts trial and uses transaction-start now(). For a
+ -- Primary cash sale require exactly one currently active paid contract.
+ if (select count(*) from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.status in ('active','trial') and (c.ended_at is null or c.ended_at>clock_timestamp()))<>1
+ or not exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.status='active' and (c.ended_at is null or c.ended_at>clock_timestamp()))
+ then raise exception 'RW_LIVE_CONTRACT_DENIED';end if;
  perform 1 from public.tenant_data_lifecycle where tenant_id=p_tenant and data_home='primary' and desired_data_home='primary' and lifecycle_status='active' and migration_status in ('idle','complete') and not access_locked and lock_reason is null for share;
  if not found then raise exception 'RW_LIVE_DATA_HOME_DENIED';end if;
  perform 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch and stage='readiness' for share;
@@ -238,7 +252,7 @@ begin
  select * into s from public.pos_sessions where id=p_session and tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor and status='active' and revoked_at is null and expires_at>clock_timestamp() for share;
  if not found or s.role not in ('owner','manager') or s.device_id is null or s.shift_id is null or coalesce(btrim(s.device_code),'')='' then raise exception 'RW_LIVE_SESSION_DENIED';end if;
  perform 1 from public.user_branch_roles where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor and role::text=s.role for share;
- if not found then raise exception 'RW_LIVE_ROLE_DENIED';end if;
+ if not found or (select count(*) from public.user_branch_roles where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor)<>1 then raise exception 'RW_LIVE_ROLE_DENIED';end if;
  perform 1 from public.users_profiles where id=p_actor and is_active for share;
  if not found then raise exception 'RW_LIVE_ACTOR_DENIED';end if;
  perform 1 from public.branch_devices where id=s.device_id and tenant_id=p_tenant and branch_id=p_branch and device_code=s.device_code and status='active' and is_active and not is_locked for share;
@@ -254,6 +268,12 @@ begin
  if found then
   select * into strict t from public.rw_checkout_tenders where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
   if q.request_hash<>h or q.actor_id<>p_actor or q.session_id<>p_session or q.device_id<>s.device_id or q.shift_id<>s.shift_id or q.payable_minor<>p_expected_minor or t.cash_minor<>p_expected_minor or t.received_minor<>p_received_minor or t.transfer_minor<>0 then raise exception 'RW_LIVE_REPLAY_CONFLICT';end if;
+  tender:=jsonb_build_object('cashReceivedMinor',p_received_minor,'changeMinor',p_received_minor-p_expected_minor,'lines',jsonb_build_array(jsonb_build_object('method','cash','amountMinor',p_expected_minor)));
+  if q.payload is distinct from p_lines or q.price_mode<>p_price_mode or q.policy_id<>p_policy or q.policy_revision<>p_policy_revision
+  or q.vat_mode<>'disabled' or q.rate_bps<>0 or q.gross_minor<>p_expected_minor or q.net_minor<>p_expected_minor or q.discount_minor<>0 or q.vat_minor<>0
+  or t.payment_group_key<>group_key or t.change_minor<>p_received_minor-p_expected_minor or t.snapshot is distinct from tender or t.tender_hash<>encode(sha256(convert_to(tender::text,'UTF8')),'hex')
+  or not exists(select 1 from public.rw_checkout_document_identity x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.request_id=p_request and x.buyer_snapshot is null and x.identity_hash=encode(sha256(convert_to(jsonb_build_array(x.seller_snapshot,x.buyer_snapshot,x.item_snapshot)::text,'UTF8')),'hex'))
+  then raise exception 'RW_LIVE_REPLAY_RECONCILIATION';end if;
   oid:=q.order_id;
   if not exists(select 1 from public.orders o where o.id=oid and o.tenant_id=p_tenant and o.branch_id=p_branch and o.request_id=k and o.status='completed' and o.pos_session_id=p_session and o.cashier_user_id=p_actor and o.shift_id=s.shift_id and o.grand_total*100=p_expected_minor and o.paid_total*100=p_expected_minor and o.tax_total=0 and o.cash_received*100=p_received_minor and o.change_amount*100=p_received_minor-p_expected_minor and o.metadata->'rw_fiscal_snapshot'=q.fiscal_snapshot)
    or (select count(*) from public.payments x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.order_id=oid)<>1
@@ -266,6 +286,7 @@ begin
     ((select count(*) from public.order_items x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.order_id=oid and x.product_id=l.product_id and x.quantity=l.base_quantity and x.unit_price*100=l.unit_minor and x.line_total*100=l.gross_minor)<>1
      or (select count(*) from public.stock_movements x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.ref_table='orders' and x.ref_id=oid and x.ingredient_id=l.ingredient_id and x.movement_type='sale_deduction' and x.quantity_delta=-l.base_quantity)<>1))
   then raise exception 'RW_LIVE_REPLAY_RECONCILIATION';end if;
+  if s.expires_at<=clock_timestamp() or not exists(select 1 from public.tenant_subscription_runtime where tenant_id=p_tenant and expires_at>clock_timestamp()) or not exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.status='active' and (c.ended_at is null or c.ended_at>clock_timestamp())) then raise exception 'RW_LIVE_AUTHORIZATION_EXPIRED';end if;
   return jsonb_build_object('requestId',p_request,'orderId',oid,'paidMinor',p_expected_minor,'changeMinor',p_received_minor-p_expected_minor,'duplicate',true);
  end if;
  if exists(select 1 from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id=k) then raise exception 'RW_LIVE_UNLINKED_ORDER';end if;
@@ -332,10 +353,11 @@ begin
  insert into public.rw_checkout_document_identity(tenant_id,branch_id,request_id,seller_snapshot,item_snapshot,identity_hash) values(p_tenant,p_branch,p_request,seller,items,encode(sha256(convert_to(jsonb_build_array(seller,null,items)::text,'UTF8')),'hex'));
  delete from app.rw_cash_price_permits_v1 where tenant_id=p_tenant and branch_id=p_branch and request_key=k and transaction_id=txid_current();
  get diagnostics line_count=row_count;if line_count<>jsonb_array_length(prepared) then raise exception 'RW_LIVE_PERMIT_RECONCILIATION';end if;
- -- Cooperative lifecycle serialization alone is not sufficient for live
- -- offboarding and concurrent role inserts. Keep activation closed.
+ -- Actual authorization rows are locked; the existing contract FK and
+ -- scoped unique role/device keys are required assumptions. Other destructive
+ -- paths and cross-module lock order still require independent review.
  perform public.rw_require_live_actor_v1(p_tenant,p_branch,p_actor,false);
- if s.expires_at<=clock_timestamp() then raise exception 'RW_LIVE_SESSION_EXPIRED';end if;
+ if s.expires_at<=clock_timestamp() or not exists(select 1 from public.tenant_subscription_runtime where tenant_id=p_tenant and expires_at>clock_timestamp()) or not exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.status='active' and (c.ended_at is null or c.ended_at>clock_timestamp())) then raise exception 'RW_LIVE_AUTHORIZATION_EXPIRED';end if;
  return jsonb_build_object('requestId',p_request,'orderId',oid,'paidMinor',p_expected_minor,'changeMinor',p_received_minor-p_expected_minor,'duplicate',false);
 end $writer$;
 revoke all on function public.rw_checkout_cash_v1(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,uuid,text) from public,anon,authenticated,service_role;

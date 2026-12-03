@@ -17,7 +17,8 @@ import { RwLiveQuotePanel } from "@/components/pos/rw-live-quote-panel";
 import type {PosSessionScope} from "@/lib/pos-session-guard";
 
 async function OptionalRwPanel({scope}:{scope:PosSessionScope}){
- try{await authorizeLiveRwCheckoutRead(scope);return <RwLiveQuotePanel/>;}catch{return null;}
+ try{await authorizeLiveRwCheckoutRead(scope);}catch{return null;}
+ return <RwLiveQuotePanel/>;
 }
 
 export const dynamic = "force-dynamic";

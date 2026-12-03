@@ -1,6 +1,10 @@
 \set ON_ERROR_STOP on
 begin;
-do $$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $$;
+\if :{?rw_commit_clone}
+do $ begin if current_database()<>'rw_cash_auth_test' or inet_server_addr()<> '127.0.0.1'::inet then raise exception 'DISPOSABLE_CASH_CLONE_REQUIRED';end if;end $;
+\else
+do $ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $;
+\endif
 alter table public.shifts add column device_code text;
 create table public.branch_devices(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,device_code text not null,status text not null,is_active boolean not null,is_locked boolean not null);
 create table public.pos_sessions(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,user_id uuid not null,role text not null,device_id uuid,device_code text,shift_id uuid,status text not null,expires_at timestamptz not null,revoked_at timestamptz);
@@ -48,12 +52,50 @@ begin
  update public.tenant_data_lifecycle set data_home='trial' where tenant_id=t;
  perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
  raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_DATA_HOME_DENIED' then raise;end if;end;
+ begin update public.pos_sessions set revoked_at=clock_timestamp() where id=s;
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_SESSION_DENIED' then raise;end if;end;
+ begin update public.pos_sessions set expires_at=clock_timestamp()-interval '1 second' where id=s;
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_SESSION_DENIED' then raise;end if;end;
+ begin update public.user_branch_roles set role='manager' where tenant_id=t and branch_id=b and user_id=a;
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_ROLE_DENIED' then raise;end if;end;
+ begin update public.branch_devices set is_locked=true where id='00000000-0000-0000-0000-000000000990';
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_DEVICE_DENIED' then raise;end if;end;
+ begin update public.pos_user_device_scopes set device_id='00000000-0000-0000-0000-000000000999' where tenant_id=t and branch_id=b and user_id=a;
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_DEVICE_SCOPE_DENIED' then raise;end if;end;
+ begin update public.shifts set status='closed' where id='00000000-0000-0000-0000-000000000991';
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_SHIFT_DENIED' then raise;end if;end;
+ begin update public.tenant_subscription_runtime set expires_at=clock_timestamp()-interval '1 second' where tenant_id=t;
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_SUBSCRIPTION_DENIED' then raise;end if;end;
+ begin update public.tenant_subscription_contracts set status='trial' where tenant_id=t;
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_CONTRACT_DENIED' then raise;end if;end;
+ begin update public.tenant_tax_settings set is_enabled=true where id=tax;
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_TAX_POLICY_DENIED' then raise;end if;end;
+ if exists(select 1 from public.rw_checkout_quotes where request_id=req) or exists(select 1 from app.rw_cash_price_permits_v1) or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>18 then raise exception 'RW_AUTH_DENIAL_SIDE_EFFECT';end if;
  x:=public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);
  y:=public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);oid:=(x->>'orderId')::uuid;
  if not(x @> '{"paidMinor":3150,"changeMinor":350,"duplicate":false}') or not(y @> '{"duplicate":true}') or x->>'orderId' is distinct from y->>'orderId' or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>12 or (select count(*) from public.payments where order_id=oid)<>1 or exists(select 1 from app.rw_cash_price_permits_v1) then raise exception 'RW_LIVE_CASH_REGRESSION';end if;
  begin perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3600,'wholesale',tax,rev);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_REPLAY_CONFLICT' then raise;end if;end;
+ begin update public.rw_checkout_tenders set tender_hash=repeat('0',64) where tenant_id=t and branch_id=b and request_id=req;
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_REPLAY_RECONCILIATION' then raise;end if;end;
+ begin update public.rw_checkout_document_identity set identity_hash=repeat('0',64) where tenant_id=t and branch_id=b and request_id=req;
+ perform public.rw_checkout_cash_v1(t,b,a,s,req,lines,3150,3500,'wholesale',tax,rev);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_REPLAY_RECONCILIATION' then raise;end if;end;
  -- Reserved namespace cannot be used via legacy canonical call without a permit.
  begin perform public.create_pos_order_tx(t,b,'00000000-0000-0000-0000-000000000991',a,'takeaway','pos',null,null,null,null,31.5,0,0,p_items=>'[{"product_id":"00000000-0000-0000-0000-000000000041","quantity":6,"unit_price":5.25}]',p_request_id=>'rw-live:spoof');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LIVE_PRICE_PERMIT_REQUIRED' then raise;end if;end;
 end $test$;
+\if :{?rw_commit_clone}
+-- This flag is accepted ONLY in the disposable cloned database above.
+commit;
+\else
 rollback;
+\endif
 select 'RW SCOPED CASH RPC INSTALL / DORMANT FENCE / CASH REPLAY PASSED';
+select 'RW ACTUAL CASH RPC AUTHORIZATION / DENIAL / SNAPSHOT REPLAY PASSED';
