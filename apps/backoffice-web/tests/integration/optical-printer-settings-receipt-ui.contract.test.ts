@@ -53,7 +53,7 @@ describe("Optical work order UI uses existing printer settings",()=>{
   expect(handler).toContain('runtimeDeviceCode:scope.session.device_code');
   expect(handler).toContain('.eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).eq("work_order_id",workOrderId)');
   expect(handler).toContain('const paymentId=String(payment.id).toLowerCase()');
-  expect(handler).toContain('idempotencyKey:`optical:original:${paymentId}:${copy}`');
+  expect(handler).toContain('idempotencyKey:reprint?`optical:copy:${paymentId}:${requestId.toLowerCase()}`:`optical:original:${paymentId}:${copy}`');
   expect(handler).toContain('["pending","printing","printed"].includes(status)');
   expect(handler).toContain("optical_legacy_print_review_required");
   expect(handler).toContain('if(routes.length!==1)');
