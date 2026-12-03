@@ -32,14 +32,15 @@ export function RwSalesPreview(){
   if(busy.current)return;
   busy.current=true;setChecking(true);setBoundaryStatus("");setServerQuote(null);
   try{
-   if(!quote||!navigator.locks)throw new Error("RW_RECOVERY_LOCK_UNAVAILABLE");
+   const currentQuote=quote;
+   if(!currentQuote||!navigator.locks)throw new Error("RW_RECOVERY_LOCK_UNAVAILABLE");
    await navigator.locks.request(RW_RECOVERY_KEY,{ifAvailable:true},async lock=>{
     if(!lock||readRwPending(localStorage))throw new Error("RW_RECOVERY_PENDING");
     const context=await fetch("/api/pos/rw-checkout?view=context",{cache:"no-store"});
     const ctx=await context.json();
     if(!context.ok||ctx.data?.checkoutEnabled!==false||ctx.data?.synthetic!==true||typeof ctx.data?.scopeKey!=="string")throw new Error("RW_CONTEXT_UNAVAILABLE");
     const requestId=crypto.randomUUID();
-    const intent=buildRwCheckoutIntent({requestId,rules,cart,priceMode,expectedMinor:quote.totalMinor,tender:{cash_minor:quote.totalMinor,transfer_minor:0,cash_received_minor:quote.totalMinor,evidence_id:null},fiscal:{policy_id:policyRef,revision:Number(policyRevision),bill_discount:null,line_discounts:{}}});
+    const intent=buildRwCheckoutIntent({requestId,rules,cart,priceMode,expectedMinor:currentQuote.totalMinor,tender:{cash_minor:currentQuote.totalMinor,transfer_minor:0,cash_received_minor:currentQuote.totalMinor,evidence_id:null},fiscal:{policy_id:policyRef,revision:Number(policyRevision),bill_discount:null,line_discounts:{}}});
     const q=await fetch("/api/pos/rw-checkout?view=quote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(intent),cache:"no-store"});
     const jq=await q.json();const amount=jq.data?.fiscal?.grandTotalMinor;
     if(!q.ok||jq.data?.requestId!==requestId||jq.data?.checkoutEnabled!==false||jq.data?.readOnly!==true||jq.data?.synthetic!==true||typeof amount!=="number"||!Number.isSafeInteger(amount)||amount<1)throw new Error("RW_QUOTE_UNAVAILABLE");

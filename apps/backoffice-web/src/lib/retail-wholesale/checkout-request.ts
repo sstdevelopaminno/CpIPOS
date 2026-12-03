@@ -21,7 +21,7 @@ export function parseRwCheckoutRequest(v:unknown){
  const r=exact(v,["request_id","lines","expected_minor","tender","price_mode","fiscal"]);
  const request_id=id(r.request_id),expected_minor=int(r.expected_minor,1);
  if(r.price_mode!=="retail"&&r.price_mode!=="wholesale")throw new Error("RW_INVALID_PRICE_MODE");
- const price_mode=r.price_mode;
+ const price_mode:RwPriceMode=r.price_mode;
  if(!Array.isArray(r.lines)||r.lines.length<1||r.lines.length>100)throw new Error("RW_INVALID_LINES");
  const lines=r.lines.map(x=>{const l=exact(x,["product_id","unit","quantity","revision"]);if(l.unit!=="piece"&&l.unit!=="pack"&&l.unit!=="carton")throw new Error("RW_INVALID_UNIT");return {product_id:id(l.product_id),unit:l.unit,quantity:int(l.quantity,1,999999999),revision:revision(l.revision)};});
  if(new Set(lines.map(l=>l.product_id)).size!==lines.length)invalid();
