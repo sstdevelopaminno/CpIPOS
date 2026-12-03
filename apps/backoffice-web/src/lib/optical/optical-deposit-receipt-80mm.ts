@@ -64,9 +64,12 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
   const recallCode = buildOpticalPickupBarcode(bill.orderId);
   if (!recallCode) throw new Error("optical_receipt_invalid_order_id");
   const currency = bill.currencyCode;
-  const barcodeSvg=opticalCode128Svg(recallCode);
+  const barcodeSvg=opticalCode128Svg(recallCode).replace('<g fill="black">','<g fill="black" shape-rendering="crispEdges">');
   const barcodeData="data:image/svg+xml;base64,"+Buffer.from(barcodeSvg,"utf8").toString("base64");
   const width=input.receiptWidthMm===58?58:80;
+  // Paper width is not the Windows driver printable width. Keep a conservative
+  // left-aligned document box instead of centering against the full roll.
+  const printableWidth=width===58?50:68;
   const logoUrl=String(input.storeLogoUrl??"").trim();
   const safeLogo=(logoUrl.startsWith("/")&&!logoUrl.startsWith("//")) || /^https:\/\/[^\s<>\x22\x27]+$/i.test(logoUrl)?logoUrl:null;
   const billNumber=String(input.documentBillNumber??"").trim()||bill.orderId;
@@ -81,8 +84,9 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
     <title>${escapeHtml(input.storeName)} — ${remaining>0?t.depositTitle:t.fullTitle}</title>
     <style>
       @page { size: ${width}mm auto; margin: 0; }
-      html,body { width: ${width}mm; padding: 0; margin: 0; color: #000; background: #fff; font-family: Tahoma, sans-serif; }
-      .receipt { width: ${width-8}mm; margin: auto; padding: 2mm 0; font-size: 12px; overflow-wrap: anywhere; }
+      *, *::before, *::after { box-sizing: border-box; }
+      html,body { width: 100%; max-width: ${printableWidth}mm; padding: 0; margin: 0; color: #000; background: #fff; font-family: Tahoma, sans-serif; }
+      .receipt { width: 100%; max-width: ${printableWidth}mm; margin: 0; padding: 2mm 1mm; font-size: ${width===58?11:12}px; overflow-wrap: anywhere; word-break: break-word; }
       h1,h2,p { margin: 0 0 5px; }
       .store-logo {display:block;max-width:25mm;max-height:18mm;object-fit:contain;margin:0 auto 2mm;}
       .store-address {font-size:10px;text-align:center;overflow-wrap:anywhere;}
@@ -91,12 +95,17 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
       h2 { text-align: center; font-size: 14px; }
       .center { text-align: center; }
       .muted { color: #454545; }
-      .line { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; }
+      .line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 46%); gap: 2mm; margin: 3px 0; }
+      .line > * { min-width: 0; overflow-wrap: anywhere; }
+      .line > strong { text-align: right; }
       .bold { font-weight: 700; }
-      table { width: 100%; border-collapse: collapse; margin: 8px 0; }
-      td,th { border-bottom: 1px dashed #666; padding: 4px 0; text-align: left; }
+      table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 8px 0; }
+      td,th { border-bottom: 1px dashed #666; padding: 4px 0; text-align: left; vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
+      th:nth-child(1) { width: 49%; }
+      th:nth-child(2) { width: 15%; }
+      th:nth-child(3) { width: 36%; }
       .num { text-align: right; }
-      .barcode { display: block; width: 100%; max-height: 22mm; margin: 5px auto; object-fit: contain; image-rendering: crisp-edges; }
+      .barcode { display: block; width: 100%; max-width: 100%; height: auto; max-height: 22mm; margin: 5px auto; object-fit: contain; image-rendering: crisp-edges; }
       @media print { .barcode { break-inside: avoid; } }
       .code { text-align: center; font-size: 9px; overflow-wrap: anywhere; }
       hr { border: 0; border-top: 1px dashed #666; }
