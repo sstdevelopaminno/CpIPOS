@@ -1,7 +1,7 @@
 /** Optical LAK catalog uses its own stock ledger; never fall back to recipe stock. */
 export type OpticalStockBin = {product_id:string|null;currency_code:string|null;on_hand:number|null;reserved:number|null};
 export function opticalSellableStock(rows:readonly OpticalStockBin[],productIds:readonly string[]):Map<string,number>{
- const result=new Map(productIds.map(id=>[id,0] as const));
+ const result=new Map<string,number>(productIds.map(id=>[id,0] as const));
  const seen=new Set<string>();
  for(const row of rows){
   const id=row.product_id;
