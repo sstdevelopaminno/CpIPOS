@@ -1,7 +1,7 @@
 -- REVIEW ONLY. Run inside the existing disposable fixture transaction.
 -- No production migration or EXECUTE grants. Existing canonical writer remains unchanged.
 do $guard$ begin
- if not (current_database()='rw_warehouse_test' or (current_database()='rw_cash_auth_test' and inet_server_addr() is not null and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database())='rw-cash-auth-disposable-v1')) or not exists(select 1 from public.rw_checkout_release where approval_ref='SYNTHETIC writer' and checkout_enabled and payment_enabled) then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
+ if not (current_database()='rw_warehouse_test' or (current_database()='rw_cash_auth_test' and inet_server_addr() is not null and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is not distinct from 'rw-cash-auth-disposable-v1')) or not exists(select 1 from public.rw_checkout_release where approval_ref='SYNTHETIC writer' and checkout_enabled and payment_enabled) then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
 end $guard$;
 create table public.rw_cash_intents_v1(
  tenant_id uuid not null,branch_id uuid not null,request_id uuid not null,
@@ -262,6 +262,7 @@ begin
  if s.role<>'owner' then raise exception 'RW_CANCEL_OWNER_REQUIRED';end if;
  select * into i from public.rw_cash_intents_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and actor_id=p_actor and device_id=s.device_id for update;
  if not found then raise exception 'RW_CANCEL_NOT_CONFIRMED';end if;
+ if s.expires_at<=clock_timestamp() or not exists(select 1 from public.tenant_subscription_runtime where tenant_id=p_tenant and expires_at>clock_timestamp()) or not exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.status='active' and (c.ended_at is null or c.ended_at>clock_timestamp())) then raise exception 'RW_RECONCILE_SCOPE_DENIED';end if;
  v:=public.rw_cash_reconcile_atomic_v1(p_tenant,p_branch,p_actor,p_session,p_request);
  if v->>'status'='cancelled_uncommitted' then
   select * into prior from public.rw_cash_cancel_audit_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
@@ -269,7 +270,7 @@ begin
   return v||jsonb_build_object('duplicate',true,'resolvedAt',prior.created_at);
  end if;
  if i.resolved_at is not null or v->>'status' is distinct from 'registered_unknown' then raise exception 'RW_CANCEL_NOT_CONFIRMED';end if;
- if s.expires_at<=clock_timestamp() or not exists(select 1 from public.tenant_subscription_runtime where tenant_id=p_tenant and expires_at>clock_timestamp()) or not exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.status='active' and (c.ended_at is null or c.ended_at>clock_timestamp())) then raise exception 'RW_RECONCILE_SCOPE_DENIED';end if;
+
  stamp:=clock_timestamp();
  insert into public.rw_cash_cancel_audit_v1 values(p_tenant,p_branch,p_request,p_actor,p_session,s.device_id,s.shift_id,i.request_hash,btrim(p_reason),p_disposition,stamp);
  update public.rw_cash_intents_v1 set resolved_at=stamp where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and resolved_at is null;
