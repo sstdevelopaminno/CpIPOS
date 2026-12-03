@@ -332,8 +332,9 @@ begin
  if o.status::text is distinct from 'queued' or coalesce(o.paid_total,0)<>0
    then raise exception 'OPTICAL_SPLIT_ORDER_NOT_PAYABLE';end if;
  insert into public.payments(tenant_id,branch_id,order_id,method,amount,reference_no,received_by,request_group_id,optical_split_secondary)
- values(p_tenant_id,p_branch_id,p_order_id,'cash',cash_lak,cash_ref,p_received_by,p_request_group_id,false),
-       (p_tenant_id,p_branch_id,p_order_id,'bank_transfer',bank_lak,bank_ref,p_received_by,p_request_group_id,true);
+ values(p_tenant_id,p_branch_id,p_order_id,'cash',cash_lak,cash_ref,p_received_by,p_request_group_id,false);
+ insert into public.payments(tenant_id,branch_id,order_id,method,amount,reference_no,received_by,request_group_id,optical_split_secondary)
+ values(p_tenant_id,p_branch_id,p_order_id,'bank_transfer',bank_lak,bank_ref,p_received_by,p_request_group_id,true);
  update public.orders x set status='completed',paid_total=due_lak,payment_completed_at=now(),payment_completed_by=p_received_by
  where x.id=p_order_id and x.tenant_id=p_tenant_id and x.branch_id=p_branch_id and x.status='queued';
  if not found then raise exception 'OPTICAL_SPLIT_ORDER_NOT_PAYABLE';end if;
