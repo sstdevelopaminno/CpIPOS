@@ -26,7 +26,43 @@ insert into public.rw_checkout_release(tenant_id,branch_id,approval_ref,approved
 update public.products set price=5,metadata='{"rw_carton_pieces":6,"rw_wholesale_price":4,"rw_wholesale_min_pieces":6}',updated_at='2026-12-03T05:00:00Z' where id='00000000-0000-0000-0000-000000000041';
 update public.ingredients set quantity_on_hand=18,avg_unit_cost=2 where id='00000000-0000-0000-0000-000000000051';
 insert into public.rw_canonical_test_fiscal_policy values('00000000-0000-0000-0000-0000000009a1','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011',1,'inclusive',700,2000);
-insert into public.rw_canonical_test_transfer_evidence values('00000000-0000-0000-0000-0000000009a2','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009a3',1000,'synthetic-foundation-writer','verified',now()+interval '1 hour');
+\ir ../rw-provider-evidence-candidate.sql
+insert into public.rw_provider_test_intents values
+('00000000-0000-0000-0000-0000000009a2','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009a3','fixture-merchant','RW-FIXTURE-1',1000,'THB',now()-interval '5 minutes',now()+interval '1 hour'),
+('00000000-0000-0000-0000-0000000009b1','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009b2','fixture-merchant','RW-FIXTURE-2',1000,'THB',now()-interval '5 minutes',now()+interval '1 hour'),
+('00000000-0000-0000-0000-0000000009b3','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009b4','fixture-merchant','RW-FIXTURE-3',1000,'THB',now()-interval '5 minutes',now()-interval '1 minute');
+insert into public.rw_provider_test_confirmations values
+('00000000-0000-0000-0000-0000000009a2','fixture-merchant','RW-FIXTURE-1','fixture-bank-reference',1000,'THB','paid','independent_inquiry_fixture',now()-interval '2 minutes',now()),
+('00000000-0000-0000-0000-0000000009b1','fixture-merchant','RW-FIXTURE-2','fixture-bank-reference',1000,'THB','paid','independent_inquiry_fixture',now()-interval '2 minutes',now()),
+('00000000-0000-0000-0000-0000000009b3','fixture-merchant','RW-FIXTURE-3','fixture-expired-reference',1000,'THB','paid','independent_inquiry_fixture',now()-interval '2 minutes',now());
+do $provider$ declare i uuid:='00000000-0000-0000-0000-0000000009a2';c record;r jsonb;
+begin
+ if has_function_privilege('service_role','public.rw_provider_evidence_candidate(uuid)','execute') or has_function_privilege('authenticated','public.rw_provider_evidence_candidate(uuid)','execute') or has_table_privilege('service_role','public.rw_provider_test_confirmations','insert') then raise exception 'RW_PROVIDER_ACL_FAILED';end if;
+ for c in select * from (values
+ ('source=''callback_only''','RW_PROVIDER_CONFIRMATION_REQUIRED'),
+ ('source=''ocr''','RW_PROVIDER_CONFIRMATION_REQUIRED'),
+ ('source=''manual''','RW_PROVIDER_CONFIRMATION_REQUIRED'),
+ ('source=''qr_display''','RW_PROVIDER_CONFIRMATION_REQUIRED'),
+ ('status=''pending''','RW_PROVIDER_CONFIRMATION_REQUIRED'),
+ ('merchant_id=''wrong''','RW_PROVIDER_CONFIRMATION_MISMATCH'),
+ ('provider_order_id=''wrong''','RW_PROVIDER_CONFIRMATION_MISMATCH'),
+ ('amount_minor=999','RW_PROVIDER_CONFIRMATION_MISMATCH'),
+ ('currency=''USD''','RW_PROVIDER_CONFIRMATION_MISMATCH'),
+ ('provider_reference=''''','RW_PROVIDER_CONFIRMATION_MISMATCH'),
+ ('paid_at=now()-interval ''1 hour''','RW_PROVIDER_CONFIRMATION_MISMATCH'),
+ ('observed_at=now()+interval ''1 hour''','RW_PROVIDER_CONFIRMATION_MISMATCH')
+ ) v(change,expected) loop
+ begin execute 'update public.rw_provider_test_confirmations set '||c.change||' where intent_id=$1' using i;
+ perform public.rw_provider_evidence_candidate(i);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>c.expected then raise exception 'RW_PROVIDER_NEGATIVE_FAILED: %, %',c.change,sqlerrm;end if;end;
+ end loop;
+ begin perform public.rw_provider_evidence_candidate('00000000-0000-0000-0000-0000000009b3');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_PROVIDER_RECOVERY_REQUIRED' then raise;end if;end;
+ r:=public.rw_provider_evidence_candidate(i);
+ if not(r @> '{"duplicate":false,"synthetic":true,"expired":false}') then raise exception 'RW_PROVIDER_NEW_FAILED';end if;
+ if public.rw_provider_evidence_candidate(i)->>'duplicate'<>'true' then raise exception 'RW_PROVIDER_REPLAY_FAILED';end if;
+ begin perform public.rw_provider_evidence_candidate('00000000-0000-0000-0000-0000000009b1');raise exception 'EXPECTED_FAILURE';exception when unique_violation then null;end;
+ if (select count(*) from public.rw_canonical_test_transfer_evidence where id in(i,'00000000-0000-0000-0000-0000000009b1','00000000-0000-0000-0000-0000000009b3'))<>1 then raise exception 'RW_PROVIDER_EVIDENCE_COUNT';end if;
+end $provider$;
 insert into public.rw_writer_test_permits values
 ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009a3','00000000-0000-0000-0000-000000000992','{"display_name":"Fixture Shop"}',null,'[{"id":"00000000-0000-0000-0000-000000000041","name":"Fixture carton"}]'),
 ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009a4','00000000-0000-0000-0000-000000000992','{"display_name":"Fixture Shop"}',null,'[{"id":"00000000-0000-0000-0000-000000000999","name":"Wrong item"}]');

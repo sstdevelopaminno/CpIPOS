@@ -22,7 +22,7 @@ declare ready jsonb;rel public.rw_checkout_release%rowtype;s public.pos_sessions
  q public.rw_canonical_test_quotes%rowtype;l public.rw_canonical_test_payment_links%rowtype;
  prior public.rw_checkout_quotes%rowtype;e public.rw_canonical_test_transfer_evidence%rowtype;
  result jsonb;f jsonb;oid uuid;k text:='rw-test:'||p_request::text;req_hash text;tender_hash text;identity_hash text;
- v_cash bigint;v_transfer bigint;item_snapshot jsonb;replay boolean;line_count bigint;
+ v_cash bigint;v_transfer bigint;v_item_snapshot jsonb;replay boolean;line_count bigint;
 begin
  if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
  if p_request is null or p_session is null or p_tenant is null or p_branch is null or p_actor is null or p_fiscal_request is null then raise exception 'RW_WRITER_INVALID_REQUEST';end if;
@@ -49,12 +49,12 @@ begin
  tender_hash:=encode(sha256(convert_to(l.payload::text,'UTF8')),'hex');
  if jsonb_typeof(permit.items) is distinct from 'array' or jsonb_array_length(permit.items)<>jsonb_array_length(q.payload) or coalesce(btrim(permit.seller->>'display_name'),'')='' then raise exception 'RW_WRITER_IDENTITY_INVALID';end if;
  select jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',v.product_id,'name',i->>'name','sku',i->>'sku','unit',x->>'unit','quantity',(x->>'quantity')::numeric,'piecesPerUnit',v.base_quantity/(x->>'quantity')::numeric,'baseQuantity',v.base_quantity,'unitMinor',v.unit_minor)) order by v.product_id)
- into item_snapshot from public.rw_canonical_test_quote_lines v
+ into v_item_snapshot from public.rw_canonical_test_quote_lines v
  join lateral jsonb_array_elements(q.payload) x on x->>'product_id'=v.product_id::text
  join lateral jsonb_array_elements(permit.items) i on i->>'id'=v.product_id::text and length(btrim(i->>'name'))>0
  where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_key=k;
- if jsonb_array_length(item_snapshot) is distinct from jsonb_array_length(q.payload) or (select count(distinct x->>'id') from jsonb_array_elements(item_snapshot) x)<>jsonb_array_length(q.payload) then raise exception 'RW_WRITER_IDENTITY_INVALID';end if;
- identity_hash:=encode(sha256(convert_to(jsonb_build_array(permit.seller,permit.buyer,item_snapshot)::text,'UTF8')),'hex');
+ if jsonb_array_length(v_item_snapshot) is distinct from jsonb_array_length(q.payload) or (select count(distinct x->>'id') from jsonb_array_elements(v_item_snapshot) x)<>jsonb_array_length(q.payload) then raise exception 'RW_WRITER_IDENTITY_INVALID';end if;
+ identity_hash:=encode(sha256(convert_to(jsonb_build_array(permit.seller,permit.buyer,v_item_snapshot)::text,'UTF8')),'hex');
  if not replay then
  insert into public.rw_checkout_quotes(tenant_id,branch_id,request_id,order_id,actor_id,session_id,device_id,shift_id,release_revision,price_mode,request_hash,payload,vat_mode,rate_bps,policy_id,policy_revision,gross_minor,discount_minor,net_minor,vat_minor,payable_minor,fiscal_snapshot)
  values(p_tenant,p_branch,p_request,oid,p_actor,p_session,s.device_id,s.shift_id,rel.revision,q.price_mode,req_hash,q.payload,f->'vat'->>'mode',(f->'vat'->>'rateBps')::int,(f->>'policyId')::uuid,f->>'revision',(f->>'subtotalMinor')::bigint,(f->>'discountMinor')::bigint,(f->>'netBeforeTaxMinor')::bigint,(f->>'vatMinor')::bigint,q.total_minor,f);
@@ -70,14 +70,14 @@ begin
  insert into public.rw_checkout_transfer_uses values(p_tenant,p_branch,p_request,e.id,encode(sha256(convert_to(e.provider_reference,'UTF8')),'hex'),e.amount_minor,statement_timestamp(),e.expires_at);
  end if;
  insert into public.rw_checkout_document_identity(tenant_id,branch_id,request_id,seller_snapshot,buyer_snapshot,item_snapshot,identity_hash)
- values(p_tenant,p_branch,p_request,permit.seller,permit.buyer,item_snapshot,identity_hash);
+ values(p_tenant,p_branch,p_request,permit.seller,permit.buyer,v_item_snapshot,identity_hash);
  update public.orders set pos_session_id=p_session,device_code=s.device_code,cashier_user_id=p_actor where id=oid and tenant_id=p_tenant and branch_id=p_branch;
  update public.payments set pos_session_id=p_session,shift_id=s.shift_id where order_id=oid and tenant_id=p_tenant and branch_id=p_branch;
  end if;
  -- Exact persisted snapshots, financial aggregates and canonical binding on both paths.
  if not exists(select 1 from public.rw_checkout_quotes v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.order_id=oid and v.request_hash=req_hash and v.fiscal_snapshot=f and v.payable_minor=q.total_minor and v.gross_minor=(f->>'subtotalMinor')::bigint and v.discount_minor=(f->>'discountMinor')::bigint and v.net_minor=(f->>'netBeforeTaxMinor')::bigint and v.vat_minor=(f->>'vatMinor')::bigint)
  or not exists(select 1 from public.rw_checkout_tenders v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.tender_hash=encode(sha256(convert_to(l.payload::text,'UTF8')),'hex') and v.snapshot=l.payload and v.cash_minor=v_cash and v.transfer_minor=v_transfer and v.received_minor=(l.payload->>'cashReceivedMinor')::bigint and v.change_minor=(l.payload->>'changeMinor')::bigint)
- or not exists(select 1 from public.rw_checkout_document_identity v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.identity_hash=encode(sha256(convert_to(jsonb_build_array(permit.seller,permit.buyer,item_snapshot)::text,'UTF8')),'hex') and v.seller_snapshot=permit.seller and v.buyer_snapshot is not distinct from permit.buyer and v.item_snapshot=item_snapshot)
+ or not exists(select 1 from public.rw_checkout_document_identity v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.identity_hash=encode(sha256(convert_to(jsonb_build_array(permit.seller,permit.buyer,v_item_snapshot)::text,'UTF8')),'hex') and v.seller_snapshot=permit.seller and v.buyer_snapshot is not distinct from permit.buyer and v.item_snapshot=v_item_snapshot)
  or not exists(select 1 from public.orders o where o.id=oid and o.tenant_id=p_tenant and o.branch_id=p_branch and o.pos_session_id=p_session and o.cashier_user_id=p_actor and o.device_code=s.device_code and o.status='completed')
  or exists(select 1 from public.payments p where p.order_id=oid and p.tenant_id=p_tenant and p.branch_id=p_branch and (p.pos_session_id is distinct from p_session or p.shift_id is distinct from s.shift_id))
  then raise exception 'RW_WRITER_RECONCILIATION_FAILED';end if;
