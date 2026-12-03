@@ -41,6 +41,11 @@ describe("Optical work order UI uses existing printer settings",()=>{
   expect(detail).toContain("requestOpticalWorkOrderPrint(id,latestPaymentId)");
   expect(handler).toContain('if(!enqueueAttempted)response.headers.set("X-Optical-Print-State","not-enqueued")');
   expect(handler.indexOf("enqueueAttempted=true;")).toBeLessThan(handler.indexOf("const job=await enqueuePrintJob"));
+  const post=handler.slice(handler.indexOf("export async function POST"));
+  const caught=post.slice(post.lastIndexOf("}catch(e){"));
+  expect(caught).toContain("const response=errorResponse(e)");
+  expect(caught).toContain('if(!enqueueAttempted)response.headers.set("X-Optical-Print-State","not-enqueued")');
+  expect(caught).toContain("return response");
   expect(handler).toContain('payment_id="+encodeURIComponent(paymentId)');
   const client=src("src/lib/printing/optical-work-order-print-client.ts");
   expect(client).toContain('response.headers.get("X-Optical-Print-State")==="not-enqueued"');
