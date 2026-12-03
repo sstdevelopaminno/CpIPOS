@@ -3,7 +3,7 @@ begin;
 do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $guard$;
 create table public.rw_canonical_test_quotes (
  tenant_id uuid not null,branch_id uuid not null,request_key text not null,actor uuid not null,shift_id uuid not null,
- payload jsonb not null,total_minor bigint not null check(total_minor>0),primary key(tenant_id,branch_id,request_key)
+ payload jsonb not null,total_minor bigint not null check(total_minor>0),price_mode text not null check(price_mode in ('retail','wholesale')),primary key(tenant_id,branch_id,request_key)
 );
 create table public.rw_canonical_test_quote_lines (
  tenant_id uuid not null,branch_id uuid not null,request_key text not null,product_id uuid not null,ingredient_id uuid not null,
@@ -206,7 +206,7 @@ end;
 $function$;
 
 
-create function public.rw_canonical_create_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_expected_minor bigint)
+create function public.rw_canonical_create_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_expected_minor bigint,p_price_mode text default 'wholesale')
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $create$
 declare k text:='rw-test:'||p_id::text; q public.rw_canonical_test_quotes%rowtype; p public.products%rowtype; stock public.ingredients%rowtype;
  item jsonb; pid uuid; iid uuid; qty numeric; mult numeric; base numeric; retail numeric; wholesale numeric; minimum numeric; selected numeric;
@@ -215,12 +215,13 @@ begin
  if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
  perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,false);
  if p_id is null or p_shift is null or p_expected_minor is null or p_expected_minor not between 1 and 999999999999
+ or p_price_mode is null or p_price_mode not in ('retail','wholesale')
  or jsonb_typeof(p_lines) is distinct from 'array' then raise exception 'RW_INVALID_CHECKOUT';end if;
  if jsonb_array_length(p_lines) not between 1 and 100 then raise exception 'RW_INVALID_CHECKOUT';end if;
  perform pg_advisory_xact_lock(hashtextextended('rw-canonical:'||p_tenant::text||':'||p_branch::text||':'||k,0));
  select * into q from public.rw_canonical_test_quotes where tenant_id=p_tenant and branch_id=p_branch and request_key=k;
  if found then
-  if q.actor<>p_actor or q.shift_id<>p_shift or q.payload<>p_lines or q.total_minor<>p_expected_minor then raise exception 'REQUEST_CONFLICT';end if;
+  if q.actor<>p_actor or q.shift_id<>p_shift or q.payload<>p_lines or q.total_minor<>p_expected_minor or q.price_mode is distinct from p_price_mode then raise exception 'REQUEST_CONFLICT';end if;
   select * into o from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id=k;
   if not found then raise exception 'RW_CANONICAL_LINK_MISSING';end if;
   return jsonb_build_object('order_id',o.id,'total_minor',q.total_minor,'duplicate',true);
@@ -259,7 +260,7 @@ begin
   if mult<>trunc(mult) or mult not between 1 and 999999999 then raise exception 'RW_UNIT_NOT_CONFIGURED';end if;
   base:=qty*mult;
   if base>999999999 then raise exception 'RW_QUANTITY_OVERFLOW';end if;
-  selected:=case when wholesale is not null and base>=minimum then wholesale else retail end;
+  selected:=case when p_price_mode='wholesale' and wholesale is not null and base>=minimum then wholesale else retail end;
   select r.ingredient_id into iid from public.recipes r where r.tenant_id=p_tenant and r.branch_id=p_branch and r.product_id=pid and r.quantity_per_item=1 and not r.applies_when_takeaway_only;
   if not found or (select count(*) from public.recipes where product_id=pid)<>1 or (select count(*) from public.recipes where ingredient_id=iid)<>1 then raise exception 'AMBIGUOUS_STOCK_MAPPING';end if;
   select * into stock from public.ingredients where id=iid and tenant_id=p_tenant and branch_id=p_branch and base_unit='piece' and name like 'STOCK:%' for update;
@@ -270,7 +271,7 @@ begin
   canonical:=canonical||jsonb_build_array(jsonb_build_object('product_id',pid,'quantity',base,'unit_price',selected/100));
  end loop;
  if total<>p_expected_minor then raise exception 'RW_QUOTE_TOTAL_MISMATCH';end if;
- insert into public.rw_canonical_test_quotes values(p_tenant,p_branch,k,p_actor,p_shift,p_lines,total::bigint);
+ insert into public.rw_canonical_test_quotes values(p_tenant,p_branch,k,p_actor,p_shift,p_lines,total::bigint,p_price_mode);
  insert into public.rw_canonical_test_quote_lines
  select p_tenant,p_branch,k,(x->>'product_id')::uuid,(x->>'ingredient_id')::uuid,(x->>'revision')::timestamptz,(x->>'base')::numeric::bigint,(x->>'price')::numeric::bigint,(x->>'cost')::numeric::bigint from jsonb_array_elements(prepared) x;
  select * into strict result from public.create_pos_order_tx(p_tenant,p_branch,p_shift,p_actor,'takeaway','pos',null,null,null,null,total/100,0,0,p_items=>canonical,p_request_id=>k);
@@ -313,11 +314,11 @@ begin
  then raise exception 'RW_PAYMENT_RECONCILIATION_FAILED';end if;
  return jsonb_build_object('order_id',p_order,'paid_minor',q.total_minor,'duplicate',false);
 end $pay$;
-revoke all on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) from public,anon,authenticated;
-grant execute on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) to service_role;
+revoke all on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) from public,anon,authenticated;
+grant execute on function public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text),public.rw_canonical_pay_test(uuid,uuid,uuid,uuid,uuid,text,bigint) to service_role;
 -- Cash-only end-to-end rehearsal. Canonical create and payment must be in one
 -- transaction. Never install this function in a customer database.
-create function public.rw_canonical_cash_checkout_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_quote_minor bigint,p_tender_minor bigint)
+create function public.rw_canonical_cash_checkout_test(p_tenant uuid,p_branch uuid,p_actor uuid,p_shift uuid,p_id uuid,p_lines jsonb,p_quote_minor bigint,p_tender_minor bigint,p_price_mode text default 'wholesale')
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $cash$
 declare created jsonb; paid jsonb; oid uuid; snapshot_cost numeric;
 begin
@@ -326,7 +327,7 @@ begin
  if p_id is null or p_tender_minor is null or p_tender_minor<=0 then raise exception 'RW_INVALID_TENDER';end if;
  -- Both helpers serialize the same request/order. An exception from the
  -- payment step rolls back the created order, quote and stock movements.
- created:=public.rw_canonical_create_test(p_tenant,p_branch,p_actor,p_shift,p_id,p_lines,p_quote_minor);
+ created:=public.rw_canonical_create_test(p_tenant,p_branch,p_actor,p_shift,p_id,p_lines,p_quote_minor,p_price_mode);
  oid:=(created->>'order_id')::uuid;
  paid:=public.rw_canonical_pay_test(p_tenant,p_branch,p_actor,oid,p_id,'cash',p_tender_minor);
  if (created->>'duplicate')::boolean is distinct from (paid->>'duplicate')::boolean
@@ -337,6 +338,6 @@ begin
  'paid_minor',(paid->>'paid_minor')::bigint,'cogs_snapshot_minor',snapshot_cost,'duplicate',(created->>'duplicate')::boolean,
  'gl_posted',false,'vat_verified',false,'synthetic',true);
 end $cash$;
-revoke all on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint) from public,anon,authenticated;
-grant execute on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint) to service_role;
+revoke all on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text) from public,anon,authenticated;
+grant execute on function public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text) to service_role;
 commit;
