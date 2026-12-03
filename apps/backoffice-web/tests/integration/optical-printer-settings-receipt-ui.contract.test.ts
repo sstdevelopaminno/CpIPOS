@@ -73,6 +73,9 @@ describe("Optical work order UI uses existing printer settings",()=>{
   expect(validator.test("1e4823a4-0000-4000-8000-0000-000000000001")).toBe(false);
   expect(handler).toContain('idempotencyKey:`optical:original:${paymentId}:${copy}`');
   expect(handler).toContain("if(routes.length!==1)");
+  expect(handler).toContain('searchParams.get("payment_id")?.toLowerCase()');
+  expect(handler).toContain('["pending","printing","printed"].includes(status)');
+  expect(handler).not.toContain('["pending","claimed","printed"].includes(status)');
   const cashier=src("src/components/pos/pos-sales-module.tsx");
   expect(cashier).toContain("if(paid.data.duplicate_request!==true)queueConfirmedOpticalReceipt(workOrderId,paid.data.payment_id,attemptScope)");
   expect(cashier.indexOf("completeOpticalDepositAttempt(attemptScope,attempt)")).toBeLessThan(cashier.indexOf("if(paid.data.duplicate_request!==true)queueConfirmedOpticalReceipt"));
