@@ -109,3 +109,15 @@ export async function listLiveRwRecent(c:Context){
  if(r.error)return unavailable();
  return {items:(r.data??[]).map(x=>({requestId:parseRwReconciliationRequest({requestId:x.request_id}).requestId,createdAt:x.created_at})),readOnly:true};
 }
+
+/** Enrollment is scoped independently of cashier authorization; a failed
+ * lookup is not evidence that the branch is legacy. */
+export async function readRwExclusiveEnrollment(scope:PosSessionScope){
+ const s=scope.session;
+ const db=getPrimarySupabaseServiceClient();
+ const r=await db.from("rw_live_branch_release").select("stage").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).abortSignal(AbortSignal.timeout(5000)).maybeSingle();
+ if(r.error)return unavailable();
+ if(!r.data)return false;
+ if(r.data.stage!=="readiness")return unavailable();
+ return true;
+}
