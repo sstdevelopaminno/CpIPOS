@@ -1,9 +1,9 @@
 \set ON_ERROR_STOP on
 begin;
 \if :{?rw_commit_clone}
-do $ begin if current_database()<>'rw_cash_auth_test' or inet_server_addr()<> '127.0.0.1'::inet then raise exception 'DISPOSABLE_CASH_CLONE_REQUIRED';end if;end $;
+do $guard$ begin if current_database()<>'rw_cash_auth_test' or inet_server_addr() is distinct from '127.0.0.1'::inet then raise exception 'DISPOSABLE_CASH_CLONE_REQUIRED';end if;end $guard$;
 \else
-do $ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $;
+do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $guard$;
 \endif
 alter table public.shifts add column device_code text;
 create table public.branch_devices(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,device_code text not null,status text not null,is_active boolean not null,is_locked boolean not null);
