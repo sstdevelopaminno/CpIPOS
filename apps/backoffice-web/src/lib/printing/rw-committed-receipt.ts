@@ -34,7 +34,7 @@ export function reconcileRwReceipt(s:RwReceiptSnapshot,scope:{tenantId:string;br
  const totals={gross:0,line:0,bill:0,net:0,tax:0,due:0};
  const items=s.items.map(i=>{
   str(i.id);str(i.name);if(i.sku!==undefined)str(i.sku);
-  if(!Object.hasOwn(units,i.unit)||(i.unit==="piece"&&i.piecesPerUnit!==1))invalid();
+  if(!Object.prototype.hasOwnProperty.call(units,i.unit)||(i.unit==="piece"&&i.piecesPerUnit!==1))invalid();
   eq(pos(i.baseQuantity),m(pos(i.quantity)*pos(i.piecesPerUnit)));
   const gross=m(pos(i.unitMinor)*i.baseQuantity),l=f.lines.find(x=>x.id===i.id);
   if(!l)throw new Error("RW_RECEIPT_SNAPSHOT_INVALID");

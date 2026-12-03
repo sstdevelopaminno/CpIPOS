@@ -16,7 +16,7 @@ describe("RW committed receipt candidate",()=>{
  it.each([58,80,"A5","A4"] as const)("renders %s from the same snapshot with escaped labels and explicit test notice",paper=>{
   const s=snapshot(),before=JSON.stringify(s);
   const html=renderRwCommittedReceipt(s,scope,{paper});
-  expect(html).toContain(paper===58||paper===80?`size:${paper}mm`:`size:${paper} portrait`);
+  expect(html).toMatch(paper===58||paper===80?new RegExp(`size:\\s*${paper}mm`):new RegExp(`size:\\s*${paper} portrait`));
   for(const value of ["RW-001","1 ลัง","30.00","25.23","1.77","27.00","17.00","10.00","20.00","3.00","ไม่ใช่ใบกำกับภาษี","&lt;script&gt;shop&lt;/script&gt;"])expect(html).toContain(value);
   expect(html).not.toContain("<script>shop</script>");
   expect(JSON.stringify(s)).toBe(before);
