@@ -92,7 +92,16 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
   setPrinting(true);setError("");setNotice("");
   try{
    if(!latestPaymentId)throw Error(txt("ยังไม่มีประวัติรับเงิน"));
-   if(asCopy&&copyAttempt.current?.paymentId!==latestPaymentId)copyAttempt.current={paymentId:latestPaymentId,requestId:crypto.randomUUID()};
+   if(asCopy&&copyAttempt.current?.paymentId!==latestPaymentId){
+     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
+     try{
+       const response=await fetch(`/api/pos/optical/work-orders/${encodeURIComponent(id)}/print?payment_id=${encodeURIComponent(latestPaymentId)}`,{cache:"no-store",credentials:"same-origin",signal:controller.signal});
+       const payload=await response.json() as {data?:{copy_after_job_id?:string|null};error?:{message?:string}};
+       const predecessor=payload.data?.copy_after_job_id;
+       if(!response.ok||!predecessor)throw Error(payload.error?.message??(lang==="en"?"Wait for confirmed printing before requesting a copy.":lang==="lo"?"ລໍຖ້າຢືນຢັນການພິມກ່ອນ":"กรุณาตรวจสอบผลพิมพ์เดิมก่อนขอสำเนา"));
+       copyAttempt.current={paymentId:latestPaymentId,requestId:predecessor};
+     }finally{clearTimeout(timer);}
+   }
    const result=asCopy?await requestOpticalWorkOrderPrint(id,latestPaymentId,copyAttempt.current!.requestId):await requestOpticalWorkOrderPrint(id,latestPaymentId);
    if(asCopy)copyAttempt.current=null;
    if(result.alreadyPrinted){setNotice(lang==="en"?"This document has already printed. Use Print copy for another copy.":lang==="lo"?"ໃບຮັບເງິນນີ້ພິມແລ້ວ":"ใบรับเงินนี้เคยพิมพ์แล้ว หากต้องการอีกฉบับให้กดพิมพ์สำเนา");return;}
