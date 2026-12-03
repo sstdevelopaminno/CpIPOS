@@ -25,5 +25,6 @@ test("pickup UI uses saved key and never prompts for new tender during an ambigu
  assert.ok(ui.includes("Number(body.data.paid_total)!==total"));
  assert.ok(ui.includes("โดยไม่รับเงินเพิ่ม"));
  assert.ok(ui.includes("requestOpticalWorkOrderPrint(orderId,paymentId)"));
+ assert.ok(ui.includes("onSettled(orderId,body.data.payment_id)"));
  assert.ok(!ui.includes("requestId.current"));
 });
