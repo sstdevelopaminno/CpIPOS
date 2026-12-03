@@ -460,7 +460,7 @@ export function PosPaymentPanel({
         </div>
         {onOpticalDepositReceipt?<button type="button" className="min-h-10 w-full rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-900"
           onClick={onOpticalDepositReceipt} data-testid="optical-last-deposit-receipt">
-          {opticalLanguage==="lo"?"ເບິ່ງໃບຮັບເງິນມັດຈຳ 80mm":opticalLanguage==="en"?"View deposit receipt 80mm":"ดูใบรับเงินมัดจำ 80mm"}
+          {opticalLanguage==="lo"?"ສົ່ງພິມໃບຮັບເງິນລ່າສຸດ":opticalLanguage==="en"?"Queue latest payment receipt":"ส่งพิมพ์ใบรับเงินล่าสุด"}
         </button>:null}
         {onRetry ? <button type="button" className="posui-btn posui-btn--retry-emergency" onClick={onRetry} disabled={retryDisabled || submitting}>{retryLabel ?? text.retry}</button> : null}
         {opticalDepositOpen ? <PosOpticalDepositDialog total={total} currency={opticalCurrencyCode} language={opticalLanguage}
