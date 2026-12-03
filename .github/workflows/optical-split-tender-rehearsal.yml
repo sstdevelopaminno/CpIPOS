@@ -1,0 +1,57 @@
+name: Optical Split Tender Rehearsal
+on:
+  pull_request:
+    branches: [hotfix/optical-rpc-identity-20261203]
+    paths: ['scripts/sql/optical-split-tender-rehearsal.sql','scripts/sql/tests/optical-split-tender-rehearsal-assertions.sql','.github/workflows/optical-split-tender-rehearsal.yml']
+  push:
+    branches: [hotfix/optical-split-tender-rehearsal-20261203]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-split-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: optical_split_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d optical_split_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-only
+      PGDATABASE: optical_split_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Load disposable role and payment fixture
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/tests/optical-rpc-identity-incident-fixture.sql
+      - name: Rehearse candidate and assert atomicity before rollback
+        run: |
+          test "$(grep -c '^ROLLBACK;$' scripts/sql/optical-split-tender-rehearsal.sql)" = 1
+          test "$(tail -n 1 scripts/sql/optical-split-tender-rehearsal.sql)" = 'ROLLBACK;'
+          {
+            sed '$d' scripts/sql/optical-split-tender-rehearsal.sql
+            cat scripts/sql/tests/optical-split-tender-rehearsal-assertions.sql
+            printf '\nROLLBACK;\n'
+          } > "$RUNNER_TEMP/optical-split-rehearsal.sql"
+          psql -X -v ON_ERROR_STOP=1 -f "$RUNNER_TEMP/optical-split-rehearsal.sql"
+      - name: Prove rollback of candidate DDL and payment evidence
+        run: |
+          test "$(psql -XAt -v ON_ERROR_STOP=1 -c 'select count(*) from public.payments')" = 0
+          test "$(psql -XAt -v ON_ERROR_STOP=1 -c 'select count(*) from public.optical_pos_sale_stock_ledger')" = 0
+          test "$(psql -XAt -v ON_ERROR_STOP=1 -c 'select on_hand from public.optical_stock_bins')" = 10
+          test "$(psql -XAt -v ON_ERROR_STOP=1 -c "select count(*) from information_schema.columns where table_schema='public' and table_name='payments' and column_name='optical_split_secondary'")" = 0
+          test "$(psql -XAt -v ON_ERROR_STOP=1 -c "select md5(pg_get_functiondef('public.optical_complete_pos_payment_tx(uuid,uuid,uuid,uuid,jsonb,text)'::regprocedure))")" = 7b2d2200d9cd95ad2a7ba97079a5babd
