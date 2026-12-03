@@ -86,6 +86,7 @@ bash docs/sql/tests/run-rw-canonical-stock-concurrency.sh
 "${PSQL[@]}" -f docs/sql/rw-canonical-document-candidate.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-canonical-document-assertions.sql
 bash docs/sql/tests/run-rw-canonical-document-concurrency.sh
+"${PSQL[@]}" -f docs/sql/tests/rw-checkout-production-readiness-assertions.sql
 
 # Separate synthetic database; candidate is not applied to any live system.
 "${PSQL[@]}" -c 'create database support_dine_in_test'
