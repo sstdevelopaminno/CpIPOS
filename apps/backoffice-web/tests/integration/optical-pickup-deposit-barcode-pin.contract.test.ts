@@ -50,7 +50,13 @@ describe("Optical pickup, due date and barcode contracts",()=>{
   expect(recall).toContain('.eq("tenant_id",scope.session.tenant_id)');
   expect(recall).toContain('"optical_bill_not_collectable"');
   expect(modal).toContain("/payments");
-  expect(modal).toContain("crypto.randomUUID()");
+  const attempt=src("src/lib/optical-pickup-attempt.ts");
+  expect(modal).toContain("const attempt=saved??reservePickupAttempt(orderId,remaining,total)");
+  expect(modal).toContain("request_id:attempt.key,amount_lak:attempt.amount");
+  expect(attempt).toContain("crypto.randomUUID()");
+  expect(attempt).toContain("sessionStorage.setItem(storageKey(orderId),JSON.stringify(saved))");
+  expect(modal).toContain("releaseRejectedPickupAttempt(orderId,attempt,retry,res)");
+  expect(modal).toContain("onSettled(orderId,body.data.payment_id)");
  });
  it("enforces audited owner/manager PIN and blocks deletion of posted money",()=>{
   const api=src("src/app/api/pos/optical/work-orders/manage/route.ts");

@@ -29,8 +29,16 @@ export async function GET(){
       names=new Map((result.data??[]).map(row=>[String(row.id),
         {full_name:String(row.full_name??""),customer_code:String(row.customer_code??"")}]));
     }
+    const ids=(data??[]).map(row=>String(row.id));
+    const numbers=new Map<string,string>();
+    if(ids.length){
+      const result=await client.from("optical_document_numbers").select("source_id,document_number")
+        .eq("tenant_id",tenantId).eq("branch_id",branchId).eq("kind","bill").in("source_id",ids);
+      if(result.error)return fail("optical_document_numbers_unavailable","Cannot load work order document numbers.",503);
+      for(const row of result.data??[])numbers.set(String(row.source_id),String(row.document_number).padStart(6,"0"));
+    }
     const response=ok({orders:(data??[]).map(row=>({
-      ...row,customer:names.get(String(row.customer_id))??null
+      ...row,document_bill_number:numbers.get(String(row.id))??null,customer:names.get(String(row.customer_id))??null
     }))});
     response.headers.set("Cache-Control","private, no-store");
     return response;

@@ -17,7 +17,7 @@ describe("Optical work order UI uses existing printer settings",()=>{
  });
  it("selects an enabled receipt printer from the existing branch registry and queues its print job",()=>{
   const handler=src("src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts");
-  expect(handler).toContain('resolvePrinterRoutes({auth,purpose:"work_order",fallbackPurposes:["receipt"],legacyRole:"receipt"})');
+  expect(handler).toContain('resolvePrinterRoutes({auth,purpose:"work_order",fallbackPurposes:["receipt"],legacyRole:"receipt",runtimeDeviceCode})');
   expect(handler).toContain("route.printer.paper_width_mm");
   expect(handler).toContain("routing_printer_device_id");
   expect(handler).toContain("payload_html:html");
@@ -28,9 +28,29 @@ describe("Optical work order UI uses existing printer settings",()=>{
   expect(handler).not.toContain("printReceiptAutomatically");
   const cashier=src("src/components/pos/pos-sales-module.tsx");
   const pickup=src("src/components/pos/pos-optical-pickup-balance-dialog.tsx");
-  expect(cashier).toContain("requestOpticalWorkOrderPrint(workOrderId)");
-  expect(pickup).toContain("requestOpticalWorkOrderPrint(orderId)");
+  expect(cashier).toContain("requestOpticalWorkOrderPrint(workOrderId,paymentId)");
+  expect(cashier).toContain("onSettled={(workOrderId,paymentId)=>setOpticalLastReceipt({workOrderId,paymentId})}");
+  expect(cashier).toContain("setOpticalLastReceipt({workOrderId,paymentId:paid.data.payment_id})");
+  expect(cashier).toContain("setOpticalLastReceipt({workOrderId:proof.work_order_id,paymentId:proof.payment_id})");
+  expect(pickup).toContain("onSettled(orderId,body.data.payment_id)");
+  expect(cashier).not.toContain("setOpticalLastDepositReceiptId");
+  expect(cashier).not.toContain("setOpticalLastDepositPaymentId");
+  expect(pickup).toContain("requestOpticalWorkOrderPrint(orderId,paymentId)");
   expect(pickup).not.toContain("setReceiptWidth");
+  const detail=src("src/components/pos/pos-optical-work-order-detail-dialog.tsx");
+  expect(detail).toContain("requestOpticalWorkOrderPrint(id,latestPaymentId)");
+  expect(handler).toContain('if(!enqueueAttempted)response.headers.set("X-Optical-Print-State","not-enqueued")');
+  expect(handler.indexOf("enqueueAttempted=true;")).toBeLessThan(handler.indexOf("const job=await enqueuePrintJob"));
+  const post=handler.slice(handler.indexOf("export async function POST"));
+  const caught=post.slice(post.lastIndexOf("}catch(e){"));
+  expect(caught).toContain("const response=errorResponse(e)");
+  expect(caught).toContain('if(!enqueueAttempted)response.headers.set("X-Optical-Print-State","not-enqueued")');
+  expect(caught).toContain("return response");
+  expect(handler).toContain('payment_id="+encodeURIComponent(paymentId)');
+  const client=src("src/lib/printing/optical-work-order-print-client.ts");
+  expect(client).toContain('response.headers.get("X-Optical-Print-State")==="not-enqueued"');
+  expect(client).toContain("sessionStorage.removeItem(storageKey)");
+  expect(client).toContain('sessionStorage.getItem(storageKey)!==null');
 
  });
  it("prints employee display name from saved identity rather than payment received_by UUID",()=>{
@@ -42,5 +62,33 @@ describe("Optical work order UI uses existing printer settings",()=>{
   const html=src("src/lib/optical/optical-deposit-receipt-80mm.ts");
   expect(html).toContain('input.cashierName');
   expect(html).toContain('class="barcode"');
+ });
+
+ it("queues a new confirmed deposit once, separately from payment success",()=>{
+  const handler=src("src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts");
+  const expression=handler.split("\n").find(line=>line.startsWith("const uuid="))?.slice("const uuid=".length,-1);
+  expect(expression).toBeDefined();
+  const validator=new RegExp(expression!.slice(1,-2),"i");
+  expect(validator.test("1e4823a4-0000-4000-8000-000000000001")).toBe(true);
+  expect(validator.test("1e4823a4-0000-4000-8000-0000-000000000001")).toBe(false);
+  expect(handler).toContain('idempotencyKey:`optical:original:${paymentId}:${copy}`');
+  expect(handler).toContain("if(routes.length!==1)");
+  expect(handler).toContain('searchParams.get("payment_id")?.toLowerCase()');
+  expect(handler).toContain('["pending","printing","printed"].includes(status)');
+  expect(handler).not.toContain('["pending","claimed","printed"].includes(status)');
+  const cashier=src("src/components/pos/pos-sales-module.tsx");
+  expect(cashier).toContain("if(paid.data.duplicate_request!==true)queueConfirmedOpticalReceipt(workOrderId,paid.data.payment_id,attemptScope)");
+  expect(cashier.indexOf("completeOpticalDepositAttempt(attemptScope,attempt)")).toBeLessThan(cashier.indexOf("if(paid.data.duplicate_request!==true)queueConfirmedOpticalReceipt"));
+  expect(cashier).toContain("บันทึกเงินแล้ว ไม่ต้องรับเงินซ้ำ");
+  const client=src("src/lib/printing/optical-work-order-print-client.ts");
+  expect(client).toContain('window.dispatchEvent(new Event("cpi-windows-print-agent-wake"))');
+ });
+ it("shows existing document bill number, scoped to tenant and branch",()=>{
+  const overview=src("src/app/api/pos/optical/work-orders/overview/route.ts");
+  expect(overview).toContain('.eq("tenant_id",tenantId).eq("branch_id",branchId).eq("kind","bill").in("source_id",ids)');
+  expect(overview).toContain("document_bill_number:numbers.get(String(row.id))??null");
+  const list=src("src/components/pos/pos-optical-work-orders-workspace.tsx");
+  expect(list).toContain('job.document_bill_number??""');
+  expect(list).toContain("สร้างใบจองและรับมัดจำที่หน้าขาย");
  });
 });

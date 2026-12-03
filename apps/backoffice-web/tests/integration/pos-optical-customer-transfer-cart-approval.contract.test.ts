@@ -23,7 +23,10 @@ describe("Optical deposit search, safe bank transfer and SKU navigation",()=>{
   expect(api).toContain("optical_transfer_proof_required");
   expect(api).toContain('requireOpticalFinanceModule(scope.session.tenant_id,"optical_deposit")');
   expect(api).toContain("ไม่ต้องให้ IT อนุมัติทุกบิล");
-  expect(api).toContain('return fail("optical_finance_disabled"');
+  expect(api).toContain('return rejectBeforeTransaction("optical_finance_disabled"');
+  expect(api).toContain('const response=fail(code,message,status)');
+  expect(api).toContain('response.headers.set("X-Optical-Transaction-State","not-started")');
+  expect(api.indexOf('return rejectBeforeTransaction("optical_finance_disabled"')).toBeLessThan(api.indexOf('rpc("optical_open_with_deposit_due_v1"'));
  });
  it("shows Optical SKU without cart navigation arrows on both rendering paths",()=>{
   const c=src("components/pos/pos-general-sale-table-controller.tsx");
