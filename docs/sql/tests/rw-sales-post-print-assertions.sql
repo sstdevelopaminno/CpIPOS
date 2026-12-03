@@ -32,6 +32,9 @@ do $negative$ declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00
 begin
  select journal_id into strict jn from public.rw_sales_post_test_links where request_id=req;
  begin update public.finance_accounting_journal_lines set debit_minor=debit_minor+1 where journal_id=jn and line_no=1;
+ raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'finance_accounting_append_only' then raise;end if;end;
+ -- Existing journal is append-only; test replay conflict using the separate fixture link.
+ begin update public.rw_sales_post_test_links set proposal=proposal||'{"tampered":true}'::jsonb where request_id=req;
  perform rw_sale_post_test_private.post_sale(t,b,acc,req);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_SALES_POST_REPLAY_CONFLICT' then raise;end if;end;
  begin update public.rw_print_test_routes set paper_width=58 where route_id=route;
  perform rw_sale_post_test_private.hold_receipt(t,b,a,req,route);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_PRINT_HELD_REPLAY_CONFLICT' then raise;end if;end;

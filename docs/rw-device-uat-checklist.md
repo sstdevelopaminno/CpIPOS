@@ -35,3 +35,6 @@ Performance targets from PRINT-STANDARD-CHANGE-CONTROL: interaction p95 <=100ms;
 
 ## P0.8.8 execution record template
 All physical cases NOT_RUN; integration-dependent cases BLOCKED. No device or isolated deployment access established. For each actual run fill: case ID | exact SHA/deployment | test scope | operator/date | device/model/OS/driver/transport | paper/printable width/offset | sample n | p50/p95/max | failures/duplicates | expected vs observed | redacted evidence reference | PASS/FAIL/NOT_RUN. A missing field cannot be treated as PASS. Record actual receipt output separately from ACK and do not test with live customer transactions. See docs/rw-p0-independent-review-uat-20261203.md for release blockers.
+
+## P0.9.6 acceptance handoff
+No physical run yet; use authorized isolated test environment with exact SHA, actual driver and transport, 58/80 and A4/A5, barcode/drawer/display, failure recovery, 30-print samples, 30–60 minute soak. Separate receipt/ACK from paper evidence; record actual measurements and CORE/OPTICAL/RECYCLING regression. Do not use production customer data or simulate sales on production. No new paid Supabase project. Existing isolated environment availability and authorized operator still required.
