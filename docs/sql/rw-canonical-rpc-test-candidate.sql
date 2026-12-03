@@ -1,6 +1,18 @@
 -- Candidate only, installed exclusively in rw_warehouse_test.
 begin;
 do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $guard$;
+-- Accept scale-bearing integral JSON numbers, never round fractional satang.
+create function public.rw_finance_exact_minor_candidate(p_value jsonb)
+returns bigint language plpgsql immutable security invoker set search_path=pg_catalog as $minor$
+declare n numeric;
+begin
+ if jsonb_typeof(p_value) is distinct from 'number' then raise exception 'RW_FINANCE_INVALID_MINOR';end if;
+ n:=(p_value#>>'{}')::numeric;
+ if n<0 or n>999999999999 or n<>trunc(n) then raise exception 'RW_FINANCE_INVALID_MINOR';end if;
+ return n::bigint;
+end $minor$;
+revoke all on function public.rw_finance_exact_minor_candidate(jsonb) from public,anon,authenticated;
+grant execute on function public.rw_finance_exact_minor_candidate(jsonb) to service_role;
 -- Synthetic policy projection only: not tenant_tax_settings, not a live migration.
 create table public.rw_canonical_test_fiscal_policy (
  id uuid primary key,tenant_id uuid not null references public.tenants(id),branch_id uuid references public.branches(id),
@@ -517,7 +529,7 @@ begin
  then raise exception 'RW_CHECKOUT_INCOMPLETE_REPLAY';end if;
  select coalesce(sum(cogs_minor),0) into snapshot_cost from public.rw_canonical_test_quote_lines
  where tenant_id=p_tenant and branch_id=p_branch and request_key='rw-test:'||p_id::text;
- return jsonb_build_object('order_id',oid,'total_minor',(created->>'total_minor')::bigint,
+ return jsonb_build_object('order_id',oid,'total_minor',public.rw_finance_exact_minor_candidate(created->'total_minor'),
  'paid_minor',(paid->>'paid_minor')::bigint,'cogs_snapshot_minor',snapshot_cost,'duplicate',(created->>'duplicate')::boolean,
  'gl_posted',false,'vat_verified',false,'synthetic',true);
 end $cash$;

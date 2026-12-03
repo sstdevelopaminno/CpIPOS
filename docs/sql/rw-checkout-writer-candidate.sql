@@ -26,6 +26,8 @@ declare ready jsonb;rel public.rw_checkout_release%rowtype;s public.pos_sessions
 begin
  if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
  if p_request is null or p_session is null or p_tenant is null or p_branch is null or p_actor is null or p_fiscal_request is null then raise exception 'RW_WRITER_INVALID_REQUEST';end if;
+ -- Acquire lifecycle lock before request and canonical stock/order locks.
+ perform public.rw_checkout_tenant_lock_candidate(p_tenant);
  -- Serialize foundation and canonical replay under a common scoped request lock.
  perform pg_advisory_xact_lock(hashtextextended('rw-canonical:'||p_tenant::text||':'||p_branch::text||':'||k,0));
  ready:=public.rw_checkout_readiness_candidate(p_tenant,p_branch,p_actor,p_session);
@@ -44,7 +46,7 @@ begin
  oid:=(result->>'order_id')::uuid;
  select * into strict q from public.rw_canonical_test_quotes where tenant_id=p_tenant and branch_id=p_branch and request_key=k;
  select * into strict l from public.rw_canonical_test_payment_links where tenant_id=p_tenant and branch_id=p_branch and order_id=oid;
- f:=q.fiscal_snapshot;v_cash:=(l.payload->'tender'->>'cash_minor')::bigint;v_transfer:=(l.payload->'tender'->>'transfer_minor')::bigint;
+ f:=q.fiscal_snapshot;v_cash:=public.rw_finance_exact_minor_candidate(l.payload->'tender'->'cash_minor');v_transfer:=public.rw_finance_exact_minor_candidate(l.payload->'tender'->'transfer_minor');
  if v_cash+v_transfer<>q.total_minor or q.total_minor<>p_expected_minor or f->>'policyId' is null or f->>'revision' is null then raise exception 'RW_WRITER_TOTAL_MISMATCH';end if;
  tender_hash:=encode(sha256(convert_to(l.payload::text,'UTF8')),'hex');
  if jsonb_typeof(permit.items) is distinct from 'array' or jsonb_array_length(permit.items)<>jsonb_array_length(q.payload) or coalesce(btrim(permit.seller->>'display_name'),'')='' then raise exception 'RW_WRITER_IDENTITY_INVALID';end if;
@@ -57,13 +59,13 @@ begin
  identity_hash:=encode(sha256(convert_to(jsonb_build_array(permit.seller,permit.buyer,v_item_snapshot)::text,'UTF8')),'hex');
  if not replay then
  insert into public.rw_checkout_quotes(tenant_id,branch_id,request_id,order_id,actor_id,session_id,device_id,shift_id,release_revision,price_mode,request_hash,payload,vat_mode,rate_bps,policy_id,policy_revision,gross_minor,discount_minor,net_minor,vat_minor,payable_minor,fiscal_snapshot)
- values(p_tenant,p_branch,p_request,oid,p_actor,p_session,s.device_id,s.shift_id,rel.revision,q.price_mode,req_hash,q.payload,f->'vat'->>'mode',(f->'vat'->>'rateBps')::int,(f->>'policyId')::uuid,f->>'revision',(f->>'subtotalMinor')::bigint,(f->>'discountMinor')::bigint,(f->>'netBeforeTaxMinor')::bigint,(f->>'vatMinor')::bigint,q.total_minor,f);
+ values(p_tenant,p_branch,p_request,oid,p_actor,p_session,s.device_id,s.shift_id,rel.revision,q.price_mode,req_hash,q.payload,f->'vat'->>'mode',public.rw_finance_exact_minor_candidate(f->'vat'->'rateBps')::int,(f->>'policyId')::uuid,f->>'revision',public.rw_finance_exact_minor_candidate(f->'subtotalMinor'),public.rw_finance_exact_minor_candidate(f->'discountMinor'),public.rw_finance_exact_minor_candidate(f->'netBeforeTaxMinor'),public.rw_finance_exact_minor_candidate(f->'vatMinor'),q.total_minor,f);
  insert into public.rw_checkout_quote_lines
- select p_tenant,p_branch,p_request,v.product_id,v.ingredient_id,v.revision,x->>'unit',(x->>'quantity')::bigint,(v.base_quantity/(x->>'quantity')::numeric)::bigint,v.base_quantity,v.unit_minor,
- (z->>'grossMinor')::bigint,(z->>'lineDiscountMinor')::bigint,(z->>'billDiscountMinor')::bigint,(z->>'netBeforeTaxMinor')::bigint,(z->>'vatMinor')::bigint,(z->>'grandTotalMinor')::bigint,v.cogs_minor
+ select p_tenant,p_branch,p_request,v.product_id,v.ingredient_id,v.revision,x->>'unit',public.rw_finance_exact_minor_candidate(x->'quantity'),public.rw_finance_exact_minor_candidate(to_jsonb(v.base_quantity/(x->>'quantity')::numeric)),v.base_quantity,v.unit_minor,
+ public.rw_finance_exact_minor_candidate(z->'grossMinor'),public.rw_finance_exact_minor_candidate(z->'lineDiscountMinor'),public.rw_finance_exact_minor_candidate(z->'billDiscountMinor'),public.rw_finance_exact_minor_candidate(z->'netBeforeTaxMinor'),public.rw_finance_exact_minor_candidate(z->'vatMinor'),public.rw_finance_exact_minor_candidate(z->'grandTotalMinor'),v.cogs_minor
  from public.rw_canonical_test_quote_lines v join lateral jsonb_array_elements(q.payload) x on x->>'product_id'=v.product_id::text
  join lateral jsonb_array_elements(f->'lines') z on z->>'id'=v.product_id::text where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_key=k;
- insert into public.rw_checkout_tenders values(p_tenant,p_branch,p_request,l.request_key,tender_hash,v_cash,v_transfer,(l.payload->>'cashReceivedMinor')::bigint,(l.payload->>'changeMinor')::bigint,l.payload);
+ insert into public.rw_checkout_tenders values(p_tenant,p_branch,p_request,l.request_key,tender_hash,v_cash,v_transfer,public.rw_finance_exact_minor_candidate(l.payload->'cashReceivedMinor'),public.rw_finance_exact_minor_candidate(l.payload->'changeMinor'),l.payload);
  if v_transfer>0 then
  select * into strict e from public.rw_canonical_test_transfer_evidence where id=(p_tender->>'evidence_id')::uuid and tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and amount_minor=v_transfer;
  -- Timestamp/digest are fixture projections, not genuine provider evidence.
@@ -75,8 +77,8 @@ begin
  update public.payments set pos_session_id=p_session,shift_id=s.shift_id where order_id=oid and tenant_id=p_tenant and branch_id=p_branch;
  end if;
  -- Exact persisted snapshots, financial aggregates and canonical binding on both paths.
- if not exists(select 1 from public.rw_checkout_quotes v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.order_id=oid and v.request_hash=req_hash and v.fiscal_snapshot=f and v.payable_minor=q.total_minor and v.gross_minor=(f->>'subtotalMinor')::bigint and v.discount_minor=(f->>'discountMinor')::bigint and v.net_minor=(f->>'netBeforeTaxMinor')::bigint and v.vat_minor=(f->>'vatMinor')::bigint)
- or not exists(select 1 from public.rw_checkout_tenders v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.tender_hash=encode(sha256(convert_to(l.payload::text,'UTF8')),'hex') and v.snapshot=l.payload and v.cash_minor=v_cash and v.transfer_minor=v_transfer and v.received_minor=(l.payload->>'cashReceivedMinor')::bigint and v.change_minor=(l.payload->>'changeMinor')::bigint)
+ if not exists(select 1 from public.rw_checkout_quotes v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.order_id=oid and v.request_hash=req_hash and v.fiscal_snapshot=f and v.payable_minor=q.total_minor and v.gross_minor=public.rw_finance_exact_minor_candidate(f->'subtotalMinor') and v.discount_minor=public.rw_finance_exact_minor_candidate(f->'discountMinor') and v.net_minor=public.rw_finance_exact_minor_candidate(f->'netBeforeTaxMinor') and v.vat_minor=public.rw_finance_exact_minor_candidate(f->'vatMinor'))
+ or not exists(select 1 from public.rw_checkout_tenders v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.tender_hash=encode(sha256(convert_to(l.payload::text,'UTF8')),'hex') and v.snapshot=l.payload and v.cash_minor=v_cash and v.transfer_minor=v_transfer and v.received_minor=public.rw_finance_exact_minor_candidate(l.payload->'cashReceivedMinor') and v.change_minor=public.rw_finance_exact_minor_candidate(l.payload->'changeMinor'))
  or not exists(select 1 from public.rw_checkout_document_identity v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.identity_hash=encode(sha256(convert_to(jsonb_build_array(permit.seller,permit.buyer,v_item_snapshot)::text,'UTF8')),'hex') and v.seller_snapshot=permit.seller and v.buyer_snapshot is not distinct from permit.buyer and v.item_snapshot=v_item_snapshot)
  or not exists(select 1 from public.orders o where o.id=oid and o.tenant_id=p_tenant and o.branch_id=p_branch and o.pos_session_id=p_session and o.cashier_user_id=p_actor and o.device_code=s.device_code and o.status='completed')
  or exists(select 1 from public.payments p where p.order_id=oid and p.tenant_id=p_tenant and p.branch_id=p_branch and (p.pos_session_id is distinct from p_session or p.shift_id is distinct from s.shift_id))
@@ -86,7 +88,7 @@ begin
  select 1 from public.rw_canonical_test_quote_lines c join lateral jsonb_array_elements(f->'lines') z on z->>'id'=c.product_id::text
  join lateral jsonb_array_elements(q.payload) x on x->>'product_id'=c.product_id::text
  where c.tenant_id=p_tenant and c.branch_id=p_branch and c.request_key=k and not exists(
- select 1 from public.rw_checkout_quote_lines v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.product_id=c.product_id and v.ingredient_id=c.ingredient_id and v.product_revision=c.revision and v.base_quantity=c.base_quantity and v.unit_minor=c.unit_minor and v.cogs_minor=c.cogs_minor and v.unit=x->>'unit' and v.quantity=(x->>'quantity')::bigint and v.gross_minor=(z->>'grossMinor')::bigint and v.line_discount_minor=(z->>'lineDiscountMinor')::bigint and v.bill_discount_minor=(z->>'billDiscountMinor')::bigint and v.net_minor=(z->>'netBeforeTaxMinor')::bigint and v.vat_minor=(z->>'vatMinor')::bigint and v.payable_minor=(z->>'grandTotalMinor')::bigint))
+ select 1 from public.rw_checkout_quote_lines v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request and v.product_id=c.product_id and v.ingredient_id=c.ingredient_id and v.product_revision=c.revision and v.base_quantity=c.base_quantity and v.unit_minor=c.unit_minor and v.cogs_minor=c.cogs_minor and v.unit=x->>'unit' and v.quantity=public.rw_finance_exact_minor_candidate(x->'quantity') and v.gross_minor=public.rw_finance_exact_minor_candidate(z->'grossMinor') and v.line_discount_minor=public.rw_finance_exact_minor_candidate(z->'lineDiscountMinor') and v.bill_discount_minor=public.rw_finance_exact_minor_candidate(z->'billDiscountMinor') and v.net_minor=public.rw_finance_exact_minor_candidate(z->'netBeforeTaxMinor') and v.vat_minor=public.rw_finance_exact_minor_candidate(z->'vatMinor') and v.payable_minor=public.rw_finance_exact_minor_candidate(z->'grandTotalMinor')))
  or (select sum(v.payable_minor) from public.rw_checkout_quote_lines v where v.tenant_id=p_tenant and v.branch_id=p_branch and v.request_id=p_request) is distinct from q.total_minor::numeric
  then raise exception 'RW_WRITER_LINE_RECONCILIATION_FAILED';end if;
  if v_transfer>0 then

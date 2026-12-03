@@ -38,6 +38,18 @@ do $negative$ declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00
 begin
  begin update public.rw_checkout_quote_lines set cogs_minor=1201 where request_id=req;perform public.rw_foundation_document_candidate(t,b,a,req);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_FOUNDATION_LINE_RECONCILIATION' then raise;end if;end;
  begin update public.rw_finance_sales_test_mapping set clearing_account=cash_account;perform public.rw_sales_journal_proposal_candidate(t,b,acc,req);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_FINANCE_MAPPING_INVALID' then raise;end if;end;
+ -- Former cashier cannot request documents; authorized accountant can still reconcile.
+ declare before_j jsonb;
+ begin
+ before_j:=public.rw_sales_journal_proposal_candidate(t,b,acc,req);
+ begin
+ update public.users_profiles set is_active=false where id=a;
+ delete from public.user_branch_roles where tenant_id=t and branch_id=b and user_id=a;
+ if public.rw_sales_journal_proposal_candidate(t,b,acc,req) is distinct from before_j then raise exception 'RW_HISTORICAL_CASHIER_CHANGED_JOURNAL';end if;
+ begin perform public.rw_foundation_document_candidate(t,b,a,req);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ raise exception 'RW_RESTORE_FIXTURE_CASHIER';
+ exception when others then if sqlerrm<>'RW_RESTORE_FIXTURE_CASHIER' then raise;end if;end;
+ end;
  day:=((public.rw_foundation_document_candidate(t,b,a,req)->>'paidAtIso')::timestamptz at time zone 'Asia/Bangkok')::date;
  begin insert into public.finance_accounting_periods(tenant_id,branch_id,period_month,locked_at,locked_by) values(t,b,date_trunc('month',day)::date,now(),acc) on conflict(tenant_id,branch_id,period_month) do update set locked_at=now(),locked_by=acc;
  perform public.rw_sales_journal_proposal_candidate(t,b,acc,req);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'finance_accounting_period_locked' then raise;end if;end;

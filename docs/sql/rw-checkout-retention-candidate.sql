@@ -19,6 +19,7 @@ create or replace function app.rw_assert_tenant_lifecycle_clear_v1(p_tenant_id u
 returns void language plpgsql security invoker set search_path=pg_catalog,public as $rw$
 begin
  if p_tenant_id is null then raise exception 'RW_TENANT_SCOPE_REQUIRED'; end if;
+ perform public.rw_checkout_tenant_lock_candidate(p_tenant_id);
  if exists(select 1 from public.rw_checkout_release where tenant_id=p_tenant_id)
  or app.rw_checkout_retention_hold_candidate(p_tenant_id) then raise exception 'RW_CHECKOUT_OFFBOARD_REVIEW_REQUIRED';end if;
  if exists(select 1 from public.rw_ap_payment_proposals where tenant_id=p_tenant_id)
@@ -98,6 +99,8 @@ begin
     return null;
   end if;
 
+  perform public.rw_checkout_tenant_lock_candidate(v_tenant_id);
+  if app.rw_checkout_retention_hold_candidate(v_tenant_id) then return null;end if;
   v_cutoff :=
     (
       date_trunc('day', now() at time zone 'Asia/Bangkok')
@@ -229,7 +232,11 @@ declare
   v_order_count integer;
   v_shift_count integer;
   v_stock_count integer;
+  v_scope uuid;
 begin
+  for v_scope in select distinct tenant_id from (select tenant_id from public.sales_retention_batches where id=p_batch_id union all select tenant_id from public.sales_retention_batch_orders where batch_id=p_batch_id union all select tenant_id from public.sales_retention_batch_shifts where batch_id=p_batch_id union all select tenant_id from public.sales_retention_batch_stock_movements where batch_id=p_batch_id) scopes order by tenant_id loop
+   perform public.rw_checkout_tenant_lock_candidate(v_scope);
+  end loop;
   perform 1
   from public.sales_retention_batches
   where id=p_batch_id

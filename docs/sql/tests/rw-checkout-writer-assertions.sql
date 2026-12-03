@@ -102,5 +102,24 @@ begin
  perform public.rw_checkout_writer_candidate(t,b,a,s,req,lines,2160,tender,'wholesale',fiscal);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_SESSION_INVALID' then raise;end if;end;
 end $negative$;
 \ir rw-foundation-document-finance-assertions.sql
+-- Decimal price regression after the earlier split/document assertions.
+update public.products set price=6.25,metadata='{"rw_carton_pieces":6,"rw_wholesale_price":5.25,"rw_wholesale_min_pieces":6}',updated_at='2026-12-03T06:00:00Z' where id='00000000-0000-0000-0000-000000000041';
+insert into public.rw_writer_test_permits values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009c1','00000000-0000-0000-0000-000000000992','{"display_name":"Fixture Shop","branch_name":"Fixture Branch","operator":"Fixture Cashier","address":"Fixture address"}',null,'[{"id":"00000000-0000-0000-0000-000000000041","name":"Decimal carton"}]');
+set local role service_role;
+do $decimal$ declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';acc uuid:='00000000-0000-0000-0000-000000000032';s uuid:='00000000-0000-0000-0000-000000000992';req uuid:='00000000-0000-0000-0000-0000000009c1';r jsonb;j jsonb;
+ lines jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000041","quantity":1,"unit":"carton","revision":"2026-12-03T06:00:00Z"}]';
+ fiscal jsonb:='{"policy_id":"00000000-0000-0000-0000-0000000009a1","revision":1,"bill_discount":{"kind":"percent","bps":1000},"line_discounts":{}}';
+ tender jsonb:='{"cash_minor":2835,"transfer_minor":0,"cash_received_minor":3000,"evidence_id":null}';
+begin
+ r:=public.rw_checkout_writer_candidate(t,b,a,s,req,lines,2835,tender,'wholesale',fiscal);
+ if not(r @> '{"paid_minor":2835,"change_minor":165,"duplicate":false}') then raise exception 'RW_DECIMAL_WRITER_FAILED';end if;
+ if public.rw_checkout_writer_candidate(t,b,a,s,req,lines,2835,tender,'wholesale',fiscal)->>'duplicate'<>'true' then raise exception 'RW_DECIMAL_REPLAY_FAILED';end if;
+ if not(public.rw_foundation_document_candidate(t,b,a,req) @> '{"paidMinor":2835,"fiscal":{"subtotalMinor":3150,"discountMinor":315,"netBeforeTaxMinor":2650,"vatMinor":185},"cogsMinor":1200}') then raise exception 'RW_DECIMAL_DOCUMENT_FAILED';end if;
+ j:=public.rw_sales_journal_proposal_candidate(t,b,acc,req);
+ if not(j @> '{"debitTotalMinor":4035,"creditTotalMinor":4035,"posted":false}') then raise exception 'RW_DECIMAL_JOURNAL_FAILED';end if;
+end $decimal$;
+reset role;
+select 'RW DECIMAL PRICE WRITER DOCUMENT JOURNAL PASSED';
+
 rollback;
 select 'RW FOUNDATION CANONICAL WRITER / ATOMIC REPLAY PASSED';

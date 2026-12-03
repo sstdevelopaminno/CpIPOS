@@ -1,17 +1,5 @@
 -- Disposable-only, no posting, enqueue, payment or legal issuance.
 do $$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $$;
--- Accept scale-bearing integral JSON numbers, never round fractional satang.
-create function public.rw_finance_exact_minor_candidate(p_value jsonb)
-returns bigint language plpgsql immutable security invoker set search_path=pg_catalog as $minor$
-declare n numeric;
-begin
- if jsonb_typeof(p_value) is distinct from 'number' then raise exception 'RW_FINANCE_INVALID_MINOR';end if;
- n:=(p_value#>>'{}')::numeric;
- if n<0 or n>999999999999 or n<>trunc(n) then raise exception 'RW_FINANCE_INVALID_MINOR';end if;
- return n::bigint;
-end $minor$;
-revoke all on function public.rw_finance_exact_minor_candidate(jsonb) from public,anon,authenticated;
-grant execute on function public.rw_finance_exact_minor_candidate(jsonb) to service_role;
 create table public.rw_finance_sales_test_mapping(
  tenant_id uuid not null,branch_id uuid not null,
  cash_account uuid not null,clearing_account uuid not null,revenue_account uuid not null,
@@ -30,7 +18,11 @@ declare q public.rw_checkout_quotes%rowtype;d public.rw_checkout_document_identi
  sums record;f jsonb;payment_lines jsonb;
 begin
  if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
- perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,false);
+ if exists(select 1 from public.user_branch_roles r where r.tenant_id=p_tenant and r.branch_id=p_branch and r.user_id=p_actor and r.role::text='accountant') then
+  perform public.finance_accounting_check_actor(p_tenant,p_branch,p_actor);
+ else
+  perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,false);
+ end if;
  select * into q from public.rw_checkout_quotes where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
  if not found then raise exception 'RW_FOUNDATION_DOCUMENT_NOT_FOUND';end if;
  select * into strict t from public.rw_checkout_tenders where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
@@ -44,12 +36,12 @@ begin
  or q.actor_id is distinct from l.actor or q.session_id is distinct from o.pos_session_id or q.actor_id is distinct from o.cashier_user_id
  or q.payload is distinct from c.payload or q.price_mode is distinct from c.price_mode or f is distinct from c.fiscal_snapshot
  or q.payable_minor is distinct from c.total_minor or o.paid_total*100 is distinct from q.payable_minor::numeric
- or q.gross_minor is distinct from (f->>'subtotalMinor')::bigint or q.discount_minor is distinct from (f->>'discountMinor')::bigint
- or q.net_minor is distinct from (f->>'netBeforeTaxMinor')::bigint or q.vat_minor is distinct from (f->>'vatMinor')::bigint
+ or q.gross_minor is distinct from public.rw_finance_exact_minor_candidate(f->'subtotalMinor') or q.discount_minor is distinct from public.rw_finance_exact_minor_candidate(f->'discountMinor')
+ or q.net_minor is distinct from public.rw_finance_exact_minor_candidate(f->'netBeforeTaxMinor') or q.vat_minor is distinct from public.rw_finance_exact_minor_candidate(f->'vatMinor')
  or t.cash_minor+t.transfer_minor<>q.payable_minor or t.snapshot is distinct from l.payload or o.metadata->'rw_tender_snapshot' is distinct from l.payload
- or t.payment_group_key is distinct from l.request_key or t.cash_minor is distinct from (l.payload->'tender'->>'cash_minor')::bigint
- or t.transfer_minor is distinct from (l.payload->'tender'->>'transfer_minor')::bigint
- or t.received_minor is distinct from (l.payload->>'cashReceivedMinor')::bigint or t.change_minor is distinct from (l.payload->>'changeMinor')::bigint
+ or t.payment_group_key is distinct from l.request_key or t.cash_minor is distinct from public.rw_finance_exact_minor_candidate(l.payload->'tender'->'cash_minor')
+ or t.transfer_minor is distinct from public.rw_finance_exact_minor_candidate(l.payload->'tender'->'transfer_minor')
+ or t.received_minor is distinct from public.rw_finance_exact_minor_candidate(l.payload->'cashReceivedMinor') or t.change_minor is distinct from public.rw_finance_exact_minor_candidate(l.payload->'changeMinor')
  or t.tender_hash is distinct from encode(sha256(convert_to(l.payload::text,'UTF8')),'hex')
  or d.identity_hash is distinct from encode(sha256(convert_to(jsonb_build_array(d.seller_snapshot,d.buyer_snapshot,d.item_snapshot)::text,'UTF8')),'hex')
  or (select count(*) from public.payments p where p.tenant_id=p_tenant and p.branch_id=p_branch and p.order_id=o.id)<>jsonb_array_length(l.payload->'lines')
@@ -83,9 +75,9 @@ begin
  select * into q from public.rw_checkout_quotes where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
  if not found then raise exception 'RW_FOUNDATION_DOCUMENT_NOT_FOUND';end if;
  if q.actor_id=p_actor then raise exception 'RW_FINANCE_SEPARATION_REQUIRED';end if;
- -- Use original cashier for immutable canonical source validation, separately
- -- verify accountant permission above. No client-provided source actor.
- s:=public.rw_foundation_document_candidate(p_tenant,p_branch,q.actor_id,p_request);
+ -- Current accountant is authorized; the historical cashier is validated
+ -- through persisted canonical bindings, not current employment status.
+ s:=public.rw_foundation_document_candidate(p_tenant,p_branch,p_actor,p_request);
  day:=((s->>'paidAtIso')::timestamptz at time zone 'Asia/Bangkok')::date;
  if exists(select 1 from public.finance_accounting_periods where tenant_id=p_tenant and branch_id=p_branch and period_month=date_trunc('month',day)::date and locked_at is not null) then raise exception 'finance_accounting_period_locked';end if;
  select * into m from public.rw_finance_sales_test_mapping where tenant_id=p_tenant and branch_id=p_branch;
