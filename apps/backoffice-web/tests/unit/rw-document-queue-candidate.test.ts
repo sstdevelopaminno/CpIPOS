@@ -13,6 +13,21 @@ describe("RW print queue contract candidate",()=>{
   expect(jobs[0].payloadJson).toMatchObject({vat_minor:177,total_minor:2700});
   expect(jobs[0].payloadText).toContain("TOTAL 27.00");
  });
+ it("consumes the foundation SQL regression vector without repricing or recomputing VAT",()=>{
+  // Mirrored SQL projection, not a database/HTTP integration test.
+  const committed:RwReceiptSnapshot={...receipt,priceMode:"wholesale",items:[{id:"a",name:"Fixture carton",unit:"carton",quantity:1,piecesPerUnit:6,baseQuantity:6,unitMinor:400}],
+   fiscal:{vat:{mode:"inclusive",rateBps:700},subtotalMinor:2400,lineDiscountMinor:0,billDiscountMinor:240,discountMinor:240,discountedMinor:2160,taxableBaseMinor:2019,netBeforeTaxMinor:2019,vatMinor:141,grandTotalMinor:2160,lines:[{id:"a",grossMinor:2400,lineDiscountMinor:0,billDiscountMinor:240,netBeforeTaxMinor:2019,vatMinor:141,grandTotalMinor:2160}]},
+   paidMinor:2160,tender:{cashReceivedMinor:2000,changeMinor:840,lines:[{method:"bank_transfer",amountMinor:1000,referenceNo:"fixture-provider-reference"},{method:"cash",amountMinor:1160}]}};
+  const before=JSON.stringify(committed),jobs=planRwReceiptQueue(committed,scope,routes);
+  for(const job of jobs){
+   expect(job.payloadJson).toMatchObject({subtotal_minor:2400,discount_minor:240,vat_minor:141,total_minor:2160});
+   for(const text of ["TOTAL 21.60","Cash 11.60","Transfer 10.00","Received 20.00","Change 8.40"])expect(job.payloadText).toContain(text);
+   expect(job.metadata.synthetic).toBe(true);
+   expect(job.metadata.payload_html).toContain("21.60");
+  }
+  expect(JSON.stringify(committed)).toBe(before);
+  expect(()=>planRwReceiptQueue({...committed,paidMinor:2161},scope,routes)).toThrow();
+ });
  it("explicit copy retains original order and uses separate repeatable keys",()=>{
   const jobs=planRwReceiptQueue(receipt,scope,routes,"copy-1");
   expect(jobs[0].orderId).toBe(receipt.orderId);
