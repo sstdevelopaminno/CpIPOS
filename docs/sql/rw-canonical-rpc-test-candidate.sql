@@ -224,6 +224,15 @@ begin
   if q.actor<>p_actor or q.shift_id<>p_shift or q.payload<>p_lines or q.total_minor<>p_expected_minor or q.price_mode is distinct from p_price_mode then raise exception 'REQUEST_CONFLICT';end if;
   select * into o from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id=k;
   if not found then raise exception 'RW_CANONICAL_LINK_MISSING';end if;
+  -- Reconcile persisted line/movement evidence, not today's stock balance.
+  if o.shift_id<>q.shift_id or o.grand_total*100<>q.total_minor or o.tax_total<>0
+  or (select count(*) from public.order_items where tenant_id=p_tenant and branch_id=p_branch and order_id=o.id)<>jsonb_array_length(q.payload)
+  or (select count(*) from public.stock_movements where tenant_id=p_tenant and branch_id=p_branch and ref_table='orders' and ref_id=o.id and movement_type='sale_deduction')<>jsonb_array_length(q.payload)
+  or (select count(*) from public.rw_canonical_test_quote_lines where tenant_id=p_tenant and branch_id=p_branch and request_key=k)<>jsonb_array_length(q.payload)
+  or exists(select 1 from public.rw_canonical_test_quote_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.request_key=k
+     and ((select count(*) from public.order_items i where i.tenant_id=p_tenant and i.branch_id=p_branch and i.order_id=o.id and i.product_id=l.product_id and i.quantity=l.base_quantity and i.unit_price*100=l.unit_minor and i.line_total*100=l.base_quantity*l.unit_minor)<>1
+      or (select count(*) from public.stock_movements m where m.tenant_id=p_tenant and m.branch_id=p_branch and m.ref_table='orders' and m.ref_id=o.id and m.ingredient_id=l.ingredient_id and m.movement_type='sale_deduction' and m.quantity_delta=-l.base_quantity)<>1))
+  then raise exception 'RW_CANONICAL_RECONCILIATION_FAILED';end if;
   return jsonb_build_object('order_id',o.id,'total_minor',q.total_minor,'duplicate',true);
  end if;
  perform 1 from public.shifts where id=p_shift and tenant_id=p_tenant and branch_id=p_branch and status='open' for share;
@@ -267,7 +276,7 @@ begin
   if not found or stock.quantity_on_hand<>trunc(stock.quantity_on_hand) or stock.quantity_on_hand<base or stock.avg_unit_cost<0 then raise exception 'INSUFFICIENT_STOCK';end if;
   cost:=round(base*stock.avg_unit_cost*100);total:=total+base*selected;
   if total>999999999999 or cost>999999999999 then raise exception 'RW_AMOUNT_OVERFLOW';end if;
-  prepared:=prepared||jsonb_build_array(jsonb_build_object('product_id',pid,'ingredient_id',iid,'revision',p.updated_at,'base',base,'price',selected,'cost',cost));
+  prepared:=prepared||jsonb_build_array(jsonb_build_object('product_id',pid,'ingredient_id',iid,'revision',p.updated_at,'base',base,'price',selected,'cost',cost,'stock_before',stock.quantity_on_hand));
   canonical:=canonical||jsonb_build_array(jsonb_build_object('product_id',pid,'quantity',base,'unit_price',selected/100));
  end loop;
  if total<>p_expected_minor then raise exception 'RW_QUOTE_TOTAL_MISMATCH';end if;
@@ -279,6 +288,9 @@ begin
  select * into strict o from public.orders where id=result.order_id and tenant_id=p_tenant and branch_id=p_branch;
  if o.shift_id<>p_shift or o.subtotal*100<>total or o.grand_total*100<>total or o.tax_total<>0 or o.status<>'queued'
  or (select coalesce(sum(line_total),0)*100 from public.order_items where tenant_id=p_tenant and branch_id=p_branch and order_id=o.id)<>total
+ or (select count(*) from public.order_items where tenant_id=p_tenant and branch_id=p_branch and order_id=o.id)<>jsonb_array_length(p_lines)
+ or (select count(*) from public.stock_movements where tenant_id=p_tenant and branch_id=p_branch and ref_table='orders' and ref_id=o.id and movement_type='sale_deduction')<>jsonb_array_length(p_lines)
+ or exists(select 1 from jsonb_array_elements(prepared) x where not exists(select 1 from public.ingredients i where i.id=(x->>'ingredient_id')::uuid and i.tenant_id=p_tenant and i.branch_id=p_branch and i.quantity_on_hand=(x->>'stock_before')::numeric-(x->>'base')::numeric))
  or exists(select 1 from public.rw_canonical_test_quote_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.request_key=k
  and (select count(*) from public.stock_movements m where m.tenant_id=p_tenant and m.branch_id=p_branch and m.ref_table='orders' and m.ref_id=o.id and m.ingredient_id=l.ingredient_id and m.movement_type='sale_deduction' and m.quantity_delta=-l.base_quantity)<>1)
  then raise exception 'RW_CANONICAL_RECONCILIATION_FAILED';end if;
@@ -301,7 +313,9 @@ begin
  select * into prior from public.rw_canonical_test_payment_links where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order;
  if found then
   if prior.request_key<>k or prior.actor<>p_actor or prior.payload<>payload then raise exception 'REQUEST_CONFLICT';end if;
-  if o.status<>'completed' or o.paid_total*100<>q.total_minor or (select coalesce(sum(amount),0)*100 from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order and status='paid')<>q.total_minor then raise exception 'RW_PAYMENT_RECONCILIATION_FAILED';end if;
+  if o.status<>'completed' or o.paid_total*100<>q.total_minor
+  or (select count(*) from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order)<>1
+  or (select count(*) from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order and request_group_id=k and status='paid' and method='cash' and amount*100=q.total_minor)<>1 then raise exception 'RW_PAYMENT_RECONCILIATION_FAILED';end if;
   return jsonb_build_object('order_id',p_order,'paid_minor',q.total_minor,'duplicate',true);
  end if;
  perform 1 from public.shifts where id=o.shift_id and tenant_id=p_tenant and branch_id=p_branch and status='open' for share;
