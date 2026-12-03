@@ -10,8 +10,8 @@ begin
  for i in 972..974 loop
  r:=public.rw_canonical_cash_checkout_test(t,b,a,sh,('00000000-0000-0000-0000-'||lpad(i::text,12,'0'))::uuid,
  '[{"product_id":"00000000-0000-0000-0000-000000000041","quantity":1,"unit":"carton","revision":"2026-12-03T03:00:00Z"}]',2700,2700,'retail','{"policy_id":"00000000-0000-0000-0000-000000000971","revision":1,"bill_discount":{"kind":"percent","bps":1000},"line_discounts":{}}');
- insert into public.rw_test_document_identity values(t,b,(r->>'order_id')::uuid,'{"display_name":"Fixture Shop","branch_name":"Fixture Branch","operator":"Fixture Seller","tax_id":"1000000000017","branch_no":"00000","address":"Fixture address"}',
- case when i=973 then null else '{"display_name":"Fixture Buyer","tax_id":"1000000000017","branch_no":"00000","address":"Fixture buyer address"}'::jsonb end,
+ insert into public.rw_test_document_identity values(t,b,(r->>'order_id')::uuid,'{"display_name":"Fixture Shop","branch_name":"Fixture Branch","operator":"Fixture Seller","tax_id":"1000000000019","branch_no":"00000","address":"Fixture address"}',
+ case when i=973 then null else '{"display_name":"Fixture Buyer","tax_id":"1000000000019","branch_no":"00000","address":"Fixture buyer address"}'::jsonb end,
  '[{"id":"00000000-0000-0000-0000-000000000041","name":"Fixture carton","sku":"A"}]',i<>974);
  end loop;
 end $setup$;
@@ -22,8 +22,18 @@ begin
  select id into strict o2 from public.orders where request_id='rw-test:00000000-0000-0000-0000-000000000973';
  select id into strict o3 from public.orders where request_id='rw-test:00000000-0000-0000-0000-000000000974';
  if has_function_privilege('authenticated','public.rw_issue_tax_document_test(uuid,uuid,uuid,uuid,text)','EXECUTE') or has_table_privilege('service_role','public.rw_test_document_identity','INSERT') then raise exception 'RW_DOCUMENT_PERMISSION_FAILED';end if;
+ if public.rw_test_tax_id_valid('1000000000019') is distinct from true or public.rw_test_tax_id_valid('1000000000017') is distinct from false
+ or public.rw_test_tax_id_valid('not-a-tax-id') is distinct from false then raise exception 'RW_TAX_CHECKSUM_REGRESSION';end if;
+ begin perform public.rw_document_snapshot_test(t,b,'00000000-0000-0000-0000-000000000032',o1);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ begin perform public.rw_document_snapshot_test(t,b,a,'00000000-0000-0000-0000-000000000999');raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_DOCUMENT_UNPAID_OR_NOT_FOUND' then raise;end if;end;
  s:=public.rw_document_snapshot_test(t,b,a,o1);
  if not(s @> '{"paidMinor":2700,"fiscal":{"vatMinor":177,"taxableBaseMinor":2523},"items":[{"unit":"carton","quantity":1,"piecesPerUnit":6,"baseQuantity":6,"unitMinor":500}]}') then raise exception 'RW_DOCUMENT_SNAPSHOT_FAILED';end if;
+ begin
+  update public.orders set metadata=jsonb_set(metadata,'{rw_tender_snapshot,changeMinor}','1') where id=o1;
+  perform public.rw_document_snapshot_test(t,b,a,o1);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_DOCUMENT_RECONCILIATION_FAILED' then raise;end if;end;
  r:=public.rw_issue_tax_document_test(t,b,a,o1,'full');r2:=public.rw_issue_tax_document_test(t,b,a,o1,'full');
  if r->>'invoiceId' is distinct from r2->>'invoiceId' or r2->>'duplicate'<>'true' then raise exception 'RW_DOCUMENT_REPLAY_FAILED';end if;
  begin perform public.rw_issue_tax_document_test(t,b,a,o1,'abbreviated');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_TAX_DOCUMENT_CONFLICT' then raise;end if;end;

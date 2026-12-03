@@ -1,6 +1,6 @@
 import {describe,it,expect} from "vitest";
 import {quoteRwFiscal} from "../../src/lib/retail-wholesale/fiscal-quote";
-import {planRwReceiptQueue} from "../../src/lib/printing/rw-document-queue-candidate";
+import {planRwReceiptQueue,assessRwPrintReplay} from "../../src/lib/printing/rw-document-queue-candidate";
 import type {RwReceiptSnapshot} from "../../src/lib/printing/rw-committed-receipt";
 const scope={tenantId:"t",branchId:"b"};
 const receipt:RwReceiptSnapshot={...scope,orderId:"o",orderNo:"RW-1",status:"completed",paidAtIso:"2026-12-03T01:00:00Z",priceMode:"retail",storeName:"Store",branchName:"Branch",sellerName:"Seller",items:[{id:"a",name:"Carton",unit:"carton",quantity:1,piecesPerUnit:6,baseQuantity:6,unitMinor:500}],fiscal:quoteRwFiscal({lines:[{id:"a",grossMinor:3000}],billDiscount:{kind:"percent",bps:1000},vat:{mode:"inclusive",rateBps:700}}),paidMinor:2700,tender:{cashReceivedMinor:3000,changeMinor:300,lines:[{method:"cash",amountMinor:2700}]}};
@@ -19,6 +19,19 @@ describe("RW print queue contract candidate",()=>{
   expect(jobs[0].idempotencyKey).not.toBe(planRwReceiptQueue(receipt,scope,routes)[0].idempotencyKey);
   expect(jobs).toEqual(planRwReceiptQueue(receipt,scope,routes,"copy-1"));
   expect(jobs[0].metadata.payload_html).toContain("REPRINT");
+ });
+ it("never automatically re-enqueues existing or uncertain print outcomes",()=>{
+  const [job]=planRwReceiptQueue(receipt,scope,routes);
+  for(const status of ["pending","processing"])expect(assessRwPrintReplay(job,{...job,status})).toBe("reuse_existing_job");
+  expect(assessRwPrintReplay(job,{...job,status:"printed"})).toBe("reuse_acknowledged_job");
+  for(const status of ["failed","unknown","timeout","cancelled","unrecognized"])expect(assessRwPrintReplay(job,{...job,status})).toBe("operator_review_required");
+ });
+ it("rejects an existing key with a changed fiscal payload, geometry or printer",()=>{
+  const [job]=planRwReceiptQueue(receipt,scope,routes);
+  expect(()=>assessRwPrintReplay(job,{...job,status:"pending",payloadJson:{...job.payloadJson,vat_minor:178}})).toThrow("RW_PRINT_REPLAY_CONFLICT");
+  expect(()=>assessRwPrintReplay(job,{...job,status:"printed",metadata:{...job.metadata,paper_width_mm:80}})).toThrow("RW_PRINT_REPLAY_CONFLICT");
+  expect(()=>assessRwPrintReplay(job,{...job,status:"pending",printerId:"different"})).toThrow("RW_PRINT_REPLAY_CONFLICT");
+  expect(()=>assessRwPrintReplay(job,{...job,status:"pending",payloadText:"changed"})).toThrow("RW_PRINT_REPLAY_CONFLICT");
  });
  it("rejects cross-scope, disabled or duplicate routes and mismatched payment",()=>{
   expect(()=>planRwReceiptQueue(receipt,scope,[{...routes[0],branchId:"other"}])).toThrow();

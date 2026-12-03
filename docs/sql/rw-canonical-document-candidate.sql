@@ -23,14 +23,14 @@ begin
  select * into strict q from public.rw_canonical_test_quotes where tenant_id=p_tenant and branch_id=p_branch and request_key=o.request_id;
  select * into strict l from public.rw_canonical_test_payment_links where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order;
  select * into d from public.rw_test_document_identity where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order;
- if not found then raise exception 'RW_DOCUMENT_IDENTITY_REQUIRED';end if;
+ if not found or coalesce(btrim(d.seller->>'display_name'),'')='' or coalesce(btrim(d.seller->>'branch_name'),'')='' or coalesce(btrim(d.seller->>'operator'),'')='' then raise exception 'RW_DOCUMENT_IDENTITY_REQUIRED';end if;
  if not public.rw_assert_fiscal_payment_test(p_tenant,p_branch,p_order,l.actor,l.payload->'lines',l.request_key)
  or o.paid_total*100<>q.total_minor or o.metadata->'rw_tender_snapshot' is distinct from l.payload
  or (select count(*) from public.payments where tenant_id=p_tenant and branch_id=p_branch and order_id=p_order)<>jsonb_array_length(l.payload->'lines')
  or exists(select 1 from jsonb_array_elements(l.payload->'lines') x where (select count(*) from public.payments p where p.tenant_id=p_tenant and p.branch_id=p_branch and p.order_id=p_order and p.request_group_id=l.request_key and p.status='paid' and p.method::text=x->>'method' and p.amount=(x->>'amount')::numeric and p.reference_no is not distinct from x->>'reference_no')<>1)
  then raise exception 'RW_DOCUMENT_RECONCILIATION_FAILED';end if;
  if jsonb_typeof(d.items) is distinct from 'array' or jsonb_array_length(d.items)<>jsonb_array_length(q.payload) then raise exception 'RW_DOCUMENT_IDENTITY_REQUIRED';end if;
- select jsonb_agg(jsonb_build_object('id',v.product_id,'name',i->>'name','sku',i->>'sku','unit',x->>'unit','quantity',(x->>'quantity')::numeric,'piecesPerUnit',v.base_quantity/(x->>'quantity')::numeric,'baseQuantity',v.base_quantity,'unitMinor',v.unit_minor) order by v.product_id)
+ select jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',v.product_id,'name',i->>'name','sku',i->>'sku','unit',x->>'unit','quantity',(x->>'quantity')::numeric,'piecesPerUnit',v.base_quantity/(x->>'quantity')::numeric,'baseQuantity',v.base_quantity,'unitMinor',v.unit_minor)) order by v.product_id)
  into items from public.rw_canonical_test_quote_lines v
  join lateral jsonb_array_elements(q.payload) x on x->>'product_id'=v.product_id::text
  join lateral jsonb_array_elements(d.items) i on i->>'id'=v.product_id::text and length(btrim(i->>'name'))>0
