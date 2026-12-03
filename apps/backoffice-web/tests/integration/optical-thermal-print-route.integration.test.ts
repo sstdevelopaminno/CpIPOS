@@ -73,4 +73,48 @@ describe("Optical booking thermal print route",()=>{
   expect((await POST(req(),params)).status).toBe(409);
   expect(m.enqueue).not.toHaveBeenCalled();
  });
+
+ it("reports already printed original without claiming a new queue job",async()=>{
+  m.enqueue.mockResolvedValue({status:"printed"});
+  const result=await POST(req("?payment_id="+payment),params);
+  expect((await result.json()).data).toMatchObject({queued:0,alreadyPrinted:true,statuses:["printed"]});
+  expect(m.enqueue.mock.calls[0][0].idempotencyKey).toBe("optical:original:"+payment+":1");
+ });
+ const copyReq=()=>new Request(endpoint+"?payment_id="+payment,{method:"POST",headers:{origin:"https://pos.example","X-Optical-Print-Request":requestId,"X-Optical-Print-Mode":"copy"}});
+ function copyHistory(originalStatus:string,existingStatus?:string,unresolved=false){
+  const q=(data:unknown)=>{const x={select:vi.fn(),eq:vi.fn(),maybeSingle:vi.fn(async()=>({data,error:null}))};x.select.mockReturnValue(x);x.eq.mockReturnValue(x);return x;};
+  const outstanding={select:vi.fn(),eq:vi.fn(),neq:vi.fn(),limit:vi.fn(async()=>({data:unresolved?[{id:"pending"}]:[],error:null}))};
+  for(const fn of [outstanding.select,outstanding.eq,outstanding.neq])fn.mockReturnValue(outstanding);
+  const sequence=[history(),q({id:"original",status:originalStatus}),q(existingStatus?{id:"copy",status:existingStatus}:null),outstanding];
+  m.from.mockImplementation((table:string)=>table==="optical_payment_ledger"?ledger():sequence.shift());
+ }
+ it("queues one marked copy only for a confirmed original and authorized manager",async()=>{
+  copyHistory("printed");
+  m.receipt.mockResolvedValue(new Response('<main class="receipt"><img class="barcode" src="data:image/svg+xml;base64,abc"></main>'));
+  const result=await POST(copyReq(),params);
+  expect(result.status).toBe(200);
+  expect(m.enqueue).toHaveBeenCalledTimes(1);
+  expect(m.enqueue).toHaveBeenCalledWith(expect.objectContaining({idempotencyKey:"optical:copy:"+payment+":"+requestId,metadata:expect.objectContaining({optical_reprint:true,reprint_authorized_by:"actor",quarantine_replay_allowed:false,payload_html:expect.stringContaining("สำเนา / COPY")})}));
+ });
+ it("does not authorize a staff copy",async()=>{
+  m.scope.mockResolvedValue({session:{tenant_id:"tenant",branch_id:"branch",user_id:"actor",role:"staff",device_code:"POS-001"}});
+  expect((await POST(copyReq(),params)).status).toBe(403);
+  expect(m.enqueue).not.toHaveBeenCalled();
+ });
+ it("refuses a copy while the original is unresolved",async()=>{
+  copyHistory("printing");
+  expect((await POST(copyReq(),params)).status).toBe(409);
+  expect(m.enqueue).not.toHaveBeenCalled();
+ });
+ it("does not enqueue another copy when a matching request was printed",async()=>{
+  copyHistory("printed","printed");
+  const result=await POST(copyReq(),params);
+  expect((await result.json()).data).toMatchObject({queued:0,alreadyPrinted:true});
+  expect(m.enqueue).not.toHaveBeenCalled();
+ });
+ it("holds a new copy while prior print outcome remains unresolved",async()=>{
+  copyHistory("printed",undefined,true);
+  expect((await POST(copyReq(),params)).status).toBe(409);
+  expect(m.enqueue).not.toHaveBeenCalled();
+ });
 });
