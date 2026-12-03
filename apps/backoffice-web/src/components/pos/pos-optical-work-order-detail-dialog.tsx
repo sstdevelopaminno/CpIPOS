@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
 import type {Language} from "@/lib/i18n";
 import {opticalDetailText,opticalDetailStatus,opticalDetailDate} from "@/lib/optical-detail-i18n";
@@ -7,7 +7,7 @@ type WorkOrder={id:string;status:string;currency_code:string;total_amount:number
 type Line={id:string;sku_snapshot:string|null;description_snapshot:string|null;quantity:number;unit_price:number;line_total:number};
 type Payment={id:string;amount:number;method:string;received_at:string;reference_no:string|null};
 type Info={order:WorkOrder;lines:Line[];payments:Payment[];financeReady:boolean;canManage:boolean};
-type PrinterInfo={configured:boolean;paper_width_mm:58|80;printer_name:string|null};
+type PrinterInfo={configured:boolean;can_reprint?:boolean;paper_width_mm:58|80;printer_name:string|null};
 const money=(x:number)=>Number(x||0).toLocaleString("en-US");
 function workOrderActionError(lang:Language,error:string){
   const messages:Record<string,[string,string,string]>={
@@ -33,6 +33,8 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
  const [action,setAction]=useState<"date"|"cancel"|null>(null);
  const [due,setDue]=useState(""),[note,setNote]=useState(""),[managerPin,setManagerPin]=useState("");
  const [printer,setPrinter]=useState<PrinterInfo|null>(null),[printing,setPrinting]=useState(false);
+ const printLock=useRef(false);
+ const copyAttempt=useRef<{paymentId:string;requestId:string}|null>(null);
  const latestPaymentId=info?.order.id===id?info.payments[0]?.id:null;
  const previewUrl=`/api/pos/optical/work-orders/${encodeURIComponent(id)}/deposit-receipt?width=${printer?.paper_width_mm===58?58:80}${latestPaymentId?"&payment_id="+encodeURIComponent(latestPaymentId):""}`;
  useEffect(()=>{
@@ -81,15 +83,22 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
    }catch(e){setError(e instanceof Error?e.message:txt("บันทึกไม่สำเร็จ"));}
    finally{setBusy(false);}
  };
- const print=async()=>{
-  if(printing||!printer?.configured){setError(txt("ยังไม่ได้กำหนดเครื่องพิมพ์ใบเสร็จในเมนูตั้งค่าเครื่องพิมพ์ของสาขา"));return;}
+ const print=async(asCopy=false)=>{
+  if(printLock.current||printing)return;
+  if(!printer?.configured){setError(txt("ยังไม่ได้กำหนดเครื่องพิมพ์ใบเสร็จในเมนูตั้งค่าเครื่องพิมพ์ของสาขา"));return;}
+  if(asCopy&&(!printer.can_reprint||!latestPaymentId))return;
+  if(asCopy&&!window.confirm(lang==="en"?"Print one marked copy of this receipt? No new payment.":lang==="lo"?"ພິມສຳເນົາໃບຮັບເງິນບໍ? ບໍ່ຮັບເງິນໃໝ່":"ยืนยันพิมพ์สำเนา 1 ฉบับ โดยไม่รับเงินเพิ่ม?"))return;
+  printLock.current=true;
   setPrinting(true);setError("");setNotice("");
   try{
    if(!latestPaymentId)throw Error(txt("ยังไม่มีประวัติรับเงิน"));
-   const result=await requestOpticalWorkOrderPrint(id,latestPaymentId);
+   if(asCopy&&copyAttempt.current?.paymentId!==latestPaymentId)copyAttempt.current={paymentId:latestPaymentId,requestId:crypto.randomUUID()};
+   const result=asCopy?await requestOpticalWorkOrderPrint(id,latestPaymentId,copyAttempt.current!.requestId):await requestOpticalWorkOrderPrint(id,latestPaymentId);
+   if(asCopy)copyAttempt.current=null;
+   if(result.alreadyPrinted){setNotice(lang==="en"?"This document has already printed. Use Print copy for another copy.":lang==="lo"?"ໃບຮັບເງິນນີ້ພິມແລ້ວ":"ใบรับเงินนี้เคยพิมพ์แล้ว หากต้องการอีกฉบับให้กดพิมพ์สำเนา");return;}
    setNotice(lang==="lo"?`ສົ່ງໃບສັ່ງງານເຂົ້າຄິວເຄື່ອງພິມ ${printer.printer_name??""} ${result.queued} ສະບັບ (ລໍຖ້າ Print Agent)`:lang==="en"?`Queued ${result.queued} work-order copies for printer ${printer.printer_name??""} (awaiting Print Agent)`:`ส่งใบงานไปยังคิวเครื่องพิมพ์ ${printer.printer_name??""} แล้ว ${result.queued} ฉบับ (รอ Print Agent ดำเนินการ)`);
   }catch(e){setError(e instanceof Error?e.message:txt("ไม่สามารถส่งงานพิมพ์"));}
-  finally{setPrinting(false);}
+  finally{printLock.current=false;setPrinting(false);}
  };
  const total=info?.order.total_amount??0,paid=info?.order.paid_total??0;
  const summary=(heading:string,value:string,accent=false)=><div className="rounded-xl bg-slate-50 px-4 py-3">
@@ -158,6 +167,7 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
            <button type="button" disabled={paid<=0||printing||!printer?.configured||!latestPaymentId}
              onClick={()=>void print()} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
              {printing?txt("กำลังส่งคิวพิมพ์..."):txt("พิมพ์ตามการตั้งค่าเครื่องพิมพ์")}</button>
+           {printer?.can_reprint&&paid>0&&latestPaymentId?<button type="button" disabled={printing||!printer.configured} onClick={()=>void print(true)} className="rounded-lg border border-emerald-700 bg-white px-4 py-2 text-sm font-bold text-emerald-900 disabled:opacity-50">{lang==="en"?"Print copy":lang==="lo"?"ພິມສຳເນົາ":"พิมพ์สำเนา"}</button>:null}
          </div>
        </div>
        {paid>0&&!printer?.configured?<p className="text-xs text-amber-700">{txt("ยังไม่พบเครื่องพิมพ์ใบเสร็จสำหรับสาขา กรุณาตั้งค่าที่เมนูตั้งค่าเครื่องพิมพ์ ก่อนกดพิมพ์โดยตรง")}</p>:null}
