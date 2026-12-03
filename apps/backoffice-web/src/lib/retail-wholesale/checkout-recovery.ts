@@ -31,6 +31,8 @@ export function finishRwPending(storage:RecoveryStorage,row:RwPendingProbe,resul
  * origin-wide Web Lock across read, persist, dispatch and confirmation. */
 export const RW_CASH_RECOVERY_KEY="cpi-rw-live-cash-v1";
 export const RW_CASH_RECOVERY_LOCK="cpi-rw-live-cash-v1";
+const RW_CASH_GENERATION_KEY="cpi-rw-live-cash-generation-v1";
+export function readRwCashGeneration(storage:RecoveryStorage){const raw=storage.getItem(RW_CASH_GENERATION_KEY);return raw===null?null:rwUuid(raw).toLowerCase();}
 type CashIntent=ReturnType<typeof parseRwLiveCashIntent>;
 type CashResult=ReturnType<typeof parseRwCashRpcResult>;
 export type RwCashJournal={version:1;scopeKey:string;createdAt:string;intent:CashIntent;result:CashResult|null};
@@ -51,9 +53,10 @@ function saveCash(storage:RecoveryStorage,row:RwCashJournal){
  storage.setItem(RW_CASH_RECOVERY_KEY,JSON.stringify(row));
  if(!sameCash(readRwCashJournal(storage),row))throw new Error("RW_CASH_RECOVERY_STORAGE_FAILED");
 }
-export function beginRwCash(storage:RecoveryStorage,scopeKey:string,raw:unknown,enabled:boolean,now=new Date()){
+export function beginRwCash(storage:RecoveryStorage,scopeKey:string,raw:unknown,enabled:boolean,expectedGeneration:string|null,now=new Date()){
  if(!enabled)throw new Error("RW_CHECKOUT_NOT_RELEASED");
  if(readRwCashJournal(storage))throw new Error("RW_CASH_RECOVERY_PENDING");
+ if(readRwCashGeneration(storage)!==expectedGeneration)throw new Error("RW_CASH_REQUOTE_REQUIRED");
  const row:RwCashJournal={version:1,scopeKey:scope(scopeKey),createdAt:now.toISOString(),intent:parseRwLiveCashIntent(raw),result:null};
  saveCash(storage,row);return row;
 }
@@ -73,6 +76,10 @@ export async function submitRwCash(storage:RecoveryStorage,scopeKey:string,enabl
 export function acknowledgeRwCash(storage:RecoveryStorage,scopeKey:string,requestId:string){
  const row=readRwCashJournal(storage);
  if(!row||row.scopeKey!==scope(scopeKey)||!row.result||row.intent.requestId!==rwUuid(requestId).toLowerCase())throw new Error("RW_CASH_RECOVERY_NOT_CONFIRMED");
+ // Advance the durable generation before deleting the confirmed journal.
+ // A stale quote in a second tab cannot create a fresh ID after acknowledgement.
+ storage.setItem(RW_CASH_GENERATION_KEY,row.intent.requestId);
+ if(readRwCashGeneration(storage)!==row.intent.requestId)throw new Error("RW_CASH_RECOVERY_STORAGE_FAILED");
  storage.removeItem(RW_CASH_RECOVERY_KEY);
  if(readRwCashJournal(storage)!==null)throw new Error("RW_CASH_RECOVERY_STORAGE_FAILED");
 }

@@ -3,7 +3,7 @@ import {useState,useRef,useSyncExternalStore} from "react";
 import {parseLiveRwQuote,type LiveRwRule} from "@/lib/retail-wholesale/live-checkout";
 import {priceMinor} from "@/lib/retail-wholesale/sales-preview";
 import {rwCashWriteReleaseAllowed,parseRwLiveCashIntent} from "@/lib/retail-wholesale/live-cash-contract";
-import {RW_CASH_RECOVERY_KEY,RW_CASH_RECOVERY_LOCK,decodeRwCashJournal,readRwCashJournal,beginRwCash,submitRwCash,acknowledgeRwCash} from "@/lib/retail-wholesale/checkout-recovery";
+import {RW_CASH_RECOVERY_KEY,RW_CASH_RECOVERY_LOCK,decodeRwCashJournal,readRwCashJournal,readRwCashGeneration,beginRwCash,submitRwCash,acknowledgeRwCash} from "@/lib/retail-wholesale/checkout-recovery";
 const endpoint="/api/pos/rw-checkout/live";
 const money=(n:number)=>(n/100).toFixed(2);
 const EVENT="rw-cash-journal-change",UNAVAILABLE="!unavailable",LOADING="!loading";
@@ -12,7 +12,7 @@ function subscribe(fn:()=>void){window.addEventListener("storage",fn);window.add
 const serverSnapshot=()=>LOADING;
 type Line=ReturnType<typeof parseLiveRwQuote>["lines"][number];
 type CartLine=Line&{name:string;sku:string};
-type Quote={total:number;vat:number;vatDisabled:boolean;policyId:string;policyRevision:string;input:ReturnType<typeof parseLiveRwQuote>};
+type Quote={generation:string|null;total:number;vat:number;vatDisabled:boolean;policyId:string;policyRevision:string;input:ReturnType<typeof parseLiveRwQuote>};
 const units={piece:"ชิ้น",pack:"แพ็ก",carton:"ลัง"} as const;
 export function RwLiveQuotePanel({scopeKey,cashEnabled}:{scopeKey:string;cashEnabled:boolean}){
  const [sku,setSku]=useState(""),[qty,setQty]=useState("1"),[unit,setUnit]=useState<Line["unit"]>("piece"),[mode,setMode]=useState<"retail"|"wholesale">("retail"),[cart,setCart]=useState<CartLine[]>([]),[quoted,setQuoted]=useState<Quote|null>(null),[received,setReceived]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false);
@@ -20,7 +20,8 @@ export function RwLiveQuotePanel({scopeKey,cashEnabled}:{scopeKey:string;cashEna
  const raw=useSyncExternalStore(subscribe,snapshot,serverSnapshot);
  let journal:ReturnType<typeof decodeRwCashJournal>=null,storageError=false;
  try{if(raw===UNAVAILABLE||raw===LOADING)storageError=true;else journal=decodeRwCashJournal(raw);}catch{storageError=true;}
- const otherScope=journal!==null&&journal.scopeKey!==scopeKey;
+ const activeJournal=journal;
+ const otherScope=activeJournal!==null&&activeJournal.scopeKey!==scopeKey;
  const enabled=cashEnabled&&rwCashWriteReleaseAllowed();
  const blocked=busy||storageError||journal!==null;
  const receivedMinor=priceMinor(received);
@@ -53,15 +54,17 @@ export function RwLiveQuotePanel({scopeKey,cashEnabled}:{scopeKey:string;cashEna
  function quote(){void run(async()=>{
   if(readRwCashJournal(localStorage))throw new Error("RW_CASH_RECOVERY_PENDING");
   setQuoted(null);
+  const generation=readRwCashGeneration(localStorage);
   const input=parseLiveRwQuote({priceMode:mode,lines:cart.map(({productId,revision,unit,quantity})=>({productId,revision,unit,quantity}))});
   const q=await request("view=quote",input);
   if(q.readOnly!==true||q.checkoutEnabled!==false||q.stockReserved!==false||!Number.isSafeInteger(q.fiscal?.grandTotalMinor)||q.fiscal.grandTotalMinor<1||!Number.isSafeInteger(q.fiscal?.vatMinor)||q.fiscal.vatMinor<0||typeof q.policyId!=="string"||typeof q.policyRevision!=="string"||!Number.isFinite(Date.parse(q.policyRevision)))throw new Error("RW_LIVE_QUOTE_UNAVAILABLE");
-  setQuoted({input,total:q.fiscal.grandTotalMinor,vat:q.fiscal.vatMinor,vatDisabled:q.fiscal.vat?.mode==="disabled"&&q.fiscal.vatMinor===0,policyId:q.policyId,policyRevision:q.policyRevision});
+  if(readRwCashJournal(localStorage)||readRwCashGeneration(localStorage)!==generation)throw new Error("RW_CASH_REQUOTE_REQUIRED");
+  setQuoted({generation,input,total:q.fiscal.grandTotalMinor,vat:q.fiscal.vatMinor,vatDisabled:q.fiscal.vat?.mode==="disabled"&&q.fiscal.vatMinor===0,policyId:q.policyId,policyRevision:q.policyRevision});
  });}
  function cash(){void run(()=>locked(async()=>{
   if(!enabled||!quoted||!quoted.vatDisabled||receivedMinor===null||receivedMinor<quoted.total)throw new Error("RW_CHECKOUT_NOT_RELEASED_OR_INVALID");
   const intent=parseRwLiveCashIntent({...quoted.input,requestId:crypto.randomUUID(),expectedMinor:quoted.total,receivedMinor,policyId:quoted.policyId,policyRevision:quoted.policyRevision});
-  beginRwCash(localStorage,scopeKey,intent,enabled);
+  beginRwCash(localStorage,scopeKey,intent,enabled,quoted.generation);
   // POST only after verified durable write and while the origin lock is held.
   await submitRwCash(localStorage,scopeKey,enabled,i=>request("view=cash",i));
   setCart([]);setQuoted(null);setReceived("");
@@ -76,10 +79,10 @@ export function RwLiveQuotePanel({scopeKey,cashEnabled}:{scopeKey:string;cashEna
   {!enabled&&<p className="my-2 text-xs text-amber-800">ตรวจราคาได้เท่านั้น — ยังไม่เปิดรับเงินจริง ไม่ตัดสต๊อก ไม่พิมพ์ใบเสร็จ</p>}
   {storageError&&<p role="alert">ตรวจสอบที่เก็บธุรกรรมไม่ได้ — ระงับการใช้งาน</p>}
   {otherScope&&<p role="alert">มีธุรกรรมค้างจาก Session อื่น ห้ามเริ่มใหม่หรือส่งซ้ำ ให้ผู้ดูแลตรวจสอบ</p>}
-  {journal&&!otherScope&&<div className="my-2 rounded border p-2">
-   <p>Request ID: {journal.intent.requestId}</p>
-   <p>ยอด {money(journal.intent.expectedMinor)} บาท</p>
-   {journal.result?<><p role="status">ยืนยันแล้ว: {journal.result.orderId} · ทอน {money(journal.result.changeMinor)} บาท</p><button disabled={busy} onClick={()=>ack(journal.intent.requestId)}>รับทราบผล</button></>:<><p role="alert">ยังไม่ทราบผล ห้ามรับเงินหรือสร้างรายการซ้ำ</p><button disabled={!enabled||busy} onClick={retry}>ตรวจผลด้วยคำขอเดิม</button></>}
+  {activeJournal&&!otherScope&&<div className="my-2 rounded border p-2">
+   <p>Request ID: {activeJournal.intent.requestId}</p>
+   <p>ยอด {money(activeJournal.intent.expectedMinor)} บาท</p>
+   {activeJournal.result?<><p role="status">ยืนยันแล้ว: {activeJournal.result.orderId} · ทอน {money(activeJournal.result.changeMinor)} บาท</p><button disabled={busy} onClick={()=>ack(activeJournal.intent.requestId)}>รับทราบผล</button></>:<><p role="alert">ยังไม่ทราบผล ห้ามรับเงินหรือสร้างรายการซ้ำ</p><button disabled={!enabled||busy} onClick={retry}>ตรวจผลด้วยคำขอเดิม</button></>}
   </div>}
   <form className="grid gap-2" onSubmit={e=>{e.preventDefault();add();}}>
    <fieldset disabled={blocked} className="grid gap-2">
