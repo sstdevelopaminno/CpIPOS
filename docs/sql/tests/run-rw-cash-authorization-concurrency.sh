@@ -2,6 +2,8 @@
 # Real cash RPC vs concurrent session revocation; localhost disposable clone.
 set -euo pipefail
 test "${PGHOST:-}" = "127.0.0.1"
+test "${PGHOSTADDR:-127.0.0.1}" = "127.0.0.1"
+test -z "${PGSERVICE:-}"
 test "${PGDATABASE:-}" = "rw_warehouse_test"
 PSQL=(psql -X -v ON_ERROR_STOP=1)
 test "$(PGDATABASE=postgres "${PSQL[@]}" -Atc "select count(*) from pg_database where datname='rw_cash_auth_test'")" = 0
@@ -15,6 +17,8 @@ cleanup(){
 }
 trap cleanup EXIT
 export PGDATABASE=rw_cash_auth_test
+# Mark only the fresh clone after the local connection and absence checks.
+"${PSQL[@]}" -c "comment on database rw_cash_auth_test is 'rw-cash-auth-disposable-v1'"
 "${PSQL[@]}" -v rw_commit_clone=1 -f docs/sql/tests/rw-checkout-cash-rpc-install-assertions.sql
 wait_event(){
  local app="$1" event="$2" ready=0
