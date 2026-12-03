@@ -64,7 +64,7 @@ begin
  if (select count(*) from public.rw_canonical_test_transfer_evidence where id in(i,'00000000-0000-0000-0000-0000000009b1','00000000-0000-0000-0000-0000000009b3'))<>1 then raise exception 'RW_PROVIDER_EVIDENCE_COUNT';end if;
 end $provider$;
 insert into public.rw_writer_test_permits values
-('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009a3','00000000-0000-0000-0000-000000000992','{"display_name":"Fixture Shop"}',null,'[{"id":"00000000-0000-0000-0000-000000000041","name":"Fixture carton"}]'),
+('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009a3','00000000-0000-0000-0000-000000000992','{"display_name":"Fixture Shop","branch_name":"Fixture Branch","operator":"Fixture Cashier","address":"Fixture seller address","tax_id":"1000000000019","branch_no":"00000"}','{"display_name":"Fixture Buyer","address":"Fixture buyer address","tax_id":"1000000000019","branch_no":"00000"}','[{"id":"00000000-0000-0000-0000-000000000041","name":"Fixture carton"}]'),
 ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009a4','00000000-0000-0000-0000-000000000992','{"display_name":"Fixture Shop"}',null,'[{"id":"00000000-0000-0000-0000-000000000999","name":"Wrong item"}]');
 set local role service_role;
 do $test$ declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';s uuid:='00000000-0000-0000-0000-000000000992';req uuid:='00000000-0000-0000-0000-0000000009a3';r jsonb;oid uuid;
@@ -101,5 +101,6 @@ begin
  begin update public.pos_sessions set revoked_at=now() where id=s;
  perform public.rw_checkout_writer_candidate(t,b,a,s,req,lines,2160,tender,'wholesale',fiscal);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_SESSION_INVALID' then raise;end if;end;
 end $negative$;
+\ir rw-foundation-document-finance-assertions.sql
 rollback;
 select 'RW FOUNDATION CANONICAL WRITER / ATOMIC REPLAY PASSED';
