@@ -4,6 +4,11 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 command -v supabase >/dev/null || { echo 'Supabase CLI required' >&2;exit 1; }
 test -z "$(git status --porcelain -- supabase/migrations)"
+# Already generated and tracked: prevent a second migration for the same tables.
+if git ls-files 'supabase/migrations/*_rw_checkout_foundation_dormant.sql' | grep -q .; then
+ echo 'Dormant foundation migration already tracked; verify payload instead.' >&2
+ exit 1
+fi
 supabase --version
 supabase migration new --help >/dev/null
 supabase migration new rw_checkout_foundation_dormant

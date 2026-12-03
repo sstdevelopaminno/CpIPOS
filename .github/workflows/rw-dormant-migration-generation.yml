@@ -1,4 +1,4 @@
-name: RW dormant migration generation (no database)
+name: RW dormant migration payload verification (no database)
 on:
   pull_request:
     branches: [main]
@@ -6,13 +6,14 @@ on:
       - '.github/workflows/rw-dormant-migration-generation.yml'
       - 'scripts/generate-rw-checkout-foundation-migration.sh'
       - 'docs/sql/release/rw-checkout-foundation-install.sql'
+      - 'supabase/migrations/*_rw_checkout_foundation_dormant.sql'
 permissions:
   contents: read
 concurrency:
   group: rw-dormant-migration-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  generate-only:
+  verify-payload:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -20,25 +21,16 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      # Exact upstream action commit and published CLI version, no hosted credentials.
-      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13
-        with:
-          version: 2.99.0
-      - name: Generate local migration only
+      - name: Verify exact CLI-generated migration
         shell: bash
-        env:
-          SUPABASE_ACCESS_TOKEN: ''
-          SUPABASE_DB_PASSWORD: ''
-          SUPABASE_YES: '0'
         run: |
           set -euo pipefail
-          test -z "$(git status --porcelain -- supabase/migrations)"
-          bash scripts/generate-rw-checkout-foundation-migration.sh
-          mapfile -t paths < <(git ls-files --others --exclude-standard supabase/migrations/)
+          file="supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql"
+          mapfile -t paths < <(git ls-files 'supabase/migrations/*_rw_checkout_foundation_dormant.sql')
           test "${#paths[@]}" = 1
-          file="${paths[0]}"
+          test "${paths[0]}" = "$file"
           cmp docs/sql/release/rw-checkout-foundation-install.sql "$file"
-          printf 'RW_GENERATED_MIGRATION=%s\n' "$file"
-          printf 'RW_PAYLOAD_SHA256=%s\n' "$(sha256sum "$file" | cut -d' ' -f1)"
+          printf '%s  %s\n' 'a2181bff768cae34d46e57cd2055102f3da096ff1cb658e3d638aa1dc97c7ea7' "$file" | sha256sum -c -
           printf 'RW_SOURCE_SHA=%s\n' "$(git rev-parse HEAD)"
-          # Ephemeral runner only. Do not apply, link, repair, push or commit.
+          # Generation provenance: Actions run 47146986476, job 144397598659.
+          # No database credentials, connections, migration apply or deployment.

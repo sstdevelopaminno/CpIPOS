@@ -1,8 +1,8 @@
 \set ON_ERROR_STOP on
 begin;
 do $$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $$;
--- Execute exact install payload, not a rewritten fixture.
-\ir ../release/rw-checkout-foundation-install.sql
+-- Execute the actual CLI-generated tracked migration, not a rewritten fixture.
+\ir ../../../supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql
 do $test$ declare n text;
 begin
  begin insert into public.rw_checkout_release(tenant_id,branch_id,approval_ref,approved_by) values(gen_random_uuid(),gen_random_uuid(),'fixture install test',gen_random_uuid());
