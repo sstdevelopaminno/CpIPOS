@@ -120,6 +120,7 @@ begin
 end $decimal$;
 reset role;
 select 'RW DECIMAL PRICE WRITER DOCUMENT JOURNAL PASSED';
+\ir rw-sales-post-print-assertions.sql
 
 rollback;
 select 'RW FOUNDATION CANONICAL WRITER / ATOMIC REPLAY PASSED';

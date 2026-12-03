@@ -37,7 +37,7 @@ describe("RW print queue contract candidate",()=>{
  });
  it("never automatically re-enqueues existing or uncertain print outcomes",()=>{
   const [job]=planRwReceiptQueue(receipt,scope,routes);
-  for(const status of ["pending","processing"])expect(assessRwPrintReplay(job,{...job,status})).toBe("reuse_existing_job");
+  for(const status of ["pending","processing","printing"])expect(assessRwPrintReplay(job,{...job,status})).toBe("reuse_existing_job");
   expect(assessRwPrintReplay(job,{...job,status:"printed"})).toBe("reuse_acknowledged_job");
   for(const status of ["failed","unknown","timeout","cancelled","unrecognized"])expect(assessRwPrintReplay(job,{...job,status})).toBe("operator_review_required");
  });

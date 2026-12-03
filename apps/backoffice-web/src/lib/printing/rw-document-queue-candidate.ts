@@ -36,7 +36,7 @@ export function assessRwPrintReplay(planned:PlannedJob,existing:PlannedJob & {st
  digest([planned.payloadJson.order_id,planned.payloadJson.order_no,planned.payloadJson.subtotal_minor,planned.payloadJson.discount_minor,planned.payloadJson.vat_minor,planned.payloadJson.total_minor])||
  existing.metadata.payload_html!==planned.metadata.payload_html||existing.metadata.paper_width_mm!==planned.metadata.paper_width_mm||
  existing.metadata.copy_number!==planned.metadata.copy_number||existing.metadata.copy_count!==planned.metadata.copy_count)throw new Error("RW_PRINT_REPLAY_CONFLICT");
- if(existing.status==="pending"||existing.status==="processing")return "reuse_existing_job" as const;
+ if(existing.status==="pending"||existing.status==="processing"||existing.status==="printing")return "reuse_existing_job" as const;
  if(existing.status==="printed")return "reuse_acknowledged_job" as const;
  return "operator_review_required" as const;
 }
