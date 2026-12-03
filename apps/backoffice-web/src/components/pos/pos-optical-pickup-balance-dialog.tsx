@@ -10,7 +10,7 @@ export type OpticalRecalledOrder={
 };
 const money=(x:number)=>Number(x||0).toLocaleString("en-US")+" LAK";
 export function PosOpticalPickupBalanceDialog({data,onClose,onSettled}:{
-  data:OpticalRecalledOrder;onClose:()=>void;onSettled:(id:string)=>void;
+  data:OpticalRecalledOrder;onClose:()=>void;onSettled:(id:string,paymentId:string)=>void;
 }){
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const [remaining,setRemaining]=useState(data.remaining_amount);
@@ -57,7 +57,7 @@ export function PosOpticalPickupBalanceDialog({data,onClose,onSettled}:{
       // generate a second tender request. Receipt identity comes from the RPC.
       setPaymentId(body.data.payment_id);
       setRemaining(0);
-      setSettled(true);onSettled(orderId);
+      setSettled(true);onSettled(orderId,body.data.payment_id);
     }catch(e){
       setError(definiteRejection&&e instanceof Error?e.message:"ยังยืนยันผลรับเงินไม่ได้ ห้ามรับเงินเพิ่ม ตรวจสอบประวัติก่อนส่งคำสั่งเดิม");
     }finally{
