@@ -63,4 +63,29 @@ describe("Optical work order UI uses existing printer settings",()=>{
   expect(html).toContain('input.cashierName');
   expect(html).toContain('class="barcode"');
  });
+
+ it("queues a new confirmed deposit once, separately from payment success",()=>{
+  const handler=src("src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts");
+  const expression=handler.match(/const uuid=(\/.*\/i);/)?.[1];
+  expect(expression).toBeDefined();
+  const validator=new RegExp(expression!.slice(1,-2),"i");
+  expect(validator.test("1e4823a4-0000-4000-8000-000000000001")).toBe(true);
+  expect(validator.test("1e4823a4-0000-4000-8000-0000-000000000001")).toBe(false);
+  expect(handler).toContain('idempotencyKey:`optical:original:${paymentId}:${copy}`');
+  expect(handler).toContain("if(routes.length!==1)");
+  const cashier=src("src/components/pos/pos-sales-module.tsx");
+  expect(cashier).toContain("if(paid.data.duplicate_request!==true)queueConfirmedOpticalReceipt(workOrderId,paid.data.payment_id,attemptScope)");
+  expect(cashier.indexOf("completeOpticalDepositAttempt(attemptScope,attempt)")).toBeLessThan(cashier.indexOf("if(paid.data.duplicate_request!==true)queueConfirmedOpticalReceipt"));
+  expect(cashier).toContain("บันทึกเงินแล้ว ไม่ต้องรับเงินซ้ำ");
+  const client=src("src/lib/printing/optical-work-order-print-client.ts");
+  expect(client).toContain('window.dispatchEvent(new Event("cpi-windows-print-agent-wake"))');
+ });
+ it("shows existing document bill number, scoped to tenant and branch",()=>{
+  const overview=src("src/app/api/pos/optical/work-orders/overview/route.ts");
+  expect(overview).toContain('.eq("tenant_id",tenantId).eq("branch_id",branchId).eq("kind","bill").in("source_id",ids)');
+  expect(overview).toContain("document_bill_number:numbers.get(String(row.id))??null");
+  const list=src("src/components/pos/pos-optical-work-orders-workspace.tsx");
+  expect(list).toContain('job.document_bill_number??""');
+  expect(list).toContain("สร้างใบจองและรับมัดจำที่หน้าขาย");
+ });
 });
