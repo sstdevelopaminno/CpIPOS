@@ -1,18 +1,19 @@
 "use client";
 import {useEffect,useState} from "react";
-import {aging,bangkokDay,exposure,integer,outstanding,previewRevenue,priceMinor,quoteCart,simulateReceipt,simulateSale,type Rule,type CartLine,type Customer,type Sale,type Receipt,type Unit} from "@/lib/retail-wholesale/sales-preview";
+import {aging,bangkokDay,exposure,integer,outstanding,previewRevenue,priceMinor,quoteCart,simulateReceipt,simulateSale,type Rule,type CartLine,type Customer,type Sale,type Receipt,type Unit,type RwPriceMode} from "@/lib/retail-wholesale/sales-preview";
 const field="min-h-10 rounded border border-slate-300 bg-white p-2 text-sm text-slate-900";
 const button="rounded bg-blue-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50";
 const money=(n:number)=>new Intl.NumberFormat("th-TH",{style:"currency",currency:"THB"}).format(n/100);
 export function RwSalesPreview(){
  const [rules,setRules]=useState<Rule[]>([]),[loaded,setLoaded]=useState(false),[excluded,setExcluded]=useState(0),[error,setError]=useState("");
  const [cart,setCart]=useState<CartLine[]>([]),[product,setProduct]=useState(""),[unit,setUnit]=useState<Unit>("piece"),[qty,setQty]=useState("1");
+ const [priceMode,setPriceMode]=useState<RwPriceMode>("wholesale");
  const [customers,setCustomers]=useState<Customer[]>([]),[customer,setCustomer]=useState(""),[name,setName]=useState(""),[limit,setLimit]=useState("");
  const [sales,setSales]=useState<Sale[]>([]),[receipts,setReceipts]=useState<Receipt[]>([]),[method,setMethod]=useState<Sale["method"]>("cash"),[due,setDue]=useState("");
  const [paySale,setPaySale]=useState(""),[payAmount,setPayAmount]=useState(""),[payMethod,setPayMethod]=useState<Receipt["method"]>("cash");
  useEffect(()=>{const c=new AbortController();void fetch("/api/backoffice/rw-sales-preview",{cache:"no-store",signal:c.signal}).then(async r=>{const j=await r.json();if(!r.ok||!j.data)throw new Error(j.error?.code??"RW_CATALOG_UNAVAILABLE");if(!c.signal.aborted){setRules(j.data.rules);setExcluded(j.data.excluded);setLoaded(true);}}).catch(e=>{if(!c.signal.aborted)setError(e instanceof Error?e.message:"RW_CATALOG_UNAVAILABLE");});return()=>c.abort();},[]);
  const selected=rules.find(p=>p.id===product),client=customers.find(c=>c.id===customer)??null,today=bangkokDay();
- let quote:ReturnType<typeof quoteCart>|null=null;try{if(cart.length)quote=quoteCart(rules,cart);}catch{/* invalid cart cannot submit */}
+ let quote:ReturnType<typeof quoteCart>|null=null;try{if(cart.length)quote=quoteCart(rules,cart,priceMode);}catch{/* invalid cart cannot submit */}
  const latest=sales.at(-1),rows=aging(sales,receipts,today);
  function attempt(fn:()=>void){try{setError("");fn();}catch(e){setError(e instanceof Error?e.message:"RW_INVALID_INPUT");}}
  return <main className="h-full overflow-auto space-y-4 bg-slate-50 p-4 text-slate-900">
@@ -21,7 +22,8 @@ export function RwSalesPreview(){
  {!loaded?<p>ยังโหลด Catalog ไม่สำเร็จ / กำลังโหลด</p>:<p className="text-sm">สินค้า {rules.length} รายการ · ไม่รวมราคาที่ใช้ไม่ได้ {excluded} รายการ · หน่วยแพ็ก/ลังและขั้นต่ำราคาส่งแสดงเฉพาะที่กำหนดไว้ในข้อมูลสินค้า</p>}
  <div className="grid gap-4 lg:grid-cols-2">
  <section className="space-y-3 rounded-xl border bg-white p-4"><h2 className="font-bold">สินค้าและตะกร้า</h2>
- <form className="grid gap-2 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();attempt(()=>{const q=integer(Number(qty),1);const next=[...cart,{productId:product,unit,quantity:q}];quoteCart(rules,next);setCart(next);setProduct("");setUnit("piece");setQty("1");});}}>
+ <label className="grid gap-1">รูปแบบราคา (จำลอง)<select className={field} value={priceMode} onChange={e=>setPriceMode(e.target.value==="retail"?"retail":"wholesale")}><option value="retail">ราคาขายปลีก</option><option value="wholesale">ราคาขายส่งตามจำนวน</option></select></label>
+ <form className="grid gap-2 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();attempt(()=>{const q=integer(Number(qty),1);const next=[...cart,{productId:product,unit,quantity:q}];quoteCart(rules,next,priceMode);setCart(next);setProduct("");setUnit("piece");setQty("1");});}}>
  <label className="grid gap-1">สินค้า<select className={field} required value={product} onChange={e=>{setProduct(e.target.value);setUnit("piece");}}><option value="">เลือกสินค้า</option>{rules.filter(p=>!cart.some(l=>l.productId===p.id)).map(p=><option key={p.id} value={p.id}>{p.sku} · {p.name} · {money(p.retailMinor)}</option>)}</select></label>
  <label className="grid gap-1">หน่วย<select className={field} value={unit} onChange={e=>setUnit(e.target.value as Unit)}><option value="piece">ชิ้น</option>{selected?.pack&&<option value="pack">แพ็ก ({selected.pack})</option>}{selected?.carton&&<option value="carton">ลัง ({selected.carton})</option>}</select></label>
  <label className="grid gap-1">จำนวน<input className={field} type="number" min="1" step="1" required value={qty} onChange={e=>setQty(e.target.value)}/></label>
@@ -33,7 +35,7 @@ export function RwSalesPreview(){
  <label className="grid gap-1">ชื่อลูกค้าทดสอบ<input className={field} required maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></label><label className="grid gap-1">วงเงินเครดิต (บาท)<input className={field} required inputMode="decimal" value={limit} onChange={e=>setLimit(e.target.value)}/></label><button className={button}>เพิ่มลูกค้าจำลอง</button></form>
  <label className="grid gap-1">ลูกค้า<select className={field} value={customer} onChange={e=>setCustomer(e.target.value)}><option value="">ไม่ระบุ</option>{customers.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
  {client&&<p className="text-sm">วงเงิน {money(client.limitMinor)} · คงเหลือ {money(client.limitMinor-exposure(client.id,sales,receipts))}</p>}
- <form className="space-y-2" onSubmit={e=>{e.preventDefault();attempt(()=>{const s=simulateSale({id:crypto.randomUUID(),rules,cart,method,customer:client,date:today,due:method==="credit"?due:null,sales,receipts});setSales(old=>[...old,s]);setCart([]);});}}>
+ <form className="space-y-2" onSubmit={e=>{e.preventDefault();attempt(()=>{const s=simulateSale({id:crypto.randomUUID(),rules,cart,method,priceMode,customer:client,date:today,due:method==="credit"?due:null,sales,receipts});setSales(old=>[...old,s]);setCart([]);});}}>
  <label className="grid gap-1">วิธีชำระจำลอง<select className={field} value={method} onChange={e=>setMethod(e.target.value as Sale["method"])}><option value="cash">สด</option><option value="bank_transfer">โอน</option><option value="credit">เชื่อ</option></select></label>
  {method==="credit"&&<label className="grid gap-1">ครบกำหนด<input className={field} required type="date" min={today} value={due} onChange={e=>setDue(e.target.value)}/></label>}
  <button className={button} disabled={!quote||method==="credit"&&!client}>จำลอง Checkout (ไม่บันทึกขาย)</button></form></section>
