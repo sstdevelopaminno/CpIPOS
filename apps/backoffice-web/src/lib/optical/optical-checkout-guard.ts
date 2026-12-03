@@ -23,3 +23,25 @@ export function opticalCheckoutFailure(message:string){
   return {code:"optical_payment_stock_unavailable",status:409,message:"Optical stock is unavailable. Verify the actual stock and original bill before retrying; do not collect payment again."};
  return {code:"optical_atomic_payment_failed",status:409,message:"Optical stock and payment could not be completed together. No fallback payment was made. Verify the original bill before retrying."};
 }
+
+/** Aggregate option lines for the same SKU. Missing/invalid stock fails closed.
+ * This snapshot is advisory; the atomic payment RPC remains authoritative.
+ */
+export function opticalUnavailableProduct(
+ items:readonly {product_id:string;quantity:number}[],
+ products:readonly {id:string;stock_on_hand_units?:number|null}[]
+):string|null {
+ const qty=new Map<string,number>();
+ const stock=new Map<string,number>();
+ for(const p of products){
+   const available=p.stock_on_hand_units;
+   stock.set(p.id,stock.has(p.id)||typeof available!=="number"||!Number.isSafeInteger(available)||available<0?0:available);
+ }
+ for(const item of items){
+   if(!item.product_id||!Number.isSafeInteger(item.quantity)||item.quantity<=0)return item.product_id||"invalid";
+   const total=(qty.get(item.product_id)??0)+item.quantity;
+   if(!Number.isSafeInteger(total)||total>(stock.get(item.product_id)??0))return item.product_id;
+   qty.set(item.product_id,total);
+ }
+ return null;
+}
