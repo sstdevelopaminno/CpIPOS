@@ -1,7 +1,19 @@
 \set ON_ERROR_STOP on
 begin;
 \if :{?rw_commit_clone}
-do $guard$ begin if current_database()<>'rw_cash_auth_test' or inet_server_addr() is distinct from '127.0.0.1'::inet then raise exception 'DISPOSABLE_CASH_CLONE_REQUIRED';end if;end $guard$;
+-- Docker port forwarding changes the server-side address; the runner checks the
+-- client destination and labels only a newly created disposable database.
+select coalesce(:'HOST' = '127.0.0.1', false) as rw_local_client_host \gset
+\if :rw_local_client_host
+do $guard$ begin
+ if current_database()<>'rw_cash_auth_test'
+ or inet_server_addr() is null
+ or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1'
+ then raise exception 'DISPOSABLE_CASH_CLONE_REQUIRED';end if;
+end $guard$;
+\else
+do $guard$ begin raise exception 'DISPOSABLE_CASH_CLONE_REQUIRED';end $guard$;
+\endif
 \else
 do $guard$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end $guard$;
 \endif
