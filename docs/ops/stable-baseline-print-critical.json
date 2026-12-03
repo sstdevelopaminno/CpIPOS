@@ -556,6 +556,14 @@
     {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/WarmHtmlReceiptPrinter.cs",
       "blob": "960ba3b469f8a9ba182ce3bfe689186687d5d0ba"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/rw-committed-receipt.ts",
+      "blob": "e0de28a2e45363c0081beb3f1b4c81b209f53c29"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/rw-document-queue-candidate.ts",
+      "blob": "a902bee7e6d30b354341a0848dfd3700d11c66ca"
     }
   ]
 }
