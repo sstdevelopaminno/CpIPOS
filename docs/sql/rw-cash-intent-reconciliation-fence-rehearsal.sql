@@ -115,15 +115,16 @@ end $pending$;
 create function app.rw_exclusive_insert_fence_v1() returns trigger language plpgsql security invoker set search_path=pg_catalog,public,app as $fence$
 declare k text;oid uuid;
 begin
- if not exists(select 1 from public.rw_checkout_release where tenant_id=new.tenant_id and branch_id=new.branch_id and (checkout_enabled or payment_enabled)) then return new;end if;
  if tg_table_name='orders' then k:=new.request_id;
- elsif tg_table_name='payments' then oid:=new.order_id;select o.request_id into k from public.orders o where o.tenant_id=new.tenant_id and o.branch_id=new.branch_id and o.id=oid;
+ elsif tg_table_name in ('payments','order_items') then oid:=new.order_id;select o.request_id into k from public.orders o where o.tenant_id=new.tenant_id and o.branch_id=new.branch_id and o.id=oid;
  else raise exception 'RW_LEGACY_WRITE_DENIED';end if;
+ if not coalesce(k like 'rw-live:%',false) and not exists(select 1 from public.rw_checkout_release where tenant_id=new.tenant_id and branch_id=new.branch_id and (checkout_enabled or payment_enabled)) then return new;end if;
  if k is null or not exists(select 1 from app.rw_cash_price_permits_v1 p join public.rw_cash_intents_v1 i on i.tenant_id=p.tenant_id and i.branch_id=p.branch_id and 'rw-live:'||i.request_id::text=p.request_key and i.actor_id=p.actor_id and i.shift_id=p.shift_id and i.resolved_at is null where p.tenant_id=new.tenant_id and p.branch_id=new.branch_id and p.request_key=k and p.transaction_id=txid_current()) then raise exception 'RW_LEGACY_WRITE_DENIED';end if;
  return new;
 end $fence$;
 create trigger rw_exclusive_order_insert_v1 before insert on public.orders for each row execute function app.rw_exclusive_insert_fence_v1();
 create trigger rw_exclusive_payment_insert_v1 before insert on public.payments for each row execute function app.rw_exclusive_insert_fence_v1();
+create trigger rw_exclusive_item_insert_v1 before insert on public.order_items for each row execute function app.rw_exclusive_insert_fence_v1();
 
 -- At canonical quote insertion, bind exact registered payload hash. A mismatch
 -- rolls back the entire existing writer transaction (including payment/stock).

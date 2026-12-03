@@ -29,6 +29,7 @@ begin
  exception when others then if sqlerrm<>'RW_ACK_NOT_CONFIRMED' then raise;end if;end;
  begin update public.orders set notes='legacy bypass' where id=oid;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LEGACY_MUTATION_DENIED' then raise;end if;end;
  begin update public.payments set amount=1 where order_id=oid;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LEGACY_MUTATION_DENIED' then raise;end if;end;
+ begin insert into public.order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total) values(t,b,oid,'00000000-0000-0000-0000-000000000041',1,6.25,6.25);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm not in ('RW_LEGACY_WRITE_DENIED','RW_LIVE_PRICE_PERMIT_REQUIRED') then raise;end if;end;
  begin delete from public.order_items where order_id=oid;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_LEGACY_MUTATION_DENIED' then raise;end if;end;
  begin perform public.rw_cash_ack_paid_v1(t,b,a,new_session,req,oid,3150,3500,349);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_ACK_NOT_CONFIRMED' then raise;end if;end;
  if jsonb_array_length(public.rw_cash_pending_v1(t,b,a,new_session))<>1 then raise exception 'RW_ACK_PREMATURE_CLEAR';end if;
