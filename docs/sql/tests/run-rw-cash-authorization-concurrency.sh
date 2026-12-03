@@ -110,3 +110,27 @@ test "$("${PSQL[@]}" -Atc "select has_function_privilege('service_role','public.
 test "$("${PSQL[@]}" -Atc "select quantity_on_hand=0 from public.ingredients where id='00000000-0000-0000-0000-000000000051'")" = t
 test "$("${PSQL[@]}" -Atc "select count(*) from public.payments where order_id='$order_id' and status='paid' and amount=31.50")" = 1
 echo 'RW CANONICAL COMPENSATION PLAN / NO MONEY OR STOCK MUTATION PASSED'
+
+# Synthetic original GL seed and actual compensation in disposable clone only.
+"${PSQL[@]}" -f docs/sql/rw-cash-finance-compensation-fixture.sql
+"${PSQL[@]}" -f docs/sql/tests/rw-cash-finance-compensation-assertions.sql
+hash="$("${PSQL[@]}" -Atc "$plan_sql->>'planHash'")"
+journal="00000000-0000-0000-0000-0000000009e4"
+reversal="00000000-0000-0000-0000-0000000009e3"
+comp="select public.rw_cash_compensate_fixture_v1($scope,'$paid_req','$journal','$reversal','$hash','SYNTHETIC-FULL-RETURN')"
+PGAPPNAME=rw_comp_first "${PSQL[@]}" -c "begin;$comp;select pg_sleep(2);commit;" >"$tmp/comp-first" 2>&1 &
+first=$!
+wait_event rw_comp_first "wait_event='PgSleep'"
+PGAPPNAME=rw_comp_second "${PSQL[@]}" -c "$comp" >"$tmp/comp-second" 2>&1 &
+second=$!
+wait_event rw_comp_second "wait_event_type='Lock' and cardinality(pg_blocking_pids(pid))>0"
+wait "$first";first=""
+wait "$second";second=""
+grep -q '"duplicate": true' "$tmp/comp-second"
+test "$("${PSQL[@]}" -Atc "$comp->>'duplicate'")" = true
+test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_cash_compensation_fixture_v1 where request_id='$paid_req'")" = 1
+test "$("${PSQL[@]}" -Atc "select quantity_on_hand=6 from public.ingredients where id='00000000-0000-0000-0000-000000000051'")" = t
+test "$("${PSQL[@]}" -Atc "select count(*) from public.stock_movements where ref_id='$order_id' and movement_type='sale_void_restore' and quantity_delta=6")" = 1
+test "$("${PSQL[@]}" -Atc "select count(*) from public.payments where order_id='$order_id' and status='paid' and amount=31.50")" = 1
+test "$("${PSQL[@]}" -Atc "select count(*) from (select account_id from public.finance_accounting_journal_lines where journal_id in ('$journal',(select reversal_journal_id from public.rw_cash_compensation_fixture_v1 where request_id='$paid_req')) group by account_id having sum(debit_minor)=sum(credit_minor)) s")" = 4
+echo 'RW SYNTHETIC ORIGINAL GL / ATOMIC STOCK AND JOURNAL COMPENSATION PASSED'

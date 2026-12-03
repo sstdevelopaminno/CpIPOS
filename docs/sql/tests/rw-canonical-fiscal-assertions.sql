@@ -23,6 +23,14 @@ begin
  exception when others then if sqlerrm<>'RW_PAYMENT_TOTAL_MISMATCH' then raise;end if;end;
  if exists(select 1 from public.orders where request_id='rw-test:'||req::text) or exists(select 1 from public.rw_canonical_test_quotes where request_key='rw-test:'||req::text)
  or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>20 then raise exception 'RW_FISCAL_ROLLBACK_FAILED';end if;
+ -- Explicit additive VAT / no discount contract, same canonical fixture writer.
+ begin
+  r:=public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-00000000095a',lines,3210,3210,'retail',jsonb_set(jsonb_set(policy,'{line_discounts}','{}'),'{bill_discount}','{"kind":"amount","minor":0}'));
+  oid:=(r->>'order_id')::uuid;
+  if not exists(select 1 from public.orders where id=oid and subtotal=30 and discount_amount=0 and tax_total=2.10 and grand_total=32.10 and paid_total=32.10 and status='completed') or (select count(*) from public.payments where order_id=oid and amount=32.10)<>1 then raise exception 'RW_ADDITIVE_VAT_CANONICAL_PARITY';end if;
+  raise exception 'RW_ADDITIVE_VAT_FIXTURE_ROLLBACK';
+ exception when others then if sqlerrm<>'RW_ADDITIVE_VAT_FIXTURE_ROLLBACK' then raise;end if;end;
+ if (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>20 then raise exception 'RW_ADDITIVE_VAT_FIXTURE_STOCK_ROLLBACK';end if;
  r:=public.rw_canonical_cash_checkout_test(t,b,a,sh,req,lines,2600,2600,'retail',policy);oid:=(r->>'order_id')::uuid;
  select metadata->'rw_fiscal_snapshot' into s from public.orders where id=oid;
  if not(s @> '{"subtotalMinor":3000,"discountMinor":570,"taxableBaseMinor":2430,"vatMinor":170,"grandTotalMinor":2600}') or

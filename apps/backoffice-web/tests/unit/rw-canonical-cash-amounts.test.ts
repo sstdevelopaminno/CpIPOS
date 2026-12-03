@@ -12,6 +12,10 @@ describe("RW canonical cash VAT preparation",()=>{
   expect(prepareRwCanonicalCashAmounts(lines,p,11,11).fiscal.lines.reduce((sum,l)=>sum+l.vatMinor,0)).toBe(1);
   expect(()=>prepareRwCanonicalCashAmounts(lines,p,10,11)).toThrow("RW_LIVE_QUOTE_CONFLICT");
  });
+ it("matches additive no-discount canonical SQL fixture",()=>{
+  const p=parseLiveRwTax(settings);
+  expect(prepareRwCanonicalCashAmounts([{id:"a",grossMinor:3000}],p,3210,3210)).toMatchObject({canonicalSubtotalMinor:3000,canonicalTaxMinor:210,canonicalGrandTotalMinor:3210,paidMinor:3210,changeMinor:0,writeAllowed:false});
+ });
  it("preserves disabled policy and rejects unsupported deduct semantics",()=>{
   const p=parseLiveRwTax({...settings,is_enabled:false});
   expect(prepareRwCanonicalCashAmounts([{id:"a",grossMinor:3150}],p,3150,3500)).toMatchObject({canonicalTaxMinor:0,changeMinor:350});
