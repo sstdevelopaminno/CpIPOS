@@ -31,6 +31,8 @@ insert into public.user_branch_roles(user_id,tenant_id,branch_id,role)
  '11111111-1111-4111-8111-111111111111',
  '22222222-2222-4222-8222-222222222222','manager');
 
+-- Anchor both shifts on the same prior Bangkok calendar day (within 3 days).
+-- Relative now()-hours crossed midnight in CI and accidentally tested a denied case.
 -- A spuriously closed Recycling daily shift, with fake zero actual from
 -- the former 18:00 generic POS close and an overlapping empty POS gate shift.
 insert into public.shifts(id,tenant_id,branch_id,device_code,opened_by,status,
@@ -40,7 +42,7 @@ values(
  '11111111-1111-4111-8111-111111111111',
  '22222222-2222-4222-8222-222222222222',
  'POS-000001','99999999-9999-4999-8999-999999999999','closed',
- now()-interval '2 hours',now()-interval '1 hour',
+ ((((now() at time zone 'Asia/Bangkok')::date-1)::timestamp+interval '10 hours') at time zone 'Asia/Bangkok'),((((now() at time zone 'Asia/Bangkok')::date-1)::timestamp+interval '11 hours') at time zone 'Asia/Bangkok'),
  null,null,0,
  '{"business_shift_mode":"recycling_daily","opened_via":"recycling_auto_on_cashier_entry","close_reason":"self_close"}'
 );
@@ -51,7 +53,7 @@ values(
  '11111111-1111-4111-8111-111111111111',
  '22222222-2222-4222-8222-222222222222',
  'POS-000001','99999999-9999-4999-8999-999999999999','open',
- now()-interval '1 hour'+interval '1 second',0,
+ ((((now() at time zone 'Asia/Bangkok')::date-1)::timestamp+interval '11 hours') at time zone 'Asia/Bangkok')+interval '1 second',0,
  '{"opened_via":"pos_session_gate"}'
 );
 insert into public.pos_sessions(id,tenant_id,branch_id,user_id,role,device_code,expires_at,shift_id)
@@ -125,14 +127,14 @@ insert into public.shifts(id,tenant_id,branch_id,device_code,opened_by,status,
 values('40404040-4040-4040-8040-404040404040',
  '11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222',
  'POS-000002','99999999-9999-4999-8999-999999999999','closed',
- now()-interval '3 hours',now()-interval '2 hours',null,null,0,
+ ((((now() at time zone 'Asia/Bangkok')::date-1)::timestamp+interval '12 hours') at time zone 'Asia/Bangkok'),((((now() at time zone 'Asia/Bangkok')::date-1)::timestamp+interval '13 hours') at time zone 'Asia/Bangkok'),null,null,0,
  '{"business_shift_mode":"recycling_daily","opened_via":"recycling_auto_on_cashier_entry","close_reason":"self_close"}');
 insert into public.shifts(id,tenant_id,branch_id,device_code,opened_by,status,
  opened_at,opening_cash,metadata)
 values('50505050-5050-4050-8050-505050505050',
  '11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222',
  'POS-000002','99999999-9999-4999-8999-999999999999','open',
- now()-interval '2 hours'+interval '1 second',500,
+ ((((now() at time zone 'Asia/Bangkok')::date-1)::timestamp+interval '13 hours') at time zone 'Asia/Bangkok')+interval '1 second',500,
  '{"opened_via":"pos_session_gate"}');
 insert into public.pos_sessions(id,tenant_id,branch_id,user_id,role,device_code,expires_at,shift_id)
 values('60606060-6060-4060-8060-606060606060',

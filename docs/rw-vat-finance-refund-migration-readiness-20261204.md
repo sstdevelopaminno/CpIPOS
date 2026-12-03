@@ -10,3 +10,5 @@ New append-only VAT ledger tracks sale and full refund separately. Five explicit
 - [ ] Cross-module lock order, immutable source evidence, historical reversal reconciliation, full legacy/native/external write inventory, least privilege/RLS and security review.
 - [ ] Staged migration generated/reviewed against production schema, dormant constraints, backup/restore rehearsal, reversible deployment plan; no migration generated/applied in this round.
 - [ ] Browser/API/DB E2E, device/physical printing UAT, independent review and explicit release approval.
+
+CI cross-mode issue: run 47170408625 failed Recycling legacy recovery because relative now()-hours straddled Bangkok midnight, violating the existing same-calendar-day eligibility rule. Synthetic test timestamps anchored to prior Bangkok day, with original relative adjacency preserved; no production Recycling code or policy changed. Exact latest CI must confirm.
