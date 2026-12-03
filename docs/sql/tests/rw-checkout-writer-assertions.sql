@@ -25,7 +25,7 @@ insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,
 insert into public.rw_checkout_release(tenant_id,branch_id,approval_ref,approved_by) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','SYNTHETIC writer','00000000-0000-0000-0000-000000000031');
 update public.products set price=5,metadata='{"rw_carton_pieces":6,"rw_wholesale_price":4,"rw_wholesale_min_pieces":6}',updated_at='2026-12-03T05:00:00Z' where id='00000000-0000-0000-0000-000000000041';
 update public.ingredients set quantity_on_hand=18,avg_unit_cost=2 where id='00000000-0000-0000-0000-000000000051';
-insert into public.rw_canonical_test_fiscal_policy values('00000000-0000-0000-0000-0000000009a1','00000000-0000-0000-0000-000000000001',null,1,'inclusive',700,2000);
+insert into public.rw_canonical_test_fiscal_policy values('00000000-0000-0000-0000-0000000009a1','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011',1,'inclusive',700,2000);
 insert into public.rw_canonical_test_transfer_evidence values('00000000-0000-0000-0000-0000000009a2','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009a3',1000,'synthetic-foundation-writer','verified',now()+interval '1 hour');
 insert into public.rw_writer_test_permits values
 ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-0000000009a3','00000000-0000-0000-0000-000000000992','{"display_name":"Fixture Shop"}',null,'[{"id":"00000000-0000-0000-0000-000000000041","name":"Fixture carton"}]'),

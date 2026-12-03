@@ -1,17 +1,36 @@
 "use client";
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
+import {buildRwCheckoutIntent,classifyRwCheckoutBoundary} from "@/lib/retail-wholesale/checkout-request";
 import {aging,bangkokDay,exposure,integer,outstanding,previewRevenue,priceMinor,quoteCart,simulateReceipt,simulateSale,type Rule,type CartLine,type Customer,type Sale,type Receipt,type Unit,type RwPriceMode} from "@/lib/retail-wholesale/sales-preview";
 const field="min-h-10 rounded border border-slate-300 bg-white p-2 text-sm text-slate-900";
 const button="rounded bg-blue-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50";
 const money=(n:number)=>new Intl.NumberFormat("th-TH",{style:"currency",currency:"THB"}).format(n/100);
 export function RwSalesPreview(){
- const [rules,setRules]=useState<Rule[]>([]),[loaded,setLoaded]=useState(false),[excluded,setExcluded]=useState(0),[error,setError]=useState("");
+ const [rules,setRules]=useState<(Rule&{revision?:string})[]>([]),[loaded,setLoaded]=useState(false),[excluded,setExcluded]=useState(0),[error,setError]=useState("");
  const [cart,setCart]=useState<CartLine[]>([]),[product,setProduct]=useState(""),[unit,setUnit]=useState<Unit>("piece"),[qty,setQty]=useState("1");
  const [priceMode,setPriceMode]=useState<RwPriceMode>("wholesale");
  const [customers,setCustomers]=useState<Customer[]>([]),[customer,setCustomer]=useState(""),[name,setName]=useState(""),[limit,setLimit]=useState("");
  const [sales,setSales]=useState<Sale[]>([]),[receipts,setReceipts]=useState<Receipt[]>([]),[method,setMethod]=useState<Sale["method"]>("cash"),[due,setDue]=useState("");
  const [paySale,setPaySale]=useState(""),[payAmount,setPayAmount]=useState(""),[payMethod,setPayMethod]=useState<Receipt["method"]>("cash");
  useEffect(()=>{const c=new AbortController();void fetch("/api/backoffice/rw-sales-preview",{cache:"no-store",signal:c.signal}).then(async r=>{const j=await r.json();if(!r.ok||!j.data)throw new Error(j.error?.code??"RW_CATALOG_UNAVAILABLE");if(!c.signal.aborted){setRules(j.data.rules);setExcluded(j.data.excluded);setLoaded(true);}}).catch(e=>{if(!c.signal.aborted)setError(e instanceof Error?e.message:"RW_CATALOG_UNAVAILABLE");});return()=>c.abort();},[]);
+ const [policyRef,setPolicyRef]=useState(""),[policyRevision,setPolicyRevision]=useState("1"),[boundaryStatus,setBoundaryStatus]=useState(""),[checking,setChecking]=useState(false);
+ const pending=useRef<{key:string;id:string}|null>(null),busy=useRef(false);
+ async function checkBoundary(){
+  if(busy.current)return;
+  busy.current=true;setChecking(true);setBoundaryStatus("");
+  try{
+   if(!quote)throw new Error("RW_INVALID_CART");
+   // Lab cash-only probe with explicit policy reference. No real VAT or tender
+   // is inferred; gross is only the expected test amount, never a server quote.
+   const key=JSON.stringify([cart,priceMode,quote.totalMinor,policyRef,policyRevision,rules.map(r=>[r.id,r.revision])]);
+   if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
+   const intent=buildRwCheckoutIntent({requestId:pending.current.id,rules,cart,priceMode,expectedMinor:quote.totalMinor,tender:{cash_minor:quote.totalMinor,transfer_minor:0,cash_received_minor:quote.totalMinor,evidence_id:null},fiscal:{policy_id:policyRef,revision:Number(policyRevision),bill_discount:null,line_discounts:{}}});
+   const res=await fetch("/api/pos/rw-checkout",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(intent),cache:"no-store"});
+   const j:unknown=await res.json();
+   setBoundaryStatus(classifyRwCheckoutBoundary(res.status,j)==="blocked"?"ระบบปิดการขายจริง (503) — ไม่มีการบันทึกขาย":"ผลตรวจสอบไม่ยืนยัน — ไม่บันทึกหรือส่งซ้ำอัตโนมัติ");
+  }catch{setBoundaryStatus("ไม่สามารถยืนยันผลตรวจสอบคำขอ — ตรวจข้อมูลและลองตรวจสอบใหม่ด้วยคำขอเดิม");}
+  finally{busy.current=false;setChecking(false);}
+ }
  const selected=rules.find(p=>p.id===product),client=customers.find(c=>c.id===customer)??null,today=bangkokDay();
  let quote:ReturnType<typeof quoteCart>|null=null;try{if(cart.length)quote=quoteCart(rules,cart,priceMode);}catch{/* invalid cart cannot submit */}
  const latest=sales.at(-1),rows=aging(sales,receipts,today);
@@ -29,7 +48,8 @@ export function RwSalesPreview(){
  <label className="grid gap-1">จำนวน<input className={field} type="number" min="1" step="1" required value={qty} onChange={e=>setQty(e.target.value)}/></label>
  <button type="submit" disabled={!selected} className={button}>เพิ่มรายการ</button></form>
  {quote?.lines.map(l=><div key={l.productId} className="flex flex-wrap items-center gap-2 border-t pt-2 text-sm"><span className="flex-1">{l.name} · {l.quantity} {l.unit} = {l.baseQuantity} ชิ้น · {l.appliedTier!==null?"ส่ง":"ปลีก"} · {money(l.lineTotalSatang)}</span><button className={field} type="button" onClick={()=>setCart(old=>old.filter(x=>x.productId!==l.productId))}>ลบ</button></div>)}
- <p className="text-lg font-bold">ยอดสุทธิจำลอง {money(quote?.totalMinor??0)}</p></section>
+ <p className="text-lg font-bold">ยอดสุทธิจำลอง {money(quote?.totalMinor??0)}</p>
+ <div className="space-y-2 rounded border border-amber-300 p-3 text-sm"><h3 className="font-bold">ตรวจสอบ Checkout API (ไม่ขายจริง)</h3><p>ระบุ Policy ID และ Revision ของชุดทดสอบเท่านั้น ยอดจำลองไม่ใช่ยอดภาษีจริง ระบบจะปฏิเสธการขายเสมอ</p><label className="grid gap-1">Policy ID<input className={field} value={policyRef} onChange={e=>setPolicyRef(e.target.value)} disabled={checking}/></label><label className="grid gap-1">Policy Revision<input className={field} type="number" min="1" step="1" value={policyRevision} onChange={e=>setPolicyRevision(e.target.value)} disabled={checking}/></label><button type="button" className={button} disabled={!quote||!policyRef||checking} onClick={()=>void checkBoundary()}>{checking?"กำลังตรวจสอบ":"ตรวจสอบคำขอ (เงินสดจำลอง)"}</button>{boundaryStatus&&<p role="status">{boundaryStatus}</p>}</div></section>
  <section className="space-y-3 rounded-xl border bg-white p-4"><h2 className="font-bold">ทะเบียนลูกค้าขายส่งจำลอง</h2>
  <form className="grid gap-2" onSubmit={e=>{e.preventDefault();attempt(()=>{const n=priceMinor(limit);if(!n||!name.trim()||name.trim().length>120)throw new Error("RW_INVALID_CUSTOMER");const c={id:crypto.randomUUID(),name:name.trim(),limitMinor:n};setCustomers(old=>[...old,c]);setCustomer(c.id);setName("");setLimit("");});}}>
  <label className="grid gap-1">ชื่อลูกค้าทดสอบ<input className={field} required maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></label><label className="grid gap-1">วงเงินเครดิต (บาท)<input className={field} required inputMode="decimal" value={limit} onChange={e=>setLimit(e.target.value)}/></label><button className={button}>เพิ่มลูกค้าจำลอง</button></form>
