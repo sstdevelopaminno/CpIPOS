@@ -21,7 +21,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
-      "blob": "025c1566933c2a5fe6f41fb6085cd5000240a83b"
+      "blob": "2ddd44225212e4f19d17cd9e29af60aadf894f34"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
