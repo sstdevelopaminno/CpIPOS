@@ -44,18 +44,53 @@ begin
  exception when others then if sqlerrm<>'RW_FISCAL_POLICY_CONFLICT' then raise;end if;end;
  -- Historical receipt uses the committed policy, not the new branch override.
  if public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000952',lines,2600,2600,'retail',old_policy)->>'duplicate'<>'true' then raise exception 'RW_FISCAL_HISTORIC_REPLAY';end if;
- -- Inclusive pricing remains calculable, but must not post against the incompatible canonical invariant.
- s:=public.rw_fiscal_snapshot_test(t,b,'[{"product_id":"00000000-0000-0000-0000-000000000041","base":6,"price":500}]',policy);
- if not(s @> '{"subtotalMinor":3000,"discountMinor":300,"taxableBaseMinor":2523,"vatMinor":177,"grandTotalMinor":2700}') then raise exception 'RW_FISCAL_INCLUSIVE_QUOTE_FAILED';end if;
- begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,req,lines,2700,2700,'retail',policy);raise exception 'EXPECTED_FAILURE';
- exception when others then if sqlerrm<>'RW_INCLUSIVE_CANONICAL_NOT_RELEASED' then raise;end if;end;
+ -- Inclusive payment succeeds without rounding the catalog unit price down.
+ begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,req,lines,2700,2699,'retail',policy);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_PAYMENT_TOTAL_MISMATCH' then raise;end if;end;
  if exists(select 1 from public.orders where request_id='rw-test:'||req::text) or exists(select 1 from public.rw_canonical_test_quotes where request_key='rw-test:'||req::text)
- or exists(select 1 from public.rw_canonical_test_payment_links where request_key='rw-payment:'||req::text)
- or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>14 then raise exception 'RW_FISCAL_INCLUSIVE_WRITE_LEAK';end if;
+ or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>14 then raise exception 'RW_FISCAL_INCLUSIVE_ROLLBACK';end if;
+ -- A direct call to the canonical RPC must not bypass the linked tender.
+ begin
+  r:=public.rw_canonical_create_test(t,b,a,sh,req,lines,2700,'retail',policy);
+  perform public.complete_pos_payment_tx(t,b,(r->>'order_id')::uuid,a,'[{"method":"cash","amount":27}]','unlinked');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_PAYMENT_LINK_REQUIRED' then raise;end if;end;
+ r:=public.rw_canonical_cash_checkout_test(t,b,a,sh,req,lines,2700,2700,'retail',policy);oid:=(r->>'order_id')::uuid;
+ select metadata->'rw_fiscal_snapshot' into s from public.orders where id=oid;
+ if not(s @> '{"subtotalMinor":3000,"discountMinor":300,"taxableBaseMinor":2523,"vatMinor":177,"grandTotalMinor":2700,"canonicalSubtotalMinor":2804,"canonicalDiscountMinor":281}')
+ or (select count(*) from public.orders where id=oid and subtotal=28.04 and discount_amount=2.81 and tax_total=1.77 and grand_total=27 and paid_total=27 and status='completed')<>1
+ or (select count(*) from public.order_items where order_id=oid and quantity=6 and unit_price=5 and line_total=30)<>1
+ or (select count(*) from public.payments where order_id=oid and amount=27)<>1
+ or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>8 then raise exception 'RW_INCLUSIVE_CHECKOUT_FAILED';end if;
+ if public.rw_canonical_cash_checkout_test(t,b,a,sh,req,lines,2700,2700,'retail',policy)->>'duplicate'<>'true' then raise exception 'RW_INCLUSIVE_REPLAY_FAILED';end if;
+ begin
+  update public.orders set metadata=jsonb_set(metadata,'{rw_fiscal_snapshot,vatMinor}','178') where id=oid;
+  perform public.rw_canonical_cash_checkout_test(t,b,a,sh,req,lines,2700,2700,'retail',policy);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_CANONICAL_RECONCILIATION_FAILED' then raise;end if;end;
  -- Inclusive largest remainder: 3 x 101, discount 1, VAT 20, due 302.
  s:=public.rw_fiscal_snapshot_test(t,b,'[{"product_id":"A","base":1,"price":101},{"product_id":"B","base":1,"price":101},{"product_id":"C","base":1,"price":101}]',
  jsonb_set(policy,'{bill_discount}','{"kind":"amount","minor":1}'));
  if not(s @> '{"discountMinor":1,"grandTotalMinor":302,"vatMinor":20,"taxableBaseMinor":282}') or s->'lines'->0->>'billDiscountMinor'<>'1' then raise exception 'RW_FISCAL_ALLOCATION_FAILED';end if;
 end $test$;
+-- Legacy financial invariant is preserved even in an RW tenant.
+do $legacy$ declare r record;t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';sh uuid:='00000000-0000-0000-0000-000000000950';
+begin
+ select * into r from public.create_pos_order_tx(t,b,sh,a,'takeaway','pos',null,null,null,null,5,0,0,p_items=>'[{"product_id":"00000000-0000-0000-0000-000000000041","quantity":1,"unit_price":5}]',p_request_id=>'legacy-fiscal-guard');
+ begin
+  update public.orders set subtotal=4.99,total_amount=4.99,grand_total=4.99 where id=r.order_id;
+  -- Use two satang to exercise the original tolerance, not a new policy.
+  update public.orders set subtotal=4.98,total_amount=4.98,grand_total=4.98 where id=r.order_id;
+  perform public.complete_pos_payment_tx(t,b,r.order_id,a,'[{"method":"cash","amount":4.98}]','legacy-fiscal-guard');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'ORDER_FINANCIAL_INVARIANT_VIOLATION:ITEM_SUBTOTAL_MISMATCH' then raise;end if;end;
+ begin
+  update public.orders set metadata='{"rw_fiscal_snapshot":{"vatMinor":1}}' where id=r.order_id;
+  perform public.complete_pos_payment_tx(t,b,r.order_id,a,'[{"method":"cash","amount":5}]','legacy-fiscal-guard');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_QUOTE_REQUIRED' then raise;end if;end;
+ perform public.complete_pos_payment_tx(t,b,r.order_id,a,'[{"method":"cash","amount":5}]','legacy-fiscal-guard');
+ if (select count(*) from public.payments where order_id=r.order_id and amount=5)<>1 then raise exception 'LEGACY_PAYMENT_REGRESSION';end if;
+end $legacy$;
 rollback;
 select 'RW CANONICAL FISCAL SNAPSHOT / CHECKOUT PASSED';

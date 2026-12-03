@@ -373,8 +373,7 @@ begin
   canonical:=canonical||jsonb_build_array(jsonb_build_object('product_id',pid,'quantity',base,'unit_price',selected/100));
  end loop;
  fiscal:=public.rw_fiscal_snapshot_test(p_tenant,p_branch,prepared,p_fiscal_request);
- -- Existing canonical payment requires item subtotal = order subtotal. Do not bypass it.
- if fiscal->'vat'->>'mode'='inclusive' then raise exception 'RW_INCLUSIVE_CANONICAL_NOT_RELEASED';end if;
+ -- Inclusive gross catalog lines and net canonical subtotal are reconciled by the scoped fiscal invariant candidate.
  due:=(fiscal->>'grandTotalMinor')::numeric;
  if due<>p_expected_minor then raise exception 'RW_QUOTE_TOTAL_MISMATCH';end if;
  insert into public.rw_canonical_test_quotes values(p_tenant,p_branch,k,p_actor,p_shift,p_lines,due::bigint,p_price_mode,p_fiscal_request,fiscal);
@@ -470,6 +469,7 @@ begin
  payload:=jsonb_build_object('tender',p_tender,'lines',lines,'cashReceivedMinor',received,'changeMinor',change_minor);
  if replay then
   if prior.payload is distinct from payload then raise exception 'REQUEST_CONFLICT';end if;
+  if not public.rw_assert_fiscal_payment_test(p_tenant,p_branch,p_order,p_actor,lines,k) then raise exception 'RW_FISCAL_INVARIANT_FAILED';end if;
  else
   perform 1 from public.shifts where id=o.shift_id and tenant_id=p_tenant and branch_id=p_branch and status='open' for share;
   if not found then raise exception 'SHIFT_NOT_OPEN';end if;
