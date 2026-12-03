@@ -1,0 +1,56 @@
+import "server-only";
+import {requirePermission,type PosSessionScope} from "@/lib/pos-session-guard";
+import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
+import {liveRwCheckoutReadsEnabled,parseLiveRwTax,strictLiveRwRule,quoteLiveRwCart,parseLiveRwQuote} from "@/lib/retail-wholesale/live-checkout";
+import {parseRwLiveReadiness} from "@/lib/retail-wholesale/live-readiness-policy";
+
+export function liveRwCheckoutEnabled(){return liveRwCheckoutReadsEnabled({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_CHECKOUT_READ_ENABLED:process.env.RW_LIVE_CHECKOUT_READ_ENABLED});}
+export class LiveRwCheckoutError extends Error{constructor(public code:string,public status:number){super(code);}}
+function deny(){throw new LiveRwCheckoutError("RW_LIVE_SCOPE_DENIED",403);}
+function unavailable(){throw new LiveRwCheckoutError("RW_LIVE_READ_UNAVAILABLE",503);}
+export async function authorizeLiveRwCheckoutRead(scope:PosSessionScope){
+ if(!liveRwCheckoutEnabled())throw new LiveRwCheckoutError("RW_LIVE_READ_DISABLED",503);
+ requirePermission(scope,"sale:create");requirePermission(scope,"inventory:view");
+ const s=scope.session;
+ if(!s.tenant_id||!s.branch_id||!s.user_id||!s.id||!s.device_id||!s.device_code||!s.shift_id||!(s.role==="owner"||s.role==="manager"))return deny();
+ // Primary-only read; never use routed trial lease or automatic fallback.
+ const db=getPrimarySupabaseServiceClient();
+ const gate=await db.rpc("rw_live_readiness_v1",{p_tenant:s.tenant_id,p_branch:s.branch_id,p_actor:s.user_id});
+ if(gate.error)return deny();
+ const g=parseRwLiveReadiness(gate.data);
+ if(!g||!g.readiness_enrolled)return deny();
+ const [session,role,device,scopes,shift,runtime]=await Promise.all([
+  db.from("pos_sessions").select("id,device_id,device_code,shift_id,role,status,revoked_at,expires_at").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("user_id",s.user_id).eq("id",s.id).maybeSingle(),
+  db.from("user_branch_roles").select("role").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("user_id",s.user_id).eq("role",s.role).limit(2),
+  db.from("branch_devices").select("id,status,is_active,is_locked,device_code").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("id",s.device_id).maybeSingle(),
+  db.from("pos_user_device_scopes").select("scope_mode,device_id").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("user_id",s.user_id).limit(2),
+  db.from("shifts").select("id,status,device_code").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("id",s.shift_id).maybeSingle(),
+  db.from("tenant_subscription_runtime").select("lifecycle_status,access_locked,lock_reason,expires_at").eq("tenant_id",s.tenant_id).maybeSingle()
+ ]);
+ if([session,role,device,scopes,shift,runtime].some(x=>x.error))return unavailable();
+ const now=Date.now(),v=session.data,d=device.data,p=scopes.data,sh=shift.data,rt=runtime.data;
+ if(!v||v.status!=="active"||v.revoked_at!==null||!Number.isFinite(Date.parse(v.expires_at))||Date.parse(v.expires_at)<=now||v.role!==s.role||v.device_id!==s.device_id||v.device_code!==s.device_code||v.shift_id!==s.shift_id||role.data?.length!==1)return deny();
+ if(!d||d.status!=="active"||d.is_active!==true||d.is_locked!==false||d.device_code!==s.device_code||!p||p.length!==1||!((p[0].scope_mode==="all_devices"&&p[0].device_id===null)||(p[0].scope_mode==="single_device"&&p[0].device_id===s.device_id)))return deny();
+ if(!sh||sh.status!=="open"||sh.device_code!==s.device_code||!rt||rt.lifecycle_status!=="active"||rt.access_locked!==false||rt.lock_reason!==null||!Number.isFinite(Date.parse(rt.expires_at))||Date.parse(rt.expires_at)<=now)return deny();
+ return {db,session:s};
+}
+type Context=Awaited<ReturnType<typeof authorizeLiveRwCheckoutRead>>;
+export async function readLiveRwTax(c:Context){
+ const r=await c.db.from("tenant_tax_settings").select("id,is_enabled,calculation_base,settings,updated_at").eq("tenant_id",c.session.tenant_id).eq("branch_id",c.session.branch_id).maybeSingle();
+ if(r.error)return unavailable();
+ try{return parseLiveRwTax(r.data);}catch{throw new LiveRwCheckoutError("RW_LIVE_TAX_UNSUPPORTED",409);}
+}
+export async function readLiveRwQuote(c:Context,raw:unknown){
+ let input:ReturnType<typeof parseLiveRwQuote>;try{input=parseLiveRwQuote(raw);}catch{throw new LiveRwCheckoutError("RW_LIVE_INVALID_INPUT",422);}
+ const {db,session:s}=c;
+ const [rows,tax]=await Promise.all([db.from("products").select("id,sku,name,price,metadata,updated_at").eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("is_active",true).is("deleted_at",null).in("id",input.lines.map(l=>l.productId)),readLiveRwTax(c)]);
+ if(rows.error)return unavailable();
+ try{return quoteLiveRwCart(input,(rows.data??[]).map(strictLiveRwRule),tax);}catch{throw new LiveRwCheckoutError("RW_LIVE_QUOTE_CONFLICT",409);}
+}
+export async function readLiveRwSku(c:Context,sku:string){
+ if(!sku||sku.length>100||sku!==sku.trim()||/[\x00-\x1f\x7f]/.test(sku))throw new LiveRwCheckoutError("RW_LIVE_INVALID_INPUT",422);
+ const r=await c.db.from("products").select("id,sku,name,price,metadata,updated_at").eq("tenant_id",c.session.tenant_id).eq("branch_id",c.session.branch_id).eq("is_active",true).is("deleted_at",null).eq("sku",sku).limit(2);
+ if(r.error)return unavailable();
+ if(r.data?.length!==1)throw new LiveRwCheckoutError("RW_LIVE_PRODUCT_UNAVAILABLE",409);
+ try{return strictLiveRwRule(r.data[0]);}catch{throw new LiveRwCheckoutError("RW_LIVE_CATALOG_INVALID",409);}
+}

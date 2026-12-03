@@ -11,6 +11,8 @@ import { RecyclingSalesContent } from "@/components/pos/recycling-sales-content"
 import { getCurrentLanguage } from "@/lib/i18n";
 import { requirePosPagePermission } from "@/lib/pos-page-guard";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
+import { authorizeLiveRwCheckoutRead,liveRwCheckoutEnabled } from "@/lib/server/rw-live-checkout";
+import { RwLiveQuotePanel } from "@/components/pos/rw-live-quote-panel";
 
 export const dynamic = "force-dynamic";
 
@@ -42,8 +44,13 @@ export default async function PosPreviewPage() {
   }
 
   const lang = await getCurrentLanguage();
+  // Only explicitly opted-in, authorized RW branches see the read-only price panel.
+  // No change to the existing cashier/cart/payment controllers or other modes.
+  const rwRead = liveRwCheckoutEnabled() && (posMenuScope.session.role === "owner" || posMenuScope.session.role === "manager")
+    ? await authorizeLiveRwCheckoutRead(posMenuScope).then(() => true).catch(() => false) : false;
   return (
     <main className="h-full min-h-0 w-full">
+      {rwRead && <RwLiveQuotePanel />}
       <PosCustomerDisplayV2Publisher />
       <PosCustomerDisplayV2PaymentObserver />
       <PosDineInCommitResetBoundary lang={lang} />
