@@ -19,6 +19,21 @@ revoke all on app.rw_promotion_intent_fixture,app.rw_promotion_snapshot_fixture 
 create function app.rw_promotion_immutable_fixture() returns trigger language plpgsql set search_path=pg_catalog as $$begin raise exception 'RW_PROMOTION_IMMUTABLE';end$$;
 create trigger rw_promo_intent_immutable before update or delete on app.rw_promotion_intent_fixture for each row execute function app.rw_promotion_immutable_fixture();
 create trigger rw_promo_snapshot_immutable before update or delete on app.rw_promotion_snapshot_fixture for each row execute function app.rw_promotion_immutable_fixture();
+create function app.rw_register_promotion_intent_fixture(t uuid,b uuid,a uuid,s uuid,r uuid,lines jsonb,expected bigint,received bigint,mode text,policy uuid,policy_revision text,member uuid,promo_revision integer)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public,app as $register$
+declare x jsonb;old app.rw_promotion_intent_fixture%rowtype;
+begin
+ if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
+ if promo_revision is null or promo_revision<1 then raise exception 'RW_PROMOTION_CONFLICT';end if;
+ x:=public.rw_cash_register_intent_v1(t,b,a,s,r,lines,expected,received,mode,policy,policy_revision);
+ select * into old from app.rw_promotion_intent_fixture where tenant_id=t and branch_id=b and request_id=r;
+ if found then
+  if old.member_id is distinct from member or old.promotion_revision<>promo_revision then raise exception 'RW_PROMOTION_INTENT_CONFLICT';end if;
+ elsif x->>'duplicate'='true' then raise exception 'RW_PROMOTION_INTENT_CONFLICT';
+ else insert into app.rw_promotion_intent_fixture values(t,b,r,member,promo_revision);end if;
+ return x;
+end $register$;
+revoke all on function app.rw_register_promotion_intent_fixture(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,uuid,text,uuid,integer) from public,anon,authenticated,service_role;
 create function app.rw_promotion_line_fixture(rules jsonb,pid uuid,gid text,mode text,base numeric,price numeric,asof timestamptz)
 returns jsonb language sql immutable security invoker set search_path=pg_catalog as $line$
  with eligible as (
