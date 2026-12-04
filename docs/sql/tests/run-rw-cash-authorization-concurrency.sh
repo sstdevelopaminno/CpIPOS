@@ -247,7 +247,11 @@ fresh_id_one="00000000-0000-0000-0000-000000000b21"
 fresh_id_two="00000000-0000-0000-0000-000000000b22"
 fresh_args_one="$scope,'$fresh_id_one','$fresh_lines',625,700,'retail','00000000-0000-0000-0000-0000000009a1','2026-12-03T06:00:00Z'"
 fresh_args_two="$scope,'$fresh_id_two','$fresh_lines',625,700,'retail','00000000-0000-0000-0000-0000000009a1','2026-12-03T06:00:00Z'"
-"${PSQL[@]}" -c "select public.rw_cash_register_intent_v1($fresh_args_one);select public.rw_cash_register_intent_v1($fresh_args_two);"
+"${PSQL[@]}" -c "select public.rw_cash_register_intent_v1($fresh_args_one);"
+# A second unresolved intent on the same device must be rejected.
+if "${PSQL[@]}" -c "select public.rw_cash_register_intent_v1($fresh_args_two);" >"$tmp/pending-intent" 2>&1;then cat "$tmp/pending-intent";exit 1;fi
+grep -q 'RW_INTENT_PENDING' "$tmp/pending-intent"
+test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_cash_intents_v1 where request_id='$fresh_id_two'")" = 0
 fresh_one="select public.rw_checkout_cash_v1($fresh_args_one);"
 fresh_two="select public.rw_checkout_cash_v1($fresh_args_two);"
 settle_three="select public.settle_subscription_payment('00000000-0000-0000-0000-000000000b13','00000000-0000-0000-0000-000000000031','SYNTHETIC-RW-SETTLEMENT-3',clock_timestamp(),100,'Fixture only');"
@@ -262,6 +266,11 @@ wait "$first";first=""
 wait "$second";second=""
 grep -q '"already_settled": false' "$tmp/settle-before-sale"
 grep -q '"duplicate": false' "$tmp/sale-after-settle"
+fresh_order="$("${PSQL[@]}" -Atc "select order_id from public.rw_checkout_quotes where tenant_id='$tenant' and request_id='$fresh_id_one'")"
+test -n "$fresh_order"
+test "$("${PSQL[@]}" -Atc "select public.rw_cash_ack_paid_v1($scope,'$fresh_id_one','$fresh_order',625,700,75)->>'status'")" = acknowledged_paid
+"${PSQL[@]}" -c "select public.rw_cash_register_intent_v1($fresh_args_two);"
+
 
 PGAPPNAME=rw_new_sale_before_settle "${PSQL[@]}" -c "set statement_timeout='8s';begin;$fresh_two select pg_sleep(2);commit;" >"$tmp/sale-before-settle" 2>&1 &
 first=$!
@@ -273,6 +282,10 @@ wait "$first";first=""
 wait "$second";second=""
 grep -q '"duplicate": false' "$tmp/sale-before-settle"
 grep -q '"already_settled": false' "$tmp/settle-after-sale"
+fresh_order="$("${PSQL[@]}" -Atc "select order_id from public.rw_checkout_quotes where tenant_id='$tenant' and request_id='$fresh_id_two'")"
+test -n "$fresh_order"
+test "$("${PSQL[@]}" -Atc "select public.rw_cash_ack_paid_v1($scope,'$fresh_id_two','$fresh_order',625,700,75)->>'status'")" = acknowledged_paid
+
 test "$("${PSQL[@]}" -Atc "$fresh_one" | grep -c '"duplicate": true')" = 1
 test "$("${PSQL[@]}" -Atc "$fresh_two" | grep -c '"duplicate": true')" = 1
 test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_checkout_quotes q join public.payments p on p.order_id=q.order_id and p.tenant_id=q.tenant_id and p.branch_id=q.branch_id where q.request_id in ('$fresh_id_one','$fresh_id_two') and p.status='paid' and p.amount=6.25")" = 2
