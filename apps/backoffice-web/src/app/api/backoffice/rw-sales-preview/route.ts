@@ -7,6 +7,7 @@ import {rwSalesPreviewAllowed} from "@/lib/retail-wholesale/sales-preview-policy
 import {mapCatalogRule} from "@/lib/retail-wholesale/sales-preview";
 import {parseRwPriceConfig,mergeRwPriceConfig,rwUuid} from "@/lib/retail-wholesale/canonical-boundary";
 import {ok,fail} from "@/lib/http";
+import {parseRwTierSave,RW_TIER_KEY} from "@/lib/retail-wholesale/tier-persistence";
 export const dynamic="force-dynamic";
 class BoundaryError extends Error{constructor(public code:string,public status=409){super(code);}}
 function nc(r:Response){r.headers.set("Cache-Control","private, no-store, max-age=0");return r;}
@@ -56,11 +57,19 @@ export async function POST(req:Request){try{
  if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")throw new BoundaryError("ORIGIN_FORBIDDEN",403);
  const {a,db,t,b}=await scope();if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
  const raw=await req.text();if(raw.length>4096)throw new BoundaryError("RW_INVALID_INPUT",422);
- let input;try{input=parseRwPriceConfig(JSON.parse(raw));}catch{throw new BoundaryError("RW_INVALID_INPUT",422);}
+ let payload:unknown;try{payload=JSON.parse(raw);}catch{throw new BoundaryError("RW_INVALID_INPUT",422);}
+ if(payload&&typeof payload==="object"&&Object.hasOwn(payload,"tiers")){
+  let cfg;try{cfg=parseRwTierSave(payload);}catch{throw new BoundaryError("RW_INVALID_TIERS",422);}
+  const result=await db.rpc("rw_catalog_price_tiers_save_candidate",{p_tenant:t,p_branch:b,p_actor:a.userId,p_product:cfg.productId,p_revision:cfg.revision,p_pack:cfg.pack,p_carton:cfg.carton,p_tiers:cfg.tiers});
+  if(result.error){const code=result.error.message?.split("\n")[0]??"";if(code==="RW_PRICE_CONFLICT")throw new BoundaryError(code);if(["RW_INVALID_TIERS","RW_INVALID_SKU"].includes(code))throw new BoundaryError(code,422);if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED"].includes(code))throw new BoundaryError("RW_FORBIDDEN",403);throw new BoundaryError("RW_PRICE_SAVE_FAILED",503);}
+  if(!result.data||result.data.id!==cfg.productId||result.data.checkoutEnabled!==false||typeof result.data.revision!=="string")throw new BoundaryError("RW_PRICE_SAVE_FAILED",503);
+  return nc(ok(result.data));
+ }
+ let input;try{input=parseRwPriceConfig(payload);}catch{throw new BoundaryError("RW_INVALID_INPUT",422);}
  const r=await db.from("products").select("id,price,metadata,updated_at").eq("tenant_id",t).eq("branch_id",b).eq("id",input.productId).eq("is_active",true).is("deleted_at",null).maybeSingle();
  if(r.error)throw new BoundaryError("RW_CATALOG_UNAVAILABLE",503);
  if(!r.data)throw new BoundaryError("RW_PRODUCT_NOT_FOUND",404);
- if(r.data.updated_at!==input.revision)throw new BoundaryError("RW_PRICE_CONFLICT");
+ if(r.data.updated_at!==input.revision||r.data.metadata&&typeof r.data.metadata==="object"&&Object.hasOwn(r.data.metadata,RW_TIER_KEY))throw new BoundaryError("RW_PRICE_CONFLICT");
  let metadata;try{metadata=mergeRwPriceConfig(r.data.metadata,r.data.price,input);}catch{throw new BoundaryError("RW_INVALID_WHOLESALE",422);}
  const saved=await db.from("products").update({metadata,updated_at:new Date().toISOString()}).eq("tenant_id",t).eq("branch_id",b).eq("id",input.productId).eq("updated_at",input.revision).eq("is_active",true).is("deleted_at",null).select("id,updated_at").maybeSingle();
  if(saved.error)throw new BoundaryError("RW_PRICE_SAVE_FAILED",503);
