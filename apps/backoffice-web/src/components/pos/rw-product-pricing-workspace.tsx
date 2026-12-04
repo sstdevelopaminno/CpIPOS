@@ -1,6 +1,6 @@
 "use client";
 import {useRef,useState} from "react";
-import {buildRwMasterSave,findRwProductSku,initialRwPricingDraft,MAX_RW_DRAFT_TIERS,quoteRwPricingDraft,type RwMasterRule,type RwPricingDraft} from "@/lib/retail-wholesale/product-master-pricing";
+import {buildRwTierSave,findRwProductSku,initialRwPricingDraft,MAX_RW_DRAFT_TIERS,quoteRwPricingDraft,type RwMasterRule,type RwPricingDraft} from "@/lib/retail-wholesale/product-master-pricing";
 import type {Unit,RwPriceMode} from "@/lib/retail-wholesale/sales-preview";
 const field="min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm";
 const action="min-h-10 rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50";
@@ -31,22 +31,22 @@ function PricingEditor({rule,canConfigure,blocked,invalidated,onInvalidate}:{rul
  function changeTier(index:number,key:"minimum"|"price",value:string){setDraft(old=>({...old,tiers:old.tiers.map((tier,i)=>i===index?{...tier,[key]:value}:tier)}));}
  async function save(){
   if(running.current||readonly||blocked)return;
-  let input:ReturnType<typeof buildRwMasterSave>;
-  try{input=buildRwMasterSave(rule,draft);}catch(e){setStatus(explain(e));return;}
+  let input:ReturnType<typeof buildRwTierSave>;
+  try{input=buildRwTierSave(rule,draft);}catch(e){setStatus(explain(e));return;}
   running.current=true;setBusy(true);setStatus("");onInvalidate();
-  try{const r=await fetch("/api/backoffice/rw-sales-preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input),cache:"no-store",signal:AbortSignal.timeout(10000)});const j=await r.json();if(!r.ok||j.data?.id!==rule.id||typeof j.data?.revision!=="string"||!Number.isFinite(Date.parse(j.data.revision))||j.data?.checkoutEnabled!==false)throw new Error(j.error?.code??"RW_PRICE_SAVE_FAILED");setStatus("บันทึกหน่วยขายและราคาส่งระดับเดียวใน UAT แล้ว กรุณาโหลดข้อมูลใหม่");}catch(e){setStatus(explain(e)+" · ตรวจสอบข้อมูลก่อนส่งใหม่");}finally{running.current=false;setBusy(false);}
+  try{const r=await fetch("/api/backoffice/rw-sales-preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input),cache:"no-store",signal:AbortSignal.timeout(10000)});const j=await r.json();if(!r.ok||j.data?.id!==rule.id||typeof j.data?.revision!=="string"||!Number.isFinite(Date.parse(j.data.revision))||j.data?.checkoutEnabled!==false)throw new Error(j.error?.code??"RW_PRICE_SAVE_FAILED");setStatus("บันทึกหน่วยขายและระดับราคาใน UAT แล้ว กรุณาโหลดข้อมูลใหม่");}catch(e){setStatus(explain(e)+" · ตรวจสอบข้อมูลก่อนส่งใหม่");}finally{running.current=false;setBusy(false);}
  }
  return <div className="space-y-3 border-t pt-3">
  <p className="text-sm font-bold">{rule.name} · {rule.sku} · ราคาปลีก {money(rule.retailMinor)}/ชิ้น</p>
  <div className="grid gap-2 sm:grid-cols-2"><label className="text-sm">จำนวนชิ้นต่อแพ็ก<input className={field} inputMode="numeric" maxLength={9} value={draft.pack} disabled={readonly} onChange={e=>setDraft(old=>({...old,pack:e.target.value}))} placeholder="ไม่กำหนด"/></label><label className="text-sm">จำนวนชิ้นต่อลัง<input className={field} inputMode="numeric" maxLength={9} value={draft.carton} disabled={readonly} onChange={e=>setDraft(old=>({...old,carton:e.target.value}))} placeholder="ไม่กำหนด"/></label></div>
  <div className="space-y-2"><h3 className="font-semibold">ราคาส่งตามจำนวน (ราคาต่อชิ้น)</h3>{draft.tiers.map((tier,i)=><div key={i} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2"><label className="min-w-0 text-sm">ขั้นต่ำ (ชิ้น)<input className={field} inputMode="numeric" maxLength={9} value={tier.minimum} disabled={readonly} onChange={e=>changeTier(i,"minimum",e.target.value)}/></label><label className="min-w-0 text-sm">บาท/ชิ้น<input className={field} inputMode="decimal" maxLength={15} value={tier.price} disabled={readonly} onChange={e=>changeTier(i,"price",e.target.value)}/></label><button type="button" className={action} aria-label={"ลบระดับ "+(i+1)} disabled={readonly} onClick={()=>setDraft(old=>({...old,tiers:old.tiers.filter((_,n)=>n!==i)}))}>ลบ</button></div>)}
  <button type="button" className={action} disabled={readonly||draft.tiers.length>=MAX_RW_DRAFT_TIERS} onClick={()=>setDraft(old=>({...old,tiers:[...old.tiers,{minimum:"",price:""}]}))}>+ เพิ่มระดับราคา</button>
- {draft.tiers.length>1&&<p role="status" className="rounded bg-amber-50 p-2 text-sm text-amber-900">หลายระดับเป็นแบบร่างสำหรับทดลองคำนวณเท่านั้น ไม่ถูกบันทึกและไม่ถูกนำไปขายจริง</p>}</div>
+ {draft.tiers.length>1&&<p role="status" className="rounded bg-amber-50 p-2 text-sm text-amber-900">บันทึกได้ในฐานข้อมูล UAT ที่ติดตั้ง Candidate แล้ว · ใช้ประเมินราคาเท่านั้น ยังไม่เปิดขายจริง</p>}</div>
  <div className="space-y-2 rounded-lg bg-slate-50 p-3"><h3 className="font-semibold">ทดลองคำนวณ (ก่อนภาษี/ส่วนลด)</h3><div className="grid gap-2 sm:grid-cols-3"><label className="text-sm">รูปแบบ<select className={field} value={mode} onChange={e=>setMode(e.target.value==="retail"?"retail":"wholesale")}><option value="retail">ปลีก</option><option value="wholesale">ส่ง</option></select></label><label className="text-sm">หน่วย<select className={field} value={unit} onChange={e=>setUnit(e.target.value as Unit)}><option value="piece">ชิ้น</option><option value="pack">แพ็ก</option><option value="carton">ลัง</option></select></label><label className="text-sm">จำนวน<input className={field} inputMode="numeric" maxLength={9} value={quantity} onChange={e=>setQuantity(e.target.value)}/></label></div>
  {quote?<div className="text-sm" aria-live="polite">{quote.baseQuantity.toLocaleString("th-TH")} ชิ้น × {money(quote.unitPriceSatang)} = <strong>{money(quote.lineTotalSatang)}</strong><p>{quote.appliedTier===null?"ราคาปลีก":"ราคาส่งขั้นต่ำ "+quote.appliedTier+" ชิ้น"}</p></div>:<p role="alert" className="text-sm text-red-700">{validation}</p>}</div>
  {!canConfigure&&<p className="text-sm text-slate-600">สิทธิ์อ่านเท่านั้น · เจ้าของร้านเท่านั้นที่บันทึกได้</p>}
  {blocked&&<p className="text-sm text-amber-800">ล้างตะกร้าและตรวจสอบคำขอค้างก่อนบันทึกราคา</p>}
- <button type="button" className={action+" bg-blue-700 text-white"} disabled={readonly||blocked||draft.tiers.length>1||!rule.revision} onClick={()=>void save()}>{busy?"กำลังบันทึก":"บันทึกหน่วยและราคาส่งระดับเดียว (UAT)"}</button>
+ <button type="button" className={action+" bg-blue-700 text-white"} disabled={readonly||blocked||!rule.revision} onClick={()=>void save()}>{busy?"กำลังบันทึก":"บันทึกหน่วยและระดับราคา (UAT)"}</button>
  {status&&<p role="status" className="text-sm">{status}</p>}
  </div>;
 }
