@@ -1,7 +1,7 @@
 -- Called inside the existing disposable catalog transaction.
-create table public.mobile_members(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,status text not null,deleted_at timestamptz);
+create table public.mobile_members(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,status text not null,deleted_at timestamptz,name text not null default 'Synthetic customer',phone text);
 grant select,update on public.mobile_members to service_role;
-insert into public.mobile_members values
+insert into public.mobile_members(id,tenant_id,branch_id,status,deleted_at) values
  ('00000000-0000-0000-0000-000000000c01','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','active',null),
  ('00000000-0000-0000-0000-000000000c02','00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','active',null),
  ('00000000-0000-0000-0000-000000000c03','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','inactive',null);
