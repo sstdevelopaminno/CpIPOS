@@ -178,6 +178,22 @@ test "$(PGDATABASE=postgres "${PSQL[@]}" -Atc "select count(*) from pg_database 
 PGDATABASE=postgres "${PSQL[@]}" -c 'create database rw_fiscal_race_template template rw_cash_auth_test'
 snapshot_owned=1
 "${PSQL[@]}" -v rw_fiscal_race_seed=true -f docs/sql/tests/rw-cash-vat-writer-assertions.sql
+# Opt-in export for the isolated real-Auth job only. No production connections,
+# no Auth data, and no simulated approval/session rows in the exported fixture.
+if [[ -n "${RW_AUTH_UAT_SEED_DUMP:-}" ]];then
+ test "${GITHUB_ACTIONS:-}" = true
+ test "${PGPORT:-}" = 5432
+ [[ "${RW_AUTH_UAT_SEED_CONTAINER:-}" =~ ^[0-9a-f]{64}$ ]]
+ test "$RW_AUTH_UAT_SEED_DUMP" = "${RUNNER_TEMP:?}/rw-auth-native-seed.sql"
+ test ! -e "$RW_AUTH_UAT_SEED_DUMP"
+ test "$("${PSQL[@]}" -Atc "select shobj_description(oid,'pg_database') from pg_database where datname=current_database()")" = rw-cash-auth-disposable-v1
+ test "$("${PSQL[@]}" -Atc 'select count(*) from public.rw_fiscal_approval_consumption_fixture_v1')" = 0
+ umask 077
+ docker exec "$RW_AUTH_UAT_SEED_CONTAINER" pg_dump -U postgres -d rw_cash_auth_test --no-owner --no-privileges --schema=public --schema=app --exclude-table-data=public.rw_fiscal_approval_fixture_v1 --exclude-table-data=public.rw_fiscal_auth_session_fixture_v1 > "$RW_AUTH_UAT_SEED_DUMP"
+ test -s "$RW_AUTH_UAT_SEED_DUMP"
+ echo 'RW NATIVE REFUND PRE-APPROVAL SYNTHETIC SCHEMA AND DATA EXPORTED (NO AUTH DATA)'
+fi
+
 authsid="00000000-0000-0000-0000-000000000b51"
 vat_req="00000000-0000-0000-0000-0000000009ea"
 vat_refund="00000000-0000-0000-0000-0000000009f8"
