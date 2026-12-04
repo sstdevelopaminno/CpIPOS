@@ -38,7 +38,7 @@ begin
  if new.request_snapshot->>'source' is distinct from 'rw_native_vat_candidate' then return new;end if;
  select * into e from public.rw_native_vat_evidence_candidate_v1 where tenant_id=new.tenant_id and branch_id=new.branch_id and finance_request_key=new.request_key;
  if not found or new.tax_minor<>e.vat_minor or new.amount_minor<>e.total_minor or new.currency<>'THB' or new.prepared_by<>e.accountant_id or new.approved_by is distinct from e.actor_id or new.source_document_id is distinct from e.source_document_id or new.request_snapshot is distinct from jsonb_build_object('source','rw_native_vat_candidate','tax_state','vat_recorded','kind',e.event_kind,'requestId',e.request_id,'orderId',e.order_id,'requestHash',e.request_hash,'invoiceId',e.invoice_id)
- or new.document_kind<>case when e.event_kind='sale' then 'sales_invoice' else 'payment_voucher' end
+ or new.document_kind<>(case when e.event_kind='sale' then 'sales_invoice' else 'payment_voucher' end)
  or not exists(select 1 from public.rw_checkout_quotes q join public.pos_tax_invoices i on i.tenant_id=q.tenant_id and i.branch_id=q.branch_id and i.order_id=q.order_id where q.tenant_id=e.tenant_id and q.branch_id=e.branch_id and q.request_id=e.request_id and q.order_id=e.order_id and q.request_hash=e.request_hash and q.net_minor=e.net_minor and q.vat_minor=e.vat_minor and q.payable_minor=e.total_minor and q.vat_mode='exclusive' and i.id=e.invoice_id and i.status='issued' and i.subtotal_before_vat*100=e.net_minor and i.vat_amount*100=e.vat_minor and i.total_amount*100=e.total_minor and i.vat_rate_pct*100=q.rate_bps)
  then raise exception 'RW_NATIVE_VAT_EVIDENCE_REQUIRED';end if;
  return new;
