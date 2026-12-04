@@ -65,5 +65,55 @@ begin
  begin perform app.rw_assert_tenant_lifecycle_clear_v1(t);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_TENANT_LIFECYCLE_REVIEW_REQUIRED' then raise;end if;end;
  perform app.rw_assert_tenant_lifecycle_clear_v1(other_t);
 end $test$;
+\ir ../rw-checkout-foundation-candidate.sql
+\ir ../rw-checkout-retention-candidate.sql
+do $rw_checkout_test$
+declare t uuid:='00000000-0000-0000-0000-000000000001';u uuid:='00000000-0000-0000-0000-000000000002';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';i uuid:='00000000-0000-0000-0000-000000000051';
+ req uuid:=gen_random_uuid();oid uuid:=gen_random_uuid();legacy uuid:=gen_random_uuid();movement uuid:=gen_random_uuid();sid uuid:=gen_random_uuid();batch uuid;old_batch uuid;ts timestamptz:=now()-interval '2 years';
+begin
+ update public.tenants set is_active=true where id in(t,u);
+ insert into public.rw_checkout_release(tenant_id,branch_id,approval_ref,approved_by) values(t,b,'synthetic retention review',a);
+ if app.rw_checkout_retention_hold_candidate(t) then raise exception 'RW_EMPTY_ENROLLMENT_HELD';end if;
+ begin perform app.rw_assert_tenant_lifecycle_clear_v1(t);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CHECKOUT_OFFBOARD_REVIEW_REQUIRED' then raise;end if;end;
+ insert into public.shifts(id,tenant_id,status,closed_at,created_at) values(sid,t,'closed',ts,ts);
+ insert into public.orders values(oid,t,'completed',ts,sid);
+ insert into public.stock_movements(id,tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,ref_table,ref_id,created_by,created_at) values(movement,t,b,i,'sale_deduction',-6,'synthetic RW', 'orders',oid,a,ts);
+ -- Simulate an archive batch claimed before new RW history appears.
+ old_batch:=app.claim_due_sales_retention_batch(10);
+ if old_batch is null or not exists(select 1 from public.sales_retention_batch_orders where batch_id=old_batch and order_id=oid) then raise exception 'RW_PREEXISTING_BATCH_MISSING';end if;
+ update public.sales_retention_batches set status='purge_ready',exported_at=now(),email_sent_at=now(),purge_after=now(),orders_object_path='synthetic',items_object_path='synthetic',payments_object_path='synthetic',shifts_object_path='synthetic',stock_movements_object_path='synthetic',manifest_object_path='synthetic' where id=old_batch;
+ insert into public.rw_checkout_quotes(tenant_id,branch_id,request_id,order_id,actor_id,session_id,device_id,shift_id,release_revision,price_mode,request_hash,payload,vat_mode,rate_bps,policy_id,policy_revision,gross_minor,discount_minor,net_minor,vat_minor,payable_minor,fiscal_snapshot)
+ values(t,b,req,oid,a,req,req,sid,1,'wholesale',repeat('a',64),'[{}]','inclusive',700,req,'fixture-1',2400,240,2019,141,2160,'{}');
+ insert into public.rw_checkout_quote_lines values(t,b,req,req,req,now(),'carton',1,6,6,400,2400,0,240,2019,141,2160,1200);
+ insert into public.rw_checkout_tenders values(t,b,req,'synthetic retention',repeat('b',64),1160,1000,2000,840,'{}');
+ insert into public.rw_checkout_transfer_uses values(t,b,req,req,repeat('c',64),1000,now(),now()+interval '1 hour');
+ insert into public.rw_checkout_document_identity(tenant_id,branch_id,request_id,seller_snapshot,buyer_snapshot,item_snapshot,identity_hash) values(t,b,req,'{"name":"fixture"}',null,'[{}]',repeat('d',64));
+ if not app.rw_checkout_retention_hold_candidate(t) or app.rw_checkout_retention_hold_candidate(u) then raise exception 'RW_HOLD_SCOPE';end if;
+ begin perform app.purge_sales_retention_batch(old_batch);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CHECKOUT_RETENTION_REVIEW_REQUIRED' then raise;end if;end;
+ if not exists(select 1 from public.orders where id=oid) or not exists(select 1 from public.stock_movements where id=movement) or not exists(select 1 from public.shifts where id=sid) or not exists(select 1 from public.sales_retention_batches where id=old_batch and status='purge_ready') then raise exception 'RW_HOLD_DATA_LOST';end if;
+ insert into public.orders values(gen_random_uuid(),t,'completed',ts,null),(legacy,u,'completed',ts,null);
+ batch:=app.claim_due_sales_retention_batch(10);
+ if batch is null or not exists(select 1 from public.sales_retention_batch_orders where batch_id=batch and order_id=legacy) or exists(select 1 from public.sales_retention_batch_orders where batch_id=batch and tenant_id=t) then raise exception 'RW_OTHER_TENANT_CLAIM';end if;
+ if app.claim_due_sales_retention_batch(10) is not null then raise exception 'RW_HELD_TENANT_RECLAIM';end if;
+ update public.sales_retention_batches set status='purge_ready',exported_at=now(),email_sent_at=now(),purge_after=now(),orders_object_path='synthetic',items_object_path='synthetic',payments_object_path='synthetic',shifts_object_path='synthetic',stock_movements_object_path='synthetic',manifest_object_path='synthetic' where id=batch;
+ -- Even a foreign-tenant batch with contaminated membership must reject.
+ insert into public.sales_retention_batch_orders values(gen_random_uuid(),batch,t,ts);
+ -- The simulated real order/movement is already assigned to the old batch;
+ -- reassign movement membership within a savepoint, then require denial.
+ begin
+ update public.sales_retention_batch_stock_movements set batch_id=batch where stock_movement_id=movement;
+ perform app.purge_sales_retention_batch(batch);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_CHECKOUT_RETENTION_REVIEW_REQUIRED' then raise;end if;end;
+ delete from public.sales_retention_batch_orders where batch_id=batch and tenant_id=t;
+ if app.purge_sales_retention_batch(batch)<>1 then raise exception 'RW_OTHER_TENANT_PURGE';end if;
+ if exists(select 1 from public.orders where id=legacy) then raise exception 'RW_OTHER_TENANT_ORDER_REMAINS';end if;
+ begin perform app.purge_tenant_business_data(t);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CHECKOUT_OFFBOARD_REVIEW_REQUIRED' then raise;end if;end;
+ update public.tenants set is_active=false where id=t;
+ begin perform public.it_delete_tenant_cascade(t,'SYNTHETIC','synthetic test',a);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CHECKOUT_OFFBOARD_REVIEW_REQUIRED' then raise;end if;end;
+ if (select count(*) from public.rw_checkout_quotes where request_id=req)<>1 or (select count(*) from public.rw_checkout_document_identity where request_id=req)<>1 or (select count(*) from public.rw_checkout_transfer_uses where request_id=req)<>1 then raise exception 'RW_OFFBOARD_DATA_LOST';end if;
+ if has_function_privilege('service_role','app.rw_checkout_retention_hold_candidate(uuid)','execute') or has_function_privilege('authenticated','app.purge_sales_retention_batch(uuid)','execute') then raise exception 'RW_RETENTION_ACL';end if;
+end $rw_checkout_test$;
+select 'RW CHECKOUT RETENTION / OFFBOARD REVIEW HOLD PASSED';
+
 rollback;
 select 'RW RETENTION CLAIM PURGE AND TENANT REVIEW HOLD PASSED';

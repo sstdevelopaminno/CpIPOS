@@ -1,0 +1,11 @@
+import {describe,it,expect} from "vitest";
+import {liveRwCheckoutReadsEnabled,parseLiveRwTax,strictLiveRwRule,quoteLiveRwCart} from "../../src/lib/retail-wholesale/live-checkout";
+const id="00000000-0000-0000-0000-000000000041",p="00000000-0000-0000-0000-000000000042",revision="2026-12-03T06:00:00.123456Z";
+const row={id,sku:"A",name:"A",price:6.25,metadata:{rw_wholesale_price:5.25,rw_wholesale_min_pieces:6,rw_carton_pieces:6},updated_at:revision};
+const tax={id:p,is_enabled:true,calculation_base:"net_after_discount",updated_at:revision,settings:{lines:[{label:"VAT 7%",rate_pct:7,mode:"add_to_bill",is_active:true}]}};
+const input={priceMode:"wholesale",lines:[{productId:id,unit:"carton",quantity:1,revision}]};
+describe("production RW read-only contract",()=>{
+ it("requires explicit production primary opt-in",()=>{const env={VERCEL_ENV:"production",NEXT_PUBLIC_SUPABASE_URL:"https://deejlitaivfnsbwqdugy.supabase.co",RW_LIVE_CHECKOUT_READ_ENABLED:"true"};expect(liveRwCheckoutReadsEnabled(env)).toBe(true);expect(liveRwCheckoutReadsEnabled({...env,VERCEL_ENV:"preview"})).toBe(false);expect(liveRwCheckoutReadsEnabled({...env,RW_LIVE_CHECKOUT_READ_ENABLED:"false"})).toBe(false);});
+ it("uses actual branch tax structure and frozen revision",()=>{const q=quoteLiveRwCart(input,[strictLiveRwRule(row)],parseLiveRwTax(tax));expect(q.fiscal).toMatchObject({subtotalMinor:3150,vatMinor:221,grandTotalMinor:3371});expect(q).toMatchObject({readOnly:true,checkoutEnabled:false,stockReserved:false,policyRevision:revision});expect(quoteLiveRwCart(input,[strictLiveRwRule(row)],parseLiveRwTax({...tax,is_enabled:false})).fiscal.grandTotalMinor).toBe(3150);});
+ it("rejects missing tax, withholding/mixed tax, malformed catalog and stale revision",()=>{for(const t of [null,{...tax,settings:{lines:[{...tax.settings.lines[0],mode:"deduct_from_bill"}]}},{...tax,settings:{lines:[...tax.settings.lines,...tax.settings.lines]}}])expect(()=>parseLiveRwTax(t)).toThrow();expect(()=>strictLiveRwRule({...row,metadata:{rw_wholesale_price:5.25}})).toThrow();expect(()=>quoteLiveRwCart(input,[strictLiveRwRule({...row,updated_at:"2026-12-03T06:00:00.123457Z"})],parseLiveRwTax(tax))).toThrow();expect(()=>quoteLiveRwCart({...input,tenantId:id},[strictLiveRwRule(row)],parseLiveRwTax(tax))).toThrow();});
+});

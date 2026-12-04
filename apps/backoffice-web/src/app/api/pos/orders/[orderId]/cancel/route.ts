@@ -1,3 +1,4 @@
+import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
@@ -9,6 +10,8 @@ import { getRoutedSupabaseServiceClient } from "@/lib/tenant-data-router";
 export async function POST(req: Request, context: { params: Promise<{ orderId: string }> }) {
   try {
     const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "sale:create" });
+    const rwFence=await checkRwLegacyWriteFence(auth.tenantId,auth.branchId);
+    if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
     const supabase = getSupabaseServiceClient();
     const { orderId } = await context.params;
     const body = (await req.json()) as {

@@ -1,0 +1,36 @@
+name: RW dormant migration payload verification (no database)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/rw-dormant-migration-generation.yml'
+      - 'scripts/generate-rw-checkout-foundation-migration.sh'
+      - 'docs/sql/release/rw-checkout-foundation-install.sql'
+      - 'supabase/migrations/*_rw_checkout_foundation_dormant.sql'
+permissions:
+  contents: read
+concurrency:
+  group: rw-dormant-migration-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify-payload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact CLI-generated migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          file="supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql"
+          mapfile -t paths < <(git ls-files 'supabase/migrations/*_rw_checkout_foundation_dormant.sql')
+          test "${#paths[@]}" = 1
+          test "${paths[0]}" = "$file"
+          cmp docs/sql/release/rw-checkout-foundation-install.sql "$file"
+          printf '%s  %s\n' 'a2181bff768cae34d46e57cd2055102f3da096ff1cb658e3d638aa1dc97c7ea7' "$file" | sha256sum -c -
+          printf 'RW_SOURCE_SHA=%s\n' "$(git rev-parse HEAD)"
+          # Generation provenance: Actions run 47146986476, job 144397598659.
+          # No database credentials, connections, migration apply or deployment.
