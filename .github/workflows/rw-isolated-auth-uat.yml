@@ -350,15 +350,15 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    env:
-      RW_AUTH_UAT_SEED_CONTAINER: ${{ job.services.postgres.id }}
-      RW_AUTH_UAT_SCENARIO: ${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - name: Real local Auth with full native VAT refund fixture
         shell: bash
+        env:
+          RW_AUTH_UAT_SEED_CONTAINER: ${{ job.services.postgres.id }}
+          RW_AUTH_UAT_SCENARIO: ${{ matrix.scenario }}
         run: |
           set -euo pipefail
           umask 077
