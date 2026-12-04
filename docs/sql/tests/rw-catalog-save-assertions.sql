@@ -98,6 +98,7 @@ begin
  if not exists(select 1 from public.products where id=p and metadata @> '{"rw_price_tiers_v1":[],"rw_wholesale_price":null,"rw_wholesale_min_pieces":null,"rw_pack_pieces":null,"rw_carton_pieces":null}') then raise exception 'RW_TIER_CLEAR';end if;
 end $tier_test$;
 reset role;
+\ir rw-promotion-persistence-assertions.sql
 rollback;
 select 'RW CATALOG AND BULK ATOMIC MAPPING PASSED';
 select 'RW MULTI-TIER PERSISTENCE / SCOPED REVISION / SQL QUOTE / STOCK INTEGRITY PASSED (DISPOSABLE)';
