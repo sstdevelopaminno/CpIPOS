@@ -1307,9 +1307,20 @@ create table public.tenant_subscription_receipt_annotations(
 );
 alter table public.tenant_subscription_receipt_annotations enable row level security;
 revoke all on public.tenant_subscription_receipt_annotations from public,anon,authenticated,service_role;
--- Candidate-only additional composite FK will be installed after reproducing
--- the live split-FK gap. No production data or grants are changed.
-alter table public.tenant_subscription_receipts add constraint fixture_receipt_tenant_identity unique(tenant_id,id);
+-- Reproduce the split-FK gap against an existing synthetic paid receipt.
+alter table public.tenant_subscription_receipts enable row level security;
+do $split$
+declare rid uuid;
+begin
+ select id into strict rid from public.tenant_subscription_receipts
+ where payment_request_id='00000000-0000-0000-0000-000000000b11';
+ begin
+  insert into public.tenant_subscription_receipt_annotations(receipt_id,tenant_id,correction_note)
+  values(rid,'00000000-0000-0000-0000-000000000002','Synthetic wrong tenant');
+  raise exception 'RW_EXPECTED_SPLIT_FK_ROLLBACK';
+ exception when others then if sqlerrm<>'RW_EXPECTED_SPLIT_FK_ROLLBACK' then raise;end if;end;
+end $split$;
+\i docs/sql/release/subscription-receipt-annotation-scope-candidate.sql
 
 do $test$
 declare
@@ -1339,15 +1350,7 @@ begin
     or not exists(select 1 from public.tenant_billing_cycles where id=c and status='paid' and amount_paid=100) then raise exception 'RW_CANONICAL_SETTLEMENT';end if;
    if not(public.settle_subscription_payment(req,a,'SYNTHETIC-CANONICAL-'||zone,clock_timestamp(),100,'Fixture only') @> jsonb_build_object('already_settled',true,'settlement_id',sid,'receipt_id',rid)) then raise exception 'RW_CANONICAL_REPLAY';end if;
 
-   -- Demonstrate that the two independent production FKs alone permit a
-   -- mismatched tenant, then roll it back before adding candidate protection.
-   begin
-    insert into public.tenant_subscription_receipt_annotations(receipt_id,tenant_id,correction_note)
-    values(rid,'00000000-0000-0000-0000-000000000002','Synthetic wrong tenant');
-    raise exception 'RW_EXPECTED_SPLIT_FK_ROLLBACK';
-   exception when others then if sqlerrm<>'RW_EXPECTED_SPLIT_FK_ROLLBACK' then raise;end if;end;
-   alter table public.tenant_subscription_receipt_annotations add constraint fixture_annotation_tenant_receipt_fk
-    foreign key(tenant_id,receipt_id) references public.tenant_subscription_receipts(tenant_id,id) on delete restrict;
+   -- Exact reviewed candidate already installed in the outer rollback transaction.
    begin
     insert into public.tenant_subscription_receipt_annotations(receipt_id,tenant_id,correction_note)
     values(rid,'00000000-0000-0000-0000-000000000002','Synthetic wrong tenant');
@@ -1401,5 +1404,11 @@ begin
  then raise exception 'RW_FISCAL_ACTOR_ACL';end if;
 end $test$;
 rollback;
+do $rollback_check$ begin
+ if to_regclass('public.tenant_subscription_receipt_annotations') is not null
+ or exists(select 1 from pg_constraint where conrelid='public.tenant_subscription_receipts'::regclass and conname='rw_receipt_tenant_identity_candidate')
+ then raise exception 'RW_ANNOTATION_MIGRATION_ROLLBACK_FAILED';end if;
+end $rollback_check$;
+select 'RW ANNOTATION MIGRATION FILE / SCOPED FK / ROLLBACK PASSED';
 select 'RW CANONICAL DUE STATE / UTC BANGKOK LEAP MONTH / ACCOUNTANT AUTHORIZATION PASSED (SYNTHETIC)';
 SQL
