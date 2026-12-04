@@ -17,9 +17,10 @@ alter table public.branches add column name text not null default 'Synthetic bra
 grant select on public.tenants to service_role;
 \ir ../rw-quotation-sales-order-candidate.sql
 \ir ../rw-order-lifecycle-candidate.sql
+\ir ../rw-credit-receivable-candidate.sql
 set local role service_role;
 do $test$
-declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';q uuid:='00000000-0000-0000-0000-000000000c22';m uuid:='00000000-0000-0000-0000-000000000c01';policy uuid:='00000000-0000-0000-0000-000000000c21';prod uuid;rev timestamptz;lines jsonb;x jsonb;y jsonb;stock_count bigint; q2 uuid:='00000000-0000-0000-0000-000000000c23';ingredient uuid;
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';q uuid:='00000000-0000-0000-0000-000000000c22';m uuid:='00000000-0000-0000-0000-000000000c01';policy uuid:='00000000-0000-0000-0000-000000000c21';prod uuid;rev timestamptz;lines jsonb;x jsonb;y jsonb;stock_count bigint; pay uuid:='00000000-0000-0000-0000-000000000c24';pay2 uuid:='00000000-0000-0000-0000-000000000c25';q3 uuid:='00000000-0000-0000-0000-000000000c26';ar jsonb; q2 uuid:='00000000-0000-0000-0000-000000000c23';ingredient uuid;
 begin
  x:=public.rw_catalog_save_v1(t,b,a,null,null,'000789','Quotation sample','Catalog',25,null,null,23,false);
  prod:=(x->>'id')::uuid;rev:=(x->>'updated_at')::timestamptz;
@@ -51,10 +52,40 @@ begin
  begin perform public.rw_order_lifecycle_candidate(t,b,a,q2,'reserve','Synthetic reservation 2');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_ORDER_STOCK_INSUFFICIENT' then raise;end if;end;
  perform public.rw_order_lifecycle_candidate(t,b,a,q,'release','Synthetic release');
  perform public.rw_order_lifecycle_candidate(t,b,a,q2,'reserve','Synthetic reservation 2');
- if not(public.rw_order_lifecycle_candidate(t,b,a,q2,'fulfill','Synthetic delivery') @> '{"status":"fulfilled","stockReserved":false,"paymentRecorded":false,"duplicate":false}') then raise exception 'RW_FULFILL_STATE';end if;
- if not(public.rw_order_lifecycle_candidate(t,b,a,q2,'fulfill','Synthetic delivery') @> '{"duplicate":true}') or (select quantity_on_hand from public.ingredients where id=ingredient)<>12 then raise exception 'RW_FULFILL_REPLAY';end if;
+ if has_table_privilege('authenticated','public.rw_receivable_candidate','insert') or has_function_privilege('anon','public.rw_credit_fulfill_candidate(uuid,uuid,uuid,uuid,integer,text)','execute') then raise exception 'RW_AR_ACL';end if;
+ if not(public.rw_credit_account_read_candidate(t,b,a,m) @> '{"revision":0,"enabled":false,"availableMinor":0}') then raise exception 'RW_CREDIT_DEFAULT';end if;
+ perform public.rw_credit_account_save_candidate(t,b,a,m,0,100000,30,true);
+ begin perform public.rw_credit_fulfill_candidate(t,b,a,q2,1,'Synthetic delivery');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CREDIT_LIMIT_EXCEEDED' then raise;end if;end;
+ if (select quantity_on_hand from public.ingredients where id=ingredient)<>60 or public.rw_order_lifecycle_state_candidate(t,b,a,q2)->>'status'<>'reserved' then raise exception 'RW_CREDIT_REJECTION_SIDE_EFFECT';end if;
+ perform public.rw_credit_account_save_candidate(t,b,a,m,1,150000,30,true);
+ begin perform public.rw_credit_fulfill_candidate(t,b,a,q2,1,'Synthetic delivery');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CREDIT_CONFLICT' then raise;end if;end;
+ ar:=public.rw_credit_fulfill_candidate(t,b,a,q2,2,'Synthetic delivery');
+ if not(ar @> '{"duplicate":false,"receivable":{"principalMinor":100152,"paidMinor":0,"outstandingMinor":100152,"termDays":30,"status":"open"}}') or (ar->'receivable'->>'dueOn')::date<>(clock_timestamp() at time zone 'Asia/Bangkok')::date+30 then raise exception 'RW_AR_ISSUE';end if;
+ if not(public.rw_credit_fulfill_candidate(t,b,a,q2,2,'Synthetic delivery') @> '{"duplicate":true}') or (select quantity_on_hand from public.ingredients where id=ingredient)<>12 then raise exception 'RW_CREDIT_FULFILL_REPLAY';end if;
+ -- A separate order tests aggregate exposure, not just per-invoice limit.
+ perform public.rw_quotation_create_candidate(t,b,a,q3,m,3,'wholesale',policy,1,7,'เครดิต',lines);
+ perform public.rw_quotation_accept_candidate(t,b,a,q3,'Synthetic approval 3');
+ perform public.rw_quotation_convert_candidate(t,b,a,q3);
+ update public.ingredients set quantity_on_hand=60 where id=ingredient;
+ perform public.rw_order_lifecycle_candidate(t,b,a,q3,'reserve','Synthetic reserve 3');
+ begin perform public.rw_credit_fulfill_candidate(t,b,a,q3,2,'Synthetic delivery 3');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CREDIT_LIMIT_EXCEEDED' then raise;end if;end;
+ perform public.rw_order_lifecycle_candidate(t,b,a,q3,'release','Synthetic release 3');
+ ar:=public.rw_receivable_pay_candidate(t,b,a,q2,pay,40000,'transfer','Synthetic transfer 1');
+ if not(ar @> '{"duplicate":false,"receivable":{"paidMinor":40000,"outstandingMinor":60152,"status":"partial"}}') then raise exception 'RW_AR_PARTIAL';end if;
+ if not(public.rw_receivable_pay_candidate(t,b,a,q2,pay,40000,'transfer','Synthetic transfer 1') @> '{"duplicate":true,"receivable":{"paidMinor":40000}}') then raise exception 'RW_AR_PAYMENT_REPLAY';end if;
+ begin perform public.rw_receivable_pay_candidate(t,b,a,q2,pay,40001,'transfer','Synthetic transfer 1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AR_PAYMENT_CONFLICT' then raise;end if;end;
+ begin perform public.rw_receivable_pay_candidate(t,b,a,q2,pay2,60153,'cash','Synthetic payment 2');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AR_OVERPAYMENT' then raise;end if;end;
+ begin perform public.rw_receivable_pay_candidate(t,b,a,q2,pay2,100,'transfer','Synthetic transfer 1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AR_EVIDENCE_DUPLICATE' then raise;end if;end;
+ if not(public.rw_credit_account_read_candidate(t,b,a,m) @> '{"outstandingMinor":60152,"availableMinor":89848}') or not(public.rw_ar_aging_candidate(t,b,a) @> '{"outstandingMinor":60152,"openCount":1,"buckets":{"current":{"amountMinor":60152,"count":1}}}') then raise exception 'RW_AR_BALANCE_AGING';end if;
+ if (select array_agg(public.rw_ar_age_bucket_candidate(n) order by ord) from unnest(array[-1,0,1,30,31,60,61,90,91]) with ordinality u(n,ord))<>array['current','current','1_30','1_30','31_60','31_60','61_90','61_90','91_plus'] then raise exception 'RW_AR_BUCKETS';end if;
+ perform public.rw_credit_account_save_candidate(t,b,a,m,2,0,30,false);
+ if not(public.rw_credit_account_read_candidate(t,b,a,m) @> '{"enabled":false,"availableMinor":0,"outstandingMinor":60152}') then raise exception 'RW_AR_DISABLED_BALANCE';end if;
+ ar:=public.rw_receivable_pay_candidate(t,b,a,q2,pay2,60152,'cash','Synthetic payment 2');
+ if not(ar @> '{"receivable":{"paidMinor":100152,"outstandingMinor":0,"status":"paid"}}') or not(public.rw_ar_aging_candidate(t,b,a) @> '{"outstandingMinor":0,"openCount":0}') then raise exception 'RW_AR_SETTLED';end if;
+ if (select count(*) from public.rw_receivable_payment_candidate where quotation_id=q2)<>2 then raise exception 'RW_AR_PAYMENT_COUNT';end if;
  if (select count(*) from public.stock_movements)<>stock_count then raise exception 'RW_LEGACY_STOCK_MOVEMENT_CHANGED';end if;
 end $test$;
 reset role;
 select 'RW QUOTATION / AUTHORIZED VIP / VAT / EXACT SALES ORDER CONVERSION / NO STOCK MOVEMENT PASSED (DISPOSABLE)';
 select 'RW DOCUMENT NUMBER / ACCEPTANCE / RESERVATION CAPACITY / RELEASE / FULFILLMENT REPLAY PASSED (DISPOSABLE)';
+select 'RW CREDIT LIMIT / ATOMIC FULFILLMENT / PARTIAL PAYMENT / EXACT REPLAY / AGING / SETTLEMENT PASSED (DISPOSABLE)';
