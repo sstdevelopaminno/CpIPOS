@@ -7,7 +7,7 @@ begin;
 \ir ../release/rw-fiscal-issuance-dormant-rehearsal.sql
 \ir ../rw-vat-ledger-refund-fixture.sql
 do $test$
-declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';s uuid:='00000000-0000-0000-0000-000000000992';req uuid:='00000000-0000-0000-0000-0000000009ea';tax uuid:='00000000-0000-0000-0000-0000000009a1';rev text:='2026-12-04T06:00:00Z';lines jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000041","unit":"carton","quantity":1,"revision":"2026-12-03T06:00:00Z"}]';x jsonb;v_order uuid;invoice uuid:='00000000-0000-0000-0000-0000000009eb';recipient uuid:='00000000-0000-0000-0000-0000000009ec';draft uuid:='00000000-0000-0000-0000-0000000009ed'; accountant uuid:='00000000-0000-0000-0000-000000000032'; vatacct uuid:='00000000-0000-0000-0000-0000000009f5'; salej uuid:='00000000-0000-0000-0000-0000000009f6'; refundj uuid:='00000000-0000-0000-0000-0000000009f7'; refundid uuid:='00000000-0000-0000-0000-0000000009f8'; cn uuid:='00000000-0000-0000-0000-0000000009f9'; h text;
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';s uuid:='00000000-0000-0000-0000-000000000992';req uuid:='00000000-0000-0000-0000-0000000009ea';tax uuid:='00000000-0000-0000-0000-0000000009a1';rev text:='2026-12-04T06:00:00Z';lines jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000041","unit":"carton","quantity":1,"revision":"2026-12-03T06:00:00Z"}]';x jsonb;v_order uuid;invoice uuid:='00000000-0000-0000-0000-0000000009eb';recipient uuid:='00000000-0000-0000-0000-0000000009ec';draft uuid:='00000000-0000-0000-0000-0000000009ed'; accountant uuid:='00000000-0000-0000-0000-000000000032'; vatacct uuid:='00000000-0000-0000-0000-0000000009f5'; salej uuid:='00000000-0000-0000-0000-0000000009f6'; refundj uuid:='00000000-0000-0000-0000-0000000009f7'; refundid uuid:='00000000-0000-0000-0000-0000000009f8'; cn uuid:='00000000-0000-0000-0000-0000000009f9'; h text;wrong_source uuid;
 begin
  update public.tenant_tax_settings set is_enabled=true,settings='{"lines":[{"is_active":true,"label":"VAT","mode":"add_to_bill","rate_pct":7}]}',updated_at=rev::timestamptz where id=tax;
  perform public.rw_cash_register_intent_v1(t,b,a,s,req,lines,3371,3500,'wholesale',tax,rev);
@@ -45,11 +45,39 @@ begin
   values(t,b,'sales_invoice','RCY-FIXTURE-COMPAT','Synthetic',(clock_timestamp() at time zone 'Asia/Bangkok')::date,'THB',3371,221,'draft',refundid,'{"source":"recycling","tax_state":"vat_recorded"}',accountant);
   raise exception 'FIXTURE_COMPAT_ROLLBACK';
  exception when others then if sqlerrm<>'FIXTURE_COMPAT_ROLLBACK' then raise;end if;end;
- if has_table_privilege('service_role','public.rw_native_vat_evidence_candidate_v1','INSERT') or has_table_privilege('authenticated','public.rw_fiscal_issuance_candidate_v1','SELECT') then raise exception 'RW_NATIVE_VAT_ACL';end if;
+ if exists(
+  select 1 from unnest(array['anon','authenticated','service_role']) r(role_name)
+   cross join unnest(array['public.rw_native_vat_evidence_candidate_v1','public.rw_fiscal_issuance_candidate_v1']) tbl(table_name)
+   cross join unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) priv(privilege_name)
+   where has_table_privilege(r.role_name,tbl.table_name,priv.privilege_name)
+ ) or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relname in ('rw_native_vat_evidence_candidate_v1','rw_fiscal_issuance_candidate_v1') and c.relrowsecurity)<>2 then raise exception 'RW_NATIVE_VAT_ACL';end if;
  begin perform public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,a,vatacct);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_VAT_APPROVAL_REQUIRED' then raise;end if;end;
  if not(public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,accountant,vatacct) @> '{"duplicate":false}') then raise exception 'RW_VAT_GL_POST';end if;
  if not(public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,accountant,vatacct) @> '{"duplicate":true}') then raise exception 'RW_VAT_GL_REPLAY';end if;
  if not exists(select 1 from public.finance_accounting_journal_lines where journal_id=salej and account_id=vatacct and debit_minor=0 and credit_minor=221) then raise exception 'RW_VAT_GL_OUTPUT';end if;
+ -- Even a valid same-branch document is not the original native VAT sale.
+ -- Both the forged evidence and unrelated source row must roll back together.
+ begin
+  insert into public.finance_accounting_documents(tenant_id,branch_id,document_kind,document_no,counterparty_name,document_date,currency,amount_minor,tax_minor,status,request_key,request_snapshot,prepared_by)
+   values(t,b,'sales_invoice','UNRELATED-SOURCE-FIXTURE','Synthetic',(clock_timestamp() at time zone 'Asia/Bangkok')::date,'THB',3371,0,'draft',gen_random_uuid(),'{}',accountant) returning id into wrong_source;
+  insert into public.rw_native_vat_evidence_candidate_v1(tenant_id,branch_id,request_id,finance_request_key,invoice_id,event_kind,order_id,request_hash,net_minor,vat_minor,total_minor,actor_id,accountant_id,source_document_id)
+   select tenant_id,branch_id,request_id,refundid,invoice_id,'full_refund',order_id,request_hash,net_minor,vat_minor,total_minor,actor_id,accountant_id,wrong_source
+   from public.rw_native_vat_evidence_candidate_v1 where tenant_id=t and branch_id=b and request_id=req and event_kind='sale';
+  insert into public.finance_accounting_documents(tenant_id,branch_id,document_kind,document_no,counterparty_name,document_date,currency,amount_minor,tax_minor,status,source_document_id,request_key,request_snapshot,prepared_by,approved_by,approved_at)
+   select t,b,'payment_voucher','FORGED-REFUND-SOURCE','Synthetic',(clock_timestamp() at time zone 'Asia/Bangkok')::date,'THB',total_minor,vat_minor,'approved',wrong_source,refundid,
+    jsonb_build_object('source','rw_native_vat_candidate','tax_state','vat_recorded','kind',event_kind,'requestId',request_id,'orderId',order_id,'requestHash',request_hash,'invoiceId',invoice_id),accountant,a,clock_timestamp()
+    from public.rw_native_vat_evidence_candidate_v1 where tenant_id=t and branch_id=b and finance_request_key=refundid;
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_NATIVE_VAT_REFUND_SOURCE_REQUIRED' then raise;end if;end;
+ if exists(select 1 from public.rw_native_vat_evidence_candidate_v1 where tenant_id=t and branch_id=b and finance_request_key=refundid) or exists(select 1 from public.finance_accounting_documents where id=wrong_source) then raise exception 'RW_NATIVE_VAT_FORGERY_ROLLBACK';end if;
+ begin
+  update public.rw_native_vat_evidence_candidate_v1 set vat_minor=vat_minor where tenant_id=t and branch_id=b and request_id=req and event_kind='sale';
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'finance_accounting_append_only' then raise;end if;end;
+ begin
+  delete from public.rw_native_vat_evidence_candidate_v1 where tenant_id=t and branch_id=b and request_id=req and event_kind='sale';
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'finance_accounting_append_only' then raise;end if;end;
  begin perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,repeat('0',64),'SYNTHETIC-CASH-RETURN');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_REFUND_DRAFT_CONFLICT' then raise;end if;end;
  begin perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');raise exception 'SYNTHETIC_ROLLBACK';exception when others then if sqlerrm<>'SYNTHETIC_ROLLBACK' then raise;end if;end;
  if exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id=req) or exists(select 1 from public.finance_accounting_journals where id=refundj) or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>0 then raise exception 'RW_VAT_REFUND_ROLLBACK';end if;
