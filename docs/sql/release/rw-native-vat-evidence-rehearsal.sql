@@ -41,6 +41,22 @@ begin
  or new.document_kind<>(case when e.event_kind='sale' then 'sales_invoice' else 'payment_voucher' end)
  or not exists(select 1 from public.rw_checkout_quotes q join public.pos_tax_invoices i on i.tenant_id=q.tenant_id and i.branch_id=q.branch_id and i.order_id=q.order_id where q.tenant_id=e.tenant_id and q.branch_id=e.branch_id and q.request_id=e.request_id and q.order_id=e.order_id and q.request_hash=e.request_hash and q.net_minor=e.net_minor and q.vat_minor=e.vat_minor and q.payable_minor=e.total_minor and q.vat_mode='exclusive' and i.id=e.invoice_id and i.status='issued' and i.subtotal_before_vat*100=e.net_minor and i.vat_amount*100=e.vat_minor and i.total_amount*100=e.total_minor and i.vat_rate_pct*100=q.rate_bps)
  then raise exception 'RW_NATIVE_VAT_EVIDENCE_REQUIRED';end if;
+ -- A refund may point only to the posted native sale for this exact quote
+ -- and original invoice, never merely to another document in this branch.
+ if e.event_kind='full_refund' and not exists(
+  select 1 from public.rw_native_vat_evidence_candidate_v1 prior
+  join public.finance_accounting_documents d
+   on d.tenant_id=prior.tenant_id and d.branch_id=prior.branch_id and d.request_key=prior.finance_request_key
+  join public.finance_accounting_journals j
+   on j.tenant_id=d.tenant_id and j.branch_id=d.branch_id and j.id=d.posted_journal_id and j.document_id=d.id
+  where prior.tenant_id=e.tenant_id and prior.branch_id=e.branch_id
+   and prior.request_id=e.request_id and prior.event_kind='sale' and prior.invoice_id=e.invoice_id
+   and prior.order_id=e.order_id and prior.request_hash=e.request_hash
+   and prior.net_minor=e.net_minor and prior.vat_minor=e.vat_minor and prior.total_minor=e.total_minor
+   and d.id=e.source_document_id and d.document_kind='sales_invoice' and d.status='issued'
+   and d.currency='THB' and d.amount_minor=e.total_minor and d.tax_minor=e.vat_minor
+   and d.request_snapshot->>'source'='rw_native_vat_candidate'
+ ) then raise exception 'RW_NATIVE_VAT_REFUND_SOURCE_REQUIRED';end if;
  return new;
 end $f$;
 create trigger rw_native_vat_evidence_guard_candidate before insert or update on public.finance_accounting_documents for each row execute function app.rw_native_vat_evidence_guard_candidate_v1();
