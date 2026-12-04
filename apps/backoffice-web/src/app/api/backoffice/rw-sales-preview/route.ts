@@ -7,6 +7,7 @@ import {rwSalesPreviewAllowed} from "@/lib/retail-wholesale/sales-preview-policy
 import {mapCatalogRule} from "@/lib/retail-wholesale/sales-preview";
 import {parseRwPriceConfig,mergeRwPriceConfig,rwUuid} from "@/lib/retail-wholesale/canonical-boundary";
 import {ok,fail} from "@/lib/http";
+import {parseRwPromotionConfig} from "@/lib/retail-wholesale/promotion-persistence";
 import {parseRwTierSave,RW_TIER_KEY} from "@/lib/retail-wholesale/tier-persistence";
 export const dynamic="force-dynamic";
 class BoundaryError extends Error{constructor(public code:string,public status=409){super(code);}}
@@ -25,6 +26,11 @@ async function scope(){
 export async function GET(req:Request){try{
  const {a,db,t,b}=await scope();
  const url=new URL(req.url),view=url.searchParams.get("view")??"catalog";
+ if(view==="promotion-config"){
+  const result=await db.rpc("rw_promotion_config_read_candidate",{t,b,a:a.userId});
+  if(result.error)throw new BoundaryError("RW_PROMOTION_CONFIG_UNAVAILABLE",503);
+  return nc(ok({...parseRwPromotionConfig(result.data),checkoutEnabled:false}));
+ }
  if(view==="readiness"){
   const session=await requirePosSession();
   if(session.session.tenant_id!==t||session.session.branch_id!==b||session.session.user_id!==a.userId)throw new BoundaryError("RW_SCOPE_UNAVAILABLE",403);
@@ -56,8 +62,19 @@ export async function GET(req:Request){try{
 export async function POST(req:Request){try{
  if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")throw new BoundaryError("ORIGIN_FORBIDDEN",403);
  const {a,db,t,b}=await scope();if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
- const raw=await req.text();if(raw.length>4096)throw new BoundaryError("RW_INVALID_INPUT",422);
+ const promotion=new URL(req.url).searchParams.get("view")==="promotion-config";
+ const maxBytes=promotion?262144:4096;
+ const reader=req.body?.getReader();if(!reader)throw new BoundaryError("RW_INVALID_INPUT",422);
+ let raw="",bytes=0;const decoder=new TextDecoder("utf-8",{fatal:true});
+ try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>maxBytes){await reader.cancel();throw new BoundaryError("RW_INVALID_INPUT",422);}raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{reader.releaseLock();}
  let payload:unknown;try{payload=JSON.parse(raw);}catch{throw new BoundaryError("RW_INVALID_INPUT",422);}
+ if(promotion){
+  let cfg;try{cfg=parseRwPromotionConfig(payload);}catch{throw new BoundaryError("RW_INVALID_PROMOTION_CONFIG",422);}
+  const result=await db.rpc("rw_promotion_config_save_candidate",{t,b,a:a.userId,p_revision:cfg.revision,p_groups:cfg.groups,p_members:cfg.members,p_promotions:cfg.promotions});
+  if(result.error){const code=result.error.message?.split("\n")[0]??"";if(code==="RW_PROMOTION_CONFLICT")throw new BoundaryError(code);if(["RW_INVALID_PROMOTION_CONFIG","RW_PROMOTION_MEMBER_DENIED","RW_PROMOTION_PRODUCT_DENIED"].includes(code))throw new BoundaryError(code,422);throw new BoundaryError("RW_PROMOTION_SAVE_FAILED",503);}
+  const saved=parseRwPromotionConfig(result.data);if(saved.revision!==cfg.revision+1)throw new BoundaryError("RW_PROMOTION_SAVE_FAILED",503);
+  return nc(ok({...saved,checkoutEnabled:false}));
+ }
  if(payload&&typeof payload==="object"&&Object.hasOwn(payload,"tiers")){
   let cfg;try{cfg=parseRwTierSave(payload);}catch{throw new BoundaryError("RW_INVALID_TIERS",422);}
   const result=await db.rpc("rw_catalog_price_tiers_save_candidate",{p_tenant:t,p_branch:b,p_actor:a.userId,p_product:cfg.productId,p_revision:cfg.revision,p_pack:cfg.pack,p_carton:cfg.carton,p_tiers:cfg.tiers});
