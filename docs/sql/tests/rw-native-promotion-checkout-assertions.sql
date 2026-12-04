@@ -8,6 +8,7 @@ insert into public.mobile_members values
  ('00000000-0000-0000-0000-000000000c02','00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','Synthetic VIP','000-000-1234','active',null),
  ('00000000-0000-0000-0000-000000000c03','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','Synthetic VIP','000-000-1234','inactive',null);
 \ir ../rw-native-promotion-checkout-fixture.sql
+alter table public.rw_live_branch_release add column if not exists catalog_enabled boolean not null default false;
 update public.rw_live_branch_release set catalog_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001' and branch_id='00000000-0000-0000-0000-000000000011';
 update public.products set price=25,metadata='{"rw_price_tiers_v1":[{"minBaseUnits":6,"unitPriceSatang":2300},{"minBaseUnits":24,"unitPriceSatang":2200},{"minBaseUnits":48,"unitPriceSatang":2050}],"rw_wholesale_price":23,"rw_wholesale_min_pieces":6,"rw_pack_pieces":6,"rw_carton_pieces":24}',updated_at='2026-12-05T00:00:00Z' where id='00000000-0000-0000-0000-000000000041';
 update public.ingredients set quantity_on_hand=60 where id='00000000-0000-0000-0000-000000000051';
