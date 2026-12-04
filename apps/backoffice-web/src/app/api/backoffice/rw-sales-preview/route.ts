@@ -7,7 +7,7 @@ import {rwSalesPreviewAllowed} from "@/lib/retail-wholesale/sales-preview-policy
 import {mapCatalogRule} from "@/lib/retail-wholesale/sales-preview";
 import {parseRwPriceConfig,mergeRwPriceConfig,rwUuid} from "@/lib/retail-wholesale/canonical-boundary";
 import {ok,fail} from "@/lib/http";
-import {parseRwPromotionConfig} from "@/lib/retail-wholesale/promotion-persistence";
+import {parseRwPromotionConfig,parseRwMemberSearch,parseRwMemberSearchResults} from "@/lib/retail-wholesale/promotion-persistence";
 import {parseRwTierSave,RW_TIER_KEY} from "@/lib/retail-wholesale/tier-persistence";
 export const dynamic="force-dynamic";
 class BoundaryError extends Error{constructor(public code:string,public status=409){super(code);}}
@@ -61,13 +61,21 @@ export async function GET(req:Request){try{
 // Only persistent metadata settings in an explicitly isolated preview project.
 export async function POST(req:Request){try{
  if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")throw new BoundaryError("ORIGIN_FORBIDDEN",403);
- const {a,db,t,b}=await scope();if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
+ const {a,db,t,b}=await scope();
+ const memberSearch=new URL(req.url).searchParams.get("view")==="member-search";
+ if(!memberSearch&&a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
  const promotion=new URL(req.url).searchParams.get("view")==="promotion-config";
- const maxBytes=promotion?262144:4096;
+ const maxBytes=memberSearch?1024:promotion?262144:4096;
  const reader=req.body?.getReader();if(!reader)throw new BoundaryError("RW_INVALID_INPUT",422);
  let raw="",bytes=0;const decoder=new TextDecoder("utf-8",{fatal:true});
  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>maxBytes){await reader.cancel();throw new BoundaryError("RW_INVALID_INPUT",422);}raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{reader.releaseLock();}
  let payload:unknown;try{payload=JSON.parse(raw);}catch{throw new BoundaryError("RW_INVALID_INPUT",422);}
+ if(memberSearch){
+  let input;try{input=parseRwMemberSearch(payload);}catch{throw new BoundaryError("RW_MEMBER_SEARCH_INVALID",422);}
+  const result=await db.rpc("rw_promotion_member_search_candidate",{t,b,a:a.userId,p_kind:input.kind,p_query:input.query});
+  if(result.error)throw new BoundaryError("RW_MEMBER_SEARCH_UNAVAILABLE",503);
+  return nc(ok({members:parseRwMemberSearchResults(result.data),checkoutEnabled:false}));
+ }
  if(promotion){
   let cfg;try{cfg=parseRwPromotionConfig(payload);}catch{throw new BoundaryError("RW_INVALID_PROMOTION_CONFIG",422);}
   const result=await db.rpc("rw_promotion_config_save_candidate",{t,b,a:a.userId,p_revision:cfg.revision,p_groups:cfg.groups,p_members:cfg.members,p_promotions:cfg.promotions});
