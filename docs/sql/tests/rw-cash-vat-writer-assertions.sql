@@ -169,9 +169,25 @@ begin
  raise notice 'RW FISCAL INDEPENDENT APPROVAL / SYNTHETIC CLAIM BINDING / REVOCATION / EXACT REFUND SCOPE PASSED';
  begin perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');raise exception 'SYNTHETIC_ROLLBACK';exception when others then if sqlerrm<>'SYNTHETIC_ROLLBACK' then raise;end if;end;
  if exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id=req) or exists(select 1 from public.finance_accounting_journals where id=refundj) or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>0 then raise exception 'RW_VAT_REFUND_ROLLBACK';end if;
+ if exists(select 1 from public.rw_fiscal_approval_consumption_fixture_v1 where approval_id=approval) then raise exception 'RW_FISCAL_CONSUMPTION_ROLLBACK';end if;
  if not(public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN') @> '{"status":"synthetic_refund_recorded","duplicate":false}') then raise exception 'RW_VAT_REFUND';end if;
  if not(public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN') @> '{"duplicate":true}') then raise exception 'RW_VAT_REFUND_REPLAY';end if;
  if not exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id=req and issued_snapshot->>'approvalId'=approval::text) or (select count(*) from public.rw_fiscal_approval_fixture_v1 where request_id=req)<>1 then raise exception 'RW_FISCAL_APPROVAL_CONSUMPTION';end if;
+ if (select count(*) from public.rw_fiscal_approval_consumption_fixture_v1 where approval_id=approval and tenant_id=t and branch_id=b and request_id=req and refund_id=refundid)<>1 then raise exception 'RW_FISCAL_CONSUMPTION_COUNT';end if;
+ set constraints all immediate;
+ begin
+  update public.rw_fiscal_approval_consumption_fixture_v1 set consumed_at=consumed_at where approval_id=approval;
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'finance_accounting_append_only' then raise;end if;end;
+ begin
+  update public.rw_fiscal_auth_session_fixture_v1 set revoked_at=clock_timestamp() where id=authsid;
+  if not(public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN') @> '{"duplicate":true}') then raise exception 'RW_FISCAL_REVOKED_SESSION_REPLAY';end if;
+  raise exception 'RW_EXPECTED_REPLAY_ROLLBACK';
+ exception when others then if sqlerrm<>'RW_EXPECTED_REPLAY_ROLLBACK' then raise;end if;end;
+ if (select count(*) from public.rw_fiscal_approval_consumption_fixture_v1 where approval_id=approval)<>1
+ or has_table_privilege('authenticated','public.rw_fiscal_approval_consumption_fixture_v1','insert')
+ or has_table_privilege('service_role','public.rw_fiscal_approval_consumption_fixture_v1','insert') then raise exception 'RW_FISCAL_CONSUMPTION_ACL';end if;
+ raise notice 'RW FISCAL APPROVAL CONSUMPTION / ATOMIC ROLLBACK / HISTORICAL REPLAY PASSED';
  if (select count(*) from (select account_id from public.finance_accounting_journal_lines where journal_id in(salej,refundj) group by account_id having sum(debit_minor)=sum(credit_minor)) z)<>5 or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>6 or (select count(*) from public.rw_vat_refund_fixture_v1 where request_id=req)<>1 or (select count(*) from public.payments where order_id=v_order and status='paid' and amount=33.71)<>1 then raise exception 'RW_VAT_REFUND_INVARIANT';end if;
  if (select count(*) from public.finance_accounting_documents d join public.finance_accounting_journals j on j.document_id=d.id where j.id in(salej,refundj) and d.tax_minor=221 and d.amount_minor=3371 and d.request_snapshot->>'source'='rw_native_vat_candidate')<>2 then raise exception 'RW_NATIVE_TAX_PERSISTENCE';end if;
  begin update public.finance_accounting_documents set tax_minor=0 where posted_journal_id=salej;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_NATIVE_VAT_IMMUTABLE' then raise;end if;end;
