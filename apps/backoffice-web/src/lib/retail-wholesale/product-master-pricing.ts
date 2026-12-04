@@ -2,6 +2,7 @@ import {isValidProductSku,normalizeProductSku} from "../product-sku";
 import {quoteRetailWholesale,type WholesaleTier} from "./pricing";
 import {priceMinor,type Rule,type Unit,type RwPriceMode} from "./sales-preview";
 import {parseRwPriceConfig} from "./canonical-boundary";
+import {parseRwTierSave,RW_MAX_MINOR} from "./tier-persistence";
 
 export const MAX_RW_DRAFT_TIERS=8;
 export type RwTierDraft={minimum:string;price:string};
@@ -22,7 +23,7 @@ export function findRwProductSku(rules:RwMasterRule[],raw:string):RwMasterRule{
 }
 export function initialRwPricingDraft(rule:Rule):RwPricingDraft{
  return {pack:rule.pack===null?"":String(rule.pack),carton:rule.carton===null?"":String(rule.carton),
- tiers:rule.minimum!==null&&rule.wholesaleMinor!==null?[{minimum:String(rule.minimum),price:(rule.wholesaleMinor/100).toFixed(2)}]:[]};
+ tiers:rule.tiers!==undefined?rule.tiers.map(t=>({minimum:String(t.minBaseUnits),price:(t.unitPriceSatang/100).toFixed(2)})):rule.minimum!==null&&rule.wholesaleMinor!==null?[{minimum:String(rule.minimum),price:(rule.wholesaleMinor/100).toFixed(2)}]:[]};
 }
 export function validateRwPricingDraft(retailMinor:number,draft:RwPricingDraft){
  if(!Number.isSafeInteger(retailMinor)||retailMinor<1||draft.tiers.length>MAX_RW_DRAFT_TIERS)throw new Error("RW_INVALID_PRICE_DRAFT");
@@ -43,7 +44,8 @@ export function quoteRwPricingDraft(rule:Rule,draft:RwPricingDraft,unit:Unit,qua
  const config=validateRwPricingDraft(rule.retailMinor,draft);
  const count=pieces(quantity);
  if(count===null)throw new Error("RW_INVALID_CONVERSION");
- return quoteRetailWholesale({retailPriceSatang:rule.retailMinor,units:config.units,tiers:config.tiers,unitCode:unit,quantity:count,priceMode});
+ const quote=quoteRetailWholesale({retailPriceSatang:rule.retailMinor,units:config.units,tiers:config.tiers,unitCode:unit,quantity:count,priceMode});
+ if(quote.baseQuantity>999999999||quote.lineTotalSatang>RW_MAX_MINOR)throw new Error("RW_INVALID_TIERS");return quote;
 }
 // Existing server/SQL checkout recognizes one wholesale threshold only.
 // Never silently truncate a multi-tier plan to a single persisted tier.
@@ -52,4 +54,9 @@ export function buildRwMasterSave(rule:RwMasterRule,draft:RwPricingDraft){
  if(config.tiers.length>1)throw new Error("RW_MULTI_TIER_DRAFT_ONLY");
  const tier=config.tiers[0];
  return parseRwPriceConfig({productId:rule.id,revision:rule.revision,pack:config.pack,carton:config.carton,minimum:tier?.minBaseUnits??null,wholesaleMinor:tier?.unitPriceSatang??null});
+}
+
+export function buildRwTierSave(rule:RwMasterRule,draft:RwPricingDraft){
+ const config=validateRwPricingDraft(rule.retailMinor,draft);
+ return parseRwTierSave({productId:rule.id,revision:rule.revision,pack:config.pack,carton:config.carton,tiers:config.tiers});
 }
