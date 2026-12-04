@@ -59,6 +59,38 @@ echo 'RW ACTUAL CASH RPC / SESSION REVOCATION CONCURRENCY PASSED'
 
 # Existing authorization race finished. Re-enable only the synthetic session.
 "${PSQL[@]}" -c "update public.pos_sessions set revoked_at=null where id='$session'"
+
+# Production catalog audit (2026-12-04): the historical approve_paid_subscription
+# is disabled. settle_subscription_payment takes tenants FOR UPDATE before
+# lifecycle and contract. Exercise that shared-row lock prefix in both
+# orderings against the actual dormant cash RPC replay. This is NOT a call to
+# the full settlement function; billing requests, receipts and triggers need
+# a separate production-parity fixture before activation.
+tenant="00000000-0000-0000-0000-000000000001"
+settlement_locks="select 1 from public.tenants where id='$tenant' for update; select 1 from public.tenant_data_lifecycle where tenant_id='$tenant' for update; select 1 from public.tenant_subscription_contracts where tenant_id='$tenant' and status='active' for update;"
+PGAPPNAME=rw_settlement_lock_first "${PSQL[@]}" -c "set statement_timeout='8s';begin;$settlement_locks select pg_sleep(2);commit;" >"$tmp/settlement-lock-first" 2>&1 &
+first=$!
+wait_event rw_settlement_lock_first "wait_event='PgSleep'"
+PGAPPNAME=rw_cash_after_settlement_lock "${PSQL[@]}" -c "set statement_timeout='8s';$rpc" >"$tmp/cash-after-settlement-lock" 2>&1 &
+second=$!
+wait_event rw_cash_after_settlement_lock "wait_event_type='Lock' and exists(select 1 from pg_stat_activity blocker where blocker.application_name='rw_settlement_lock_first' and blocker.pid=any(pg_blocking_pids(pg_stat_activity.pid)))"
+wait "$first";first=""
+wait "$second";second=""
+grep -q '"duplicate": true' "$tmp/cash-after-settlement-lock"
+
+PGAPPNAME=rw_cash_before_settlement_lock "${PSQL[@]}" -c "set statement_timeout='8s';begin;$rpc select pg_sleep(2);commit;" >"$tmp/cash-before-settlement-lock" 2>&1 &
+first=$!
+wait_event rw_cash_before_settlement_lock "wait_event='PgSleep'"
+PGAPPNAME=rw_settlement_lock_second "${PSQL[@]}" -c "set statement_timeout='8s';begin;$settlement_locks commit;" >"$tmp/settlement-lock-second" 2>&1 &
+second=$!
+wait_event rw_settlement_lock_second "wait_event_type='Lock' and exists(select 1 from pg_stat_activity blocker where blocker.application_name='rw_cash_before_settlement_lock' and blocker.pid=any(pg_blocking_pids(pg_stat_activity.pid)))"
+wait "$first";first=""
+wait "$second";second=""
+grep -q '"duplicate": true' "$tmp/cash-before-settlement-lock"
+test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_checkout_quotes q join public.payments p on p.order_id=q.order_id and p.tenant_id=q.tenant_id and p.branch_id=q.branch_id where q.request_id='$request' and p.status='paid' and p.amount=31.50")" = 1
+test "$("${PSQL[@]}" -Atc "select quantity_on_hand=6 from public.ingredients where id='00000000-0000-0000-0000-000000000051'")" = t
+echo 'RW CASH REPLAY / SETTLEMENT TENANT LOCK PREFIX BOTH ORDERINGS PASSED (SYNTHETIC PREFIX ONLY)'
+
 # Install rehearsal SQL in the marked clone only (not tracked migrations).
 "${PSQL[@]}" -f docs/sql/rw-cash-intent-reconciliation-fence-rehearsal.sql
 scope="'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000031','$session'"
