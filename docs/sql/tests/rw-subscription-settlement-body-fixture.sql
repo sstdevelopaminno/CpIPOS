@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 -- Synthetic overlay for full settlement RPC body, NOT production schema parity.
 -- Uses explicit billing cycles and same-package renewals. Custom terms, discounts,
--- automatic due-state and production triggers are deliberately outside this slice.
+-- automatic due-state and remaining production triggers are outside this slice.
 -- Production source fingerprint: f21d2c42c9f9965838d138763ea98008 (2026-12-04).
 begin;
 select coalesce(:'HOST' = '127.0.0.1', false) as rw_local_client_host \gset
@@ -575,6 +575,106 @@ $function$
 
 ;
 revoke all on function public.settle_subscription_payment(uuid,uuid,text,timestamptz,numeric,text) from public,anon,authenticated,service_role;
+-- Selected actual production trigger bodies, captured 2026-12-04.
+-- This remains a partial parity overlay; custom limits, promo pricing,
+-- billing guard, contract billing sync and rejection lock are not installed.
+alter table public.tenant_data_lifecycle add column if not exists source_home text,add column if not exists target_home text,add column if not exists routing_version bigint not null default 1;
+alter table public.tenant_subscription_runtime add column if not exists payment_review_status text,add column if not exists updated_at timestamptz;
+-- pg_get_functiondef md5: 840b29c80d68899426992195995e4be9
+CREATE OR REPLACE FUNCTION app.bump_tenant_data_lifecycle_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+AS $function$
+begin
+  if new.lifecycle_status is distinct from old.lifecycle_status
+     or new.data_home is distinct from old.data_home
+     or new.desired_data_home is distinct from old.desired_data_home
+     or new.migration_status is distinct from old.migration_status
+     or new.source_home is distinct from old.source_home
+     or new.target_home is distinct from old.target_home then
+    new.routing_version := old.routing_version + 1;
+  else
+    new.routing_version := old.routing_version;
+  end if;
+  new.updated_at := now();
+  return new;
+end;
+$function$;
+revoke all on function app.bump_tenant_data_lifecycle_version() from public,anon,authenticated,service_role;
+
+-- pg_get_functiondef md5: bd759b516439557ccfa2dd1bad31b959
+CREATE OR REPLACE FUNCTION app.prevent_subscription_financial_mutation()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+AS $function$
+begin
+  raise exception 'immutable_subscription_financial_record';
+end;
+$function$;
+revoke all on function app.prevent_subscription_financial_mutation() from public,anon,authenticated,service_role;
+
+-- pg_get_functiondef md5: 44eb94fe1c71049ccd5b26b7c13728d8
+CREATE OR REPLACE FUNCTION app.sync_tenant_subscription_runtime()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+AS $function$
+declare
+  v_expiry timestamptz;
+begin
+  if tg_op='DELETE' then
+    delete from public.tenant_subscription_runtime where tenant_id=old.tenant_id;
+    return old;
+  end if;
+
+  v_expiry := case
+    when new.lifecycle_status='trial' then new.trial_expires_at
+    when new.lifecycle_status='grace' then new.grace_until
+    else new.subscription_expires_at
+  end;
+
+  insert into public.tenant_subscription_runtime(
+    tenant_id,lifecycle_status,access_locked,lock_reason,expires_at,payment_review_status,updated_at
+  ) values (
+    new.tenant_id,new.lifecycle_status,new.access_locked,new.lock_reason,v_expiry,new.payment_review_status,now()
+  )
+  on conflict(tenant_id) do update set
+    lifecycle_status=excluded.lifecycle_status,
+    access_locked=excluded.access_locked,
+    lock_reason=excluded.lock_reason,
+    expires_at=excluded.expires_at,
+    payment_review_status=excluded.payment_review_status,
+    updated_at=excluded.updated_at;
+
+  return new;
+end;
+$function$;
+revoke all on function app.sync_tenant_subscription_runtime() from public,anon,authenticated,service_role;
+
+-- pg_get_functiondef md5: ec820e270d4575bb8c341875bc6e9b6f
+CREATE OR REPLACE FUNCTION app.touch_updated_at()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+AS $function$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$function$;
+revoke all on function app.touch_updated_at() from public,anon,authenticated,service_role;
+
+create trigger trg_tenant_data_lifecycle_version before update on public.tenant_data_lifecycle for each row execute function app.bump_tenant_data_lifecycle_version();
+create trigger trg_sync_tenant_subscription_runtime after insert or delete or update on public.tenant_data_lifecycle for each row execute function app.sync_tenant_subscription_runtime();
+create trigger trg_subscription_receipts_immutable before delete or update on public.tenant_subscription_receipts for each row execute function app.prevent_subscription_financial_mutation();
+create trigger trg_subscription_settlements_immutable before delete or update on public.tenant_subscription_settlements for each row execute function app.prevent_subscription_financial_mutation();
+create trigger trg_tenant_subscription_contracts_touch before update on public.tenant_subscription_contracts for each row execute function app.touch_updated_at();
+create trigger trg_tenants_touch before update on public.tenants for each row execute function app.touch_updated_at();
+
 -- Synthetic identifiers only; no customer data or real billing identities.
 update public.subscription_packages set name='Synthetic package',is_active=true,monthly_price=100,yearly_price=1200,max_branches=2,max_devices=2,max_users=5,retention_months=12 where id='00000000-0000-0000-0000-000000000021';
 update public.tenants set package_id='00000000-0000-0000-0000-000000000021',code='FIXTURE-ONLY' where id='00000000-0000-0000-0000-000000000001';
