@@ -24,7 +24,7 @@ declare p public.products%rowtype; tiers jsonb; m jsonb; rev timestamptz;
 begin
  if current_database()<>'rw_warehouse_test' or current_user<>'service_role' then raise exception 'RW_FORBIDDEN';end if;
  -- Until the native writer consumes versioned tiers, do not configure them in a database with that writer installed.
- if exists(select 1 from pg_proc f join pg_namespace n on n.oid=f.pronamespace where n.nspname='public' and f.proname in ('rw_checkout_cash_v1','rw_canonical_checkout_test')) then raise exception 'RW_TIER_NATIVE_WRITER_NOT_READY';end if;
+ if exists(select 1 from pg_proc f join pg_namespace n on n.oid=f.pronamespace where n.nspname='public' and f.proname in ('rw_checkout_cash_v1','rw_canonical_create_test','rw_canonical_cash_checkout_test','rw_canonical_tender_checkout_test')) then raise exception 'RW_TIER_NATIVE_WRITER_NOT_READY';end if;
  perform public.rw_require_live_actor_v1(p_tenant,p_branch,p_actor,true);
  if not exists(select 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch and stage='readiness' and catalog_enabled) then raise exception 'RW_CATALOG_NOT_ENABLED';end if;
  if p_revision is null or (p_pack is not null and p_pack not between 1 and 999999999) or (p_carton is not null and p_carton not between 1 and 999999999) then raise exception 'RW_INVALID_TIERS';end if;
