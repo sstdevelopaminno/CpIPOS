@@ -2,6 +2,7 @@ import {requirePosSession,requirePermission,PosGuardError} from "@/lib/pos-sessi
 import {getCustomPosStockUiMode} from "@/lib/server/custom-stock-ui-policy";
 import {rwSalesPreviewAllowed} from "@/lib/retail-wholesale/sales-preview-policy";
 import {parseRwCheckoutRequest} from "@/lib/retail-wholesale/checkout-request";
+import {parseRwPromotionQuoteRequest,quoteRwPersistedPromotion} from "@/lib/retail-wholesale/promotion-persistence";
 import {fail,ok} from "@/lib/http";
 import {createHash} from "node:crypto";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
@@ -21,8 +22,9 @@ export async function POST(req:Request){
  // Bound the actual stream even when Content-Length is absent/untrusted.
  const reader=req.body?.getReader();if(!reader)return denied("RW_INVALID_INPUT",422);
  const decoder=new TextDecoder("utf-8",{fatal:true});let total=0,raw="";let input:ReturnType<typeof parseRwCheckoutRequest>;
- try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>65536){await reader.cancel();return denied("RW_INVALID_INPUT",422);}raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();input=parseRwCheckoutRequest(JSON.parse(raw));}catch{return denied("RW_INVALID_INPUT",422);}finally{reader.releaseLock();}
- if(new URL(req.url).searchParams.get("view")==="quote"){
+ const view=new URL(req.url).searchParams.get("view");let promotion:ReturnType<typeof parseRwPromotionQuoteRequest>|null=null;
+ try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>65536){await reader.cancel();return denied("RW_INVALID_INPUT",422);}raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();const body:unknown=JSON.parse(raw);if(view==="promotion-quote"){promotion=parseRwPromotionQuoteRequest(body);input=promotion.checkout;}else input=parseRwCheckoutRequest(body);}catch{return denied("RW_INVALID_INPUT",422);}finally{reader.releaseLock();}
+ if(view==="quote"||view==="promotion-quote"){
   // Only the explicitly isolated fixture policy is supported here. Never
   // derive VAT from the browser or substitute a default when absent.
   const policies=await db.from("rw_canonical_test_fiscal_policy").select("id,tenant_id,branch_id,revision,vat_mode,rate_bps,max_discount_bps").eq("tenant_id",s.tenant_id).or("branch_id.eq."+s.branch_id+",branch_id.is.null").limit(3);
@@ -36,6 +38,11 @@ export async function POST(req:Request){
   const rules=(catalog.data??[]).flatMap(row=>{const rule=mapCatalogRule(row);return rule&&typeof row.updated_at==="string"?[{...rule,revision:row.updated_at}]:[];});
   try{
    const policy:RwQuotePolicy={id:p.id,tenantId:p.tenant_id,branchId:p.branch_id,revision:p.revision,vat:{mode:p.vat_mode,rateBps:p.rate_bps},maxDiscountBps:p.max_discount_bps};
+   if(promotion){
+    const ctx=await db.rpc("rw_promotion_quote_context_candidate",{t:s.tenant_id,b:s.branch_id,a:s.user_id,p_member:promotion.memberId,p_revision:promotion.promotionRevision});
+    if(ctx.error||!ctx.data)return denied("RW_PROMOTION_CONTEXT_DENIED",409);
+    return nc(ok(quoteRwPersistedPromotion(promotion,{tenantId:s.tenant_id,branchId:s.branch_id},rules,policy,ctx.data)));
+   }
    return nc(ok(quoteRwCheckoutReadOnly(input,{tenantId:s.tenant_id,branchId:s.branch_id},rules,policy)));
   }catch{return denied("RW_QUOTE_CONFLICT",409);}
  }
