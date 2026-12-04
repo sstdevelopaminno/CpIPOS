@@ -7,6 +7,7 @@ import {rwSalesPreviewAllowed} from "@/lib/retail-wholesale/sales-preview-policy
 import {mapCatalogRule} from "@/lib/retail-wholesale/sales-preview";
 import {parseRwPriceConfig,mergeRwPriceConfig,rwUuid} from "@/lib/retail-wholesale/canonical-boundary";
 import {ok,fail} from "@/lib/http";
+import {parseRwQuotationCreate,parseRwQuotationConvert} from "@/lib/retail-wholesale/quotation";
 import {parseRwPromotionConfig,parseRwMemberSearch,parseRwMemberSearchResults} from "@/lib/retail-wholesale/promotion-persistence";
 import {parseRwTierSave,RW_TIER_KEY} from "@/lib/retail-wholesale/tier-persistence";
 export const dynamic="force-dynamic";
@@ -26,6 +27,13 @@ async function scope(){
 export async function GET(req:Request){try{
  const {a,db,t,b}=await scope();
  const url=new URL(req.url),view=url.searchParams.get("view")??"catalog";
+ if(view==="quotation"){
+  if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
+  let id:string;try{id=rwUuid(url.searchParams.get("id"));}catch{throw new BoundaryError("RW_INVALID_ID",422);}
+  const result=await db.rpc("rw_quotation_read_candidate",{t,b,a:a.userId,p_id:id});
+  if(result.error)throw new BoundaryError("RW_QUOTATION_READ_FAILED",409);
+  return nc(ok(result.data));
+ }
  if(view==="promotion-config"){
   const result=await db.rpc("rw_promotion_config_read_candidate",{t,b,a:a.userId});
   if(result.error)throw new BoundaryError("RW_PROMOTION_CONFIG_UNAVAILABLE",503);
@@ -65,11 +73,25 @@ export async function POST(req:Request){try{
  const memberSearch=new URL(req.url).searchParams.get("view")==="member-search";
  if(!memberSearch&&a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
  const promotion=new URL(req.url).searchParams.get("view")==="promotion-config";
- const maxBytes=memberSearch?1024:promotion?262144:4096;
+ const documentView=new URL(req.url).searchParams.get("view");
+ const maxBytes=memberSearch?1024:promotion?262144:documentView==="quotation-create"?65536:4096;
  const reader=req.body?.getReader();if(!reader)throw new BoundaryError("RW_INVALID_INPUT",422);
  let raw="",bytes=0;const decoder=new TextDecoder("utf-8",{fatal:true});
  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>maxBytes){await reader.cancel();throw new BoundaryError("RW_INVALID_INPUT",422);}raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{reader.releaseLock();}
  let payload:unknown;try{payload=JSON.parse(raw);}catch{throw new BoundaryError("RW_INVALID_INPUT",422);}
+ if(documentView==="quotation-create"||documentView==="quotation-convert"){
+  let result;
+  if(documentView==="quotation-create"){
+   let q;try{q=parseRwQuotationCreate(payload);}catch{throw new BoundaryError("RW_QUOTATION_INVALID",422);}
+   result=await db.rpc("rw_quotation_create_candidate",{t,b,a:a.userId,p_id:q.id,p_member:q.memberId,p_revision:q.promotionRevision,p_mode:q.priceMode,p_policy:q.policyId,p_policy_revision:q.policyRevision,p_days:q.validDays,p_terms:q.terms,p_lines:q.lines});
+  }else{
+   let id:string;try{id=parseRwQuotationConvert(payload);}catch{throw new BoundaryError("RW_QUOTATION_INVALID",422);}
+   result=await db.rpc("rw_quotation_convert_candidate",{t,b,a:a.userId,p_id:id});
+  }
+  if(result.error){const code=result.error.message?.split("\n")[0]??"";if(["RW_QUOTATION_CONFLICT","RW_PROMOTION_CONFLICT","RW_QUOTATION_POLICY_CONFLICT","RW_CATALOG_CONFLICT","RW_QUOTATION_EXPIRED","RW_PROMOTION_MEMBER_DENIED","RW_PROMOTION_DISCOUNT_LIMIT","RW_QUOTATION_NOT_FOUND"].includes(code))throw new BoundaryError(code,409);throw new BoundaryError("RW_QUOTATION_UNAVAILABLE",503);}
+  if(!result.data||result.data.checkoutEnabled!==false||result.data.stockReserved!==false)throw new BoundaryError("RW_QUOTATION_UNAVAILABLE",503);
+  return nc(ok(result.data));
+ }
  if(memberSearch){
   let input;try{input=parseRwMemberSearch(payload);}catch{throw new BoundaryError("RW_MEMBER_SEARCH_INVALID",422);}
   const result=await db.rpc("rw_promotion_member_search_candidate",{t,b,a:a.userId,p_kind:input.kind,p_query:input.query});
