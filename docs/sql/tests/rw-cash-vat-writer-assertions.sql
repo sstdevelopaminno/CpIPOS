@@ -7,7 +7,7 @@ begin;
 \ir ../release/rw-fiscal-issuance-dormant-rehearsal.sql
 \ir ../rw-vat-ledger-refund-fixture.sql
 do $test$
-declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';s uuid:='00000000-0000-0000-0000-000000000992';req uuid:='00000000-0000-0000-0000-0000000009ea';tax uuid:='00000000-0000-0000-0000-0000000009a1';rev text:='2026-12-04T06:00:00Z';lines jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000041","unit":"carton","quantity":1,"revision":"2026-12-03T06:00:00Z"}]';x jsonb;v_order uuid;invoice uuid:='00000000-0000-0000-0000-0000000009eb';recipient uuid:='00000000-0000-0000-0000-0000000009ec';draft uuid:='00000000-0000-0000-0000-0000000009ed'; accountant uuid:='00000000-0000-0000-0000-000000000032'; vatacct uuid:='00000000-0000-0000-0000-0000000009f5'; salej uuid:='00000000-0000-0000-0000-0000000009f6'; refundj uuid:='00000000-0000-0000-0000-0000000009f7'; refundid uuid:='00000000-0000-0000-0000-0000000009f8'; cn uuid:='00000000-0000-0000-0000-0000000009f9'; h text;wrong_source uuid;
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';s uuid:='00000000-0000-0000-0000-000000000992';req uuid:='00000000-0000-0000-0000-0000000009ea';tax uuid:='00000000-0000-0000-0000-0000000009a1';rev text:='2026-12-04T06:00:00Z';lines jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000041","unit":"carton","quantity":1,"revision":"2026-12-03T06:00:00Z"}]';x jsonb;v_order uuid;invoice uuid:='00000000-0000-0000-0000-0000000009eb';recipient uuid:='00000000-0000-0000-0000-0000000009ec';draft uuid:='00000000-0000-0000-0000-0000000009ed'; accountant uuid:='00000000-0000-0000-0000-000000000032'; vatacct uuid:='00000000-0000-0000-0000-0000000009f5'; salej uuid:='00000000-0000-0000-0000-0000000009f6'; refundj uuid:='00000000-0000-0000-0000-0000000009f7'; refundid uuid:='00000000-0000-0000-0000-0000000009f8'; cn uuid:='00000000-0000-0000-0000-0000000009f9'; h text;wrong_source uuid;authsid uuid:='00000000-0000-0000-0000-000000000b51';approval uuid;
 begin
  update public.tenant_tax_settings set is_enabled=true,settings='{"lines":[{"is_active":true,"label":"VAT","mode":"add_to_bill","rate_pct":7}]}',updated_at=rev::timestamptz where id=tax;
  perform public.rw_cash_register_intent_v1(t,b,a,s,req,lines,3371,3500,'wholesale',tax,rev);
@@ -104,10 +104,74 @@ begin
  then raise exception 'RW_FISCAL_AUTH_REJECTION_SIDE_EFFECT';end if;
  raise notice 'RW VAT REFUND / ACCOUNTANT ROLE REVOCATION / INACTIVE ACCOUNT / SAME ACTOR REJECTED';
  begin perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,repeat('0',64),'SYNTHETIC-CASH-RETURN');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_REFUND_DRAFT_CONFLICT' then raise;end if;end;
+
+ -- Mere knowledge of the accountant UUID is not independent approval.
+ begin
+  perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED' then raise;end if;end;
+ insert into public.rw_fiscal_auth_session_fixture_v1(id,user_id,expires_at,aal) values(authsid,accountant,clock_timestamp()+interval '10 minutes','aal2');
+ -- Claims are TEST DATA ONLY; no real JWT or MFA verification is asserted.
+ perform set_config('request.jwt.claims',jsonb_build_object('sub',accountant,'session_id',authsid,'aal','aal2')::text,true);
+ begin
+  perform public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_AUTH_CONTEXT_REQUIRED' then raise;end if;end;
+ set local role authenticated;
+ perform set_config('request.jwt.claims',jsonb_build_object('sub',a,'session_id',authsid,'aal','aal2')::text,true);
+ begin
+  perform public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_APPROVER_FORBIDDEN' then raise;end if;end;
+ perform set_config('request.jwt.claims',jsonb_build_object('sub',accountant,'session_id',authsid,'aal','aal1')::text,true);
+ begin
+  perform public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_AUTH_CONTEXT_REQUIRED' then raise;end if;end;
+ perform set_config('request.jwt.claims',jsonb_build_object('sub',accountant,'session_id',gen_random_uuid(),'aal','aal2')::text,true);
+ begin
+  perform public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_AUTH_SESSION_INVALID' then raise;end if;end;
+ perform set_config('request.jwt.claims',jsonb_build_object('sub',accountant,'session_id',authsid,'aal','aal2')::text,true);
+ begin
+  perform public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,repeat('0',64),'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_APPROVAL_SCOPE_CONFLICT' then raise;end if;end;
+ approval:=public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,h,'SYNTHETIC-CASH-RETURN');
+ reset role;
+ perform set_config('request.jwt.claims','',true);
+ if not exists(select 1 from public.rw_fiscal_approval_fixture_v1 where id=approval and accountant_id=accountant and actor_id=a and auth_session_id=authsid and amount_minor=3371 and draft_hash=h) then raise exception 'RW_FISCAL_APPROVAL_BINDING';end if;
+ begin
+  update public.rw_fiscal_auth_session_fixture_v1 set revoked_at=clock_timestamp() where id=authsid;
+  perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED' then raise;end if;end;
+ begin
+  update public.rw_fiscal_auth_session_fixture_v1 set expires_at=clock_timestamp()-interval '1 second' where id=authsid;
+  perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED' then raise;end if;end;
+ begin
+  perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,gen_random_uuid(),cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED' then raise;end if;end;
+ begin
+  update public.rw_fiscal_approval_fixture_v1 set draft_hash=draft_hash where id=approval;
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'finance_accounting_append_only' then raise;end if;end;
+ if exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id=req)
+ or exists(select 1 from public.finance_accounting_journals where id=refundj)
+ or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>0
+ or has_table_privilege('authenticated','public.rw_fiscal_approval_fixture_v1','insert')
+ or has_table_privilege('service_role','public.rw_fiscal_approval_fixture_v1','insert')
+ then raise exception 'RW_FISCAL_APPROVAL_REJECTION_SIDE_EFFECT';end if;
+ raise notice 'RW FISCAL INDEPENDENT APPROVAL / SYNTHETIC CLAIM BINDING / REVOCATION / EXACT REFUND SCOPE PASSED';
  begin perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');raise exception 'SYNTHETIC_ROLLBACK';exception when others then if sqlerrm<>'SYNTHETIC_ROLLBACK' then raise;end if;end;
  if exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id=req) or exists(select 1 from public.finance_accounting_journals where id=refundj) or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>0 then raise exception 'RW_VAT_REFUND_ROLLBACK';end if;
  if not(public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN') @> '{"status":"synthetic_refund_recorded","duplicate":false}') then raise exception 'RW_VAT_REFUND';end if;
  if not(public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN') @> '{"duplicate":true}') then raise exception 'RW_VAT_REFUND_REPLAY';end if;
+ if not exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id=req and issued_snapshot->>'approvalId'=approval::text) or (select count(*) from public.rw_fiscal_approval_fixture_v1 where request_id=req)<>1 then raise exception 'RW_FISCAL_APPROVAL_CONSUMPTION';end if;
  if (select count(*) from (select account_id from public.finance_accounting_journal_lines where journal_id in(salej,refundj) group by account_id having sum(debit_minor)=sum(credit_minor)) z)<>5 or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>6 or (select count(*) from public.rw_vat_refund_fixture_v1 where request_id=req)<>1 or (select count(*) from public.payments where order_id=v_order and status='paid' and amount=33.71)<>1 then raise exception 'RW_VAT_REFUND_INVARIANT';end if;
  if (select count(*) from public.finance_accounting_documents d join public.finance_accounting_journals j on j.document_id=d.id where j.id in(salej,refundj) and d.tax_minor=221 and d.amount_minor=3371 and d.request_snapshot->>'source'='rw_native_vat_candidate')<>2 then raise exception 'RW_NATIVE_TAX_PERSISTENCE';end if;
  begin update public.finance_accounting_documents set tax_minor=0 where posted_journal_id=salej;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_NATIVE_VAT_IMMUTABLE' then raise;end if;end;
