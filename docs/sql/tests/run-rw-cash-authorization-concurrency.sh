@@ -10,9 +10,11 @@ test "$(PGDATABASE=postgres "${PSQL[@]}" -Atc "select count(*) from pg_database 
 PGDATABASE=postgres "${PSQL[@]}" -c 'create database rw_cash_auth_test template rw_warehouse_test'
 tmp="$(mktemp -d)"
 first="";second=""
+snapshot_owned=0
 cleanup(){
  for pid in "$first" "$second"; do if [[ -n "$pid" ]];then kill "$pid" 2>/dev/null || true;wait "$pid" 2>/dev/null || true;fi;done
- PGDATABASE=postgres "${PSQL[@]}" -c 'drop database rw_cash_auth_test with (force)'
+ PGDATABASE=postgres "${PSQL[@]}" -c 'drop database if exists rw_cash_auth_test with (force)'
+ if [[ "$snapshot_owned" = 1 ]];then PGDATABASE=postgres "${PSQL[@]}" -c 'drop database rw_fiscal_race_template with (force)';fi
  rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -169,6 +171,58 @@ echo 'RW SYNTHETIC ORIGINAL GL / ATOMIC STOCK AND JOURNAL COMPENSATION PASSED'
 
 # Replace only inside a rollback transaction in the marked clone. Original migration untouched.
 "${PSQL[@]}" -f docs/sql/tests/rw-cash-vat-writer-assertions.sql
+
+# Preserve the pre-settlement synthetic state for the remaining regression.
+# Never reuse a pre-existing snapshot database or connect to a remote host.
+test "$(PGDATABASE=postgres "${PSQL[@]}" -Atc "select count(*) from pg_database where datname='rw_fiscal_race_template'")" = 0
+PGDATABASE=postgres "${PSQL[@]}" -c 'create database rw_fiscal_race_template template rw_cash_auth_test'
+snapshot_owned=1
+"${PSQL[@]}" -v rw_fiscal_race_seed=true -f docs/sql/tests/rw-cash-vat-writer-assertions.sql
+authsid="00000000-0000-0000-0000-000000000b51"
+vat_req="00000000-0000-0000-0000-0000000009ea"
+vat_refund="00000000-0000-0000-0000-0000000009f8"
+vat_journal="00000000-0000-0000-0000-0000000009f7"
+vat_hash="$("${PSQL[@]}" -Atc "select draft_hash from public.rw_fiscal_approval_fixture_v1 where request_id='$vat_req'")"
+[[ "$vat_hash" =~ ^[0-9a-f]{64}$ ]]
+vat_rpc="select public.rw_refund_vat_fixture_v1('$tenant','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000031','$session','$vat_req','00000000-0000-0000-0000-0000000009eb','00000000-0000-0000-0000-0000000009ed','$vat_refund','00000000-0000-0000-0000-0000000009f9','$vat_journal','00000000-0000-0000-0000-000000000032','00000000-0000-0000-0000-0000000009f5','$vat_hash','SYNTHETIC-CASH-RETURN');"
+# Revocation first: actual refund must wait for the session row then deny.
+PGAPPNAME=rw_fiscal_revoke_first "${PSQL[@]}" -c "set statement_timeout='10s';begin;update public.rw_fiscal_auth_session_fixture_v1 set revoked_at=clock_timestamp() where id='$authsid';select pg_sleep(2);commit;" >"$tmp/fiscal-revoke-first" 2>&1 &
+first=$!
+wait_event rw_fiscal_revoke_first "wait_event='PgSleep'"
+PGAPPNAME=rw_fiscal_refund_second "${PSQL[@]}" -c "set statement_timeout='10s';$vat_rpc" >"$tmp/fiscal-refund-second" 2>&1 &
+second=$!
+wait_event rw_fiscal_refund_second "wait_event_type='Lock' and exists(select 1 from pg_stat_activity blocker where blocker.application_name='rw_fiscal_revoke_first' and blocker.pid=any(pg_blocking_pids(pg_stat_activity.pid)))"
+wait "$first";first=""
+if wait "$second";then cat "$tmp/fiscal-refund-second";exit 1;fi
+second=""
+grep -q 'RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED' "$tmp/fiscal-refund-second"
+test "$("${PSQL[@]}" -Atc "select not exists(select 1 from public.rw_fiscal_approval_consumption_fixture_v1 where request_id='$vat_req') and not exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id='$vat_req') and not exists(select 1 from public.finance_accounting_journals where id='$vat_journal') and (select quantity_on_hand=0 from public.ingredients where id='00000000-0000-0000-0000-000000000051')")" = t
+
+# Re-enable synthetic session only. Refund first: committed effects win;
+# revocation waits for the refund transaction to release its session lock.
+"${PSQL[@]}" -c "update public.rw_fiscal_auth_session_fixture_v1 set revoked_at=null where id='$authsid'"
+PGAPPNAME=rw_fiscal_refund_first "${PSQL[@]}" -c "set statement_timeout='10s';begin;$vat_rpc select pg_sleep(2);commit;" >"$tmp/fiscal-refund-first" 2>&1 &
+first=$!
+wait_event rw_fiscal_refund_first "wait_event='PgSleep'"
+PGAPPNAME=rw_fiscal_revoke_second "${PSQL[@]}" -c "set statement_timeout='10s';update public.rw_fiscal_auth_session_fixture_v1 set revoked_at=clock_timestamp() where id='$authsid'" >"$tmp/fiscal-revoke-second" 2>&1 &
+second=$!
+wait_event rw_fiscal_revoke_second "wait_event_type='Lock' and exists(select 1 from pg_stat_activity blocker where blocker.application_name='rw_fiscal_refund_first' and blocker.pid=any(pg_blocking_pids(pg_stat_activity.pid)))"
+wait "$first";first=""
+wait "$second";second=""
+grep -q '"duplicate": false' "$tmp/fiscal-refund-first"
+"${PSQL[@]}" -c "$vat_rpc" >"$tmp/fiscal-replay"
+grep -q '"duplicate": true' "$tmp/fiscal-replay"
+test "$("${PSQL[@]}" -Atc "select (select count(*) from public.rw_fiscal_approval_consumption_fixture_v1 where request_id='$vat_req' and refund_id='$vat_refund')=1 and (select count(*) from public.rw_vat_refund_fixture_v1 where request_id='$vat_req' and refund_id='$vat_refund')=1 and (select count(*) from public.finance_accounting_journals where id='$vat_journal')=1 and (select quantity_on_hand=6 from public.ingredients where id='00000000-0000-0000-0000-000000000051') and (select revoked_at is not null from public.rw_fiscal_auth_session_fixture_v1 where id='$authsid')")" = t
+echo 'RW FISCAL REFUND / SESSION REVOCATION BOTH ORDERINGS / EXACT CONSUMPTION PASSED (SYNTHETIC)'
+
+# Restore the local clone exactly to the pre-race baseline. The existing
+# settlement suite must not inherit VAT fixture DDL or committed refund effects.
+PGDATABASE=postgres "${PSQL[@]}" -c 'drop database rw_cash_auth_test with (force)'
+PGDATABASE=postgres "${PSQL[@]}" -c 'create database rw_cash_auth_test template rw_fiscal_race_template'
+"${PSQL[@]}" -c "comment on database rw_cash_auth_test is 'rw-cash-auth-disposable-v1'"
+PGDATABASE=postgres "${PSQL[@]}" -c 'drop database rw_fiscal_race_template'
+snapshot_owned=0
+
 
 # Full captured settlement body, scoped same-package explicit-cycle path.
 # Overlay is synthetic, not production trigger/constraint parity.
