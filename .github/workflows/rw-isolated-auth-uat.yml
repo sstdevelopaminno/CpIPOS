@@ -2,8 +2,6 @@ name: RW isolated Auth boundary UAT (local only)
 on:
   pull_request:
     branches: [main]
-    paths:
-      - '.github/workflows/rw-isolated-auth-uat.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - name: Real local Auth and PostgREST boundary smoke (not fiscal integration)
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Real local Auth and scoped fiscal approval (no refund execution)
         shell: bash
         run: |
           set -euo pipefail
@@ -129,7 +130,93 @@ jobs:
           parts[2] = ("B" if parts[2][0]=="A" else "A") + parts[2][1:]
           request(probe, token=".".join(parts), data={}, expected=(401,))
           request(probe, key=service, data={}, expected=(401,403))
+          # Approval integration: use the actual reviewed approval function body
+          # and approval table, with only the Auth lookup and disposable guard
+          # adapted. Prerequisite business rows are synthetic, NOT full schema.
+          import os, uuid
+          source = (Path(os.environ["GITHUB_WORKSPACE"]) / "docs/sql/rw-vat-ledger-refund-fixture.sql").read_text()
+          def section(start, end):
+              assert source.count(start)==1 and source.count(end)==1, "Fiscal source drift"
+              return source[source.index(start):source.index(end,source.index(start))]
+          approval_ddl = section("create table public.rw_fiscal_approval_fixture_v1(", "alter table public.rw_fiscal_auth_session_fixture_v1 enable row level security;")
+          body = section("create function public.rw_approve_fiscal_refund_fixture_v1(", "revoke all on function public.rw_approve_fiscal_refund_fixture_v1(")
+          def exact(text, old, new):
+              assert text.count(old)==1, "Fiscal adaptation source drift"
+              return text.replace(old,new,1)
+          # Keep approval evidence if GoTrue deletes its session during logout.
+          # Do not use a FK with cascading deletion or block GoTrue logout.
+          approval_ddl = exact(approval_ddl,"auth_session_id uuid not null references public.rw_fiscal_auth_session_fixture_v1(id)","auth_session_id uuid not null")
+          body = exact(body,"sess public.rw_fiscal_auth_session_fixture_v1%rowtype","sess auth.sessions%rowtype")
+          body = exact(body,"current_database()<>'rw_cash_auth_test'","current_database()<>'postgres'")
+          body = exact(body,"'rw-cash-auth-disposable-v1'","'rw-real-auth-uat-disposable-v1'")
+          body = exact(body,"principal:=(claims->>'sub')::uuid;","principal:=auth.uid();")
+          body = exact(body,"select * into sess from public.rw_fiscal_auth_session_fixture_v1 where id=auth_sid and user_id=principal and revoked_at is null and expires_at>clock_timestamp() and aal='aal2' for share;","select * into sess from auth.sessions where id=auth_sid and user_id=principal and (not_after is null or not_after>clock_timestamp()) and aal::text='aal2' for share;")
+          body = exact(body,"least(sess.expires_at,clock_timestamp()+interval '5 minutes')","least(coalesce(sess.not_after,'infinity'::timestamptz),to_timestamp((claims->>'exp')::double precision),clock_timestamp()+interval '5 minutes')")
+          # The marker is created only after the local endpoint checks above.
+          sql("""
+          comment on database postgres is 'rw-real-auth-uat-disposable-v1';
+          create schema if not exists app;
+          create table public.tenants(id uuid primary key,is_active boolean not null);
+          create table public.branches(id uuid primary key,tenant_id uuid not null references public.tenants(id),is_active boolean not null);
+          create table public.users_profiles(id uuid primary key,is_active boolean not null);
+          create table public.user_branch_roles(tenant_id uuid not null,branch_id uuid not null,user_id uuid not null,role text not null,primary key(tenant_id,branch_id,user_id));
+          create table public.rw_credit_note_review_fixture_v1(tenant_id uuid not null,branch_id uuid not null,request_id uuid not null,draft_id uuid not null,invoice_id uuid not null,actor_id uuid not null,session_id uuid not null,snapshot jsonb not null,snapshot_hash text not null,primary key(tenant_id,branch_id,request_id));
+          alter table public.tenants enable row level security;
+          alter table public.branches enable row level security;
+          alter table public.users_profiles enable row level security;
+          alter table public.user_branch_roles enable row level security;
+          alter table public.rw_credit_note_review_fixture_v1 enable row level security;
+          revoke all on public.tenants,public.branches,public.users_profiles,public.user_branch_roles,public.rw_credit_note_review_fixture_v1 from public,anon,authenticated,service_role;
+          """ + approval_ddl + """
+          alter table public.rw_fiscal_approval_fixture_v1 enable row level security;
+          revoke all on public.rw_fiscal_approval_fixture_v1 from public,anon,authenticated,service_role;
+          create function app.rw_auth_uat_forbid_mutation() returns trigger language plpgsql set search_path=pg_catalog as $$ begin raise exception 'RW_APPROVAL_IMMUTABLE';end $$;
+          revoke all on function app.rw_auth_uat_forbid_mutation() from public,anon,authenticated,service_role;
+          create trigger rw_auth_uat_approval_immutable before update or delete on public.rw_fiscal_approval_fixture_v1 for each row execute function app.rw_auth_uat_forbid_mutation();
+          """ + body + """
+          revoke all on function public.rw_approve_fiscal_refund_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text) from public,anon,authenticated,service_role;
+          grant execute on function public.rw_approve_fiscal_refund_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text) to authenticated;
+          notify pgrst,'reload schema';
+          """)
+          # Token is only decoded for test assertions after real gateway acceptance.
+          claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1]+"="*((-len(token.split(".")[1]))%4)))
+          accountant = str(uuid.UUID(claims["sub"]))
+          sid = str(uuid.UUID(claims["session_id"]))
+          assert claims["aal"]=="aal2"
+          tenant, branch, actor, req, draft, invoice, refund, cn, journal, self_req, self_draft, self_invoice, other_branch = [str(uuid.uuid4()) for _ in range(13)]
+          digest_hex = hashlib.sha256(b"local-auth-fiscal-approval-fixture").hexdigest()
+          sql(f"""
+          insert into public.tenants values ('{tenant}',true);
+          insert into public.branches values ('{branch}','{tenant}',true),('{other_branch}','{tenant}',true);
+          insert into public.users_profiles values ('{accountant}',true),('{actor}',true);
+          insert into public.user_branch_roles values ('{tenant}','{branch}','{accountant}','accountant');
+          insert into public.rw_credit_note_review_fixture_v1 values
+            ('{tenant}','{branch}','{req}','{draft}','{invoice}','{actor}','{sid}','{{"proposedRefundMinor":3371}}','{digest_hex}'),
+            ('{tenant}','{branch}','{self_req}','{self_draft}','{self_invoice}','{accountant}','{sid}','{{"proposedRefundMinor":3371}}','{digest_hex}');
+          """)
+          endpoint = "/rest/v1/rpc/rw_approve_fiscal_refund_fixture_v1"
+          payload = dict(p_tenant=tenant,p_branch=branch,p_request=req,p_draft=draft,p_invoice=invoice,p_refund=refund,p_credit_note=cn,p_journal=journal,p_hash=digest_hex,p_evidence="SYNTHETIC-AUTH-APPROVAL")
+          def denied(changed, message):
+              result = request(endpoint, token=token, data=changed, expected=(400,403))
+              assert result.get("message")==message, "Unexpected fiscal denial"
+          request(endpoint,data=payload,expected=(401,403))
+          request(endpoint,key=service,data=payload,expected=(401,403))
+          request(endpoint,token=aal1,data=payload,expected=(400,401,403))
+          denied(dict(payload,p_hash="0"*64),"RW_FISCAL_APPROVAL_SCOPE_CONFLICT")
+          denied(dict(payload,p_branch=other_branch),"RW_FISCAL_APPROVER_FORBIDDEN")
+          denied(dict(payload,p_request=self_req,p_draft=self_draft,p_invoice=self_invoice),"RW_FISCAL_APPROVAL_SCOPE_CONFLICT")
+          assert sql("select count(*) from public.rw_fiscal_approval_fixture_v1;")=="0"
+          approved = str(uuid.UUID(request(endpoint,token=token,data=payload)))
+          assert sql(f"select count(*) from public.rw_fiscal_approval_fixture_v1 where id='{approved}' and tenant_id='{tenant}' and branch_id='{branch}' and accountant_id='{accountant}' and actor_id='{actor}' and auth_session_id='{sid}' and amount_minor=3371 and draft_hash='{digest_hex}' and refund_id='{refund}' and expires_at<=to_timestamp({int(claims['exp'])});")=="1"
+          # Real live-session check for a persisted approval; no money or stock writes.
+          def valid_approval_session():
+              return sql(f"select exists(select 1 from public.rw_fiscal_approval_fixture_v1 a join auth.sessions s on s.id=a.auth_session_id and s.user_id=a.accountant_id where a.id='{approved}' and a.expires_at>clock_timestamp() and s.aal::text='aal2' and (s.not_after is null or s.not_after>clock_timestamp()));")
+          assert valid_approval_session()=="t"
+          print("RW REAL MFA JWT / ACTUAL APPROVAL BODY ADAPTATION / ACCOUNTANT SCOPE / IMMUTABLE APPROVAL RECORD PASSED")
           request("/auth/v1/logout?scope=local", token=token, expected=(200,204))
           request(probe, token=token, data={}, expected=(401,403))
+          assert valid_approval_session()=="f", "Persisted approval remained eligible after logout"
+          assert sql(f"select count(*) from public.rw_fiscal_approval_fixture_v1 where id='{approved}';")=="1", "Logout destroyed approval evidence"
+          print("RW REAL AUTH LOGOUT / PERSISTED APPROVAL SESSION INVALIDATION PASSED (NO REFUND EXECUTION)")
           print("RW LOCAL REAL AUTH / MFA AAL2 / JWT SIGNATURE / LOGOUT SESSION BOUNDARY PASSED (PROBE ONLY)")
           PY
