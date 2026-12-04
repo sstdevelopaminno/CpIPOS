@@ -1,0 +1,135 @@
+name: RW isolated Auth boundary UAT (local only)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/rw-isolated-auth-uat.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-auth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Real local Auth and PostgREST boundary smoke (not fiscal integration)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOST PGHOSTADDR PGDATABASE PGSERVICE PGPASSWORD
+          work="$(mktemp -d "$RUNNER_TEMP/rw-auth-uat.XXXXXX")"
+          cd "$work"
+          cli=(npx --yes supabase@2.122.1)
+          cleanup() {
+            "${cli[@]}" stop --no-backup >"$work/stop.log" 2>&1 || true
+            cd "$RUNNER_TEMP"
+            rm -rf "$work"
+          }
+          trap cleanup EXIT
+          "${cli[@]}" --version
+          "${cli[@]}" init
+          # Fresh init in runner temp: no repository migration, seed, linked ref or secrets.
+          test ! -e supabase/.temp/project-ref
+          sed -i 's/^project_id = .*/project_id = "rw_auth_uat_local"/' supabase/config.toml
+          sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml
+          grep -q '^major_version = 17$' supabase/config.toml
+          # Enable TOTP if the generated config contains these flags.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("supabase/config.toml")
+          s = p.read_text()
+          header = "[auth.mfa.totp]"
+          if header in s:
+              a, b = s.split(header, 1)
+              import re
+              b = re.sub(r"(?m)^enroll_enabled = false$", "enroll_enabled = true", b, count=1)
+              b = re.sub(r"(?m)^verify_enabled = false$", "verify_enabled = true", b, count=1)
+              p.write_text(a + header + b)
+          else:
+              p.write_text(s + "\n[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n")
+          PY
+          "${cli[@]}" start >"$work/start.log" 2>&1 || { echo 'Local Supabase start failed (raw output withheld to avoid credentials)'; exit 1; }
+          "${cli[@]}" status -o json >"$work/status.json" 2>"$work/status.err"
+          python3 - <<'PY'
+          import base64, hashlib, hmac, json, secrets, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
+          from pathlib import Path
+
+          cfg = json.loads(Path("status.json").read_text())
+          api = cfg["API_URL"].rstrip("/")
+          db = cfg["DB_URL"]
+          # Refuse any hosted service; no redirects, no external credentials.
+          assert api == "http://127.0.0.1:54321", "Unexpected local API endpoint"
+          u = urllib.parse.urlsplit(db)
+          assert u.scheme in ("postgres", "postgresql") and u.hostname == "127.0.0.1" and u.port == 54322 and u.path == "/postgres", "Unexpected DB endpoint"
+          anon, service = cfg["ANON_KEY"], cfg["SERVICE_ROLE_KEY"]
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+          def request(path, *, token=None, key=None, data=None, method="POST", expected=(200,)):
+              req = urllib.request.Request(api + path, data=None if data is None else json.dumps(data).encode(), headers={"apikey": key or anon, "Authorization": "Bearer " + (token or key or anon), "Content-Type": "application/json"}, method=method)
+              try:
+                  with opener.open(req, timeout=20) as resp:
+                      status, raw = resp.status, resp.read()
+              except urllib.error.HTTPError as exc:
+                  status, raw = exc.code, exc.read()
+              assert status in expected, f"{path}: unexpected HTTP {status}"
+              return json.loads(raw) if raw else None
+          def sql(text):
+              result = subprocess.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-At", db], input=text, text=True, capture_output=True, timeout=20)
+              assert result.returncode == 0, "Local SQL failed (output withheld)"
+              return result.stdout.strip()
+          assert sql("select current_setting('server_version_num')::int/10000;") == "17"
+          # Deliberately isolated probe: authentic gateway claims and session lookup.
+          # No financial operations, no service role RPC permission, no production migrations.
+          sql("""
+          create function public.rw_auth_uat_probe()
+          returns boolean language plpgsql security definer
+          set search_path=pg_catalog as $probe$
+          begin
+            if auth.uid() is null or auth.jwt()->>'aal' is distinct from 'aal2'
+            then raise exception 'RW_AUTH_UAT_AAL_REQUIRED' using errcode='42501';end if;
+            perform 1 from auth.sessions s
+             where s.id=(auth.jwt()->>'session_id')::uuid and s.user_id=auth.uid()
+               and s.aal::text='aal2' and (s.not_after is null or s.not_after>clock_timestamp())
+             for share;
+            if not found then raise exception 'RW_AUTH_UAT_SESSION_REQUIRED' using errcode='42501';end if;
+            return true;
+          end $probe$;
+          revoke all on function public.rw_auth_uat_probe() from public,anon,authenticated,service_role;
+          grant execute on function public.rw_auth_uat_probe() to authenticated;
+          notify pgrst,'reload schema';
+          """)
+          email = "rw-auth-" + secrets.token_hex(8) + "@example.invalid"
+          password = secrets.token_urlsafe(32)
+          request("/auth/v1/admin/users", key=service, data={"email":email,"password":password,"email_confirm":True}, expected=(200,201))
+          session = request("/auth/v1/token?grant_type=password", data={"email":email,"password":password})
+          aal1 = session["access_token"]
+          probe = "/rest/v1/rpc/rw_auth_uat_probe"
+          # No token and insufficient assurance must be denied.
+          request(probe, data={}, expected=(401,403))
+          request(probe, token=aal1, data={}, expected=(403,))
+          factor = request("/auth/v1/factors", token=aal1, data={"factor_type":"totp","friendly_name":"synthetic-local-only"}, expected=(200,201))
+          fid = factor["id"]
+          secret = factor["totp"]["secret"]
+          # Avoid a TOTP rollover during challenge verification.
+          if time.time() % 30 > 25:
+              time.sleep(6)
+          challenge = request(f"/auth/v1/factors/{fid}/challenge", token=aal1, data={})
+          key = base64.b32decode(secret.upper() + "="*((-len(secret))%8))
+          digest = hmac.new(key, struct.pack(">Q", int(time.time())//30), hashlib.sha1).digest()
+          offset = digest[-1] & 15
+          code = str((struct.unpack(">I", digest[offset:offset+4])[0] & 0x7fffffff)%1000000).zfill(6)
+          verified = request(f"/auth/v1/factors/{fid}/verify", token=aal1, data={"challenge_id":challenge["id"],"code":code})
+          token = verified["access_token"]
+          assert request(probe, token=token, data={}) is True, "Verified AAL2 rejected"
+          # Change signature without changing payload: gateway must reject.
+          parts = token.split(".")
+          parts[2] = ("B" if parts[2][0]=="A" else "A") + parts[2][1:]
+          request(probe, token=".".join(parts), data={}, expected=(401,))
+          request(probe, key=service, data={}, expected=(401,403))
+          request("/auth/v1/logout?scope=local", token=token, expected=(200,204))
+          request(probe, token=token, data={}, expected=(401,403))
+          print("RW LOCAL REAL AUTH / MFA AAL2 / JWT SIGNATURE / LOGOUT SESSION BOUNDARY PASSED (PROBE ONLY)")
+          PY
