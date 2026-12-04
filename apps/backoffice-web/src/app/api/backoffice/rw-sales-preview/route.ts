@@ -7,6 +7,7 @@ import {rwSalesPreviewAllowed} from "@/lib/retail-wholesale/sales-preview-policy
 import {mapCatalogRule} from "@/lib/retail-wholesale/sales-preview";
 import {parseRwPriceConfig,mergeRwPriceConfig,rwUuid} from "@/lib/retail-wholesale/canonical-boundary";
 import {ok,fail} from "@/lib/http";
+import {parseRwCreditSave,parseRwCreditFulfill,parseRwArPayment} from "@/lib/retail-wholesale/credit-receivable";
 import {parseRwQuotationCreate,parseRwQuotationConvert} from "@/lib/retail-wholesale/quotation";
 import {parseRwPromotionConfig,parseRwMemberSearch,parseRwMemberSearchResults} from "@/lib/retail-wholesale/promotion-persistence";
 import {parseRwTierSave,RW_TIER_KEY} from "@/lib/retail-wholesale/tier-persistence";
@@ -27,6 +28,14 @@ async function scope(){
 export async function GET(req:Request){try{
  const {a,db,t,b}=await scope();
  const url=new URL(req.url),view=url.searchParams.get("view")??"catalog";
+ if(["credit-account","receivable","ar-aging"].includes(view)){
+  if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
+  let id:string|null=null;
+  if(view!=="ar-aging"){try{id=rwUuid(url.searchParams.get("id")).toLowerCase();}catch{throw new BoundaryError("RW_INVALID_ID",422);}}
+  const result=view==="ar-aging"?await db.rpc("rw_ar_aging_candidate",{t,b,a:a.userId}):view==="credit-account"?await db.rpc("rw_credit_account_read_candidate",{t,b,a:a.userId,m:id}):await db.rpc("rw_receivable_read_candidate",{t,b,a:a.userId,p_id:id});
+  if(result.error||!result.data||result.data.checkoutEnabled!==false)throw new BoundaryError("RW_AR_UNAVAILABLE",503);
+  return nc(ok(result.data));
+ }
  if(view==="quotation"){
   if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
   let id:string;try{id=rwUuid(url.searchParams.get("id"));}catch{throw new BoundaryError("RW_INVALID_ID",422);}
@@ -84,6 +93,22 @@ export async function POST(req:Request){try{
  let raw="",bytes=0;const decoder=new TextDecoder("utf-8",{fatal:true});
  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>maxBytes){await reader.cancel();throw new BoundaryError("RW_INVALID_INPUT",422);}raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{reader.releaseLock();}
  let payload:unknown;try{payload=JSON.parse(raw);}catch{throw new BoundaryError("RW_INVALID_INPUT",422);}
+ if(documentView==="credit-save"||documentView==="credit-fulfill"||documentView==="ar-payment"){
+  let result;
+  if(documentView==="credit-save"){
+   let x;try{x=parseRwCreditSave(payload);}catch{throw new BoundaryError("RW_AR_INVALID",422);}
+   result=await db.rpc("rw_credit_account_save_candidate",{t,b,a:a.userId,m:x.memberId,p_revision:x.revision,p_limit:x.limitMinor,p_days:x.termDays,p_enabled:x.enabled});
+  }else if(documentView==="credit-fulfill"){
+   let x;try{x=parseRwCreditFulfill(payload);}catch{throw new BoundaryError("RW_AR_INVALID",422);}
+   result=await db.rpc("rw_credit_fulfill_candidate",{t,b,a:a.userId,p_id:x.id,p_revision:x.revision,p_evidence:x.evidence});
+  }else{
+   let x;try{x=parseRwArPayment(payload);}catch{throw new BoundaryError("RW_AR_INVALID",422);}
+   result=await db.rpc("rw_receivable_pay_candidate",{t,b,a:a.userId,p_id:x.id,p_request:x.requestId,p_amount:x.amountMinor,p_method:x.method,p_evidence:x.evidence});
+  }
+  if(result.error){const code=result.error.message?.split("\n")[0]??"";if(["RW_CREDIT_LIMIT_EXCEEDED","RW_CREDIT_DISABLED","RW_CREDIT_CONFLICT","RW_CREDIT_ISSUE_CONFLICT","RW_CREDIT_MEMBER_DENIED","RW_CREDIT_ORDER_NOT_RESERVED","RW_AR_PAYMENT_CONFLICT","RW_AR_OVERPAYMENT","RW_AR_EVIDENCE_DUPLICATE","RW_AR_NOT_FOUND"].includes(code))throw new BoundaryError(code,409);throw new BoundaryError("RW_AR_UNAVAILABLE",503);}
+  if(!result.data||result.data.checkoutEnabled!==false)throw new BoundaryError("RW_AR_UNAVAILABLE",503);
+  return nc(ok(result.data));
+ }
  if(documentView==="quotation-accept"||documentView==="order-lifecycle"){
   const v=payload as Record<string,unknown>|null;
   const keys=documentView==="quotation-accept"?["id","evidence"]:["id","action","evidence"];
