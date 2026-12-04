@@ -1,5 +1,10 @@
 \set ON_ERROR_STOP on
+\if :{?rw_fiscal_race_seed}
+\else
+\set rw_fiscal_race_seed false
+\endif
 begin;
+select set_config('rw.fixture_fiscal_race_seed', :'rw_fiscal_race_seed', true);
 \ir ../rw-cash-vat-writer-fixture.sql
 \ir ../../../supabase/migrations/20260825072057_pos_tax_invoice_registry_v1.sql
 \ir ../rw-cash-credit-note-review-fixture.sql
@@ -170,6 +175,14 @@ begin
  begin perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');raise exception 'SYNTHETIC_ROLLBACK';exception when others then if sqlerrm<>'SYNTHETIC_ROLLBACK' then raise;end if;end;
  if exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id=req) or exists(select 1 from public.finance_accounting_journals where id=refundj) or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>0 then raise exception 'RW_VAT_REFUND_ROLLBACK';end if;
  if exists(select 1 from public.rw_fiscal_approval_consumption_fixture_v1 where approval_id=approval) then raise exception 'RW_FISCAL_CONSUMPTION_ROLLBACK';end if;
+ -- Only the localhost marked clone runner may commit the already validated
+ -- pre-refund synthetic sale/approval for the multi-connection test.
+ if current_setting('rw.fixture_fiscal_race_seed',true)='true' then
+  if exists(select 1 from public.rw_fiscal_approval_consumption_fixture_v1 where approval_id=approval)
+   or not exists(select 1 from public.rw_fiscal_approval_fixture_v1 where id=approval and expires_at>clock_timestamp())
+  then raise exception 'RW_FISCAL_RACE_SEED_INVALID';end if;
+  return;
+ end if;
  if not(public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN') @> '{"status":"synthetic_refund_recorded","duplicate":false}') then raise exception 'RW_VAT_REFUND';end if;
  if not(public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN') @> '{"duplicate":true}') then raise exception 'RW_VAT_REFUND_REPLAY';end if;
  if not exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id=req and issued_snapshot->>'approvalId'=approval::text) or (select count(*) from public.rw_fiscal_approval_fixture_v1 where request_id=req)<>1 then raise exception 'RW_FISCAL_APPROVAL_CONSUMPTION';end if;
@@ -197,5 +210,10 @@ begin
  exception when check_violation then if sqlerrm not like '%rw_fiscal_issuance_candidate_empty_fence%' then raise;end if;end;
  if has_function_privilege('service_role','public.rw_refund_vat_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text)','execute') then raise exception 'RW_VAT_REFUND_ACL';end if;
 end $test$;
+\if :rw_fiscal_race_seed
+commit;
+select 'RW FISCAL RACE PRE-REFUND SEED COMMITTED IN DISPOSABLE CLONE';
+\else
 rollback;
 select 'RW ACTUAL SIGNATURE VAT WRITER / HISTORICAL REPLAY / ATOMIC RECOVERY FIXTURE PASSED';
+\endif
