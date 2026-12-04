@@ -105,6 +105,7 @@ begin
 end $test$;
 \if :{?rw_commit_clone}
 \else
+\ir rw-native-tier-checkout-assertions.sql
 \ir rw-cash-intent-reconciliation-fence-assertions.sql
 \endif
 \if :{?rw_commit_clone}
