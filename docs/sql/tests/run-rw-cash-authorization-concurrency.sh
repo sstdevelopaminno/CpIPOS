@@ -916,12 +916,45 @@ begin
   perform public.settle_subscription_payment(req,a,'SYNTHETIC-RW-CUSTOM-WRONG',clock_timestamp(),100,'Fixture');
   raise exception 'EXPECTED_FAILURE';
  exception when others then if sqlerrm<>'verified_amount_mismatch' then raise;end if;end;
+
+ -- First reproduce the captured production body's UTC date-cast discrepancy.
+ -- Roll back the entire original settlement, never weaken the price assertion.
+ perform set_config('TimeZone','UTC',true);
+ begin
+  v_result:=public.settle_subscription_payment(req,a,'SYNTHETIC-RW-CUSTOM-UTC-BASELINE',clock_timestamp(),80,'Fixture');
+  sid:=(v_result->>'settlement_id')::uuid;
+  if not exists(select 1 from public.tenant_subscription_settlements where id=sid and period_start=start_day-1 and period_end=end_day-1)
+     or not exists(select 1 from public.tenant_subscription_contracts where tenant_id=t and status='active' and amount_per_cycle=80) then
+   raise exception 'RW_UTC_BASELINE_REPRODUCTION_FAILED';
+  end if;
+  raise exception 'RW_EXPECTED_UTC_BASELINE_ROLLBACK';
+ exception when others then if sqlerrm<>'RW_EXPECTED_UTC_BASELINE_ROLLBACK' then raise;end if;end;
+ if exists(select 1 from public.tenant_subscription_settlements where payment_request_id=req) or not exists(select 1 from public.tenant_billing_cycles where id=c and status='open' and amount_paid=0) then raise exception 'RW_UTC_BASELINE_ROLLBACK_FAILED';end if;
+ raise notice 'RW CAPTURED SETTLEMENT UTC PERIOD / PROMOTION REGRESSION REPRODUCED';
+
+ -- Candidate-only correction of all business-date projections. The captured
+ -- source file remains unchanged; no tracked migration or production change.
+ declare
+  body text:=pg_get_functiondef('public.settle_subscription_payment(uuid,uuid,text,timestamptz,numeric,text)'::regprocedure);
+ begin
+  if (length(body)-length(replace(body,'v_base::date','')))/length('v_base::date')<>4
+     or (length(body)-length(replace(body,'v_new_expiry::date','')))/length('v_new_expiry::date')<>4 then
+   raise exception 'RW_SETTLEMENT_DATE_PATCH_SOURCE_DRIFT';
+  end if;
+  execute replace(replace(body,'v_base::date','(v_base at time zone ''Asia/Bangkok'')::date'),'v_new_expiry::date','(v_new_expiry at time zone ''Asia/Bangkok'')::date');
+ end;
  v_result:=public.settle_subscription_payment(req,a,'SYNTHETIC-RW-CUSTOM-PROMO',clock_timestamp(),80,'Fixture');
  if not(v_result @> '{"already_settled":false}') then raise exception 'RW_CUSTOM_SETTLEMENT';end if;
  sid:=(v_result->>'settlement_id')::uuid;rid:=(v_result->>'receipt_id')::uuid;
  select id into strict v_contract from public.tenant_subscription_contracts where tenant_id=t and status='active';
  if not exists(select 1 from public.tenant_subscription_contracts where id=v_contract and max_branches=3 and branch_limit=3 and max_devices=4 and terminal_limit_per_branch=4 and max_users=9 and amount_per_cycle=100 and metadata->'sales_modes'->>'retail_wholesale'='true' and metadata->'last_tenant_discount_settlement'->>'discount_id'=discount::text) then raise exception 'RW_CUSTOM_LIMITS_OR_PROMOTION_BASE';end if;
  if not exists(select 1 from public.tenant_billing_cycles where id=c and status='paid' and amount_paid=80 and amount_due=80) then raise exception 'RW_DISCOUNTED_CYCLE';end if;
+ if not exists(select 1 from public.tenant_subscription_settlements where id=sid and period_start=start_day and period_end=end_day and amount_received=80)
+    or not exists(select 1 from public.tenant_subscription_receipts where id=rid and package_snapshot->>'period_start'=start_day::text and package_snapshot->>'period_end'=end_day::text)
+    or v_result->>'period_start' is distinct from start_day::text or v_result->>'period_end' is distinct from end_day::text then raise exception 'RW_SETTLEMENT_BUSINESS_DATE_INTEGRITY';end if;
+ if not(public.settle_subscription_payment(req,a,'SYNTHETIC-RW-CUSTOM-PROMO',clock_timestamp(),80,'Fixture') @> jsonb_build_object('already_settled',true,'settlement_id',sid,'receipt_id',rid))
+    or (select count(*) from public.tenant_subscription_settlements where payment_request_id=req)<>1 or (select count(*) from public.tenant_subscription_receipts where payment_request_id=req)<>1 then raise exception 'RW_CUSTOM_PROMO_REPLAY';end if;
+
  select to_jsonb(s) into strict settlement_before from public.tenant_subscription_settlements s where id=sid;
  select to_jsonb(r) into strict receipt_before from public.tenant_subscription_receipts r where id=rid and amount=80;
  -- Admin period correction must annotate, not rewrite the financial snapshots.
