@@ -32,7 +32,12 @@ export async function GET(req:Request){try{
   let id:string;try{id=rwUuid(url.searchParams.get("id"));}catch{throw new BoundaryError("RW_INVALID_ID",422);}
   const result=await db.rpc("rw_quotation_read_candidate",{t,b,a:a.userId,p_id:id});
   if(result.error)throw new BoundaryError("RW_QUOTATION_READ_FAILED",409);
-  return nc(ok(result.data));
+  if(result.data?.salesOrder){
+   const state=await db.rpc("rw_order_lifecycle_state_candidate",{t,b,a:a.userId,p_id:id});
+   if(state.error||!state.data)throw new BoundaryError("RW_ORDER_STATE_UNAVAILABLE",503);
+   return nc(ok({...result.data,lifecycle:state.data}));
+  }
+  return nc(ok({...result.data,lifecycle:null}));
  }
  if(view==="promotion-config"){
   const result=await db.rpc("rw_promotion_config_read_candidate",{t,b,a:a.userId});
@@ -79,6 +84,16 @@ export async function POST(req:Request){try{
  let raw="",bytes=0;const decoder=new TextDecoder("utf-8",{fatal:true});
  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>maxBytes){await reader.cancel();throw new BoundaryError("RW_INVALID_INPUT",422);}raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{reader.releaseLock();}
  let payload:unknown;try{payload=JSON.parse(raw);}catch{throw new BoundaryError("RW_INVALID_INPUT",422);}
+ if(documentView==="quotation-accept"||documentView==="order-lifecycle"){
+  const v=payload as Record<string,unknown>|null;
+  const keys=documentView==="quotation-accept"?["id","evidence"]:["id","action","evidence"];
+  if(!v||typeof v!=="object"||Array.isArray(v)||Object.keys(v).length!==keys.length||keys.some(k=>!Object.hasOwn(v,k))||typeof v.evidence!=="string"||v.evidence.trim().length<3||v.evidence.trim().length>300)throw new BoundaryError("RW_DOCUMENT_ACTION_INVALID",422);
+  let id:string;try{id=rwUuid(v.id);}catch{throw new BoundaryError("RW_DOCUMENT_ACTION_INVALID",422);}
+  if(documentView==="order-lifecycle"&&!(["reserve","release","fulfill"] as unknown[]).includes(v.action))throw new BoundaryError("RW_DOCUMENT_ACTION_INVALID",422);
+  const result=documentView==="quotation-accept"?await db.rpc("rw_quotation_accept_candidate",{t,b,a:a.userId,p_id:id,p_evidence:v.evidence.trim()}):await db.rpc("rw_order_lifecycle_candidate",{t,b,a:a.userId,p_id:id,p_action:v.action,p_evidence:v.evidence.trim()});
+  if(result.error||!result.data||result.data.checkoutEnabled!==false||result.data.quotationId!==id)throw new BoundaryError("RW_DOCUMENT_ACTION_UNCONFIRMED",409);
+  return nc(ok(result.data));
+ }
  if(documentView==="quotation-create"||documentView==="quotation-convert"){
   let result;
   if(documentView==="quotation-create"){
