@@ -99,7 +99,7 @@ begin
 end $q$;
 create function public.rw_quotation_convert_candidate(t uuid,b uuid,a uuid,p_id uuid)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public set lock_timeout='3s' as $so$
-declare q public.rw_quotation_candidate%rowtype;o public.rw_sales_order_candidate%rowtype;result jsonb;member uuid;rev integer;pol public.rw_canonical_test_fiscal_policy%rowtype;
+declare q public.rw_quotation_candidate%rowtype;o public.rw_sales_order_candidate%rowtype;result jsonb;member uuid;rev integer;pol public.rw_canonical_test_fiscal_policy%rowtype;line jsonb;
 begin
  perform public.rw_promotion_scope_candidate(t,b,a,true);
  if current_database()<>'rw_warehouse_test' or p_id is null then raise exception 'RW_QUOTATION_INVALID';end if;
@@ -119,7 +119,11 @@ begin
  end if;
  select * into pol from public.rw_canonical_test_fiscal_policy where tenant_id=t and (branch_id=b or branch_id is null) order by (branch_id is not null) desc limit 1 for share;
  if not found or pol.id<>(q.request->>'policyId')::uuid or pol.revision<>(q.request->>'policyRevision')::bigint then raise exception 'RW_QUOTATION_POLICY_CONFLICT';end if;
- if exists(select 1 from jsonb_array_elements(q.request->'lines') l where not exists(select 1 from public.products p where p.id=(l->>'product_id')::uuid and p.tenant_id=t and p.branch_id=b and p.is_active and p.deleted_at is null and p.updated_at=(l->>'revision')::timestamptz)) then raise exception 'RW_CATALOG_CONFLICT';end if;
+ for line in select value from jsonb_array_elements(q.request->'lines') order by (value->>'product_id')::uuid loop
+  perform 1 from public.products p where p.id=(line->>'product_id')::uuid and p.tenant_id=t and p.branch_id=b and p.is_active and p.deleted_at is null and p.updated_at=(line->>'revision')::timestamptz for share;
+  if not found then raise exception 'RW_CATALOG_CONFLICT';end if;
+ end loop;
+ if q.expires_at<=clock_timestamp() then raise exception 'RW_QUOTATION_EXPIRED';end if;
  result:=jsonb_build_object('quotationId',p_id,'salesOrderNo','SO-'||p_id::text,'status','pending_fulfillment','quotation',q.snapshot,'createdAt',clock_timestamp(),'checkoutEnabled',false,'stockReserved',false,'paymentRecorded',false);
  insert into public.rw_sales_order_candidate(tenant_id,branch_id,quotation_id,actor_id,snapshot) values(t,b,p_id,a,result);
  return result||jsonb_build_object('duplicate',false);
