@@ -1,5 +1,5 @@
 -- Disposable rehearsal only. No production migration or checkout writer.
-do $$begin if not (current_database()='rw_warehouse_test' or (current_database()='rw_cash_auth_test' and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database())='rw-cash-auth-disposable-v1')) or inet_server_addr() is null then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end$$;
+do $$begin if not (current_database()='rw_warehouse_test' or (current_database()='rw_cash_auth_test' and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is not distinct from 'rw-cash-auth-disposable-v1')) or inet_server_addr() is null then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end$$;
 create table public.rw_promotion_config_candidate(
  tenant_id uuid not null references public.tenants(id),
  branch_id uuid not null references public.branches(id),
@@ -17,7 +17,7 @@ grant select,insert,update on public.rw_promotion_config_candidate to service_ro
 create function public.rw_promotion_scope_candidate(t uuid,b uuid,a uuid,owner_only boolean)
 returns void language plpgsql security invoker set search_path=pg_catalog,public as $scope$
 begin
- if not (current_database()='rw_warehouse_test' or (current_database()='rw_cash_auth_test' and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database())='rw-cash-auth-disposable-v1')) or inet_server_addr() is null or current_user<>'service_role' then raise exception 'RW_FORBIDDEN';end if;
+ if not (current_database()='rw_warehouse_test' or (current_database()='rw_cash_auth_test' and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is not distinct from 'rw-cash-auth-disposable-v1')) or inet_server_addr() is null or current_user<>'service_role' then raise exception 'RW_FORBIDDEN';end if;
  perform public.rw_require_live_actor_v1(t,b,a,owner_only);
  if not exists(select 1 from public.rw_live_branch_release where tenant_id=t and branch_id=b and stage='readiness' and catalog_enabled) then raise exception 'RW_PROMOTION_NOT_ENABLED';end if;
 end $scope$;
@@ -93,3 +93,18 @@ begin
 end $ctx$;
 revoke all on function public.rw_promotion_scope_candidate(uuid,uuid,uuid,boolean),public.rw_promotion_config_save_candidate(uuid,uuid,uuid,integer,jsonb,jsonb,jsonb),public.rw_promotion_config_read_candidate(uuid,uuid,uuid),public.rw_promotion_quote_context_candidate(uuid,uuid,uuid,uuid,integer) from public,anon,authenticated,service_role;
 grant execute on function public.rw_promotion_scope_candidate(uuid,uuid,uuid,boolean),public.rw_promotion_config_save_candidate(uuid,uuid,uuid,integer,jsonb,jsonb,jsonb),public.rw_promotion_config_read_candidate(uuid,uuid,uuid),public.rw_promotion_quote_context_candidate(uuid,uuid,uuid,uuid,integer) to service_role;
+
+create function public.rw_promotion_member_search_candidate(t uuid,b uuid,a uuid,p_kind text,p_query text)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $search$
+declare result jsonb;
+begin
+ perform public.rw_promotion_scope_candidate(t,b,a,false);
+ if p_kind is null or p_kind not in ('name','phone') or p_query is null or p_query<>btrim(p_query) or length(p_query) not between 2 and 80 or (p_kind='phone' and p_query !~ '^[0-9]{7,15}$') then raise exception 'RW_MEMBER_SEARCH_INVALID';end if;
+ select coalesce(jsonb_agg(jsonb_build_object('id',x.id,'name',x.name,'phoneLast4',right(regexp_replace(coalesce(x.phone,''),'[^0-9]','','g'),4)) order by x.name,x.id),'[]') into result from
+ (select id,name,phone from public.mobile_members where tenant_id=t and branch_id=b and status='active' and deleted_at is null and
+ ((p_kind='name' and left(lower(name),length(p_query))=lower(p_query)) or (p_kind='phone' and regexp_replace(coalesce(phone,''),'[^0-9]','','g')=p_query))
+ order by name,id limit 20) x;
+ return result;
+end $search$;
+revoke all on function public.rw_promotion_member_search_candidate(uuid,uuid,uuid,text,text) from public,anon,authenticated,service_role;
+grant execute on function public.rw_promotion_member_search_candidate(uuid,uuid,uuid,text,text) to service_role;
