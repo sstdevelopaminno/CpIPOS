@@ -40,10 +40,32 @@ begin
  if not found or rev<=p_revision then raise exception 'RW_PRICE_CONFLICT';end if;
  return jsonb_build_object('id',p.id,'revision',rev,'tiers',tiers,'checkoutEnabled',false);
 end $save$;
+create function public.rw_assert_versioned_tier_projection_candidate(p_retail numeric,p_metadata jsonb)
+returns void language plpgsql immutable security invoker set search_path=pg_catalog,public as $projection$
+declare tiers jsonb; first_tier jsonb; k text; n numeric;
+begin
+ tiers:=public.rw_normalize_price_tiers_candidate(p_metadata->'rw_price_tiers_v1',p_retail);
+ foreach k in array array['rw_pack_pieces','rw_carton_pieces'] loop
+  if jsonb_typeof(p_metadata->k)='null' then continue;end if;
+  if jsonb_typeof(p_metadata->k) is distinct from 'number' then raise exception 'RW_INVALID_TIERS';end if;
+  n:=(p_metadata->>k)::numeric;
+  if n<>trunc(n) or n not between 1 and 999999999 then raise exception 'RW_INVALID_TIERS';end if;
+ end loop;
+ first_tier:=tiers->0;
+ if first_tier is null then
+  if jsonb_typeof(p_metadata->'rw_wholesale_price') is distinct from 'null' or jsonb_typeof(p_metadata->'rw_wholesale_min_pieces') is distinct from 'null' then raise exception 'RW_INVALID_TIERS';end if;
+ else
+  if jsonb_typeof(p_metadata->'rw_wholesale_price') is distinct from 'number' or jsonb_typeof(p_metadata->'rw_wholesale_min_pieces') is distinct from 'number' then raise exception 'RW_INVALID_TIERS';end if;
+  if (p_metadata->>'rw_wholesale_price')::numeric*100<>(first_tier->>'unitPriceSatang')::numeric or (p_metadata->>'rw_wholesale_min_pieces')::numeric<>(first_tier->>'minBaseUnits')::numeric then raise exception 'RW_INVALID_TIERS';end if;
+ end if;
+end $projection$;
+revoke all on function public.rw_assert_versioned_tier_projection_candidate(numeric,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.rw_assert_versioned_tier_projection_candidate(numeric,jsonb) to service_role;
 create function public.rw_quote_price_tiers_candidate(p_retail numeric,p_metadata jsonb,p_unit text,p_quantity bigint,p_mode text)
 returns jsonb language plpgsql immutable security invoker set search_path=pg_catalog,public as $quote$
 declare tiers jsonb; mult numeric:=1; base numeric; price numeric:=p_retail; threshold numeric; item jsonb; k text;
 begin
+ perform public.rw_assert_versioned_tier_projection_candidate(p_retail,p_metadata);
  tiers:=public.rw_normalize_price_tiers_candidate(p_metadata->'rw_price_tiers_v1',p_retail);
  if p_mode is null or p_mode not in ('retail','wholesale') or p_unit is null or p_unit not in ('piece','pack','carton') or p_quantity is null or p_quantity not between 1 and 999999999 then raise exception 'RW_INVALID_TIERS';end if;
  if p_unit<>'piece' then
