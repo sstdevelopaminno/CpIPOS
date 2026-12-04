@@ -1,5 +1,5 @@
 -- Disposable UAT candidate only; not a Production migration.
-do $$begin if current_database()<>'rw_warehouse_test' or inet_server_addr() is null then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end$$;
+do $$begin if not (current_database()='rw_warehouse_test' or (current_database()='rw_cash_auth_test' and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database())='rw-cash-auth-disposable-v1')) or inet_server_addr() is null then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end$$;
 create function public.rw_normalize_price_tiers_candidate(p_tiers jsonb,p_retail numeric)
 returns jsonb language plpgsql immutable security invoker set search_path=pg_catalog,public as $tiers$
 declare item jsonb; n numeric; price numeric; prev_n numeric:=0; prev_price numeric:=p_retail; result jsonb:='[]';
