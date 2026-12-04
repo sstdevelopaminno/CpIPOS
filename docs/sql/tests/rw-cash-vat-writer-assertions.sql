@@ -78,6 +78,31 @@ begin
   delete from public.rw_native_vat_evidence_candidate_v1 where tenant_id=t and branch_id=b and request_id=req and event_kind='sale';
   raise exception 'EXPECTED_FAILURE';
  exception when others then if sqlerrm<>'finance_accounting_append_only' then raise;end if;end;
+ -- A valid sale/draft is insufficient after accountant revocation. Test the
+ -- actual refund fixture, not only the standalone role helper. Subtransactions
+ -- restore the synthetic role/profile; no real authorization is implied.
+ begin
+  update public.user_branch_roles set role='manager' where tenant_id=t and branch_id=b and user_id=accountant;
+  if not found then raise exception 'RW_ACCOUNTANT_ROLE_MISSING';end if;
+  perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_VAT_APPROVAL_REQUIRED' then raise;end if;end;
+ begin
+  update public.users_profiles set is_active=false where id=accountant;
+  if not found then raise exception 'RW_ACCOUNTANT_PROFILE_MISSING';end if;
+  perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_VAT_APPROVAL_REQUIRED' then raise;end if;end;
+ begin
+  perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,a,vatacct,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_VAT_APPROVAL_REQUIRED' then raise;end if;end;
+ if exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id=req)
+ or exists(select 1 from public.finance_accounting_journals where id=refundj)
+ or exists(select 1 from public.rw_native_vat_evidence_candidate_v1 where tenant_id=t and branch_id=b and finance_request_key=refundid)
+ or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>0
+ then raise exception 'RW_FISCAL_AUTH_REJECTION_SIDE_EFFECT';end if;
+ raise notice 'RW VAT REFUND / ACCOUNTANT ROLE REVOCATION / INACTIVE ACCOUNT / SAME ACTOR REJECTED';
  begin perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,repeat('0',64),'SYNTHETIC-CASH-RETURN');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_REFUND_DRAFT_CONFLICT' then raise;end if;end;
  begin perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');raise exception 'SYNTHETIC_ROLLBACK';exception when others then if sqlerrm<>'SYNTHETIC_ROLLBACK' then raise;end if;end;
  if exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id=req) or exists(select 1 from public.finance_accounting_journals where id=refundj) or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>0 then raise exception 'RW_VAT_REFUND_ROLLBACK';end if;
