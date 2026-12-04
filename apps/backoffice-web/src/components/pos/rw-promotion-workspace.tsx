@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import {RwMemberSearch} from "./rw-member-search";
+import {RwQuotationWorkspace} from "./rw-quotation-workspace";
 import {priceMinor,quoteCart,type Rule,type CartLine,type RwPriceMode} from "@/lib/retail-wholesale/sales-preview";
 import {buildRwCheckoutIntent} from "@/lib/retail-wholesale/checkout-request";
 import {parseRwPromotionConfig,type RwPromotionConfig} from "@/lib/retail-wholesale/promotion-persistence";
@@ -69,6 +70,7 @@ export function RwPromotionWorkspace({rules,cart,mode,blocked,canConfigure,polic
  <button type="button" className={button+" bg-blue-700 text-white"} disabled={!editable||!dirty} onClick={()=>void save()}>บันทึกกลุ่มและโปรโมชั่น (UAT)</button></>}
  <div className="space-y-2 rounded bg-slate-50 p-3"><RwMemberSearch value={customer} onSelect={setCustomer} disabled={blocked||busy} label="สมาชิกสำหรับประเมินราคา (ไม่เลือก = ทั่วไป)"/><p className="text-sm">ใช้ Policy ID / Revision ในส่วน Checkout API ด้านล่าง · ไม่รับ Group ID จากผู้ขาย</p><button type="button" className={button} disabled={blocked||busy||uncertain||dirty||!saved||!cart.length||!policyRef} onClick={()=>void evaluate()}>ประเมินราคาจาก Server</button>
  {visibleQuote&&<div className="text-sm space-y-1" aria-live="polite"><p>กลุ่มที่ Server ยืนยัน: {visibleQuote.groupId?name(visibleQuote.groupId):"ทั่วไป"}</p><p>ราคาก่อนโปรโมชั่น {money(visibleQuote.subtotal)} · ลด {money(visibleQuote.discount)} · VAT {money(visibleQuote.vat)}</p><p className="font-bold">ยอดประเมิน {money(visibleQuote.total)}</p><p>เวลา Server {new Date(visibleQuote.asOf).toLocaleString("th-TH",{timeZone:"Asia/Bangkok"})} · ไม่ใช่ยอดชำระเงินจริง</p></div>}</div>
+ {canConfigure&&saved&&<RwQuotationWorkspace rules={rules} cart={cart} mode={mode} customer={customer} promotionRevision={saved.revision} policyRef={policyRef} policyRevision={policyRevision} blocked={blocked||busy||dirty||uncertain}/>}
  {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
  </section>;
 }
