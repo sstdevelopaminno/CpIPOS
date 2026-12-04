@@ -171,6 +171,7 @@ echo 'RW SYNTHETIC ORIGINAL GL / ATOMIC STOCK AND JOURNAL COMPENSATION PASSED'
 
 # Replace only inside a rollback transaction in the marked clone. Original migration untouched.
 "${PSQL[@]}" -f docs/sql/tests/rw-cash-vat-writer-assertions.sql
+"${PSQL[@]}" -f docs/sql/tests/rw-native-promotion-checkout-assertions.sql
 
 # Preserve the pre-settlement synthetic state for the remaining regression.
 # Never reuse a pre-existing snapshot database or connect to a remote host.
