@@ -169,3 +169,42 @@ echo 'RW SYNTHETIC ORIGINAL GL / ATOMIC STOCK AND JOURNAL COMPENSATION PASSED'
 
 # Replace only inside a rollback transaction in the marked clone. Original migration untouched.
 "${PSQL[@]}" -f docs/sql/tests/rw-cash-vat-writer-assertions.sql
+
+# Full captured settlement body, scoped same-package explicit-cycle path.
+# Overlay is synthetic, not production trigger/constraint parity.
+"${PSQL[@]}" -f docs/sql/tests/rw-subscription-settlement-body-fixture.sql
+settle_one="select public.settle_subscription_payment('00000000-0000-0000-0000-000000000b11','00000000-0000-0000-0000-000000000031','SYNTHETIC-RW-SETTLEMENT-1',clock_timestamp(),100,'Fixture only');"
+settle_two="select public.settle_subscription_payment('00000000-0000-0000-0000-000000000b12','00000000-0000-0000-0000-000000000031','SYNTHETIC-RW-SETTLEMENT-2',clock_timestamp(),100,'Fixture only');"
+PGAPPNAME=rw_full_settlement_first "${PSQL[@]}" -c "set statement_timeout='8s';begin;$settle_one select pg_sleep(2);commit;" >"$tmp/full-settlement-first" 2>&1 &
+first=$!
+wait_event rw_full_settlement_first "wait_event='PgSleep'"
+PGAPPNAME=rw_cash_after_full_settlement "${PSQL[@]}" -c "set statement_timeout='8s';$rpc" >"$tmp/cash-after-full-settlement" 2>&1 &
+second=$!
+wait_event rw_cash_after_full_settlement "wait_event_type='Lock' and exists(select 1 from pg_stat_activity blocker where blocker.application_name='rw_full_settlement_first' and blocker.pid=any(pg_blocking_pids(pg_stat_activity.pid)))"
+wait "$first";first=""
+wait "$second";second=""
+grep -q '"already_settled": false' "$tmp/full-settlement-first"
+grep -q '"duplicate": true' "$tmp/cash-after-full-settlement"
+
+PGAPPNAME=rw_cash_before_full_settlement "${PSQL[@]}" -c "set statement_timeout='8s';begin;$rpc select pg_sleep(2);commit;" >"$tmp/cash-before-full-settlement" 2>&1 &
+first=$!
+wait_event rw_cash_before_full_settlement "wait_event='PgSleep'"
+PGAPPNAME=rw_full_settlement_second "${PSQL[@]}" -c "set statement_timeout='8s';$settle_two" >"$tmp/full-settlement-second" 2>&1 &
+second=$!
+wait_event rw_full_settlement_second "wait_event_type='Lock' and exists(select 1 from pg_stat_activity blocker where blocker.application_name='rw_cash_before_full_settlement' and blocker.pid=any(pg_blocking_pids(pg_stat_activity.pid)))"
+wait "$first";first=""
+wait "$second";second=""
+grep -q '"duplicate": true' "$tmp/cash-before-full-settlement"
+grep -q '"already_settled": false' "$tmp/full-settlement-second"
+test "$("${PSQL[@]}" -Atc "$settle_one" | grep -c '"already_settled": true')" = 1
+test "$("${PSQL[@]}" -Atc "$settle_two" | grep -c '"already_settled": true')" = 1
+test "$("${PSQL[@]}" -Atc "select count(*) from public.tenant_subscription_settlements where tenant_id='$tenant' and amount_received=100")" = 2
+test "$("${PSQL[@]}" -Atc "select count(*) from public.tenant_subscription_receipts r join public.tenant_subscription_settlements s on s.id=r.settlement_id and s.tenant_id=r.tenant_id and s.payment_request_id=r.payment_request_id and s.billing_cycle_id=r.billing_cycle_id where r.tenant_id='$tenant' and r.amount=100")" = 2
+test "$("${PSQL[@]}" -Atc "select count(*) from public.tenant_billing_cycles where tenant_id='$tenant' and status='paid' and amount_paid=100")" = 2
+test "$("${PSQL[@]}" -Atc "select count(*) from public.tenant_subscription_payment_requests where tenant_id='$tenant' and status='approved'")" = 2
+test "$("${PSQL[@]}" -Atc "select count(*) from public.tenant_subscription_approval_events where tenant_id='$tenant' and to_status='approved'")" = 2
+test "$("${PSQL[@]}" -Atc "select count(*) from public.tenant_subscription_contracts where tenant_id='$tenant' and status='active' and metadata->'sales_modes'->>'retail_wholesale'='true'")" = 1
+test "$("${PSQL[@]}" -Atc "select count(*) from public.tenant_data_lifecycle l join public.tenant_subscription_contracts c on c.tenant_id=l.tenant_id and c.status='active' where l.tenant_id='$tenant' and l.subscription_expires_at=c.ended_at and not l.access_locked")" = 1
+test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_checkout_quotes q join public.payments p on p.order_id=q.order_id and p.tenant_id=q.tenant_id and p.branch_id=q.branch_id where q.request_id='$request' and p.status='paid' and p.amount=31.50")" = 1
+test "$("${PSQL[@]}" -Atc "select quantity_on_hand=6 from public.ingredients where id='00000000-0000-0000-0000-000000000051'")" = t
+echo 'RW FULL SETTLEMENT BODY / CASH REPLAY BOTH ORDERINGS PASSED (SYNTHETIC EXPLICIT CYCLE ONLY)'
