@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import {RwProductPricingWorkspace} from "./rw-product-pricing-workspace";
+import {RwPromotionWorkspace} from "./rw-promotion-workspace";
 import {addRwSaleUnit,scanRwSaleSku} from "@/lib/retail-wholesale/barcode-sales";
 import {buildRwCheckoutIntent,classifyRwCheckoutBoundary} from "@/lib/retail-wholesale/checkout-request";
 import {readRwPending,beginRwPending,finishRwPending,RW_RECOVERY_KEY} from "@/lib/retail-wholesale/checkout-recovery";
@@ -69,6 +70,7 @@ export function RwSalesPreview(){
  {error&&<p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
  {loaded&&<RwProductPricingWorkspace rules={rules} canConfigure={canConfigure} blocked={cart.length>0||checking||!!pendingId} invalidated={pricingInvalidated} onInvalidate={()=>setPricingInvalidated(true)}/>}
  {!loaded?<p>ยังโหลด Catalog ไม่สำเร็จ / กำลังโหลด</p>:<p className="text-sm">สินค้า {rules.length} รายการ · ไม่รวมราคาที่ใช้ไม่ได้ {excluded} รายการ · หน่วยแพ็ก/ลังและขั้นต่ำราคาส่งแสดงเฉพาะที่กำหนดไว้ในข้อมูลสินค้า</p>}
+ {loaded&&<RwPromotionWorkspace rules={rules} cart={cart} mode={priceMode} blocked={pricingInvalidated||checking||!!pendingId} canConfigure={canConfigure}/>}
  <div className="grid gap-4 lg:grid-cols-2">
  <section className="space-y-3 rounded-xl border bg-white p-4"><h2 className="font-bold">สินค้าและตะกร้า</h2>
  <label className="grid gap-1">รูปแบบราคา (จำลอง)<select className={field} value={priceMode} onChange={e=>setPriceMode(e.target.value==="retail"?"retail":"wholesale")}><option value="retail">ราคาขายปลีก</option><option value="wholesale">ราคาขายส่งตามจำนวน</option></select></label>
