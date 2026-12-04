@@ -177,6 +177,19 @@ revoke all on function public.rw_approve_fiscal_refund_fixture_v1(uuid,uuid,uuid
 -- Only this disposable fixture grants the simulated authenticated role access.
 grant execute on function public.rw_approve_fiscal_refund_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text) to authenticated;
 
+-- Explicit single-use consumption, committed atomically with refund effects.
+-- No UPDATE of the original approval is required or permitted.
+create table public.rw_fiscal_approval_consumption_fixture_v1(
+ approval_id uuid primary key references public.rw_fiscal_approval_fixture_v1(id) on delete restrict,
+ tenant_id uuid not null,branch_id uuid not null,request_id uuid not null,refund_id uuid not null,
+ consumed_at timestamptz not null default clock_timestamp(),
+ unique(tenant_id,branch_id,request_id),unique(tenant_id,branch_id,refund_id),
+ foreign key(tenant_id,branch_id,request_id) references public.rw_vat_refund_fixture_v1(tenant_id,branch_id,request_id) deferrable initially deferred
+);
+alter table public.rw_fiscal_approval_consumption_fixture_v1 enable row level security;
+revoke all on public.rw_fiscal_approval_consumption_fixture_v1 from public,anon,authenticated,service_role;
+create trigger rw_fiscal_consumption_fixture_immutable before update or delete on public.rw_fiscal_approval_consumption_fixture_v1 for each row execute function public.finance_accounting_forbid_audit_mutation();
+
 create function public.rw_refund_vat_fixture_v1(p_tenant uuid,p_branch uuid,p_actor uuid,p_session uuid,p_request uuid,p_invoice uuid,p_draft uuid,p_refund uuid,p_credit_note uuid,p_journal uuid,p_accountant uuid,p_vat_account uuid,p_hash text,p_evidence text)
 returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app as $refund$
 declare s public.pos_sessions%rowtype;q public.rw_checkout_quotes%rowtype;orig public.rw_vat_ledger_fixture_v1%rowtype;old public.rw_vat_refund_fixture_v1%rowtype;proposal jsonb;lines jsonb;item record;stock public.ingredients%rowtype;doc uuid;note text;issued jsonb;day date;approval_id uuid;
@@ -193,6 +206,7 @@ begin
  select * into old from public.rw_vat_refund_fixture_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
  if found then
   if old.refund_id<>p_refund or old.credit_note_id<>p_credit_note or old.journal_id<>p_journal or old.draft_hash<>p_hash or old.evidence_ref<>p_evidence or old.accountant_id<>p_accountant then raise exception 'RW_REFUND_REPLAY_CONFLICT';end if;
+  if not exists(select 1 from public.rw_fiscal_approval_consumption_fixture_v1 c where c.tenant_id=p_tenant and c.branch_id=p_branch and c.request_id=p_request and c.refund_id=p_refund and c.approval_id::text=old.issued_snapshot->>'approvalId') then raise exception 'RW_FISCAL_CONSUMPTION_INTEGRITY';end if;
   return jsonb_build_object('status','synthetic_refund_recorded','refundId',p_refund,'creditNoteId',p_credit_note,'journalId',p_journal,'duplicate',true);
  end if;
 
@@ -206,6 +220,8 @@ begin
  and ap.expires_at>clock_timestamp() and auths.expires_at>clock_timestamp() and auths.revoked_at is null and auths.aal='aal2'
  for share of ap,auths;
  if not found then raise exception 'RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED';end if;
+ insert into public.rw_fiscal_approval_consumption_fixture_v1(approval_id,tenant_id,branch_id,request_id,refund_id)
+ values(approval_id,p_tenant,p_branch,p_request,p_refund);
  if not exists(select 1 from public.rw_cash_intents_v1 i join public.rw_cash_resolution_audit_v1 a using(tenant_id,branch_id,request_id) where i.tenant_id=p_tenant and i.branch_id=p_branch and i.request_id=p_request and i.resolved_at=a.resolved_at and i.actor_id=p_actor and i.device_id=s.device_id) then raise exception 'RW_REFUND_ACK_REQUIRED';end if;
  if exists(select 1 from public.stock_movements where tenant_id=p_tenant and branch_id=p_branch and ref_table='orders' and ref_id=q.order_id and movement_type<>'sale_deduction') then raise exception 'RW_REFUND_STOCK_CONFLICT';end if;
  day:=(clock_timestamp() at time zone 'Asia/Bangkok')::date;
@@ -225,6 +241,11 @@ begin
  insert into public.rw_vat_ledger_fixture_v1(tenant_id,branch_id,request_id,event_kind,order_id,invoice_id,journal_id,original_journal_id,net_minor,vat_minor,total_minor,rate_bps,cogs_minor,actor_id,session_id,accountant_id,snapshot_hash,evidence_ref) values(p_tenant,p_branch,p_request,'full_refund',q.order_id,p_invoice,p_journal,orig.journal_id,q.net_minor,q.vat_minor,q.payable_minor,q.rate_bps,orig.cogs_minor,p_actor,p_session,p_accountant,p_hash,p_evidence);
  insert into public.rw_vat_refund_fixture_v1(tenant_id,branch_id,request_id,refund_id,credit_note_id,synthetic_note_no,invoice_id,journal_id,amount_minor,actor_id,session_id,accountant_id,shift_id,evidence_ref,draft_hash,issued_snapshot) values(p_tenant,p_branch,p_request,p_refund,p_credit_note,note,p_invoice,p_journal,q.payable_minor,p_actor,p_session,p_accountant,s.shift_id,p_evidence,p_hash,issued);
  if s.expires_at<=clock_timestamp() then raise exception 'RW_RECONCILE_SCOPE_DENIED';end if;
+ -- Recheck wall clock after all writes; session row and approver role remain
+ -- locked until transaction end. A failed check rolls back consumption too.
+ if not exists(select 1 from public.rw_fiscal_approval_fixture_v1 ap join public.rw_fiscal_auth_session_fixture_v1 auths on auths.id=ap.auth_session_id
+ where ap.id=approval_id and ap.expires_at>clock_timestamp() and auths.expires_at>clock_timestamp() and auths.revoked_at is null)
+ then raise exception 'RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED';end if;
  return jsonb_build_object('status','synthetic_refund_recorded','refundId',p_refund,'creditNoteId',p_credit_note,'journalId',p_journal,'duplicate',false);
 end $refund$;
 revoke all on function app.rw_vat_fixture_scope_v1(uuid,uuid,uuid,uuid,uuid),app.rw_vat_fixture_lines_v1(public.rw_checkout_quotes,bigint,uuid,boolean),app.rw_vat_fixture_gl_v1(public.rw_checkout_quotes,uuid,uuid,uuid,uuid,jsonb,bigint,uuid,text,date,uuid),public.rw_post_vat_sale_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid),public.rw_refund_vat_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text) from public,anon,authenticated,service_role;
