@@ -297,3 +297,644 @@ test "$("${PSQL[@]}" -Atc "select count(*) from public.tenant_billing_cycles whe
 test "$("${PSQL[@]}" -Atc "select count(*) from public.tenant_subscription_approval_events where tenant_id='$tenant' and to_status='approved'")" = 4
 test "$("${PSQL[@]}" -Atc "select count(*) from public.tenant_subscription_runtime r join public.tenant_data_lifecycle l using(tenant_id) join public.tenant_subscription_contracts c using(tenant_id) where r.tenant_id='$tenant' and r.expires_at=l.subscription_expires_at and c.ended_at=r.expires_at and c.status='active' and c.metadata->'sales_modes'->>'retail_wholesale'='true' and r.lifecycle_status='active' and not r.access_locked and l.routing_version=1")" = 1
 echo 'RW FRESH CASH SALES / FULL SETTLEMENT WITH SELECTED PRODUCTION TRIGGERS BOTH ORDERINGS PASSED'
+
+# Install remaining five settlement-related triggers and exact helpers only
+# after the fresh-sale race. Roll back the additional overlay and test data.
+"${PSQL[@]}" <<'SQL'
+begin;
+do $guard$ begin
+ if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null
+ or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1'
+ then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
+end $guard$;
+alter table public.subscription_packages add column if not exists quota_mode text;
+alter table public.tenant_subscription_payment_requests add column if not exists provisional_access_granted_at timestamptz,add column if not exists provisional_access_revoked_at timestamptz,add column if not exists auto_check_reason text;
+alter table public.tenant_subscription_settlements add column if not exists created_at timestamptz default '2000-01-01 UTC'::timestamptz;
+alter table public.tenant_subscription_settlements alter column created_at set default clock_timestamp();
+alter table public.tenant_billing_cycles add column if not exists created_at timestamptz default '2000-01-01 UTC'::timestamptz;
+alter table public.tenant_billing_cycles alter column created_at set default clock_timestamp();
+create table public.tenant_package_discounts(id uuid primary key,tenant_id uuid,package_id uuid,status text,valid_from date,valid_until date,percent numeric,title text);
+create table public.tenant_subscription_receipt_annotations(receipt_id uuid primary key,tenant_id uuid,correction_note text,updated_at timestamptz,updated_by uuid,metadata jsonb);
+update public.subscription_packages set quota_mode='custom' where id='00000000-0000-0000-0000-000000000021';
+update public.tenant_subscription_contracts set amount_per_cycle=100 where tenant_id='00000000-0000-0000-0000-000000000001' and status='active';
+-- Production source md5 a308b033485891970f408e4d06dd71cf
+CREATE OR REPLACE FUNCTION app.tenant_discount_quote(p_tenant_id uuid, p_package_id uuid, p_start_date date, p_base_amount numeric)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+AS $function$
+declare
+  v_discount public.tenant_package_discounts%rowtype;
+  v_base numeric(12,2);
+  v_saved numeric(12,2);
+begin
+  v_base:=round(coalesce(p_base_amount,0),2);
+  if v_base <= 0 or p_start_date is null then
+    return jsonb_build_object('discount_id',null,'base_amount',v_base,'discount_amount',0,'amount_due',v_base,'percent',0);
+  end if;
+  select * into v_discount from public.tenant_package_discounts
+  where tenant_id=p_tenant_id and package_id=p_package_id and status='active'
+    and p_start_date between valid_from and valid_until
+  order by valid_from desc,id desc limit 1;
+  if not found then
+    return jsonb_build_object('discount_id',null,'base_amount',v_base,'discount_amount',0,'amount_due',v_base,'percent',0);
+  end if;
+  v_saved:=round(v_base*v_discount.percent/100,2);
+  return jsonb_build_object(
+    'discount_id',v_discount.id,'title',v_discount.title,'percent',v_discount.percent,
+    'valid_from',v_discount.valid_from,'valid_until',v_discount.valid_until,
+    'base_amount',v_base,'discount_amount',v_saved,'amount_due',v_base-v_saved
+  );
+end $function$;
+revoke all on function app.tenant_discount_quote(uuid,uuid,date,numeric) from public,anon,authenticated,service_role;
+-- Production source md5 fe53b71b9741e9ca13f5b6594fd973e8
+CREATE OR REPLACE FUNCTION app.billing_period_end_date(p_start date, p_interval text)
+ RETURNS date
+ LANGUAGE sql
+ IMMUTABLE
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+  select case when p_interval='yearly'
+    then (p_start + interval '1 year')::date
+    else (p_start + interval '1 month')::date
+  end;
+$function$;
+revoke all on function app.billing_period_end_date(date,text) from public,anon,authenticated,service_role;
+-- Production source md5 2755691adaabdcc39728769cfc14f11f
+CREATE OR REPLACE FUNCTION app.reconcile_subscription_billing_period_to_contract(p_contract_id uuid, p_actor_id uuid, p_reason text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+AS $function$
+declare
+  v_contract public.tenant_subscription_contracts%rowtype;
+  v_settlement public.tenant_subscription_settlements%rowtype;
+  v_cycle public.tenant_billing_cycles%rowtype;
+  v_receipt public.tenant_subscription_receipts%rowtype;
+  v_open_cycle public.tenant_billing_cycles%rowtype;
+  v_start date;
+  v_end date;
+  v_next_start date;
+  v_next_end date;
+  v_actor uuid;
+  v_reason text:=nullif(left(trim(coalesce(p_reason,'')),600),'');
+begin
+  select * into v_contract
+  from public.tenant_subscription_contracts
+  where id=p_contract_id
+  for update;
+  if not found then raise exception 'contract_not_found'; end if;
+  if v_contract.started_at is null
+     or v_contract.ended_at is null
+     or v_contract.ended_at<=v_contract.started_at then
+    return jsonb_build_object('reconciled',false,'reason','contract_window_invalid');
+  end if;
+
+  v_start:=(v_contract.started_at at time zone 'Asia/Bangkok')::date;
+  v_end:=(v_contract.ended_at at time zone 'Asia/Bangkok')::date;
+  v_next_start:=v_end;
+  v_next_end:=app.billing_period_end_date(
+    v_next_start,
+    case when v_contract.billing_interval='yearly' then 'yearly' else 'monthly' end
+  );
+
+  select s.* into v_settlement
+  from public.tenant_subscription_settlements s
+  where s.tenant_id=v_contract.tenant_id
+    and s.package_id=v_contract.package_id
+  order by s.created_at desc,s.id desc
+  limit 1;
+
+  if v_settlement.id is not null then
+    select * into v_cycle
+    from public.tenant_billing_cycles
+    where id=v_settlement.billing_cycle_id
+    for update;
+
+    if v_cycle.id is not null
+       and (v_cycle.period_start<>v_start or v_cycle.period_end<>v_end) then
+      update public.tenant_billing_cycles
+      set period_start=v_start,
+          period_end=v_end,
+          updated_at=now(),
+          metadata=coalesce(metadata,'{}'::jsonb)||jsonb_build_object(
+            'period_source','tenant_contract_admin_correction',
+            'contract_id',v_contract.id,
+            'corrected_at',now()
+          )
+      where id=v_cycle.id;
+
+      select * into v_receipt
+      from public.tenant_subscription_receipts
+      where billing_cycle_id=v_cycle.id
+      order by issued_at desc
+      limit 1;
+
+      if v_receipt.id is not null then
+        insert into public.tenant_subscription_receipt_annotations(
+          receipt_id,tenant_id,correction_note,updated_at,updated_by,metadata
+        ) values (
+          v_receipt.id,v_contract.tenant_id,
+          coalesce(v_reason,'แก้ไขช่วงบริการให้ตรงตามสัญญา Tenants / Stores')
+            ||' · ช่วงบริการที่ถูกต้อง '||v_start::text||' ถึง '||v_end::text
+            ||' · ยอดรับเงินจริง เลขอ้างอิงธนาคาร เลขที่ใบเสร็จ และ Settlement เดิมไม่เปลี่ยนแปลง',
+          now(),p_actor_id,
+          jsonb_build_object(
+            'source','tenant_contract_period_reconciliation',
+            'contract_id',v_contract.id,
+            'original_period_start',v_receipt.package_snapshot->>'period_start',
+            'original_period_end',v_receipt.package_snapshot->>'period_end',
+            'corrected_period_start',v_start,
+            'corrected_period_end',v_end,
+            'settlement_immutable',true,
+            'receipt_snapshot_immutable',true
+          )
+        )
+        on conflict(receipt_id) do update set
+          correction_note=excluded.correction_note,
+          updated_at=excluded.updated_at,
+          updated_by=excluded.updated_by,
+          metadata=coalesce(public.tenant_subscription_receipt_annotations.metadata,'{}'::jsonb)
+            ||excluded.metadata;
+      end if;
+    end if;
+  end if;
+
+  select bc.* into v_open_cycle
+  from public.tenant_billing_cycles bc
+  where bc.tenant_id=v_contract.tenant_id
+    and bc.package_id=v_contract.package_id
+    and bc.status not in ('paid','cancelled')
+    and coalesce(bc.amount_paid,0)<coalesce(bc.amount_due,0)
+    and not exists(
+      select 1 from public.tenant_subscription_settlements s
+      where s.billing_cycle_id=bc.id
+    )
+  order by bc.created_at desc
+  limit 1
+  for update;
+
+  if v_open_cycle.id is not null then
+    update public.tenant_billing_cycles
+    set period_start=v_next_start,
+        period_end=v_next_end,
+        amount_due=coalesce(nullif(v_contract.amount_per_cycle,0),amount_due),
+        updated_at=now(),
+        metadata=coalesce(metadata,'{}'::jsonb)||jsonb_build_object(
+          'source','tenant_contract_admin_correction',
+          'contract_id',v_contract.id,
+          'last_synced_at',now()
+        )
+    where id=v_open_cycle.id;
+  end if;
+
+  update public.tenant_data_lifecycle
+  set first_package_started_at=coalesce(first_package_started_at,v_contract.started_at),
+      current_package_started_at=v_contract.started_at,
+      subscription_expires_at=case
+        when lifecycle_status='trial' then subscription_expires_at
+        else v_contract.ended_at
+      end,
+      updated_at=now()
+  where tenant_id=v_contract.tenant_id;
+
+  select id into v_actor from public.users_profiles where id=p_actor_id;
+  if v_actor is not null then
+    insert into public.audit_logs(
+      tenant_id,actor_user_id,actor_role,action,target_table,target_id,metadata,
+      user_id,role,module,entity_type,entity_id,before_data,after_data
+    ) values (
+      v_contract.tenant_id,v_actor,'it_admin',
+      'subscription_billing_period_contract_reconciled',
+      'tenant_subscription_contracts',v_contract.id,
+      jsonb_build_object(
+        'reason',v_reason,'contract_id',v_contract.id,
+        'financial_records_immutable',true
+      ),
+      v_actor,'it_admin','it_admin',
+      'tenant_subscription_contracts',v_contract.id::text,
+      '{}'::jsonb,
+      jsonb_build_object(
+        'current_period_start',v_start,
+        'current_period_end',v_end,
+        'next_period_start',v_next_start,
+        'next_period_end',v_next_end
+      )
+    );
+  end if;
+
+  return jsonb_build_object(
+    'reconciled',true,
+    'tenant_id',v_contract.tenant_id,
+    'contract_id',v_contract.id,
+    'current_period_start',v_start,
+    'current_period_end',v_end,
+    'next_period_start',v_next_start,
+    'next_period_end',v_next_end,
+    'financial_records_immutable',true
+  );
+end;
+$function$;
+revoke all on function app.reconcile_subscription_billing_period_to_contract(uuid,uuid,text) from public,anon,authenticated,service_role;
+-- Production source md5 2e55637124b366634f5b6dc5e47f7f33
+CREATE OR REPLACE FUNCTION app.revoke_provisional_subscription_access(p_request_id uuid, p_reason text, p_actor_id uuid DEFAULT NULL::uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+AS $function$
+declare
+  v_req public.tenant_subscription_payment_requests%rowtype;
+  v_reason text:=coalesce(nullif(trim(p_reason),''),'subscription_payment_rejected');
+begin
+  select * into v_req
+  from public.tenant_subscription_payment_requests
+  where id=p_request_id
+  for update;
+  if not found then raise exception 'payment_request_not_found'; end if;
+  if v_req.provisional_access_granted_at is null then
+    return jsonb_build_object('revoked',false,'reason','provisional_not_granted');
+  end if;
+  if exists(
+    select 1 from public.tenant_subscription_settlements s
+    where s.payment_request_id=p_request_id
+  ) then
+    return jsonb_build_object('revoked',false,'reason','already_settled');
+  end if;
+
+  update public.tenant_subscription_payment_requests
+  set provisional_access_revoked_at=coalesce(provisional_access_revoked_at,now()),
+      auto_check_reason=v_reason,
+      updated_at=now()
+  where id=p_request_id;
+
+  update public.tenant_data_lifecycle
+  set lifecycle_status='expired',
+      access_locked=true,
+      grace_until=null,
+      lock_reason=case
+        when v_reason='it_review_timeout' then 'subscription_payment_review_timeout'
+        else 'subscription_payment_rejected'
+      end,
+      payment_review_status=case
+        when v_reason='it_review_timeout' then 'under_review'
+        else 'rejected'
+      end,
+      payment_reviewed_at=case
+        when v_reason='it_review_timeout' then payment_reviewed_at
+        else now()
+      end,
+      payment_reviewed_by=case
+        when v_reason='it_review_timeout' then payment_reviewed_by
+        else p_actor_id
+      end,
+      updated_at=now(),
+      metadata=(coalesce(metadata,'{}'::jsonb)-'provisional_access_expires_at')
+        ||jsonb_build_object(
+          'last_provisional_revoke_reason',v_reason,
+          'last_provisional_revoked_at',now(),
+          'support_required',true
+        )
+  where tenant_id=v_req.tenant_id;
+
+  return jsonb_build_object(
+    'revoked',true,'tenant_id',v_req.tenant_id,'reason',v_reason
+  );
+end;
+$function$;
+revoke all on function app.revoke_provisional_subscription_access(uuid,text,uuid) from public,anon,authenticated,service_role;
+-- Production source md5 56d0bfea8d9a84bbfda0deaf4549b2c6
+CREATE OR REPLACE FUNCTION app.apply_custom_contract_limits()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+AS $function$
+declare
+  v_quota_mode text;
+  v_request_id uuid;
+  v_snapshot jsonb;
+  v_terms public.tenant_custom_package_terms%rowtype;
+  v_approval jsonb;
+  v_stored_previous jsonb;
+  v_still_same boolean:=false;
+  v_explicit_limits jsonb;
+begin
+  select quota_mode into v_quota_mode
+  from public.subscription_packages
+  where id = new.package_id;
+
+  if coalesce(v_quota_mode,'standard') <> 'custom' then
+    return new;
+  end if;
+
+  begin
+    v_request_id := nullif(
+      coalesce(new.metadata->>'payment_request_id', new.metadata->>'last_payment_request_id'),
+      ''
+    )::uuid;
+  exception when others then
+    v_request_id := null;
+  end;
+
+  if v_request_id is not null then
+    select metadata->'custom_terms_snapshot' into v_snapshot
+    from public.tenant_subscription_payment_requests
+    where id = v_request_id
+      and tenant_id = new.tenant_id;
+  end if;
+
+  if v_snapshot is not null and jsonb_typeof(v_snapshot) = 'object' then
+    if coalesce(v_snapshot->>'max_branches','') !~ '^[1-9][0-9]*$'
+       or coalesce(v_snapshot->>'max_devices','') !~ '^[1-9][0-9]*$'
+       or coalesce(v_snapshot->>'max_users','') !~ '^[1-9][0-9]*$' then
+      raise exception 'custom_terms_snapshot_invalid';
+    end if;
+
+    new.max_branches := (v_snapshot->>'max_branches')::integer;
+    new.branch_limit := new.max_branches;
+    new.max_devices := (v_snapshot->>'max_devices')::integer;
+    new.terminal_limit_per_branch := new.max_devices;
+    new.max_users := (v_snapshot->>'max_users')::integer;
+    new.metadata := coalesce(new.metadata,'{}'::jsonb)
+      || jsonb_build_object('custom_terms_snapshot',v_snapshot);
+    return new;
+  end if;
+
+  -- Explicitly authorized provisioning limits remain separate from draft pricing.
+  v_explicit_limits := coalesce(new.metadata,'{}'::jsonb)->'it_approved_custom_limits';
+  if v_explicit_limits is not null and jsonb_typeof(v_explicit_limits)='object' then
+    if coalesce(v_explicit_limits->>'max_branches','') !~ '^[1-9][0-9]*$'
+       or coalesce(v_explicit_limits->>'max_devices','') !~ '^[1-9][0-9]*$'
+       or coalesce(v_explicit_limits->>'max_users','') !~ '^[1-9][0-9]*$'
+       or coalesce(v_explicit_limits->>'approved_at','')=''
+       or coalesce(v_explicit_limits->>'approved_by','')=''
+       or (v_explicit_limits->>'max_branches')::numeric > 2000000000
+       or (v_explicit_limits->>'max_devices')::numeric > 2000000000
+       or (v_explicit_limits->>'max_users')::numeric > 2000000000 then
+      raise exception 'it_custom_capacity_authorization_invalid';
+    end if;
+    new.max_branches := (v_explicit_limits->>'max_branches')::integer;
+    new.branch_limit := new.max_branches;
+    new.max_devices := (v_explicit_limits->>'max_devices')::integer;
+    new.terminal_limit_per_branch := new.max_devices;
+    new.max_users := (v_explicit_limits->>'max_users')::integer;
+    return new;
+  end if;
+
+  -- IT-saved operational capacity is distinct from pricing/payment approval.
+  v_approval:=new.metadata->'it_approved_custom_limits';
+  if jsonb_typeof(v_approval)='object' then
+    if coalesce(v_approval->>'max_branches','') !~ '^[1-9][0-9]*$'
+       or coalesce(v_approval->>'max_devices','') !~ '^[1-9][0-9]*$'
+       or coalesce(v_approval->>'max_users','') !~ '^[1-9][0-9]*$'
+       or coalesce(v_approval->>'terms_version','') !~ '^[1-9][0-9]*$'
+       or nullif(v_approval->>'approved_at','') is null
+       or nullif(v_approval->>'approved_by','') is null then
+      raise exception 'custom_provisioning_approval_invalid';
+    end if;
+    if (v_approval->>'max_branches')::numeric>2147483647
+       or (v_approval->>'max_devices')::numeric>2147483647
+       or (v_approval->>'max_users')::numeric>2147483647 then
+       raise exception 'custom_provisioning_approval_overflow';
+    end if;
+    if tg_op='UPDATE' then
+      v_stored_previous:=old.metadata->'it_approved_custom_limits';
+      v_still_same:=v_stored_previous=v_approval
+        and v_stored_previous is not null
+        and old.package_id=new.package_id;
+    end if;
+    if not v_still_same then
+      select * into v_terms from public.tenant_custom_package_terms
+      where tenant_id=new.tenant_id and package_id=new.package_id;
+      if not found
+         or (v_approval->>'terms_version')::bigint<>v_terms.version
+         or (v_approval->>'max_branches')::integer<>v_terms.max_branches
+         or (v_approval->>'max_devices')::integer<>v_terms.max_devices
+         or (v_approval->>'max_users')::integer<>v_terms.max_users then
+        raise exception 'custom_provisioning_approval_does_not_match_it_terms';
+      end if;
+    end if;
+    new.max_branches:=(v_approval->>'max_branches')::integer;
+    new.branch_limit:=new.max_branches;
+    new.max_devices:=(v_approval->>'max_devices')::integer;
+    new.terminal_limit_per_branch:=new.max_devices;
+    new.max_users:=(v_approval->>'max_users')::integer;
+    return new;
+  end if;
+
+  -- Trial registrations do not yet have a payment request. They may use an
+  -- IT-reviewed tenant terms row; otherwise remain at the minimum safe quota.
+  select * into v_terms
+  from public.tenant_custom_package_terms
+  where tenant_id = new.tenant_id
+    and package_id = new.package_id
+    and status in ('approved','active');
+
+  if found then
+    new.max_branches := v_terms.max_branches;
+    new.branch_limit := v_terms.max_branches;
+    new.max_devices := v_terms.max_devices;
+    new.terminal_limit_per_branch := v_terms.max_devices;
+    new.max_users := v_terms.max_users;
+  else
+    new.max_branches := 1;
+    new.branch_limit := 1;
+    new.max_devices := 1;
+    new.terminal_limit_per_branch := 1;
+    new.max_users := 1;
+  end if;
+
+  return new;
+end;
+$function$;
+revoke all on function app.apply_custom_contract_limits() from public,anon,authenticated,service_role;
+-- Production source md5 14c65deaf7703976eb0e2515279d6631
+CREATE OR REPLACE FUNCTION app.preserve_contract_base_price_for_promotion()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+AS $function$
+declare
+  v_settlement public.tenant_subscription_settlements%rowtype;
+  v_base numeric(12,2);
+  v_quote jsonb;
+  v_settlement_id uuid;
+begin
+  if tg_op='UPDATE' then
+    if old.package_id<>new.package_id or old.billing_interval<>new.billing_interval
+       or coalesce(old.amount_per_cycle,0)<=0
+       or new.amount_per_cycle=old.amount_per_cycle then return new; end if;
+    v_base:=old.amount_per_cycle;
+    if coalesce(new.metadata->>'last_settlement_id','') !~ '^[0-9a-f-]{36}$' then return new; end if;
+    v_settlement_id:=(new.metadata->>'last_settlement_id')::uuid;
+  else
+    if coalesce(new.metadata->>'settlement_id','') !~ '^[0-9a-f-]{36}$' then return new; end if;
+    v_settlement_id:=(new.metadata->>'settlement_id')::uuid;
+    select c.amount_per_cycle into v_base
+    from public.tenant_subscription_contracts c
+    where c.tenant_id=new.tenant_id and c.package_id=new.package_id
+      and c.billing_interval=new.billing_interval and c.amount_per_cycle>0
+    order by c.created_at desc,c.id desc limit 1;
+    if coalesce(v_base,0)<=0 then return new; end if;
+  end if;
+
+  select * into v_settlement from public.tenant_subscription_settlements
+    where id=v_settlement_id and tenant_id=new.tenant_id and package_id=new.package_id;
+  if not found then return new; end if;
+  v_quote:=app.tenant_discount_quote(new.tenant_id,new.package_id,v_settlement.period_start,v_base);
+  if (v_quote->>'discount_id') is not null
+     and new.amount_per_cycle=(v_quote->>'amount_due')::numeric
+     and v_settlement.amount_received=new.amount_per_cycle then
+    new.amount_per_cycle:=v_base;
+    new.metadata:=coalesce(new.metadata,'{}'::jsonb)||jsonb_build_object(
+      'last_tenant_discount_settlement',jsonb_build_object(
+        'discount_id',v_quote->>'discount_id','settlement_id',v_settlement.id,
+        'base_amount',v_base,'discounted_payment',v_settlement.amount_received
+      )
+    );
+  end if;
+  return new;
+end $function$;
+revoke all on function app.preserve_contract_base_price_for_promotion() from public,anon,authenticated,service_role;
+-- Production source md5 1ef07d724e8e8f6c87793f1f916f70b0
+CREATE OR REPLACE FUNCTION app.tenant_discount_before_billing_cycle()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+AS $function$
+declare
+  v_base numeric(12,2);
+  v_quote jsonb;
+begin
+  if new.status in ('paid','cancelled') or coalesce(new.amount_paid,0)>0 then return new; end if;
+  if tg_op='UPDATE' then
+    if old.status in ('paid','cancelled') or coalesce(old.amount_paid,0)>0
+       or exists(select 1 from public.tenant_subscription_settlements where billing_cycle_id=old.id)
+    then return new; end if;
+  end if;
+  if coalesce(new.metadata->>'source','') not in ('automatic_contract_cycle','tenant_contract_admin_correction') then
+    return new;
+  end if;
+  select amount_per_cycle into v_base from public.tenant_subscription_contracts
+  where tenant_id=new.tenant_id and package_id=new.package_id
+    and status not in ('cancelled','suspended')
+  order by created_at desc,id desc limit 1;
+  if coalesce(v_base,0)<=0 then return new; end if;
+  v_quote:=app.tenant_discount_quote(new.tenant_id,new.package_id,new.period_start,v_base);
+  if (v_quote->>'discount_id') is not null then
+    new.amount_due:=(v_quote->>'amount_due')::numeric;
+    new.metadata:=coalesce(new.metadata,'{}'::jsonb)||jsonb_build_object('tenant_discount',v_quote);
+  elsif coalesce(new.metadata,'{}'::jsonb) ? 'tenant_discount' then
+    -- The worker regenerated this still-unpaid cycle outside the promotion window.
+    new.amount_due:=v_base;
+    new.metadata:=new.metadata - 'tenant_discount';
+  end if;
+  return new;
+end $function$;
+revoke all on function app.tenant_discount_before_billing_cycle() from public,anon,authenticated,service_role;
+-- Production source md5 186d8f917c3831e371244b00fef89187
+CREATE OR REPLACE FUNCTION app.sync_admin_contract_billing_period()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+AS $function$
+declare
+  v_correction jsonb;
+  v_old_correction jsonb;
+  v_actor uuid;
+  v_reason text;
+begin
+  v_correction:=coalesce(new.metadata->'last_admin_contract_correction','{}'::jsonb);
+  v_old_correction:=coalesce(old.metadata->'last_admin_contract_correction','{}'::jsonb);
+
+  if (new.started_at,new.ended_at) is not distinct from (old.started_at,old.ended_at)
+     or v_correction=v_old_correction then
+    return new;
+  end if;
+
+  if coalesce(v_correction->>'corrected_by','') ~ '^[0-9a-fA-F-]{36}$' then
+    v_actor:=(v_correction->>'corrected_by')::uuid;
+  end if;
+  v_reason:=nullif(v_correction->>'reason','');
+
+  perform app.reconcile_subscription_billing_period_to_contract(new.id,v_actor,v_reason);
+  return new;
+end;
+$function$;
+revoke all on function app.sync_admin_contract_billing_period() from public,anon,authenticated,service_role;
+-- Production source md5 5b558c87ffb60f37688bec006830f157
+CREATE OR REPLACE FUNCTION app.subscription_payment_rejection_lock()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+AS $function$
+begin
+  if new.status='rejected'
+     and old.status is distinct from new.status
+     and new.provisional_access_granted_at is not null
+     and new.provisional_access_revoked_at is null then
+    perform app.revoke_provisional_subscription_access(
+      new.id,'it_rejected',new.reviewed_by
+    );
+  end if;
+  return new;
+end;
+$function$;
+revoke all on function app.subscription_payment_rejection_lock() from public,anon,authenticated,service_role;
+
+create trigger trg_apply_custom_contract_limits before insert or update of package_id,max_branches,max_devices,max_users,metadata on public.tenant_subscription_contracts for each row execute function app.apply_custom_contract_limits();
+create trigger preserve_promo_contract_base_price before insert or update of amount_per_cycle on public.tenant_subscription_contracts for each row execute function app.preserve_contract_base_price_for_promotion();
+create trigger tenant_discount_billing_cycle_guard before insert or update of amount_due,period_start,period_end,package_id,tenant_id on public.tenant_billing_cycles for each row execute function app.tenant_discount_before_billing_cycle();
+create trigger trg_sync_admin_contract_billing_period after update of started_at,ended_at,metadata on public.tenant_subscription_contracts for each row execute function app.sync_admin_contract_billing_period();
+create trigger trg_subscription_payment_rejection_lock after update of status on public.tenant_subscription_payment_requests for each row execute function app.subscription_payment_rejection_lock();
+
+do $test$
+declare
+ t uuid:='00000000-0000-0000-0000-000000000001'; pkg uuid:='00000000-0000-0000-0000-000000000021';
+ a uuid:='00000000-0000-0000-0000-000000000031'; c uuid:='00000000-0000-0000-0000-000000000b05';
+ req uuid:='00000000-0000-0000-0000-000000000b15'; rejected uuid:='00000000-0000-0000-0000-000000000b16';
+ discount uuid:='00000000-0000-0000-0000-000000000b31'; start_day date; end_day date; v_contract uuid; v_result jsonb; sid uuid; rid uuid; receipt_before jsonb; settlement_before jsonb;
+begin
+ select period_end into strict start_day from public.tenant_billing_cycles where id='00000000-0000-0000-0000-000000000b04';
+ end_day:=start_day+30;
+ insert into public.tenant_custom_package_terms(tenant_id,package_id,status,approved_at,version,max_branches,max_devices,max_users,yearly_price,monthly_price,retention_months)
+ values(t,pkg,'approved',now(),1,3,4,9,960,80,12);
+ insert into public.tenant_package_discounts values(discount,t,pkg,'active',start_day,start_day,20,'Synthetic 20%');
+ insert into public.tenant_billing_cycles(id,tenant_id,package_id,period_start,period_end,amount_due,amount_paid,status,metadata)
+ values(c,t,pkg,start_day,end_day,100,0,'open','{"source":"automatic_contract_cycle"}');
+ if not exists(select 1 from public.tenant_billing_cycles where id=c and amount_due=80 and metadata->'tenant_discount'->>'discount_id'=discount::text) then raise exception 'RW_PROMOTION_BILLING_GUARD';end if;
+ insert into public.tenant_subscription_payment_requests(id,tenant_id,requested_package_id,status,metadata,request_type,currency,amount_reported)
+ values(req,t,pkg,'under_review',jsonb_build_object('kind','payment_notice','source','it_custom_agreement','billing_interval','monthly','expected_amount','80.00','billing_cycle_id',c,'custom_terms_snapshot',jsonb_build_object('terms_version',1,'proposed_billing_interval','monthly','max_branches',3,'max_devices',4,'max_users',9,'retention_months',12)),'renewal','THB',80);
+ begin
+  perform public.settle_subscription_payment(req,a,'SYNTHETIC-RW-CUSTOM-WRONG',clock_timestamp(),100,'Fixture');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'verified_amount_mismatch' then raise;end if;end;
+ v_result:=public.settle_subscription_payment(req,a,'SYNTHETIC-RW-CUSTOM-PROMO',clock_timestamp(),80,'Fixture');
+ if not(v_result @> '{"already_settled":false}') then raise exception 'RW_CUSTOM_SETTLEMENT';end if;
+ sid:=(v_result->>'settlement_id')::uuid;rid:=(v_result->>'receipt_id')::uuid;
+ select id into strict v_contract from public.tenant_subscription_contracts where tenant_id=t and status='active';
+ if not exists(select 1 from public.tenant_subscription_contracts where id=v_contract and max_branches=3 and branch_limit=3 and max_devices=4 and terminal_limit_per_branch=4 and max_users=9 and amount_per_cycle=100 and metadata->'sales_modes'->>'retail_wholesale'='true' and metadata->'last_tenant_discount_settlement'->>'discount_id'=discount::text) then raise exception 'RW_CUSTOM_LIMITS_OR_PROMOTION_BASE';end if;
+ if not exists(select 1 from public.tenant_billing_cycles where id=c and status='paid' and amount_paid=80 and amount_due=80) then raise exception 'RW_DISCOUNTED_CYCLE';end if;
+ select to_jsonb(s) into strict settlement_before from public.tenant_subscription_settlements s where id=sid;
+ select to_jsonb(r) into strict receipt_before from public.tenant_subscription_receipts r where id=rid and amount=80;
+ -- Admin period correction must annotate, not rewrite the financial snapshots.
+ update public.tenant_subscription_contracts set started_at=started_at+interval '1 day',ended_at=ended_at+interval '1 day',metadata=metadata||'{"last_admin_contract_correction":{"reason":"Synthetic period correction"}}'::jsonb where id=v_contract;
+ if not exists(select 1 from public.tenant_billing_cycles where id=c and period_start=start_day+1 and period_end=end_day+1) or not exists(select 1 from public.tenant_subscription_receipt_annotations where receipt_id=rid and metadata @> '{"receipt_snapshot_immutable":true,"settlement_immutable":true}') then raise exception 'RW_ADMIN_BILLING_CORRECTION';end if;
+ if settlement_before is distinct from (select to_jsonb(s) from public.tenant_subscription_settlements s where id=sid) or receipt_before is distinct from (select to_jsonb(r) from public.tenant_subscription_receipts r where id=rid) then raise exception 'RW_BILLING_SNAPSHOT_MUTATED';end if;
+ -- Rejection of an unsettled provisional request must lock POS runtime.
+ insert into public.tenant_subscription_payment_requests(id,tenant_id,requested_package_id,status,metadata,request_type,currency,amount_reported,provisional_access_granted_at)
+ values(rejected,t,pkg,'under_review','{"kind":"payment_notice"}','renewal','THB',100,clock_timestamp());
+ update public.tenant_subscription_payment_requests set status='rejected',reviewed_by=a where id=rejected;
+ if not exists(select 1 from public.tenant_subscription_payment_requests where id=rejected and provisional_access_revoked_at is not null) or not exists(select 1 from public.tenant_subscription_runtime where tenant_id=t and access_locked and lifecycle_status='expired' and lock_reason='subscription_payment_rejected') then raise exception 'RW_PROVISIONAL_REJECTION_LOCK';end if;
+ if exists(select 1 from public.tenant_subscription_settlements where payment_request_id=rejected) then raise exception 'RW_REJECTED_PAYMENT_SETTLED';end if;
+end $test$;
+rollback;
+select 'RW REMAINING SETTLEMENT TRIGGERS / CUSTOM PROMOTION ADMIN CORRECTION REJECTION PASSED (SYNTHETIC)';
+SQL
