@@ -1265,6 +1265,52 @@ END;
 $function$;
 revoke all on function public.finance_accounting_check_actor(uuid,uuid,uuid) from public,anon,authenticated,service_role;
 
+-- Rehearse the financial-table constraints actually observed on Primary.
+-- This overlay deliberately leaves other production table definitions unchanged.
+alter table public.tenant_subscription_settlements
+ add column if not exists verified_at timestamptz not null default now(),
+ alter column payment_request_id set not null,alter column billing_cycle_id set not null,
+ alter column package_id set not null,alter column billing_interval set not null,
+ alter column amount_received set not null,alter column currency set not null,
+ alter column bank_transaction_reference set not null,alter column bank_received_at set not null,
+ alter column period_start set not null,alter column period_end set not null,
+ alter column new_expiry set not null,alter column metadata set not null,
+ add constraint fixture_settlement_amount check(amount_received>0),
+ add constraint fixture_settlement_interval check(billing_interval in ('monthly','yearly')),
+ add constraint fixture_settlement_dates check(period_end>period_start),
+ add constraint fixture_settlement_expiry check(new_expiry>coalesce(previous_expiry,'-infinity'::timestamptz)),
+ add constraint fixture_settlement_tenant_fk foreign key(tenant_id) references public.tenants(id) on delete restrict,
+ add constraint fixture_settlement_package_fk foreign key(package_id) references public.subscription_packages(id) on delete restrict,
+ add constraint fixture_settlement_request_fk foreign key(payment_request_id) references public.tenant_subscription_payment_requests(id) on delete restrict,
+ add constraint fixture_settlement_cycle_fk foreign key(billing_cycle_id) references public.tenant_billing_cycles(id) on delete restrict;
+alter table public.tenant_subscription_receipts
+ add column if not exists document_version integer not null default 1,
+ add column if not exists created_at timestamptz not null default now(),
+ alter column settlement_id set not null,alter column payment_request_id set not null,
+ alter column billing_cycle_id set not null,alter column receipt_number set not null,
+ alter column issued_at set not null,alter column amount set not null,alter column currency set not null,
+ alter column issuer_snapshot set not null,alter column customer_snapshot set not null,
+ alter column package_snapshot set not null,alter column payment_snapshot set not null,
+ add constraint fixture_receipt_amount check(amount>0),
+ add constraint fixture_receipt_version check(document_version=1),
+ add constraint fixture_receipt_cycle_unique unique(billing_cycle_id),
+ add constraint fixture_receipt_tenant_fk foreign key(tenant_id) references public.tenants(id) on delete restrict,
+ add constraint fixture_receipt_settlement_fk foreign key(settlement_id) references public.tenant_subscription_settlements(id) on delete restrict,
+ add constraint fixture_receipt_request_fk foreign key(payment_request_id) references public.tenant_subscription_payment_requests(id) on delete restrict,
+ add constraint fixture_receipt_cycle_fk foreign key(billing_cycle_id) references public.tenant_billing_cycles(id) on delete restrict;
+create table public.tenant_subscription_receipt_annotations(
+ receipt_id uuid primary key references public.tenant_subscription_receipts(id) on delete restrict,
+ tenant_id uuid not null references public.tenants(id) on delete cascade,
+ correction_note text check(correction_note is null or char_length(correction_note)<=1000),
+ voided_at timestamptz,voided_by uuid,updated_at timestamptz not null default now(),
+ updated_by uuid,metadata jsonb not null default '{}'::jsonb
+);
+alter table public.tenant_subscription_receipt_annotations enable row level security;
+revoke all on public.tenant_subscription_receipt_annotations from public,anon,authenticated,service_role;
+-- Candidate-only additional composite FK will be installed after reproducing
+-- the live split-FK gap. No production data or grants are changed.
+alter table public.tenant_subscription_receipts add constraint fixture_receipt_tenant_identity unique(tenant_id,id);
+
 do $test$
 declare
  t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
@@ -1292,6 +1338,42 @@ begin
     or not exists(select 1 from public.tenant_subscription_receipts where id=rid and billing_cycle_id=c and package_snapshot->>'period_start'=start_day::text and package_snapshot->>'period_end'=end_day::text)
     or not exists(select 1 from public.tenant_billing_cycles where id=c and status='paid' and amount_paid=100) then raise exception 'RW_CANONICAL_SETTLEMENT';end if;
    if not(public.settle_subscription_payment(req,a,'SYNTHETIC-CANONICAL-'||zone,clock_timestamp(),100,'Fixture only') @> jsonb_build_object('already_settled',true,'settlement_id',sid,'receipt_id',rid)) then raise exception 'RW_CANONICAL_REPLAY';end if;
+
+   -- Demonstrate that the two independent production FKs alone permit a
+   -- mismatched tenant, then roll it back before adding candidate protection.
+   begin
+    insert into public.tenant_subscription_receipt_annotations(receipt_id,tenant_id,correction_note)
+    values(rid,'00000000-0000-0000-0000-000000000002','Synthetic wrong tenant');
+    raise exception 'RW_EXPECTED_SPLIT_FK_ROLLBACK';
+   exception when others then if sqlerrm<>'RW_EXPECTED_SPLIT_FK_ROLLBACK' then raise;end if;end;
+   alter table public.tenant_subscription_receipt_annotations add constraint fixture_annotation_tenant_receipt_fk
+    foreign key(tenant_id,receipt_id) references public.tenant_subscription_receipts(tenant_id,id) on delete restrict;
+   begin
+    insert into public.tenant_subscription_receipt_annotations(receipt_id,tenant_id,correction_note)
+    values(rid,'00000000-0000-0000-0000-000000000002','Synthetic wrong tenant');
+    raise exception 'EXPECTED_FAILURE';
+   exception when foreign_key_violation then
+    if not exists(select 1 from public.tenant_subscription_receipts where id=rid and tenant_id=t) then raise;end if;
+   end;
+   insert into public.tenant_subscription_receipt_annotations(receipt_id,tenant_id,correction_note,updated_by,metadata)
+   values(rid,t,'Synthetic correction only',a,'{"receipt_snapshot_immutable":true,"settlement_immutable":true}');
+   begin
+    update public.tenant_subscription_receipt_annotations set tenant_id='00000000-0000-0000-0000-000000000002' where receipt_id=rid;
+    raise exception 'EXPECTED_FAILURE';
+   exception when foreign_key_violation then null;end;
+   begin
+    update public.tenant_subscription_receipt_annotations set correction_note=repeat('x',1001) where receipt_id=rid;
+    raise exception 'EXPECTED_FAILURE';
+   exception when check_violation then null;end;
+   if not exists(select 1 from public.tenant_subscription_receipt_annotations where receipt_id=rid and tenant_id=t and correction_note='Synthetic correction only')
+      or not exists(select 1 from public.tenant_subscription_receipts where id=rid and amount=100 and package_snapshot->>'period_start'=start_day::text)
+      or not exists(select 1 from public.tenant_subscription_settlements where id=sid and amount_received=100 and period_start=start_day)
+   then raise exception 'RW_ANNOTATION_SNAPSHOT_INTEGRITY';end if;
+   if has_table_privilege('anon','public.tenant_subscription_receipt_annotations','insert')
+      or has_table_privilege('authenticated','public.tenant_subscription_receipt_annotations','update')
+      or has_table_privilege('service_role','public.tenant_subscription_receipt_annotations','delete')
+   then raise exception 'RW_ANNOTATION_DORMANT_ACL';end if;
+   raise notice 'RW FINANCIAL CONSTRAINT OVERLAY / ANNOTATION SPLIT FK GAP / SCOPED FK PASSED (%)',zone;
    raise exception 'RW_CANONICAL_EXPECTED_ROLLBACK';
   exception when others then if sqlerrm<>'RW_CANONICAL_EXPECTED_ROLLBACK' then raise;end if;end;
   if exists(select 1 from public.tenant_subscription_settlements where payment_request_id=req) or not exists(select 1 from public.tenant_billing_cycles where id=c and status='open' and amount_paid=0) then raise exception 'RW_CANONICAL_ROLLBACK';end if;
