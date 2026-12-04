@@ -1,5 +1,5 @@
 -- Disposable rehearsal only. No production migration or checkout writer.
-do $$begin if current_database()<>'rw_warehouse_test' or inet_server_addr() is null then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end$$;
+do $$begin if not (current_database()='rw_warehouse_test' or (current_database()='rw_cash_auth_test' and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database())='rw-cash-auth-disposable-v1')) or inet_server_addr() is null then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end$$;
 create table public.rw_promotion_config_candidate(
  tenant_id uuid not null references public.tenants(id),
  branch_id uuid not null references public.branches(id),
@@ -17,7 +17,7 @@ grant select,insert,update on public.rw_promotion_config_candidate to service_ro
 create function public.rw_promotion_scope_candidate(t uuid,b uuid,a uuid,owner_only boolean)
 returns void language plpgsql security invoker set search_path=pg_catalog,public as $scope$
 begin
- if current_database()<>'rw_warehouse_test' or inet_server_addr() is null or current_user<>'service_role' then raise exception 'RW_FORBIDDEN';end if;
+ if not (current_database()='rw_warehouse_test' or (current_database()='rw_cash_auth_test' and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database())='rw-cash-auth-disposable-v1')) or inet_server_addr() is null or current_user<>'service_role' then raise exception 'RW_FORBIDDEN';end if;
  perform public.rw_require_live_actor_v1(t,b,a,owner_only);
  if not exists(select 1 from public.rw_live_branch_release where tenant_id=t and branch_id=b and stage='readiness' and catalog_enabled) then raise exception 'RW_PROMOTION_NOT_ENABLED';end if;
 end $scope$;
