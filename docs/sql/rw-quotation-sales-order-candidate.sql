@@ -15,6 +15,51 @@ alter table public.rw_quotation_candidate enable row level security;
 alter table public.rw_sales_order_candidate enable row level security;
 revoke all on public.rw_quotation_candidate,public.rw_sales_order_candidate from public,anon,authenticated,service_role;
 grant select,insert on public.rw_quotation_candidate,public.rw_sales_order_candidate to service_role;
+-- Scoped running numbers use Bangkok calendar month; allocate only on new documents.
+create table public.rw_document_counter_candidate(
+ tenant_id uuid not null,branch_id uuid not null,kind text not null check(kind in ('QT','SO')),month_key text not null,last_no bigint not null check(last_no between 1 and 999999999),
+ primary key(tenant_id,branch_id,kind,month_key));
+create table public.rw_quotation_acceptance_candidate(
+ tenant_id uuid not null,branch_id uuid not null,quotation_id uuid not null,actor_id uuid not null,
+ evidence text not null check(length(evidence) between 3 and 300),accepted_at timestamptz not null default clock_timestamp(),
+ primary key(tenant_id,branch_id,quotation_id),
+ foreign key(tenant_id,branch_id,quotation_id) references public.rw_quotation_candidate on delete restrict);
+alter table public.rw_document_counter_candidate enable row level security;
+alter table public.rw_quotation_acceptance_candidate enable row level security;
+revoke all on public.rw_document_counter_candidate,public.rw_quotation_acceptance_candidate from public,anon,authenticated,service_role;
+grant select,insert,update on public.rw_document_counter_candidate to service_role;
+grant select,insert on public.rw_quotation_acceptance_candidate to service_role;
+create unique index rw_quotation_number_candidate on public.rw_quotation_candidate(tenant_id,branch_id,(snapshot->>'quotationNo'));
+create unique index rw_sales_order_number_candidate on public.rw_sales_order_candidate(tenant_id,branch_id,(snapshot->>'salesOrderNo'));
+create function public.rw_next_document_no_candidate(t uuid,b uuid,k text,ts timestamptz)
+returns text language plpgsql security invoker set search_path=pg_catalog,public as $number$
+declare m text:=to_char(ts at time zone 'Asia/Bangkok','YYYYMM');n bigint;
+begin
+ if current_database()<>'rw_warehouse_test' or current_user<>'service_role' or k is null or k not in ('QT','SO') or ts is null then raise exception 'RW_DOCUMENT_NUMBER_DENIED';end if;
+ insert into public.rw_document_counter_candidate values(t,b,k,m,1)
+ on conflict(tenant_id,branch_id,kind,month_key) do update set last_no=rw_document_counter_candidate.last_no+1 returning last_no into n;
+ return k||'-'||m||'-'||lpad(n::text,greatest(6,length(n::text)),'0');
+end $number$;
+create function public.rw_quotation_accept_candidate(t uuid,b uuid,a uuid,p_id uuid,p_evidence text)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public set lock_timeout='3s' as $accept$
+declare q public.rw_quotation_candidate%rowtype;e public.rw_quotation_acceptance_candidate%rowtype;
+begin
+ perform public.rw_promotion_scope_candidate(t,b,a,true);
+ if current_database()<>'rw_warehouse_test' or p_id is null or p_evidence is null or length(btrim(p_evidence)) not between 3 and 300 then raise exception 'RW_ACCEPTANCE_INVALID';end if;
+ perform pg_advisory_xact_lock(hashtextextended('rw_quotation:'||t::text||':'||b::text||':'||p_id::text,0));
+ select * into q from public.rw_quotation_candidate where tenant_id=t and branch_id=b and id=p_id;
+ if not found then raise exception 'RW_QUOTATION_NOT_FOUND';end if;
+ select * into e from public.rw_quotation_acceptance_candidate where tenant_id=t and branch_id=b and quotation_id=p_id;
+ if found then
+  if e.evidence<>btrim(p_evidence) then raise exception 'RW_ACCEPTANCE_CONFLICT';end if;
+  return jsonb_build_object('quotationId',p_id,'acceptedAt',e.accepted_at,'evidence',e.evidence,'duplicate',true,'checkoutEnabled',false);
+ end if;
+ if q.expires_at<=clock_timestamp() then raise exception 'RW_QUOTATION_EXPIRED';end if;
+ insert into public.rw_quotation_acceptance_candidate(tenant_id,branch_id,quotation_id,actor_id,evidence) values(t,b,p_id,a,btrim(p_evidence)) returning * into e;
+ return jsonb_build_object('quotationId',p_id,'acceptedAt',e.accepted_at,'evidence',e.evidence,'duplicate',false,'checkoutEnabled',false);
+end $accept$;
+revoke all on function public.rw_next_document_no_candidate(uuid,uuid,text,timestamptz),public.rw_quotation_accept_candidate(uuid,uuid,uuid,uuid,text) from public,anon,authenticated,service_role;
+grant execute on function public.rw_next_document_no_candidate(uuid,uuid,text,timestamptz),public.rw_quotation_accept_candidate(uuid,uuid,uuid,uuid,text) to service_role;
 create function public.rw_quotation_promotion_line_candidate(rules jsonb,pid uuid,gid text,mode text,base numeric,price numeric,asof timestamptz)
 returns jsonb language sql immutable security invoker set search_path=pg_catalog as $line$
  with eligible as (
@@ -43,7 +88,7 @@ end $f$;
 create function public.rw_quotation_create_candidate(t uuid,b uuid,a uuid,p_id uuid,p_member uuid,p_revision integer,p_mode text,p_policy uuid,p_policy_revision bigint,p_days integer,p_terms text,p_lines jsonb)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public set lock_timeout='3s' as $q$
 declare q public.rw_quotation_candidate%rowtype; cfg public.rw_promotion_config_candidate%rowtype; pol public.rw_canonical_test_fiscal_policy%rowtype; p public.products%rowtype;
- req jsonb; snap jsonb; details jsonb:='[]'; calc jsonb:='[]'; item jsonb; meta jsonb; tiers jsonb; price jsonb; promo jsonb; fiscal jsonb; gid text; customer_name text; ts timestamptz; expiry timestamptz; base numeric; unit_minor numeric; gross numeric; d numeric; qty numeric; pid uuid;
+ req jsonb; snap jsonb; details jsonb:='[]'; calc jsonb:='[]'; item jsonb; meta jsonb; tiers jsonb; price jsonb; promo jsonb; fiscal jsonb; gid text; customer_name text;seller jsonb; ts timestamptz; expiry timestamptz; base numeric; unit_minor numeric; gross numeric; d numeric; qty numeric; pid uuid;
 begin
  perform public.rw_promotion_scope_candidate(t,b,a,true);
  if current_database()<>'rw_warehouse_test' or p_id is null or p_revision is null or p_revision<0 or p_mode is null or p_mode not in ('retail','wholesale') or p_policy is null or p_policy_revision is null or p_policy_revision<1 or p_days is null or p_days not between 1 and 30 or p_terms is null or length(p_terms)>500 or jsonb_typeof(p_lines) is distinct from 'array' then raise exception 'RW_QUOTATION_INVALID';end if;
@@ -93,7 +138,9 @@ begin
  fiscal:=public.rw_quotation_fiscal_candidate(calc,pol.rate_bps,pol.id,pol.revision::text);
  if (fiscal->>'discountMinor')::numeric*10000>(fiscal->>'subtotalMinor')::numeric*pol.max_discount_bps then raise exception 'RW_PROMOTION_DISCOUNT_LIMIT';end if;
  if expiry<=clock_timestamp() then raise exception 'RW_QUOTATION_EXPIRED';end if;
- snap:=jsonb_build_object('id',p_id,'quotationNo','QT-'||p_id::text,'memberId',p_member,'customerName',customer_name,'groupId',gid,'promotionRevision',p_revision,'priceMode',p_mode,'issuedAt',ts,'expiresAt',expiry,'terms',p_terms,'lines',details,'fiscal',fiscal,'checkoutEnabled',false,'stockReserved',false,'synthetic',true);
+ select jsonb_build_object('name',coalesce(nullif(tn.display_name,''),tn.name),'address',coalesce(nullif(br.address,''),tn.company_address,''),'branch',br.name,'phone',coalesce(tn.contact_phone,''),'logoUrl',tn.logo_url) into seller from public.tenants tn join public.branches br on br.tenant_id=tn.id where tn.id=t and br.id=b;
+ if seller is null or nullif(btrim(seller->>'name'),'') is null then raise exception 'RW_SELLER_PROFILE_REQUIRED';end if;
+ snap:=jsonb_build_object('seller',seller,'id',p_id,'quotationNo',public.rw_next_document_no_candidate(t,b,'QT',ts),'memberId',p_member,'customerName',customer_name,'groupId',gid,'promotionRevision',p_revision,'priceMode',p_mode,'issuedAt',ts,'expiresAt',expiry,'terms',p_terms,'lines',details,'fiscal',fiscal,'checkoutEnabled',false,'stockReserved',false,'synthetic',true);
  insert into public.rw_quotation_candidate(tenant_id,branch_id,id,actor_id,request,snapshot,expires_at) values(t,b,p_id,a,req,snap,expiry);
  return snap||jsonb_build_object('duplicate',false);
 end $q$;
@@ -124,19 +171,21 @@ begin
   if not found then raise exception 'RW_CATALOG_CONFLICT';end if;
  end loop;
  if q.expires_at<=clock_timestamp() then raise exception 'RW_QUOTATION_EXPIRED';end if;
- result:=jsonb_build_object('quotationId',p_id,'salesOrderNo','SO-'||p_id::text,'status','pending_fulfillment','quotation',q.snapshot,'createdAt',clock_timestamp(),'checkoutEnabled',false,'stockReserved',false,'paymentRecorded',false);
+ if not exists(select 1 from public.rw_quotation_acceptance_candidate where tenant_id=t and branch_id=b and quotation_id=p_id) then raise exception 'RW_ACCEPTANCE_REQUIRED';end if;
+ result:=jsonb_build_object('quotationId',p_id,'salesOrderNo',public.rw_next_document_no_candidate(t,b,'SO',clock_timestamp()),'status','pending_fulfillment','quotation',q.snapshot,'createdAt',clock_timestamp(),'checkoutEnabled',false,'stockReserved',false,'paymentRecorded',false);
  insert into public.rw_sales_order_candidate(tenant_id,branch_id,quotation_id,actor_id,snapshot) values(t,b,p_id,a,result);
  return result||jsonb_build_object('duplicate',false);
 end $so$;
 create function public.rw_quotation_read_candidate(t uuid,b uuid,a uuid,p_id uuid)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $read$
-declare result jsonb;so jsonb;
+declare result jsonb;so jsonb;acceptance jsonb;
 begin
  perform public.rw_promotion_scope_candidate(t,b,a,true);
  select snapshot into result from public.rw_quotation_candidate where tenant_id=t and branch_id=b and id=p_id;
  if not found then raise exception 'RW_QUOTATION_NOT_FOUND';end if;
  select snapshot into so from public.rw_sales_order_candidate where tenant_id=t and branch_id=b and quotation_id=p_id;
- return jsonb_build_object('quotation',result,'salesOrder',so,'checkoutEnabled',false);
+ select jsonb_build_object('quotationId',quotation_id,'acceptedAt',accepted_at,'evidence',evidence) into acceptance from public.rw_quotation_acceptance_candidate where tenant_id=t and branch_id=b and quotation_id=p_id;
+ return jsonb_build_object('quotation',result,'salesOrder',so,'acceptance',acceptance,'checkoutEnabled',false);
 end $read$;
 revoke all on function public.rw_quotation_promotion_line_candidate(jsonb,uuid,text,text,numeric,numeric,timestamptz),public.rw_quotation_fiscal_candidate(jsonb,integer,uuid,text),public.rw_quotation_create_candidate(uuid,uuid,uuid,uuid,uuid,integer,text,uuid,bigint,integer,text,jsonb),public.rw_quotation_convert_candidate(uuid,uuid,uuid,uuid),public.rw_quotation_read_candidate(uuid,uuid,uuid,uuid) from public,anon,authenticated,service_role;
 grant execute on function public.rw_quotation_promotion_line_candidate(jsonb,uuid,text,text,numeric,numeric,timestamptz),public.rw_quotation_fiscal_candidate(jsonb,integer,uuid,text),public.rw_quotation_create_candidate(uuid,uuid,uuid,uuid,uuid,integer,text,uuid,bigint,integer,text,jsonb),public.rw_quotation_convert_candidate(uuid,uuid,uuid,uuid),public.rw_quotation_read_candidate(uuid,uuid,uuid,uuid) to service_role;
