@@ -46,3 +46,21 @@ export function quoteRwPersistedPromotion(input:unknown,scope:{tenantId:string;b
  const q=quoteRwPromotionCart({rules,cart:req.lines.map(l=>({productId:l.product_id,unit:l.unit as "piece"|"pack"|"carton",quantity:l.quantity})),mode:req.price_mode,promotions:c.promotions,context:{asOf:c.asOf,groupId:c.groupId},vat:policy.vat,maxDiscountBps:policy.maxDiscountBps});
  return {...q,requestId:req.request_id,memberId:request.memberId,promotionRevision:request.promotionRevision,expectedMatches:req.expected_minor===q.fiscal.grandTotalMinor,readOnly:true as const,stockReserved:false as const};
 }
+
+export function parseRwMemberSearch(value:unknown){
+ const r=exact(value,["kind","query"]);
+ if(r.kind!=="name"&&r.kind!=="phone")throw new Error("RW_MEMBER_SEARCH_INVALID");
+ if(typeof r.query!=="string")throw new Error("RW_MEMBER_SEARCH_INVALID");
+ const query=r.query.trim();
+ if(query.length<2||query.length>80||(r.kind==="phone"&&!/^[0-9]{7,15}$/.test(query)))throw new Error("RW_MEMBER_SEARCH_INVALID");
+ return {kind:r.kind,query};
+}
+export function parseRwMemberSearchResults(value:unknown){
+ if(!Array.isArray(value)||value.length>20)throw new Error("RW_MEMBER_SEARCH_INVALID");
+ const seen=new Set<string>();
+ return value.map(v=>{
+  const row=exact(v,["id","name","phoneLast4"]),id=rwUuid(row.id).toLowerCase();
+  if(seen.has(id)||typeof row.name!=="string"||row.name.length>200||typeof row.phoneLast4!=="string"||!/^\d{0,4}$/.test(row.phoneLast4))throw new Error("RW_MEMBER_SEARCH_INVALID");
+  seen.add(id);return {id,name:row.name,phoneLast4:row.phoneLast4};
+ });
+}
