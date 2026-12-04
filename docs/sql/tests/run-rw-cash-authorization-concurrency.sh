@@ -9,10 +9,10 @@ PSQL=(psql -X -v ON_ERROR_STOP=1)
 test "$(PGDATABASE=postgres "${PSQL[@]}" -Atc "select count(*) from pg_database where datname='rw_cash_auth_test'")" = 0
 PGDATABASE=postgres "${PSQL[@]}" -c 'create database rw_cash_auth_test template rw_warehouse_test'
 tmp="$(mktemp -d)"
-first="";second=""
+first="";second="";third=""
 snapshot_owned=0
 cleanup(){
- for pid in "$first" "$second"; do if [[ -n "$pid" ]];then kill "$pid" 2>/dev/null || true;wait "$pid" 2>/dev/null || true;fi;done
+ for pid in "$first" "$second" "$third"; do if [[ -n "$pid" ]];then kill "$pid" 2>/dev/null || true;wait "$pid" 2>/dev/null || true;fi;done
  PGDATABASE=postgres "${PSQL[@]}" -c 'drop database if exists rw_cash_auth_test with (force)'
  if [[ "$snapshot_owned" = 1 ]];then PGDATABASE=postgres "${PSQL[@]}" -c 'drop database rw_fiscal_race_template with (force)';fi
  rm -rf "$tmp"
@@ -214,6 +214,39 @@ grep -q '"duplicate": false' "$tmp/fiscal-refund-first"
 grep -q '"duplicate": true' "$tmp/fiscal-replay"
 test "$("${PSQL[@]}" -Atc "select (select count(*) from public.rw_fiscal_approval_consumption_fixture_v1 where request_id='$vat_req' and refund_id='$vat_refund')=1 and (select count(*) from public.rw_vat_refund_fixture_v1 where request_id='$vat_req' and refund_id='$vat_refund')=1 and (select count(*) from public.finance_accounting_journals where id='$vat_journal')=1 and (select quantity_on_hand=6 from public.ingredients where id='00000000-0000-0000-0000-000000000051') and (select revoked_at is not null from public.rw_fiscal_auth_session_fixture_v1 where id='$authsid')")" = t
 echo 'RW FISCAL REFUND / SESSION REVOCATION BOTH ORDERINGS / EXACT CONSUMPTION PASSED (SYNTHETIC)'
+
+# Restore and reseed a fresh unconsumed approval for a separate three-client race.
+PGDATABASE=postgres "${PSQL[@]}" -c 'drop database rw_cash_auth_test with (force)'
+PGDATABASE=postgres "${PSQL[@]}" -c 'create database rw_cash_auth_test template rw_fiscal_race_template'
+"${PSQL[@]}" -c "comment on database rw_cash_auth_test is 'rw-cash-auth-disposable-v1'"
+"${PSQL[@]}" -v rw_fiscal_race_seed=true -f docs/sql/tests/rw-cash-vat-writer-assertions.sql
+# The new draft hash includes the newly issued synthetic invoice timestamp.
+new_hash="$("${PSQL[@]}" -Atc "select draft_hash from public.rw_fiscal_approval_fixture_v1 where request_id='$vat_req'")"
+[[ "$new_hash" =~ ^[0-9a-f]{64}$ ]]
+vat_rpc="${vat_rpc//$vat_hash/$new_hash}"
+vat_hash="$new_hash"
+conflicting_rpc="${vat_rpc//$vat_refund/00000000-0000-0000-0000-000000000b52}"
+test "$conflicting_rpc" != "$vat_rpc"
+test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_fiscal_approval_consumption_fixture_v1")" = 0
+
+PGAPPNAME=rw_fiscal_consume_first "${PSQL[@]}" -c "set statement_timeout='10s';begin;$vat_rpc select pg_sleep(3);commit;" >"$tmp/fiscal-consume-first" 2>&1 &
+first=$!
+wait_event rw_fiscal_consume_first "wait_event='PgSleep'"
+PGAPPNAME=rw_fiscal_duplicate_second "${PSQL[@]}" -c "set statement_timeout='10s';$vat_rpc" >"$tmp/fiscal-duplicate-second" 2>&1 &
+second=$!
+wait_event rw_fiscal_duplicate_second "wait_event_type='Lock' and exists(select 1 from pg_stat_activity blocker where blocker.application_name='rw_fiscal_consume_first' and blocker.pid=any(pg_blocking_pids(pg_stat_activity.pid)))"
+PGAPPNAME=rw_fiscal_conflict_third "${PSQL[@]}" -c "set statement_timeout='10s';$conflicting_rpc" >"$tmp/fiscal-conflict-third" 2>&1 &
+third=$!
+wait_event rw_fiscal_conflict_third "wait_event_type='Lock' and cardinality(pg_blocking_pids(pid))>0"
+wait "$first";first=""
+wait "$second";second=""
+if wait "$third";then cat "$tmp/fiscal-conflict-third";exit 1;fi
+third=""
+grep -q '"duplicate": false' "$tmp/fiscal-consume-first"
+grep -q '"duplicate": true' "$tmp/fiscal-duplicate-second"
+grep -q 'RW_REFUND_REPLAY_CONFLICT' "$tmp/fiscal-conflict-third"
+test "$("${PSQL[@]}" -Atc "select (select count(*) from public.rw_fiscal_approval_fixture_v1 where request_id='$vat_req')=1 and (select count(*) from public.rw_fiscal_approval_consumption_fixture_v1 where request_id='$vat_req' and refund_id='$vat_refund')=1 and (select count(*) from public.rw_vat_refund_fixture_v1 where request_id='$vat_req' and refund_id='$vat_refund' and amount_minor=3371)=1 and (select count(*) from public.finance_accounting_journals where id='$vat_journal')=1 and (select quantity_on_hand=6 from public.ingredients where id='00000000-0000-0000-0000-000000000051') and (select count(*) from public.stock_movements m join public.rw_checkout_quotes q on m.ref_id=q.order_id where q.request_id='$vat_req' and m.movement_type='sale_void_restore' and m.quantity_delta=6)=1 and (select count(*) from public.payments p join public.rw_checkout_quotes q on q.order_id=p.order_id where q.request_id='$vat_req' and p.status='paid' and p.amount=33.71)=1 and (select count(*) from (select account_id from public.finance_accounting_journal_lines where journal_id in ('00000000-0000-0000-0000-0000000009f6','$vat_journal') group by account_id having sum(debit_minor)=sum(credit_minor)) z)=5")" = t
+echo 'RW FISCAL APPROVAL THREE CONNECTIONS / EXACT REPLAY / CONFLICT REJECTION / SINGLE CONSUMPTION PASSED (SYNTHETIC)'
 
 # Restore the local clone exactly to the pre-race baseline. The existing
 # settlement suite must not inherit VAT fixture DDL or committed refund effects.
