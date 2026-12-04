@@ -328,3 +328,309 @@ jobs:
           print("RW REAL AUTH LOGOUT / PERSISTED APPROVAL SESSION INVALIDATION PASSED (APPROVAL ELIGIBILITY)")
           print("RW LOCAL REAL AUTH / MFA AAL2 / JWT SIGNATURE / LOGOUT SESSION BOUNDARY PASSED (PROBE ONLY)")
           PY
+
+  native-refund-auth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [logout-first, refund-first]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: rw_warehouse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_warehouse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RW_AUTH_UAT_SEED_CONTAINER: ${{ job.services.postgres.id }}
+      RW_AUTH_UAT_SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Real local Auth with full native VAT refund fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOST PGHOSTADDR PGDATABASE PGSERVICE PGPASSWORD
+          work="$(mktemp -d "$RUNNER_TEMP/rw-auth-uat.XXXXXX")"
+          cd "$work"
+          cli=(npx --yes supabase@2.122.1)
+          cleanup() {
+            "${cli[@]}" stop --no-backup >"$work/stop.log" 2>&1 || true
+            cd "$RUNNER_TEMP"
+            rm -rf "$work"
+          }
+          trap cleanup EXIT
+          "${cli[@]}" --version
+          "${cli[@]}" init
+          # Fresh init in runner temp: no repository migration, seed, linked ref or secrets.
+          test ! -e supabase/.temp/project-ref
+          sed -i 's/^project_id = .*/project_id = "rw_auth_uat_local"/' supabase/config.toml
+          sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml
+          grep -q '^major_version = 17$' supabase/config.toml
+          # Enable TOTP if the generated config contains these flags.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("supabase/config.toml")
+          s = p.read_text()
+          header = "[auth.mfa.totp]"
+          if header in s:
+              a, b = s.split(header, 1)
+              import re
+              b = re.sub(r"(?m)^enroll_enabled = false$", "enroll_enabled = true", b, count=1)
+              b = re.sub(r"(?m)^verify_enabled = false$", "verify_enabled = true", b, count=1)
+              p.write_text(a + header + b)
+          else:
+              p.write_text(s + "\n[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n")
+          PY
+          "${cli[@]}" start >"$work/start.log" 2>&1 || { echo 'Local Supabase start failed (raw output withheld to avoid credentials)'; exit 1; }
+          "${cli[@]}" status -o json >"$work/status.json" 2>"$work/status.err"
+          python3 - <<'PY'
+          import base64, hashlib, hmac, json, secrets, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
+          from pathlib import Path
+
+          cfg = json.loads(Path("status.json").read_text())
+          api = cfg["API_URL"].rstrip("/")
+          db = cfg["DB_URL"]
+          # Refuse any hosted service; no redirects, no external credentials.
+          assert api == "http://127.0.0.1:54321", "Unexpected local API endpoint"
+          u = urllib.parse.urlsplit(db)
+          assert u.scheme in ("postgres", "postgresql") and u.hostname == "127.0.0.1" and u.port == 54322 and u.path == "/postgres", "Unexpected DB endpoint"
+          anon, service = cfg["ANON_KEY"], cfg["SERVICE_ROLE_KEY"]
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+          def request(path, *, token=None, key=None, data=None, method="POST", expected=(200,)):
+              req = urllib.request.Request(api + path, data=None if data is None else json.dumps(data).encode(), headers={"apikey": key or anon, "Authorization": "Bearer " + (token or key or anon), "Content-Type": "application/json"}, method=method)
+              try:
+                  with opener.open(req, timeout=20) as resp:
+                      status, raw = resp.status, resp.read()
+              except urllib.error.HTTPError as exc:
+                  status, raw = exc.code, exc.read()
+              assert status in expected, f"{path}: unexpected HTTP {status}"
+              return json.loads(raw) if raw else None
+          def sql(text):
+              result = subprocess.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-At", db], input=text, text=True, capture_output=True, timeout=20)
+              assert result.returncode == 0, "Local SQL failed (output withheld)"
+              return result.stdout.strip()
+          assert sql("select current_setting('server_version_num')::int/10000;") == "17"
+          # Deliberately isolated probe: authentic gateway claims and session lookup.
+          # No financial operations, no service role RPC permission, no production migrations.
+          sql("""
+          create function public.rw_auth_uat_probe()
+          returns boolean language plpgsql security definer
+          set search_path=pg_catalog as $probe$
+          begin
+            if auth.uid() is null or auth.jwt()->>'aal' is distinct from 'aal2'
+            then raise exception 'RW_AUTH_UAT_AAL_REQUIRED' using errcode='42501';end if;
+            perform 1 from auth.sessions s
+             where s.id=(auth.jwt()->>'session_id')::uuid and s.user_id=auth.uid()
+               and s.aal::text='aal2' and (s.not_after is null or s.not_after>clock_timestamp())
+             for share;
+            if not found then raise exception 'RW_AUTH_UAT_SESSION_REQUIRED' using errcode='42501';end if;
+            return true;
+          end $probe$;
+          revoke all on function public.rw_auth_uat_probe() from public,anon,authenticated,service_role;
+          grant execute on function public.rw_auth_uat_probe() to authenticated;
+          notify pgrst,'reload schema';
+          """)
+          email = "rw-auth-" + secrets.token_hex(8) + "@example.invalid"
+          password = secrets.token_urlsafe(32)
+          request("/auth/v1/admin/users", key=service, data={"email":email,"password":password,"email_confirm":True}, expected=(200,201))
+          session = request("/auth/v1/token?grant_type=password", data={"email":email,"password":password})
+          aal1 = session["access_token"]
+          probe = "/rest/v1/rpc/rw_auth_uat_probe"
+          # No token and insufficient assurance must be denied.
+          request(probe, data={}, expected=(401,403))
+          request(probe, token=aal1, data={}, expected=(403,))
+          factor = request("/auth/v1/factors", token=aal1, data={"factor_type":"totp","friendly_name":"synthetic-local-only"}, expected=(200,201))
+          fid = factor["id"]
+          secret = factor["totp"]["secret"]
+          # Avoid a TOTP rollover during challenge verification.
+          if time.time() % 30 > 25:
+              time.sleep(6)
+          challenge = request(f"/auth/v1/factors/{fid}/challenge", token=aal1, data={})
+          key = base64.b32decode(secret.upper() + "="*((-len(secret))%8))
+          digest = hmac.new(key, struct.pack(">Q", int(time.time())//30), hashlib.sha1).digest()
+          offset = digest[-1] & 15
+          code = str((struct.unpack(">I", digest[offset:offset+4])[0] & 0x7fffffff)%1000000).zfill(6)
+          verified = request(f"/auth/v1/factors/{fid}/verify", token=aal1, data={"challenge_id":challenge["id"],"code":code})
+          token = verified["access_token"]
+          assert request(probe, token=token, data={}) is True, "Verified AAL2 rejected"
+          # Change signature without changing payload: gateway must reject.
+          parts = token.split(".")
+          parts[2] = ("B" if parts[2][0]=="A" else "A") + parts[2][1:]
+          request(probe, token=".".join(parts), data={}, expected=(401,))
+          request(probe, key=service, data={}, expected=(401,403))
+          # Real identities are assigned BEFORE seed creation, so stored hashes,
+          # journal attribution and POS scope all use the actual Auth UUIDs.
+          import os, uuid, re, concurrent.futures
+          owner_email = "rw-owner-" + secrets.token_hex(8) + "@example.invalid"
+          owner_password = secrets.token_urlsafe(32)
+          owner = request("/auth/v1/admin/users", key=service, data={"email":owner_email,"password":owner_password,"email_confirm":True}, expected=(200,201))
+          actor = str(uuid.UUID(owner["id"]))
+          owner_token = request("/auth/v1/token?grant_type=password",data={"email":owner_email,"password":owner_password})["access_token"]
+          claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1]+"="*((-len(token.split(".")[1]))%4)))
+          accountant = str(uuid.UUID(claims["sub"]))
+          sid = str(uuid.UUID(claims["session_id"]))
+          assert actor!=accountant and claims["aal"]=="aal2"
+          workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          scratch = Path.cwd()/"fixture"
+          subprocess.run(["git","-C",str(workspace),"worktree","add","--detach",str(scratch),"HEAD"],check=True,capture_output=True,timeout=60)
+          # Only the disposable working copy changes; repository files remain intact.
+          for path in (scratch/"docs/sql").rglob("*"):
+              if path.is_file() and path.suffix in (".sql",".sh"):
+                  value=path.read_text()
+                  patched=value.replace("00000000-0000-0000-0000-000000000031",actor).replace("00000000-0000-0000-0000-000000000032",accountant)
+                  if patched!=value: path.write_text(patched)
+          seed = Path(os.environ["RUNNER_TEMP"])/"rw-auth-native-seed.sql"
+          assert not seed.exists()
+          env=dict(os.environ,PGHOST="127.0.0.1",PGHOSTADDR="127.0.0.1",PGPORT="5432",PGDATABASE="rw_warehouse_test",PGUSER="postgres",PGPASSWORD="synthetic-test-only",RW_AUTH_UAT_SEED_DUMP=str(seed))
+          with open("seed.log","w") as out:
+              result=subprocess.run(["bash","docs/sql/tests/run-rw-warehouse-postgres.sh"],cwd=scratch,env=env,stdout=out,stderr=subprocess.STDOUT,timeout=480)
+          assert result.returncode==0 and seed.is_file() and seed.stat().st_size>0, "Native fixture seed failed (raw output withheld)"
+          print("RW FULL NATIVE SYNTHETIC FIXTURE SEEDED WITH REAL AUTH PRINCIPALS")
+          # This dump contains only synthetic public/app schema and synthetic
+          # business data. No Auth schema, fake approval or fake session data.
+          dump=seed.read_text()
+          dump=dump.replace("CREATE SCHEMA public;\n","").replace("'rw_cash_auth_test'","'postgres'").replace("'rw-cash-auth-disposable-v1'","'rw-real-auth-uat-disposable-v1'")
+          assert "CREATE SCHEMA auth;" not in dump and "COPY auth." not in dump
+          sql("comment on database postgres is 'rw-real-auth-uat-disposable-v1';")
+          lockdown="""
+          revoke all on all tables in schema public,app from public,anon,authenticated,service_role;
+          revoke all on all sequences in schema public,app from public,anon,authenticated,service_role;
+          revoke all on all functions in schema public,app from public,anon,authenticated,service_role;
+          do $$ declare r record; begin
+            for r in select c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') loop
+              execute format('alter table public.%I enable row level security',r.relname);
+            end loop;
+          end $$;
+          """
+          restore=subprocess.run(["psql","-X","-v","ON_ERROR_STOP=1","-1",db],input=dump+"\n"+lockdown,text=True,capture_output=True,timeout=90)
+          assert restore.returncode==0,"Local native fixture restore failed (raw output withheld)"
+          seed.unlink()
+          def exact(text, old, new):
+              assert text.count(old)==1, "Unexpected native refund source drift"
+              return text.replace(old,new,1)
+          def definition(signature):
+              return sql("select pg_get_functiondef('"+signature+"'::regprocedure);")
+          approval_sig="public.rw_approve_fiscal_refund_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text)"
+          refund_sig="public.rw_refund_vat_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text)"
+          approval=definition(approval_sig)
+          refund_body=definition(refund_sig)
+          approval=exact(approval,"sess public.rw_fiscal_auth_session_fixture_v1%rowtype","sess auth.sessions%rowtype")
+          approval=exact(approval,"principal:=(claims->>'sub')::uuid;","principal:=auth.uid();")
+          approval=exact(approval,"select * into sess from public.rw_fiscal_auth_session_fixture_v1 where id=auth_sid and user_id=principal and revoked_at is null and expires_at>clock_timestamp() and aal='aal2' for share;","select * into sess from auth.sessions where id=auth_sid and user_id=principal and (not_after is null or not_after>clock_timestamp()) and aal::text='aal2' for share;")
+          approval=exact(approval,"least(sess.expires_at,clock_timestamp()+interval '5 minutes')","least(coalesce(sess.not_after,'infinity'::timestamptz),to_timestamp((claims->>'exp')::double precision),clock_timestamp()+interval '5 minutes')")
+          assert refund_body.count("join public.rw_fiscal_auth_session_fixture_v1 auths")==2
+          refund_body=refund_body.replace("join public.rw_fiscal_auth_session_fixture_v1 auths","join auth.sessions auths")
+          refund_body=exact(refund_body,"auths.expires_at>clock_timestamp() and auths.revoked_at is null and auths.aal='aal2'","(auths.not_after is null or auths.not_after>clock_timestamp()) and auths.aal::text='aal2'")
+          refund_body=exact(refund_body,"auths.expires_at>clock_timestamp() and auths.revoked_at is null","(auths.not_after is null or auths.not_after>clock_timestamp()) and auths.aal::text='aal2'")
+          # Preserve approval evidence independently of GoTrue session deletion.
+          sql("alter table public.rw_fiscal_approval_fixture_v1 drop constraint rw_fiscal_approval_fixture_v1_auth_session_id_fkey;\n"+approval+";\n"+refund_body+";\n")
+          sql("""
+          create function public.rw_auth_uat_full_refund(p_tenant uuid,p_branch uuid,p_request uuid,p_draft uuid,p_invoice uuid,p_refund uuid,p_credit_note uuid,p_journal uuid,p_hash text,p_evidence text)
+          returns jsonb language plpgsql security definer set search_path=pg_catalog,public,app set lock_timeout='5s' as $wrapper$
+          declare principal uuid:=auth.uid(); accountant uuid; result jsonb;
+          begin
+            if current_database()<>'postgres' or inet_server_addr() is null or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-real-auth-uat-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
+            if current_setting('role',true) is distinct from 'authenticated' or principal is null then raise exception 'RW_AUTH_UAT_OWNER_REQUIRED';end if;
+            perform pg_advisory_xact_lock(hashtextextended('rw-checkout-lifecycle-v1:'||p_tenant::text,0));
+            perform 1 from public.tenants where id=p_tenant and is_active for update;
+            if not found then raise exception 'RW_AUTH_UAT_OWNER_REQUIRED';end if;
+            perform 1 from public.user_branch_roles r join public.users_profiles u on u.id=r.user_id where r.tenant_id=p_tenant and r.branch_id=p_branch and r.user_id=principal and r.role::text='owner' and u.is_active for share of r,u;
+            if not found then raise exception 'RW_AUTH_UAT_OWNER_REQUIRED';end if;
+            perform 1 from auth.sessions s where s.id=(auth.jwt()->>'session_id')::uuid and s.user_id=principal and (s.not_after is null or s.not_after>clock_timestamp()) for share;
+            if not found then raise exception 'RW_AUTH_UAT_OWNER_SESSION';end if;
+            select accountant_id into accountant from public.rw_fiscal_approval_fixture_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
+            if not found then raise exception 'RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED';end if;
+            -- Full existing refund implementation, not a stand-in ledger.
+            result:=public.rw_refund_vat_fixture_v1(p_tenant,p_branch,principal,'00000000-0000-0000-0000-000000000992',p_request,p_invoice,p_draft,p_refund,p_credit_note,p_journal,accountant,'00000000-0000-0000-0000-0000000009f5',p_hash,p_evidence);
+            -- Hold successful new transactions to observe real logout blocking.
+            if result->>'duplicate'='false' then perform pg_sleep(5);end if;
+            return result;
+          end $wrapper$;
+          revoke all on function public.rw_auth_uat_full_refund(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text) from public,anon,authenticated,service_role;
+          grant execute on function public.rw_auth_uat_full_refund(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text) to authenticated;
+          grant execute on function public.rw_approve_fiscal_refund_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text) to authenticated;
+          notify pgrst,'reload schema';
+          """)
+          tenant="00000000-0000-0000-0000-000000000001"
+          branch="00000000-0000-0000-0000-000000000011"
+          req="00000000-0000-0000-0000-0000000009ea"
+          invoice="00000000-0000-0000-0000-0000000009eb"
+          draft="00000000-0000-0000-0000-0000000009ed"
+          refund="00000000-0000-0000-0000-0000000009f8"
+          cn="00000000-0000-0000-0000-0000000009f9"
+          journal="00000000-0000-0000-0000-0000000009f7"
+          salej="00000000-0000-0000-0000-0000000009f6"
+          h=sql(f"select snapshot_hash from public.rw_credit_note_review_fixture_v1 where tenant_id='{tenant}' and branch_id='{branch}' and request_id='{req}' and actor_id='{actor}';")
+          assert re.fullmatch("[0-9a-f]{64}",h), "Actual credit-note draft missing"
+          assert sql("select count(*) from public.rw_fiscal_approval_fixture_v1;")=="0"
+          assert sql("select count(*) from public.rw_fiscal_auth_session_fixture_v1;")=="0"
+          assert sql(f"select not has_function_privilege('authenticated','{refund_sig}','execute') and not has_function_privilege('service_role','{refund_sig}','execute');")=="t"
+          payload=dict(p_tenant=tenant,p_branch=branch,p_request=req,p_draft=draft,p_invoice=invoice,p_refund=refund,p_credit_note=cn,p_journal=journal,p_hash=h,p_evidence="SYNTHETIC-CASH-RETURN")
+          approve="/rest/v1/rpc/rw_approve_fiscal_refund_fixture_v1"
+          execute="/rest/v1/rpc/rw_auth_uat_full_refund"
+          def reject(params,message,user_token=owner_token):
+              result=request(execute,token=user_token,data=params,expected=(400,403))
+              assert result.get("message")==message,"Unexpected full native refund rejection"
+          def clean():
+              return sql(f"select not exists(select 1 from public.rw_fiscal_approval_consumption_fixture_v1 where request_id='{req}') and not exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id='{req}') and not exists(select 1 from public.finance_accounting_journals where id='{journal}') and not exists(select 1 from public.rw_native_vat_evidence_candidate_v1 where finance_request_key='{refund}') and (select quantity_on_hand=0 from public.ingredients where id='00000000-0000-0000-0000-000000000051');")=="t"
+          request(execute,data=payload,expected=(401,403))
+          request(execute,key=service,data=payload,expected=(401,403))
+          reject(payload,"RW_AUTH_UAT_OWNER_REQUIRED",token)
+          reject(payload,"RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED")
+          assert clean()
+          approved=str(uuid.UUID(request(approve,token=token,data=payload)))
+          assert sql(f"select count(*) from public.rw_fiscal_approval_fixture_v1 where id='{approved}' and actor_id='{actor}' and accountant_id='{accountant}' and auth_session_id='{sid}' and amount_minor=3371;")=="1"
+          def logout():
+              return request("/auth/v1/logout?scope=local",token=token,expected=(200,204))
+          scenario=os.environ["RW_AUTH_UAT_SCENARIO"]
+          if scenario=="logout-first":
+              logout()
+              reject(payload,"RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED")
+              assert clean()
+              print("RW REAL LOGOUT BEFORE FULL NATIVE REFUND / ZERO FINANCIAL EFFECTS PASSED")
+          elif scenario=="refund-first":
+              # Close the actual accounting period to force rollback after
+              # consumption, then reopen it only inside this disposable stack.
+              sql(f"update public.finance_accounting_periods set locked_at=clock_timestamp() where tenant_id='{tenant}' and branch_id='{branch}' and period_month=date_trunc('month',(clock_timestamp() at time zone 'Asia/Bangkok')::date)::date;")
+              reject(payload,"RW_COMPENSATION_PERIOD_CLOSED")
+              assert clean()
+              sql(f"update public.finance_accounting_periods set locked_at=null where tenant_id='{tenant}' and branch_id='{branch}' and period_month=date_trunc('month',(clock_timestamp() at time zone 'Asia/Bangkok')::date)::date;")
+              def wait_for(query):
+                  for _ in range(80):
+                      value=sql(query)
+                      if value: return value
+                      time.sleep(.035)
+                  raise AssertionError("Expected database lock state not observed")
+              with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                  first=pool.submit(request,execute,token=owner_token,data=payload)
+                  pid=wait_for("select pid from pg_stat_activity where datname=current_database() and wait_event='PgSleep' and query like '%rw_auth_uat_full_refund%';")
+                  assert pid.isdigit()
+                  second=pool.submit(logout)
+                  wait_for(f"select pid from pg_stat_activity where datname=current_database() and {pid}=any(pg_blocking_pids(pid));")
+                  assert first.result(timeout=20)["duplicate"] is False
+                  second.result(timeout=20)
+              assert request(execute,token=owner_token,data=payload)["duplicate"] is True
+              reject(dict(payload,p_refund=str(uuid.uuid4())),"RW_REFUND_REPLAY_CONFLICT")
+              assert sql(f"select (select count(*) from public.rw_fiscal_approval_consumption_fixture_v1 where approval_id='{approved}')=1 and (select count(*) from public.rw_vat_refund_fixture_v1 where request_id='{req}' and amount_minor=3371)=1 and (select quantity_on_hand=6 from public.ingredients where id='00000000-0000-0000-0000-000000000051') and (select count(*) from (select account_id from public.finance_accounting_journal_lines where journal_id in ('{salej}','{journal}') group by account_id having sum(debit_minor)=sum(credit_minor)) z)=5 and (select count(*) from public.finance_accounting_documents d join public.finance_accounting_journals j on j.document_id=d.id where j.id in ('{salej}','{journal}') and d.tax_minor=221 and d.amount_minor=3371)=2 and (select count(*) from public.rw_fiscal_issuance_candidate_v1)=0;")=="t"
+              print("RW FULL NATIVE VAT REFUND / REAL OWNER AND ACCOUNTANT / CONCURRENT GOTRUE LOGOUT / ATOMIC GL AND STOCK / REPLAY PASSED")
+          else:
+              raise AssertionError("Unknown UAT scenario")
+          assert sql(f"select count(*) from public.rw_fiscal_approval_fixture_v1 where id='{approved}';")=="1"
+          assert sql(f"select count(*) from auth.sessions where id='{sid}';")=="0"
+          PY
