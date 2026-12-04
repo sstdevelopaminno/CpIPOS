@@ -971,3 +971,24 @@ end $test$;
 rollback;
 select 'RW REMAINING SETTLEMENT TRIGGERS / CUSTOM PROMOTION ADMIN CORRECTION REJECTION PASSED (SYNTHETIC)';
 SQL
+
+# Exercise the exact review-only migration file independently of the in-DO
+# regression. Model the production service-role ACL only inside rollback.
+"${PSQL[@]}" <<'SQL'
+begin;
+do $guard$ begin
+ if current_database()<>'rw_cash_auth_test' or inet_server_addr() is null or
+ (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-cash-auth-disposable-v1'
+ then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
+ if has_function_privilege('service_role','public.settle_subscription_payment(uuid,uuid,text,timestamptz,numeric,text)','execute') then raise exception 'RW_CLONE_UNEXPECTED_SETTLEMENT_GRANT';end if;
+end $guard$;
+grant execute on function public.settle_subscription_payment(uuid,uuid,text,timestamptz,numeric,text) to service_role;
+\i docs/sql/release/subscription-settlement-bangkok-date-candidate.sql
+rollback;
+do $test$ begin
+ if md5(pg_get_functiondef('public.settle_subscription_payment(uuid,uuid,text,timestamptz,numeric,text)'::regprocedure))<>'f21d2c42c9f9965838d138763ea98008'
+ or has_function_privilege('service_role','public.settle_subscription_payment(uuid,uuid,text,timestamptz,numeric,text)','execute')
+ then raise exception 'RW_SETTLEMENT_MIGRATION_ROLLBACK_FAILED';end if;
+end $test$;
+select 'RW SETTLEMENT MIGRATION FILE / EXACT FINGERPRINT / ACL / ROLLBACK PASSED';
+SQL
