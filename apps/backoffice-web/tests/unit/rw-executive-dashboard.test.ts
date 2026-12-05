@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {optionalExecutiveSource,parseExecutiveSales,parseExecutiveAr,parseExecutiveAp,parseExecutiveWarehouse,parseExecutiveDashboard} from "../../src/lib/retail-wholesale/executive-dashboard";
+import {optionalExecutiveSource,parseExecutiveSales,parseExecutiveAr,parseExecutiveAp,parseExecutiveWarehouse,parseExecutiveDashboard,parseExecutiveNativeCash} from "../../src/lib/retail-wholesale/executive-dashboard";
 const branchId="00000000-0000-0000-0000-000000000011",from="2026-12-01",to="2026-12-05";
 const totals={netMinor:"93600",cogsMinor:"48000",profitMinor:"45600",invoiceCount:1,mismatchCount:0,unrecognizedFulfillmentCount:1};
 const sale={source:"credit_fulfillment_candidate",scope:"authorized_owner_branches_only",checkoutEnabled:false,canonicalGlPosted:false,branchId,from,to,branchCount:1,branches:[{branchId,name:"Branch",...totals}],current:{...totals,grossMinor:"98400",discountMinor:"4800",productCount:1,products:[{productId:"P1",sku:"000789",quantity:"48",netMinor:"93600",cogsMinor:"48000",profitMinor:"45600"}]},daily:[{date:to,netMinor:"93600",cogsMinor:"48000",profitMinor:"45600"}]};
@@ -22,6 +22,13 @@ describe("RW executive dashboard source contracts",()=>{
   expect(()=>parseExecutiveAr({...ar,outstandingMinor:0})).toThrow();
   expect(()=>parseExecutiveAp({...ap,postedOutstandingMinor:0})).toThrow();
   expect(()=>parseExecutiveAp({...ap,postedOverdueMinor:0})).toThrow();
+ });
+ it("keeps native original cash reports separate, validates paid amounts and refuses refund-adjusted claims",()=>{
+  const n={source:"native_cash_originals_candidate",checkoutEnabled:false,canonicalGlPosted:false,refundAdjusted:false,branchId,from,to,receiptCount:2,mismatchCount:0,netMinor:"101550",vatMinor:"0",paidMinor:"101550",cogsMinor:"41520",profitMinor:"60030"};
+  expect(parseExecutiveNativeCash(n,branchId,from,to).profitMinor).toBe("60030");
+  for(const v of [{...n,paidMinor:"101551"},{...n,refundAdjusted:true},{...n,mismatchCount:3},{...n,branchId:"other"}])expect(()=>parseExecutiveNativeCash(v,branchId,from,to)).toThrow();
+  const report=parseExecutiveDashboard({source:"rw_executive_candidate",branchId,from,to,checkoutEnabled:false,nativeSales:n,sales:sale,ar,ap,warehouse:wh},branchId,from,to);
+  expect(report.nativeSales?.paidMinor).toBe("101550");expect(report.sales?.current.netMinor).toBe("93600");
  });
  it("preserves bigint money and tenant scope and rejects missing sources instead of zero",()=>{
   expect(parseExecutiveWarehouse(wh).carryingMinor).toBe("900719925474099300");
