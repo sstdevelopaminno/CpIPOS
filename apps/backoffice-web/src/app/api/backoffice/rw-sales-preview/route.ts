@@ -7,7 +7,7 @@ import {rwSalesPreviewAllowed} from "@/lib/retail-wholesale/sales-preview-policy
 import {mapCatalogRule} from "@/lib/retail-wholesale/sales-preview";
 import {parseRwPriceConfig,mergeRwPriceConfig,rwUuid} from "@/lib/retail-wholesale/canonical-boundary";
 import {ok,fail} from "@/lib/http";
-import {optionalExecutiveSource,parseExecutiveSales,parseExecutiveAr,parseExecutiveAp,parseExecutiveWarehouse} from "@/lib/retail-wholesale/executive-dashboard";
+import {optionalExecutiveSource,parseExecutiveSales,parseExecutiveAr,parseExecutiveAp,parseExecutiveWarehouse,parseExecutiveNativeCash} from "@/lib/retail-wholesale/executive-dashboard";
 import {parseRwCreditSave,parseRwCreditFulfill,parseRwArPayment} from "@/lib/retail-wholesale/credit-receivable";
 import {parseRwQuotationCreate,parseRwQuotationConvert} from "@/lib/retail-wholesale/quotation";
 import {parseRwPromotionConfig,parseRwMemberSearch,parseRwMemberSearchResults} from "@/lib/retail-wholesale/promotion-persistence";
@@ -38,11 +38,12 @@ export async function GET(req:Request){try{
    db.rpc("rw_executive_sales_candidate",{t,b,a:a.userId,p_from:from,p_to:to}),
    db.rpc("rw_ar_aging_candidate",{t,b,a:a.userId}),
    db.rpc("rw_ap_outstanding_candidate",{t,b,a:a.userId}),
-   db.rpc("rw_warehouse_dashboard_candidate",{t,b,a:a.userId,p_warehouse:null,p_page:0})
+   db.rpc("rw_warehouse_dashboard_candidate",{t,b,a:a.userId,p_warehouse:null,p_page:0}),
+   db.rpc("rw_native_cash_originals_candidate",{t,b,a:a.userId,p_from:from,p_to:to})
   ]);
   const value=(i:number):unknown=>{const s=sources[i];return s?.status==="fulfilled"&&!s.value.error?s.value.data:null;};
   const sales=optionalExecutiveSource(value(0),v=>parseExecutiveSales(v,b,from,to)),ar=optionalExecutiveSource(value(1),parseExecutiveAr),ap=optionalExecutiveSource(value(2),parseExecutiveAp),warehouse=optionalExecutiveSource(value(3),parseExecutiveWarehouse);
-  return nc(ok({source:"rw_executive_candidate",branchId:b,from,to,checkoutEnabled:false,nativeSales:null,sales,ar,ap,warehouse}));
+  return nc(ok({source:"rw_executive_candidate",branchId:b,from,to,checkoutEnabled:false,nativeSales:optionalExecutiveSource(value(4),v=>parseExecutiveNativeCash(v,b,from,to)),sales,ar,ap,warehouse}));
  }
  if(view==="credit-profitability"){
   if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
