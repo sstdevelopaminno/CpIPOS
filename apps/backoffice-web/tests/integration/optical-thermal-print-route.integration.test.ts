@@ -37,6 +37,24 @@ describe("Optical booking thermal print route",()=>{
   expect((await result.json()).data).toMatchObject({configured:true,paper_width_mm:80});
   expect(m.routes).toHaveBeenCalledWith(expect.objectContaining({runtimeDeviceCode:"POS-001",purpose:"work_order"}));
  });
+ it("keeps Android and Windows work-order receipts isolated when both share a POS code",async()=>{
+  const android={...route(58),printer:{...route(58).printer,id:"android",connection_type:"BLUETOOTH_BRIDGE",metadata:{bluetooth_address:"10:20:30:40:50:60"}}};
+  const windows={...route(80),printer:{...route(80).printer,id:"windows",connection_type:"LOCAL_BRIDGE",metadata:{target_runtime:"windows_native"}}};
+  m.routes.mockResolvedValue([windows,android]);
+  for(const runtime of ["android","windows"]){
+   const result=await POST(new Request(endpoint+"?payment_id="+payment,{method:"POST",headers:{origin:"https://pos.example","X-Optical-Print-Request":requestId,"X-Optical-Print-Runtime":runtime}}),params);
+   expect(result.status).toBe(200);
+   expect(m.enqueue.mock.lastCall?.[0].printer.id).toBe(runtime);
+  }
+ });
+ it("does not send Android work-order receipts to a Windows-only profile",async()=>{
+  const windows={...route(80),printer:{...route(80).printer,metadata:{target_runtime:"windows_native"}}};
+  m.routes.mockResolvedValue([windows]);
+  const result=await POST(new Request(endpoint,{method:"POST",headers:{origin:"https://pos.example","X-Optical-Print-Request":requestId,"X-Optical-Print-Runtime":"android"}}),params);
+  expect(result.status).toBe(409);
+  expect(result.headers.get("X-Optical-Print-State")).toBe("not-enqueued");
+  expect(m.enqueue).not.toHaveBeenCalled();
+ });
  it.each([58,80] as const)("queues the committed receipt at configured %s mm",async width=>{
   m.routes.mockResolvedValue([route(width)]);
   const q=ledger();m.from.mockImplementation((table:string)=>table==="optical_payment_ledger"?q:history());

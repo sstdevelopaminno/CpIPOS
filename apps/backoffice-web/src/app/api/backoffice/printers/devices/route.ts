@@ -1,4 +1,5 @@
 import type { PrinterConnectionType } from "@pos/shared-types";
+import { exactBondedBluetoothAddress } from "@/lib/printing/optical-runtime-printer-binding";
 import { fail, ok } from "@/lib/http";
 import { loggedPrintApiFail } from "@/lib/printing/print-api-errors";
 import { getPrinterSettingsAuthContext } from "@/lib/printing/printer-settings-auth";
@@ -122,6 +123,7 @@ function profileMetadata(body: Payload, mode: CustomerConnectionMode, purposes: 
   const drawer = purposes.includes("cash_drawer");
   const runtimeCode = clean(body.runtime_device_code);
   const base = body.metadata && typeof body.metadata === "object" ? body.metadata : {};
+  const bondedAddress = mode === "bluetooth" ? exactBondedBluetoothAddress(buildFingerprint(body, mode)) : null;
   return {
     ...base,
     setup_version: "printer_settings_v3",
@@ -143,6 +145,7 @@ function profileMetadata(body: Payload, mode: CustomerConnectionMode, purposes: 
     queue_only: true,
     bridge_url: mode === "usb" || mode === "bluetooth" ? "native-agent://android-pos" : undefined,
     bluetooth_name: mode === "bluetooth" ? (clean(body.model) ?? clean(body.printer_name)) : undefined,
+    ...(bondedAddress ? { bluetooth_address: bondedAddress } : {}),
     cash_drawer_enabled: drawer,
     cash_drawer: drawer ? { enabled: true, connectionMode: "printer-kick", openSupported: true, statusSupported: false, kickPin: 0, pulseOnMs: 50, pulseOffMs: 250, autoOpenOnCashPayment: true } : { enabled: false },
     capabilities: {
@@ -478,12 +481,19 @@ export async function PATCH(req: Request) {
     if (previouslyWindowsBound && mode !== "usb") {
       return fail("windows_printer_transport_change_requires_new_profile", "โปรไฟล์ Windows ผูกกับเครื่อง POS แล้ว กรุณาเพิ่มโปรไฟล์ใหม่หากต้องการเปลี่ยนเป็น Bluetooth/LAN", 409);
     }
+    const priorBondedAddress = exactBondedBluetoothAddress(existingMetadata.device_fingerprint);
+    if (priorBondedAddress && (mode !== "bluetooth" ||
+        (body.device_fingerprint && exactBondedBluetoothAddress(body.device_fingerprint) !== priorBondedAddress))) {
+      return fail("bluetooth_printer_target_change_requires_new_profile", "เครื่อง Bluetooth ผูกกับอุปกรณ์จริงแล้ว กรุณาเพิ่มโปรไฟล์ใหม่หากต้องการเปลี่ยนเครื่อง", 409);
+    }
     const metadataInput: Payload = previouslyWindowsBound
       ? { ...body, metadata: { ...existingMetadata, ...asRecord(body.metadata), target_runtime: "windows_native" } }
-      : body;
+      : priorBondedAddress
+        ? { ...body, device_fingerprint: String(existingMetadata.device_fingerprint), metadata: { ...existingMetadata, ...asRecord(body.metadata) } }
+        : body;
     const metadata = await resolvePrinterProfileMetadata(auth, metadataInput, mode, purposes, assignments);
     const profile = await updatePrinterProfile(auth, printerId, { printer_name: name, printer_role: roleFor(purposes), connection_type: connectionTypeFor(mode), ip_address: mode === "lan" ? clean(body.ip_address) : null, port: mode === "lan" ? Number(body.port || 9100) : null, paper_width_mm: paper, enabled: body.enabled ?? true, metadata });
-    const device = await syncPrinterDevice(auth, { printerProfileId: profile.id, displayName: name, brand: clean(body.brand), model: clean(body.model), connectionMode: mode, paperWidthMm: paper, purposes, assignments, deviceFingerprint: buildFingerprint(body, mode), runtimeDeviceCode: clean(body.runtime_device_code), capabilities: (metadata.capabilities ?? {}) as Record<string, unknown>, metadata: { source: "printer_settings_v3" }, eventType: "updated" });
+    const device = await syncPrinterDevice(auth, { printerProfileId: profile.id, displayName: name, brand: clean(body.brand), model: clean(body.model), connectionMode: mode, paperWidthMm: paper, purposes, assignments, deviceFingerprint: buildFingerprint(metadataInput, mode), runtimeDeviceCode: clean(body.runtime_device_code), capabilities: (metadata.capabilities ?? {}) as Record<string, unknown>, metadata: { source: "printer_settings_v3" }, eventType: "updated" });
     return ok({ profile, device });
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown";
