@@ -34,7 +34,7 @@ begin
   and not exists(select 1 from public.rw_supplier_invoice_receipts m where m.tenant_id=e.tenant_id and m.receipt_request_id=e.request_id)
   order by e.created_at,e.request_id limit 100
  ), invoices as (
-  select i.id,i.invoice_no,i.invoice_date,i.due_date,i.terms,i.net_minor,i.status,i.evidence_ref,i.order_id,h.order_no,h.supplier_name,
+  select i.id,i.invoice_no,i.invoice_date,i.due_date,i.terms,i.net_minor,i.tax_minor,i.net_minor+i.tax_minor as gross_minor,i.status,i.evidence_ref,i.order_id,h.order_no,h.supplier_name,
    greatest(0,today-i.due_date) as overdue_days,
    coalesce((select sum(a.amount_minor) from public.rw_ap_payment_proposals a where a.tenant_id=i.tenant_id and a.invoice_id=i.id),0) as proposed_minor,
    coalesce((select jsonb_agg(jsonb_build_object('receipt_request_id',m.receipt_request_id,'quantity',m.quantity,'net_minor',m.net_minor) order by m.receipt_request_id)
@@ -48,9 +48,9 @@ begin
  'orders',coalesce((select jsonb_agg(to_jsonb(po)) from po),'[]'::jsonb),
  'receipts',coalesce((select jsonb_agg(to_jsonb(received)) from received),'[]'::jsonb),
  'invoices',coalesce((select jsonb_agg(to_jsonb(i) order by i.due_date,i.id) from invoices i),'[]'::jsonb),
- 'matched_minor',coalesce((select sum(net_minor) from invoices),0),
+ 'matched_minor',coalesce((select sum(gross_minor) from invoices),0),
  'proposed_minor',coalesce((select sum(proposed_minor) from invoices),0),
- 'overdue_matched_minor',coalesce((select sum(net_minor) from invoices where overdue_days>0),0))
+ 'overdue_matched_minor',coalesce((select sum(gross_minor) from invoices where overdue_days>0),0))
  into result;
  return result;
 end $review$;
