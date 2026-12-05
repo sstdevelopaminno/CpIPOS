@@ -19,6 +19,7 @@ grant select on public.tenants to service_role;
 \ir ../rw-order-lifecycle-candidate.sql
 \ir ../rw-credit-receivable-candidate.sql
 \ir ../rw-ar-accounting-lifecycle-candidate.sql
+\ir ../rw-credit-profitability-candidate.sql
 insert into public.rw_ar_period_candidate values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011',date_trunc('month',clock_timestamp() at time zone 'Asia/Bangkok')::date,null);
 set local role service_role;
 do $test$
@@ -48,7 +49,7 @@ begin
  perform public.rw_quotation_accept_candidate(t,b,a,q2,'Synthetic approval 2');
  perform public.rw_quotation_convert_candidate(t,b,a,q2);
  select ingredient_id into strict ingredient from public.recipes where product_id=prod;
- update public.ingredients set quantity_on_hand=60 where id=ingredient;
+ update public.ingredients set quantity_on_hand=60,avg_unit_cost=10 where id=ingredient;
  perform public.rw_order_lifecycle_candidate(t,b,a,q,'reserve','Synthetic reservation');
  if (select quantity_on_hand from public.ingredients where id=ingredient)<>60 then raise exception 'RW_RESERVE_PHYSICAL_SIDE_EFFECT';end if;
  begin perform public.rw_order_lifecycle_candidate(t,b,a,q2,'reserve','Synthetic reservation 2');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_ORDER_STOCK_INSUFFICIENT' then raise;end if;end;
@@ -73,7 +74,7 @@ begin
  perform public.rw_quotation_create_candidate(t,b,a,q3,m,3,'wholesale',policy,1,7,'เครดิต',lines);
  perform public.rw_quotation_accept_candidate(t,b,a,q3,'Synthetic approval 3');
  perform public.rw_quotation_convert_candidate(t,b,a,q3);
- update public.ingredients set quantity_on_hand=60 where id=ingredient;
+ update public.ingredients set quantity_on_hand=60,avg_unit_cost=10 where id=ingredient;
  perform public.rw_order_lifecycle_candidate(t,b,a,q3,'reserve','Synthetic reserve 3');
  begin perform public.rw_credit_fulfill_candidate(t,b,a,q3,2,'Synthetic delivery 3');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CREDIT_LIMIT_EXCEEDED' then raise;end if;end;
  perform public.rw_order_lifecycle_candidate(t,b,a,q3,'release','Synthetic release 3');
@@ -99,6 +100,11 @@ begin
  if (select count(*) from public.rw_receivable_payment_candidate where quotation_id=q2)<>2 or (select count(*) from public.rw_ar_posting_candidate where quotation_id=q2)<>3 or not(public.rw_ar_statement_candidate(t,b,a,m) @> '{"outstandingMinor":0,"totalInvoicedMinor":100152,"totalPaidMinor":100152,"entryCount":3}') then raise exception 'RW_AR_PAYMENT_COUNT';end if;
  if (select sum((l->>'debitMinor')::numeric-(l->>'creditMinor')::numeric) from public.rw_ar_posting_candidate j cross join lateral jsonb_array_elements(j.journal_lines) l where j.quotation_id=q2 and l->>'accountRole'='receivable')<>0 then raise exception 'RW_AR_GL_RECONCILE';end if;
  begin perform public.rw_ar_collection_save_candidate(t,b,a,q2,'00000000-0000-0000-0000-000000000c28','After settlement',null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AR_COLLECTION_CLOSED' then raise;end if;end;
+ -- Profit uses frozen cost, not the cost at report time or money collected.
+ update public.ingredients set avg_unit_cost=99 where id=ingredient;
+ if not(public.rw_credit_profitability_candidate(t,b,a,(clock_timestamp() at time zone 'Asia/Bangkok')::date,(clock_timestamp() at time zone 'Asia/Bangkok')::date) @> '{"invoiceCount":1,"mismatchCount":0,"grossMinor":"98400","discountMinor":"4800","netMinor":"93600","cogsMinor":"48000","profitMinor":"45600","products":[{"quantity":"48","netMinor":"93600","cogsMinor":"48000","profitMinor":"45600"}]}') then raise exception 'RW_PROFIT_FROZEN_COST';end if;
+ if (select count(*) from public.rw_fulfillment_cost_candidate where tenant_id=t and branch_id=b and quotation_id=q2)<>1 then raise exception 'RW_PROFIT_DUPLICATE_COST';end if;
+ if has_function_privilege('authenticated','public.rw_credit_profitability_candidate(uuid,uuid,uuid,date,date)','execute') then raise exception 'RW_PROFIT_ACL';end if;
  if (select count(*) from public.stock_movements)<>stock_count then raise exception 'RW_LEGACY_STOCK_MOVEMENT_CHANGED';end if;
 end $test$;
 reset role;
@@ -106,3 +112,5 @@ select 'RW QUOTATION / AUTHORIZED VIP / VAT / EXACT SALES ORDER CONVERSION / NO 
 select 'RW DOCUMENT NUMBER / ACCEPTANCE / RESERVATION CAPACITY / RELEASE / FULFILLMENT REPLAY PASSED (DISPOSABLE)';
 select 'RW CREDIT LIMIT / ATOMIC FULFILLMENT / PARTIAL PAYMENT / EXACT REPLAY / AGING / SETTLEMENT PASSED (DISPOSABLE)';
 select 'RW AR INVOICE / RECEIPT / BALANCED GL PROJECTION / CLOSED PERIOD ROLLBACK / STATEMENT / COLLECTION PASSED (DISPOSABLE)';
+
+select 'RW CREDIT COGS / FROZEN PROMOTION NET / PRODUCT PROFIT / GL PROJECTION RECONCILIATION PASSED (DISPOSABLE)';
