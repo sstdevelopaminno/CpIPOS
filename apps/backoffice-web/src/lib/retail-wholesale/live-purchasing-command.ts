@@ -22,5 +22,5 @@ export function parseLivePurchasingCommand(v:unknown){
   const evidence=clean(evidenceRef,120);if(evidence.length<8)return invalid();
   return {...p,evidenceRef:evidence};
  }
- const p=parseProcurementCommand(v);if(p.action==="receive_line")return invalid();return p;
+ const p=parseProcurementCommand(v);switch(p.action){case "create_supplier":case "create_order":case "approve_order":return p;default:return invalid();}
 }
