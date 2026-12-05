@@ -149,11 +149,17 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
      let html=await receipt.text();
      if(reprint){
        if(!html.includes('<main class="receipt">'))return reject("optical_copy_template_invalid","ไม่พบตำแหน่งระบุสำเนา",503);
-       html=html.replace('<main class="receipt">','<main class="receipt"><p class="center bold">สำเนา / COPY</p>');
+       const lang=receipt.headers.get("X-Optical-Receipt-Language");
+       const copyLabel=lang==="lo"?"ສຳເນົາ":lang==="en"?"COPY":"สำเนา / COPY";
+       html=html.replace('<main class="receipt">','<main class="receipt"><p class="center bold">'+copyLabel+'</p>');
      }
-     // The authoritative receipt renderer now emits a pickup QR, not Code128.
-     if(!/<img class="qr"[^>]*\bsrc="data:image\/svg\+xml;base64,[A-Za-z0-9+/]+={0,2}"/.test(html))
-       return reject("optical_receipt_invalid","Receipt pickup QR is missing.",503);
+     // Receipt state comes from the scoped committed ledger, not client input.
+     const receiptState=receipt.headers.get("X-Optical-Receipt-State");
+     const hasQr=/<img class="qr"[^>]*\bsrc="data:image\/svg\+xml;base64,[A-Za-z0-9+/]+={0,2}"/.test(html);
+     const paidMarker=html.includes('data-optical-paid-in-full="true"');
+     if(!html.includes('<main class="receipt">')||html.includes('class="barcode"')||
+       (receiptState==="partial"?(!hasQr||paidMarker):receiptState==="paid"?(!paidMarker||html.includes('class="qr"')||html.includes('class="pickup-code"')):true))
+       return reject("optical_receipt_invalid","Receipt payment state does not match the pickup QR.",503);
      for(let copy=1;copy<=(reprint?1:Math.min(5,route.copies));copy++){
        enqueueAttempted=true;
        const job=await enqueuePrintJob({

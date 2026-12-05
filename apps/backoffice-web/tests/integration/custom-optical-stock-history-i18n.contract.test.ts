@@ -14,8 +14,8 @@ describe("CUSTOM Optical: three languages, currency history and scrolling",()=>{
   expect(page).toContain("getCurrentLanguage()");
   expect(page).toContain("lang={lang}");
   expect(ui).toContain("opticalStockText(lang,thai)");
-  expect(ui).toContain("overflow-y-auto overscroll-y-contain");
-  expect(ui).toContain("max-h-[min(62vh,720px)] overflow-auto");
+  expect(ui).toContain("overflow-auto overscroll-auto");
+  expect(ui).toContain("max-h-[min(62dvh,720px)] min-w-0 overflow-auto");
  });
  it("preserves explicitly persisted receipt currency and marks only Optical legacy missing snapshots unknown",()=>{
   const route=read("app/api/pos/receipts/route.ts");

@@ -1,5 +1,7 @@
 "use client";
-import {useCallback,useEffect,useMemo,useState} from "react";
+import {OpticalListPager,useOpticalServerPage} from "@/components/pos/optical-list-pager";
+
+import {useEffect,useState} from "react";
 import type {Language} from "@/lib/i18n";
 import {opticalDetailStatus,opticalDetailText} from "@/lib/optical-detail-i18n";
 import {PosOpticalWorkOrderDetailDialog} from "@/components/pos/pos-optical-work-order-detail-dialog";
@@ -14,22 +16,30 @@ export function PosOpticalWorkOrdersWorkspace({lang}:{lang:Language}){
   const [error,setError]=useState("");
   const th=lang==="th",lo=lang==="lo";
   const txt=(thai:string)=>opticalDetailText(lang,thai);
-  const refresh=useCallback(async()=>{
-    setLoading(true);setError("");
-    try{
-      const response=await fetch("/api/pos/optical/work-orders/overview",{credentials:"same-origin",cache:"no-store"});
-      if(!response.ok)throw new Error(th?"ไม่สามารถโหลดใบสั่งงานในสาขานี้ได้":lo?"ໂຫຼດໃບສັ່ງງານບໍ່ໄດ້":"Cannot load branch work orders");
-      const body=await response.json() as {data?:{orders?:Job[]}};
-      setJobs(body.data?.orders??[]);
-    }catch(e){setJobs([]);setError(e instanceof Error?e.message:String(e));}
-    finally{setLoading(false);}
-  },[th,lo]);
-  useEffect(()=>{void refresh();},[refresh]);
-  const filtered=useMemo(()=>jobs.filter(job=>
-    [job.id,job.customer?.full_name??"",job.customer?.customer_code??"",job.status]
-      .some(x=>x.toLowerCase().includes(search.trim().toLowerCase()))
-  ),[jobs,search]);
-  return <section data-testid="pos-optical-work-orders-page" className="mx-auto grid max-w-6xl gap-4">
+  const [total,setTotal]=useState(0),[revision,setRevision]=useState(0);
+  const paging=useOpticalServerPage(total);
+  const {page,size,setPage}=paging;
+  const refresh=()=>setRevision(v=>v+1);
+  useEffect(()=>{
+    const controller=new AbortController();
+    setLoading(true);setError("");setJobs([]);
+    const timer=setTimeout(()=>void (async()=>{
+      try{
+        const response=await fetch("/api/pos/optical/work-orders/overview?"+new URLSearchParams({workspace:"1",page:String(page),size:String(size),q:search}),{credentials:"same-origin",cache:"no-store",signal:controller.signal});
+        if(!response.ok)throw new Error(th?"ไม่สามารถโหลดใบสั่งงานในสาขานี้ได้":lo?"ໂຫຼດໃບສັ່ງງານບໍ່ໄດ້":"Cannot load branch work orders");
+        const body=await response.json() as {data?:{orders?:Job[];total?:number;}};
+        if(controller.signal.aborted)return;
+        const count=body.data?.total;
+        if(typeof count!=="number"||!Number.isSafeInteger(count)||count<0)throw new Error("Invalid page response");
+        setTotal(count);
+        if(page>Math.max(1,Math.ceil(count/size))){setPage(Math.max(1,Math.ceil(count/size)));return;}
+        setJobs(body.data?.orders??[]);
+      }catch(e){if(!controller.signal.aborted){setJobs([]);setTotal(0);setError(e instanceof Error?e.message:String(e));}}
+      finally{if(!controller.signal.aborted)setLoading(false);}
+    })(),180);
+    return()=>{clearTimeout(timer);controller.abort();};
+  },[th,lo,page,size,search,revision,setPage]);
+  return <section data-testid="pos-optical-work-orders-page" className="mx-auto grid min-w-0 max-w-6xl gap-4">
     <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm">
       <div>
         <p className="text-xs font-bold tracking-wider text-emerald-700">CUSTOM · OPTICAL</p>
@@ -43,12 +53,13 @@ export function PosOpticalWorkOrdersWorkspace({lang}:{lang:Language}){
       :lo?"ເບິ່ງໃບງານໄດ້ເທົ່ານັ້ນ ການຮັບເງິນຍັງບໍ່ເປີດ":"This is a read-only work-order list. Issuing jobs, taking deposits and collecting payment remain separately gated."}</p>
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
       <div className="border-b border-slate-200 p-3">
-        <input value={search} onChange={e=>setSearch(e.target.value)} aria-label={th?"ค้นหาใบสั่งงาน":"Search work orders"}
+        <input value={search} onChange={e=>{setSearch(e.target.value);paging.setPage(1);}} aria-label={th?"ค้นหาใบสั่งงาน":"Search work orders"}
           placeholder={th?"ค้นหาเลขใบงาน รหัสหรือชื่อลูกค้า":lo?"ຄົ້ນຫາໃບສັ່ງງານ":"Work order number or customer"}
           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
       </div>
       {error?<p role="alert" className="p-3 text-sm font-semibold text-red-700">{error}</p>:null}
-      <div className="overflow-x-auto">
+      <OpticalListPager lang={lang} paging={paging}/>
+      <div className="min-w-0 overflow-x-auto" tabIndex={0} role="region" aria-label="Work orders table">
         <table className="w-full min-w-[780px] text-left text-sm">
           <thead className="bg-emerald-50 text-emerald-950"><tr>
             <th className="p-3">{th?"เลขใบงาน":lo?txt("เลขใบงาน"):"Order"}</th>
@@ -57,10 +68,10 @@ export function PosOpticalWorkOrdersWorkspace({lang}:{lang:Language}){
             <th className="p-3">{th?"ยอดรวม (LAK)":lo?txt("ยอดรวม (LAK)"):"Total (LAK)"}</th>
             <th className="p-3">{th?"มัดจำ/ชำระแล้ว":lo?txt("มัดจำ/ชำระแล้ว"):"Paid"}</th>
             <th className="p-3">{th?"ค้างชำระ":lo?txt("ค้างชำระ"):"Outstanding"}</th>
-            <th className="p-3">{th?"นัดรับ":lo?txt("นัดรับ"):"Due"}</th><th className="p-3">{th?"จัดการ":lo?txt("จัดการ"):"Actions"}</th>
+            <th className="p-3">{th?"นัดรับ":lo?txt("นัดรับ"):"Due"}</th><th className="sticky right-0 bg-emerald-50 p-3">{th?"จัดการ":lo?txt("จัดการ"):"Actions"}</th>
           </tr></thead>
           <tbody className="divide-y divide-slate-100">
-            {filtered.map(job=><tr key={job.id} tabIndex={0} onClick={()=>setSelectedOrderId(job.id)}
+            {jobs.map(job=><tr key={job.id} tabIndex={0} onClick={()=>setSelectedOrderId(job.id)}
               onKeyDown={e=>{if(e.key==="Enter")setSelectedOrderId(job.id);}}
               className="cursor-pointer hover:bg-emerald-50">
               <td className="p-3 font-mono text-xs" title={job.id}>{job.id.slice(0,8).toUpperCase()}</td>
@@ -70,14 +81,15 @@ export function PosOpticalWorkOrdersWorkspace({lang}:{lang:Language}){
               <td className="p-3 text-right tabular-nums">{Number(job.paid_total).toLocaleString("en-US")}</td>
               <td className="p-3 text-right tabular-nums">{Math.max(0,Number(job.total_amount)-Number(job.paid_total)).toLocaleString("en-US")}</td>
               <td className="p-3">{job.due_at?.slice(0,10)||"—"}</td>
-              <td className="p-3"><button type="button" className="rounded-lg border border-emerald-300 px-3 py-2 font-bold text-emerald-800"
-                 onClick={e=>{e.stopPropagation();setSelectedOrderId(job.id);}}>{txt("ดู / แก้ไข / ลบ")}</button></td>
+              <td className="sticky right-0 bg-white p-3"><button type="button" className="min-h-11 rounded-lg border border-emerald-300 px-3 py-2 font-bold text-emerald-800"
+                 onClick={e=>{e.stopPropagation();setSelectedOrderId(job.id);}}>{th?"รายละเอียด":lo?"ລາຍລະອຽດ":"Details"}</button></td>
             </tr>)}
-            {!loading&&!filtered.length?<tr><td colSpan={8} className="p-8 text-center text-slate-500">{th?"ยังไม่มีใบสั่งงานในสาขานี้":lo?"ຍັງບໍ່ມີໃບສັ່ງງານ":"No work orders for this branch"}</td></tr>:null}
+            {!loading&&!jobs.length?<tr><td colSpan={8} className="p-8 text-center text-slate-500">{th?"ยังไม่มีใบสั่งงานในสาขานี้":lo?"ຍັງບໍ່ມີໃບສັ່ງງານ":"No work orders for this branch"}</td></tr>:null}
             {loading?<tr><td colSpan={8} className="p-8 text-center text-slate-500">{txt("กำลังโหลด...")}</td></tr>:null}
           </tbody>
         </table>
       </div>
+      <OpticalListPager lang={lang} paging={paging}/>
     </div>
     {selectedOrderId?<PosOpticalWorkOrderDetailDialog id={selectedOrderId} lang={lang}
       onClose={()=>setSelectedOrderId(null)} onChanged={()=>{void refresh();}}/>:null}

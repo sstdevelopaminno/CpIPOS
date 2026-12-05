@@ -5,6 +5,7 @@ import { PosGuardError, requirePermission, requirePosSession } from "@/lib/pos-s
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { requireOpticalRetailEntitlement } from "@/lib/server/optical-entitlement";
 import {validateOpticalExamNumbers} from "@/lib/optical/optical-eye-exam-validation";
+import {opticalWorkspacePage} from "@/lib/optical/optical-workspace-pagination";
 
 type OpticalCustomerInput = {
   request_id?: string;
@@ -46,18 +47,25 @@ export async function GET(request: Request) {
     }
     const q = safe(new URL(request.url).searchParams.get("q"), 48);
     const supabase = getSupabaseServiceClient();
-    let query = supabase.from("optical_customers")
-      .select("id,customer_code,full_name,phone,last_exam_date,examiner_name,updated_at")
-      .eq("tenant_id",scope.session.tenant_id)
-      .eq("branch_id",scope.session.branch_id)
-      .is("deleted_at",null).order("updated_at",{ascending:false}).limit(40);
-    if (q) {
-      const sanitized = q.replace(/[%,.()]/g,"");
-      if (sanitized) query=query.or(`customer_code.ilike.%${sanitized}%,full_name.ilike.%${sanitized}%`);
-    }
-    const {data,error}=await query;
+    const params=new URL(request.url).searchParams;
+    const workspace=params.get("workspace")==="1";
+    const page=opticalWorkspacePage(params);
+    const build=()=>{
+      let query = supabase.from("optical_customers")
+        .select("id,customer_code,full_name,phone,last_exam_date,examiner_name,updated_at",workspace?{count:"exact"}:undefined)
+        .eq("tenant_id",scope.session.tenant_id)
+        .eq("branch_id",scope.session.branch_id)
+        .is("deleted_at",null).order("updated_at",{ascending:false}).order("id",{ascending:true});
+      const sanitized=workspace?page.q:q.replace(/[%,.()]/g,"");
+      if(sanitized)query=query.or(`customer_code.ilike.%${sanitized}%,full_name.ilike.%${sanitized}%${workspace?",phone.ilike.%"+sanitized+"%":""}`);
+      return query;
+    };
+    // One bounded server page; leave existing checkout lookup intact.
+    const {data,error,count}=workspace?await build().range(page.from,page.to):await build().limit(40);
     if(error) return fail("optical_customer_query_failed",error.message,500);
-    return ok({customers:data??[]});
+    const response=ok({customers:data??[],canCreate:scope.permissions.includes("sale:create"),...(workspace?{total:count??0}:{})});
+    response.headers.set("Cache-Control","private, no-store");
+    return response;
   } catch(error) {
     return failFromError(error);
   }

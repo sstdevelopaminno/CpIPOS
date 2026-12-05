@@ -15,7 +15,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts",
-      "blob": "f93cfbc1c53905b501908cd280f201a0589b6431"
+      "blob": "7bf38abd9bcfa5676bbca60a31d1f35bdac13a9f"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/kitchen-dispatch/route.ts",
@@ -175,7 +175,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-optical-pickup-balance-dialog.tsx",
-      "blob": "ffa71bca591456dd8e15c69d978c01839ca5fc95"
+      "blob": "63b77dbd9ac6d1188ae19a76e92fc1a4e3e7f165"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
@@ -267,11 +267,11 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/optical/optical-deposit-receipt-80mm.ts",
-      "blob": "697bfeba188d2b2d650d77e52961bc7240ca097c"
+      "blob": "799b2f0a8ecd4b7ac2ff63b65f9328d85d702fea"
     },
     {
       "path": "apps/backoffice-web/src/lib/optical/optical-receipt-i18n.ts",
-      "blob": "5960cf8ca8105e125a229fc78a616c7f6b84f965"
+      "blob": "66bfe13dddc5e61ffc5b22ff4a679c9821c00e4e"
     },
     {
       "path": "apps/backoffice-web/src/lib/pos-api-feature-guard.ts",

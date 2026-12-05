@@ -4,7 +4,7 @@ import type {Language} from "@/lib/i18n";
 import {opticalDetailText,opticalDetailDate} from "@/lib/optical-detail-i18n";
 type Customer={id:string;customer_code:string;full_name:string;phone:string|null;age:number|null;last_exam_date:string|null;examiner_name:string|null;previous_prescription:string|null;notes:string|null};
 type Exam={id:string;examined_at:string;right_sph:number|null;right_cyl:number|null;right_axis:number|null;right_add:number|null;left_sph:number|null;left_cyl:number|null;left_axis:number|null;left_add:number|null;pd_mm:number|null;examiner_name:string|null};
-type Detail={customer:Customer;exams:Exam[];canArchive:boolean};
+type Detail={customer:Customer;exams:Exam[];canEdit:boolean;canArchive:boolean};
 export function PosOpticalCustomerDetailDialog({id,onClose,onChanged,lang}:{
  id:string;onClose:()=>void;onChanged:()=>void;lang:Language;
 }){
@@ -54,7 +54,7 @@ export function PosOpticalCustomerDetailDialog({id,onClose,onChanged,lang}:{
   return()=>{document.removeEventListener("keydown",onKey,true);previous?.focus();};
  },[archiveConfirm,busy]);
  const save=async()=>{
-  if(!data||busy)return;
+  if(!data||busy||!data.canEdit)return;
   const a=age.trim()?Number(age):null;
   if(!name.trim()||(a!=null&&(!Number.isInteger(a)||a<0||a>130)))
     return setError(txt("กรุณาระบุชื่อและอายุที่ถูกต้อง (0–130 ปี)"));
@@ -121,10 +121,10 @@ export function PosOpticalCustomerDetailDialog({id,onClose,onChanged,lang}:{
      <p className="text-xs text-slate-500 sm:col-span-2">{txt("แก้ไขเฉพาะข้อมูลลูกค้า ผลตรวจเก่าจะไม่ถูกเขียนทับ")}</p>
     </div>:null}
     <div className="flex flex-wrap gap-2">
-     {editing?<button type="button" disabled={busy} onClick={()=>void save()}
-       className="rounded-lg bg-emerald-700 px-4 py-2 font-bold text-white">{txt("บันทึกการแก้ไข")}</button>:
+     {data.canEdit?(editing?<button type="button" disabled={busy} onClick={()=>void save()}
+       className="min-h-11 rounded-lg bg-emerald-700 px-4 py-2 font-bold text-white">{txt("บันทึกการแก้ไข")}</button>:
        <button type="button" onClick={()=>setEditing(true)}
-       className="rounded-lg border border-blue-300 px-4 py-2 text-blue-800">{txt("แก้ไขข้อมูลลูกค้า")}</button>}
+       className="min-h-11 rounded-lg border border-blue-300 px-4 py-2 text-blue-800">{txt("แก้ไขข้อมูลลูกค้า")}</button>):null}
      {editing?<button type="button" onClick={()=>setEditing(false)}
        className="rounded-lg border px-4 py-2">{txt("ยกเลิกแก้ไข")}</button>:null}
      {data.canArchive?<button ref={archiveTrigger} type="button" disabled={busy} onClick={()=>{setArchiveError("");setArchiveConfirm(true);}}

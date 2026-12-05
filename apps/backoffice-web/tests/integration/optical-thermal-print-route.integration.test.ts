@@ -23,13 +23,13 @@ function route(width:58|80){
 }
 const ledger=()=>{const q={select:vi.fn(),eq:vi.fn(),order:vi.fn(),limit:vi.fn(),maybeSingle:vi.fn(async()=>({data:{id:payment},error:null}))};for(const fn of [q.select,q.eq,q.order,q.limit])fn.mockReturnValue(q);return q;};
 const history=(data:unknown[]=[])=>{const q={select:vi.fn(),eq:vi.fn(),is:vi.fn(),limit:vi.fn(async()=>({data,error:null}))};for(const fn of [q.select,q.eq,q.is])fn.mockReturnValue(q);return q;};
-function renderedReceipt(request:Request){
+function renderedReceipt(request:Request,paid=false){
  const width=new URL(request.url).searchParams.get("width")==="58"?58:80;
  return new Response(renderOpticalDepositReceipt80mm({
-  bill:{tenantId:"tenant",branchId:"branch",orderId:order,currencyCode:"LAK",totalAmount:1000,paidAmount:500,status:"partially_paid"},
+  bill:{tenantId:"tenant",branchId:"branch",orderId:order,currencyCode:"LAK",totalAmount:1000,paidAmount:paid?1000:500,status:paid?"paid":"partially_paid"},
   receiptNumber:"QA-001",storeName:"Test Optical",branchName:"Test branch",createdAtIso:"2026-12-05T06:00:00Z",
   cashierName:"QA",paymentMethod:"cash",receiptWidthMm:width,items:[{description:"Frames",quantity:1,lineTotal:1000}]
- }));
+ }),{headers:{"X-Optical-Receipt-State":paid?"paid":"partial","X-Optical-Receipt-Language":"th"}});
 }
 beforeEach(()=>{
  vi.resetAllMocks();
@@ -143,6 +143,20 @@ describe("Optical booking thermal print route",()=>{
   const result=await POST(req(),params);
   expect(result.status).toBe(503);
   expect(result.headers.get("X-Optical-Print-State")).toBe("not-enqueued");
+  expect(m.enqueue).not.toHaveBeenCalled();
+ });
+ it.each([58,80] as const)("queues a fully paid %s mm receipt without QR",async width=>{
+  m.routes.mockResolvedValue([route(width)]);
+  m.receipt.mockImplementation(async(request:Request)=>renderedReceipt(request,true));
+  const result=await POST(req("?payment_id="+payment),params);
+  expect(result.status).toBe(200);
+  const html=m.enqueue.mock.lastCall?.[0].metadata.payload_html;
+  expect(html).toContain('data-optical-paid-in-full="true"');
+  expect(html).not.toContain('class="qr"');
+ });
+ it("rejects a partial receipt mislabeled as fully paid",async()=>{
+  m.receipt.mockImplementation(async(request:Request)=>new Response(await renderedReceipt(request).text(),{headers:{"X-Optical-Receipt-State":"paid"}}));
+  expect((await POST(req(),params)).status).toBe(503);
   expect(m.enqueue).not.toHaveBeenCalled();
  });
  it("does not authorize a staff copy",async()=>{
