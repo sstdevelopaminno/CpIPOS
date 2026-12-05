@@ -11,6 +11,7 @@ select set_config('rw.fixture_fiscal_race_seed', :'rw_fiscal_race_seed', true);
 \ir ../release/rw-native-vat-evidence-rehearsal.sql
 \ir ../release/rw-fiscal-issuance-dormant-rehearsal.sql
 \ir ../rw-vat-ledger-refund-fixture.sql
+\ir ../rw-fiscal-period-reconciliation-fixture.sql
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';s uuid:='00000000-0000-0000-0000-000000000992';req uuid:='00000000-0000-0000-0000-0000000009ea';tax uuid:='00000000-0000-0000-0000-0000000009a1';rev text:='2026-12-04T06:00:00Z';lines jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000041","unit":"carton","quantity":1,"revision":"2026-12-03T06:00:00Z"}]';x jsonb;v_order uuid;invoice uuid:='00000000-0000-0000-0000-0000000009eb';recipient uuid:='00000000-0000-0000-0000-0000000009ec';draft uuid:='00000000-0000-0000-0000-0000000009ed'; accountant uuid:='00000000-0000-0000-0000-000000000032'; vatacct uuid:='00000000-0000-0000-0000-0000000009f5'; salej uuid:='00000000-0000-0000-0000-0000000009f6'; refundj uuid:='00000000-0000-0000-0000-0000000009f7'; refundid uuid:='00000000-0000-0000-0000-0000000009f8'; cn uuid:='00000000-0000-0000-0000-0000000009f9'; h text;wrong_source uuid;authsid uuid:='00000000-0000-0000-0000-000000000b51';approval uuid;
 begin
@@ -60,6 +61,10 @@ begin
  if not(public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,accountant,vatacct) @> '{"duplicate":false}') then raise exception 'RW_VAT_GL_POST';end if;
  if not(public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,accountant,vatacct) @> '{"duplicate":true}') then raise exception 'RW_VAT_GL_REPLAY';end if;
  if not exists(select 1 from public.finance_accounting_journal_lines where journal_id=salej and account_id=vatacct and debit_minor=0 and credit_minor=221) then raise exception 'RW_VAT_GL_OUTPUT';end if;
+ if not(app.rw_fiscal_reconcile_period_fixture(t,b,req,vatacct,(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date) @> '{"eventCount":1,"saleCount":1,"refundCount":0,"netMinor":"3150","vatMinor":"221","settlementMinor":"3371","cogsMinor":"1200","grossProfitMinor":"1950","physicalCashVerified":false,"fiscalIssued":false}') then raise exception 'RW_FISCAL_PERIOD_SALE';end if;
+ begin perform app.rw_fiscal_reconcile_period_fixture(t,b,gen_random_uuid(),vatacct,current_date,current_date);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_FISCAL_REPORT_SOURCE_REQUIRED' then raise;end if;end;
+ begin perform app.rw_fiscal_reconcile_period_fixture(t,b,req,vatacct,current_date,current_date-1);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_FISCAL_REPORT_DATE_INVALID' then raise;end if;end;
+ if has_function_privilege('service_role','app.rw_fiscal_reconcile_period_fixture(uuid,uuid,uuid,uuid,date,date)','execute') or has_function_privilege('authenticated','app.rw_fiscal_reconcile_period_fixture(uuid,uuid,uuid,uuid,date,date)','execute') then raise exception 'RW_FISCAL_REPORT_ACL';end if;
  -- Even a valid same-branch document is not the original native VAT sale.
  -- Both the forged evidence and unrelated source row must roll back together.
  begin
@@ -200,6 +205,9 @@ begin
  if (select count(*) from public.rw_fiscal_approval_consumption_fixture_v1 where approval_id=approval)<>1
  or has_table_privilege('authenticated','public.rw_fiscal_approval_consumption_fixture_v1','insert')
  or has_table_privilege('service_role','public.rw_fiscal_approval_consumption_fixture_v1','insert') then raise exception 'RW_FISCAL_CONSUMPTION_ACL';end if;
+ if not(app.rw_fiscal_reconcile_period_fixture(t,b,req,vatacct,(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date) @> '{"eventCount":2,"saleCount":1,"refundCount":1,"netMinor":"0","vatMinor":"0","settlementMinor":"0","cogsMinor":"0","grossProfitMinor":"0"}') then raise exception 'RW_FISCAL_PERIOD_NET';end if;
+ if not(app.rw_fiscal_reconcile_period_fixture(t,b,req,vatacct,(now() at time zone 'Asia/Bangkok')::date-1,(now() at time zone 'Asia/Bangkok')::date-1) @> '{"eventCount":0,"saleCount":0,"refundCount":0,"netMinor":"0"}') then raise exception 'RW_FISCAL_PERIOD_OUTSIDE';end if;
+ raise notice 'RW FISCAL PERIOD / CANONICAL DOCUMENT / EXACT JOURNAL / VAT AND COGS REVERSAL PASSED (SYNTHETIC)';
  raise notice 'RW FISCAL APPROVAL CONSUMPTION / ATOMIC ROLLBACK / HISTORICAL REPLAY PASSED';
  if (select count(*) from (select account_id from public.finance_accounting_journal_lines where journal_id in(salej,refundj) group by account_id having sum(debit_minor)=sum(credit_minor)) z)<>5 or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>6 or (select count(*) from public.rw_vat_refund_fixture_v1 where request_id=req)<>1 or (select count(*) from public.payments where order_id=v_order and status='paid' and amount=33.71)<>1 then raise exception 'RW_VAT_REFUND_INVARIANT';end if;
  if (select count(*) from public.finance_accounting_documents d join public.finance_accounting_journals j on j.document_id=d.id where j.id in(salej,refundj) and d.tax_minor=221 and d.amount_minor=3371 and d.request_snapshot->>'source'='rw_native_vat_candidate')<>2 then raise exception 'RW_NATIVE_TAX_PERSISTENCE';end if;
