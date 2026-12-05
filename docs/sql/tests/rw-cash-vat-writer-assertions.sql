@@ -12,6 +12,7 @@ select set_config('rw.fixture_fiscal_race_seed', :'rw_fiscal_race_seed', true);
 \ir ../release/rw-fiscal-issuance-dormant-rehearsal.sql
 \ir ../release/rw-refund-original-ledger.sql
 \ir ../release/rw-refund-stock-execution.sql
+\ir ../release/rw-refund-physical-evidence.sql
 \ir ../rw-vat-ledger-refund-fixture.sql
 \ir ../rw-fiscal-period-reconciliation-fixture.sql
 do $test$
@@ -160,10 +161,31 @@ begin
   perform public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,repeat('0',64),'SYNTHETIC-CASH-RETURN');
   raise exception 'EXPECTED_FAILURE';
  exception when others then if sqlerrm<>'RW_FISCAL_APPROVAL_SCOPE_CONFLICT' then raise;end if;end;
+ begin
+  perform public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_PHYSICAL_EVIDENCE_REQUIRED' then raise;end if;end;
+ reset role;
+ begin
+  perform app.rw_refund_attest_physical_core_v1(t,b,a,s,req,refundid,h,3370,'SYNTHETIC-CASH-RETURN',repeat('a',64),repeat('b',64),'[]');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_PHYSICAL_SCOPE' then raise;end if;end;
+ begin
+  perform app.rw_refund_attest_physical_core_v1(t,b,a,s,req,refundid,h,3371,'SYNTHETIC-CASH-RETURN',repeat('a',64),repeat('b',64),'[]');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_PHYSICAL_ITEMS_CONFLICT' then raise;end if;end;
+ perform app.rw_refund_attest_physical_core_v1(t,b,a,s,req,refundid,h,3371,'SYNTHETIC-CASH-RETURN',repeat('a',64),repeat('b',64),'[{"ingredientId":"00000000-0000-0000-0000-000000000051","pieces":6,"condition":"resalable"}]');
+ begin
+  update app.rw_refund_physical_evidence_v1 set amount_minor=amount_minor where tenant_id=t and branch_id=b and request_id=req;
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'finance_accounting_append_only' then raise;end if;end;
+ if has_table_privilege('authenticated','app.rw_refund_physical_evidence_v1','INSERT') or has_function_privilege('service_role','app.rw_refund_attest_physical_core_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,bigint,text,text,text,jsonb)','EXECUTE') then raise exception 'RW_REFUND_PHYSICAL_ACL';end if;
+ raise notice 'RW_REFUND_PHYSICAL_OWNER_ATTESTATION_EXACT_CASH_AND_RETURN_ITEMS_PASS';
+ set local role authenticated;
  approval:=public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,h,'SYNTHETIC-CASH-RETURN');
  reset role;
  perform set_config('request.jwt.claims','',true);
- if not exists(select 1 from public.rw_fiscal_approval_fixture_v1 where id=approval and accountant_id=accountant and actor_id=a and auth_session_id=authsid and amount_minor=3371 and draft_hash=h) then raise exception 'RW_FISCAL_APPROVAL_BINDING';end if;
+ if not exists(select 1 from public.rw_fiscal_approval_fixture_v1 where id=approval and accountant_id=accountant and actor_id=a and auth_session_id=authsid and amount_minor=3371 and draft_hash=h and physical_evidence_hash=(select evidence_hash from app.rw_refund_physical_evidence_v1 where tenant_id=t and branch_id=b and request_id=req)) then raise exception 'RW_FISCAL_APPROVAL_BINDING';end if;
  begin
   update public.rw_fiscal_auth_session_fixture_v1 set revoked_at=clock_timestamp() where id=authsid;
   perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');
