@@ -162,14 +162,26 @@ function extractBluetoothCandidates(inventory: JsonRecord, exactBondedVerificati
     const row = asRecord(value);
     const fingerprint = text(row.physical_fingerprint)?.toLowerCase() ?? null;
     if (!fingerprint?.startsWith("bluetooth:mac:")) continue;
-    if (String(row.physical_fingerprint_stability ?? "") !== "stable") continue;
+    const stability = row.physical_fingerprint_stability;
+    // Older Modern Android inventory reports an exact bonded MAC/fingerprint but
+    // omits the stability marker. Accept discovery only, never an automatic print
+    // or assignment, and never accept an explicitly unstable fingerprint.
+    const address = text(row.address)?.toLowerCase() ?? "";
+    const legacyBondedDiscovery = stability === undefined &&
+      exactBondedVerification && enabled && connectPermission &&
+      row.native_transport_candidate === true &&
+      /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(address) &&
+      address !== "00:00:00:00:00:00" && address !== "02:00:00:00:00:00" &&
+      address !== "ff:ff:ff:ff:ff:ff" &&
+      fingerprint === `bluetooth:mac:${address}`;
+    if (stability !== "stable" && !legacyBondedDiscovery) continue;
     // SPP advertisement alone is never printer identity. Independent printer evidence is
     // required before a bonded device may enter automatic discovery.
     if (!bool(row.printer_name_hint)) continue;
 
     const name = text(row.name) ?? "Bluetooth Printer";
     const sppAdvertised = bool(row.spp_uuid_present);
-    const verificationSupported = connectPermission && enabled && (sppAdvertised || exactBondedVerification);
+    const verificationSupported = !legacyBondedDiscovery && connectPermission && enabled && (sppAdvertised || exactBondedVerification);
     candidates.push({
       fingerprint,
       mode: "bluetooth",
@@ -177,7 +189,7 @@ function extractBluetoothCandidates(inventory: JsonRecord, exactBondedVerificati
       brand: null,
       model: name,
       paperWidthMm: inferPaperWidth(name),
-      status: connectPermission && enabled ? "online" : "needs_check",
+      status: !legacyBondedDiscovery && connectPermission && enabled ? "online" : "needs_check",
       verificationSupportedNow: verificationSupported,
       capabilities: {
         auto_discovered: true,
@@ -187,7 +199,8 @@ function extractBluetoothCandidates(inventory: JsonRecord, exactBondedVerificati
         bluetooth_enabled: enabled,
         printer_name_hint: true,
         spp_uuid_advertised: sppAdvertised,
-        exact_bonded_verification: exactBondedVerification
+        exact_bonded_verification: exactBondedVerification,
+        legacy_bonded_discovery_only: legacyBondedDiscovery
       },
       observation: {
         name,
