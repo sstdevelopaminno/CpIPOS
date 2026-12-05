@@ -1,6 +1,7 @@
 "use client";
 import {useRef,useState} from "react";
 import {RwMemberSearch} from "./rw-member-search";
+import {RwArDocumentsWorkspace} from "./rw-ar-documents-workspace";
 import {priceMinor} from "@/lib/retail-wholesale/sales-preview";
 import {parseRwCreditSave,parseRwCreditFulfill,parseRwArPayment,parseRwCreditAccount,parseRwReceivable,parseRwAging} from "@/lib/retail-wholesale/credit-receivable";
 const field="min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm";
@@ -28,7 +29,7 @@ export function RwCreditWorkspace({orderId,orderMemberId,reserved,blocked,onFulf
  function fulfill(){if(!orderId||!reserved||!currentAccount||member!==orderMemberId)return;run(async()=>{const input=parseRwCreditFulfill({id:orderId,revision:currentAccount.revision,evidence:delivery});const d=parseRwReceivable(await call("credit-fulfill",input),orderId);if(!d||d.memberId!==member)throw new Error("RW_AR_INVALID");setDebt(d);setAccount(null);setReport(null);onFulfilled();setStatus("ส่งมอบและตั้งลูกหนี้ UAT แล้ว");});}
  function pay(){if(!orderId||(!pending&&!currentDebt))return;run(async()=>{const input=pending??parseRwArPayment({id:orderId,requestId:crypto.randomUUID(),amountMinor:priceMinor(amount),method,evidence:reference});if(input.id!==orderId)throw new Error("RW_AR_INVALID");setPending(input);const d=parseRwReceivable(await call("ar-payment",input),orderId);if(!d||!d.payments.some(p=>p.requestId===input.requestId&&p.amountMinor===input.amountMinor&&p.method===input.method&&p.evidence===input.evidence))throw new Error("RW_AR_INVALID");setDebt(d);setPending(null);setAmount("");setReference("");setAccount(null);setReport(null);setStatus("บันทึกรับชำระ UAT แล้ว");});}
  return <section className="space-y-3 rounded-xl border bg-white p-4">
- <h3 className="text-lg font-bold">ขายเชื่อและลูกหนี้ · UAT</h3><p className="text-sm text-amber-900">ทะเบียนลูกหนี้ทดสอบแยกตามสาขา · ไม่ออกใบกำกับภาษี ไม่ลง GL ไม่รับเงินจริงหรือยืนยันเงินโอน · ตรวจวงเงินขณะส่งมอบทั้งหมด</p>
+ <h3 className="text-lg font-bold">ขายเชื่อและลูกหนี้ · UAT</h3><p className="text-sm text-amber-900">ทะเบียนลูกหนี้ทดสอบแยกตามสาขา · ไม่ออกใบกำกับภาษี · GL Projection ทดสอบเท่านั้น · ไม่รับเงินจริงหรือยืนยันเงินโอน · ตรวจวงเงินขณะส่งมอบทั้งหมด</p>
  <RwMemberSearch value={member} onSelect={choose} disabled={disabled||!!pending} label="ค้นหาลูกค้าเพื่อกำหนดวงเงิน"/>
  {orderMemberId&&<button type="button" className={button} disabled={disabled||!!pending} onClick={()=>choose(orderMemberId)}>ใช้สมาชิกจากใบสั่งขายที่เปิดอยู่</button>}
  <button type="button" className={button} disabled={disabled||!member||!!pending} onClick={refresh}>โหลดวงเงินปัจจุบัน</button>
@@ -40,6 +41,6 @@ export function RwCreditWorkspace({orderId,orderMemberId,reserved,blocked,onFulf
  </div>}
  <div className="space-y-2 rounded border p-3 text-sm"><h4 className="font-semibold">รายงานอายุลูกหนี้ทั้งสาขา</h4><button type="button" className={button} disabled={disabled} onClick={()=>run(async()=>{setReport(null);setReport(parseRwAging(await call("ar-aging")));})}>โหลดรายงานล่าสุด</button>
  {report&&<><p>ณ {report.asOf} · ค้าง {money(report.outstandingMinor)} · {report.openCount} เอกสาร</p>{report.buckets.map(b=><p key={b.key}>{buckets[b.key]}: {money(b.amountMinor)} ({b.count})</p>)}<p>แสดงรายการค้างไม่เกิน 100 เอกสารแรก · ยอดรวมทุกเอกสาร</p>{report.items.map(item=><button key={item.quotationId} type="button" className={button+" block w-full text-left"} disabled={disabled||!!pending} onClick={()=>onOpenOrder(item.quotationId)}>{item.documentNo} · {item.dueOn} · {money(item.outstandingMinor)}</button>)}</>}
- </div>{status&&<p role="status" className="text-sm">{status}</p>}
+ </div><RwArDocumentsWorkspace key={orderId??"no-order"} orderId={currentDebt?orderId:null} member={member||currentDebt?.memberId||""} open={!!currentDebt&&currentDebt.outstandingMinor>0} blocked={disabled||!!pending}/>{status&&<p role="status" className="text-sm">{status}</p>}
  </section>;
 }
