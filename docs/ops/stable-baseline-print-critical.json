@@ -111,7 +111,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/[shiftId]/print/route.ts",
-      "blob": "26f9a00e4c174eef0d20cb688db1140391b8d057"
+      "blob": "49f91bb3a456b19689eb3e42a3b064523d80cfa2"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/clear-open-bills/route.ts",
@@ -119,7 +119,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/close/route.ts",
-      "blob": "2ff7b974dd14db5869c5daed893badf50dfa6d7d"
+      "blob": "46c33a799ac11226d8c50fa371005ae09d317159"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/current/route.ts",
@@ -135,7 +135,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/open/route.ts",
-      "blob": "d65876b78fc5b567a7d61231c22cc99bdd6f846c"
+      "blob": "74fe4b740fc1a0941e45978f99748e2c3fe2785e"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
@@ -187,11 +187,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
-      "blob": "6f37ee7ff3cb6790a83f647f53ec970503a36e14"
+      "blob": "9434d6b699a1cfb120e2e489cc332d16c2387955"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
-      "blob": "1d4dc79a400fad33f4996a10436cc765c8596b25"
+      "blob": "b9eb1e0d0b7cc795b50396c12fb6aeea05fa80ac"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/recycling-batch-print.tsx",

@@ -7,6 +7,7 @@ type PrintShiftPayload = {
   report_html?: string | null;
   request_id?: string | null;
   print_mode?: "auto_first" | "manual";
+  document_kind?: "open" | "close";
 };
 
 function normalizeBranchRole(role: string): AuthContext["branchRole"] {
@@ -37,6 +38,17 @@ export async function POST(req: Request, context: { params: Promise<{ shiftId: s
       platformRole: "tenant_user"
     };
 
+    const {getOpticalShiftUiPolicy}=await import("@/lib/server/optical-shift-ui-policy");
+    const optical=await getOpticalShiftUiPolicy(scope.session.tenant_id);
+    if(optical.enabled){
+      const kind=body.document_kind??"close";
+      if(kind!=="open"&&kind!=="close")return fail("invalid_shift_document_kind","Invalid shift document.",422);
+      const {queueOpticalShiftSlip}=await import("@/lib/printing/optical-shift-print-service");
+      const {opticalRuntimeFromHeader}=await import("@/lib/printing/optical-runtime-printer-binding");
+      const jobs=await queueOpticalShiftSlip({auth,shiftId,deviceCode:scope.session.device_code,runtime:opticalRuntimeFromHeader(req.headers.get("x-optical-print-runtime")),kind,requestId,autoFirst:printMode==="auto_first"});
+      if(!jobs.length||jobs.some(j=>!["pending","printing","printed","retrying"].includes(j.status)))return fail("optical_shift_print_unverified","Check the configured printer and existing job before retrying.",409);
+      return ok({queued:true,jobs:jobs.map(j=>({id:j.id,status:j.status,last_error:j.last_error,printed_at:j.printed_at}))});
+    }
     const jobs = await queueRoutedShiftReport({
       auth,session:scope.session,
       shiftId,

@@ -1,4 +1,6 @@
 "use client";
+import {opticalPrintRuntimeHeaders} from "@/lib/printing/optical-runtime-printer-binding";
+import {wakeNativePrintAgent} from "@/lib/native-print-wake";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useRouter } from "next/navigation";
@@ -526,7 +528,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
         "/api/pos/shifts/close",
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...opticalPrintRuntimeHeaders() },
           body: JSON.stringify({
             closing_cash: closingCashValue ?? undefined,
             quick_close: true,
@@ -539,7 +541,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
       if (!response.ok) {
         throw new ShiftGuardApiError(body?.error?.code, body?.error?.message ?? copy.unknownError, body?.error?.blockers);
       }
-      if ((body?.data as {rw_shift_print_status?:string}|null)?.rw_shift_print_status==="queued") window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+      if ((body?.data as {rw_shift_print_status?:string}|null)?.rw_shift_print_status==="queued") { window.dispatchEvent(new Event("cpi-windows-print-agent-wake")); wakeNativePrintAgent(); }
     },
     [copy.unknownError, shift]
   );
@@ -550,7 +552,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
       "/api/pos/shifts/open",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...opticalPrintRuntimeHeaders() },
         body: JSON.stringify({ opening_cash: 0 })
       },
       SHIFT_MUTATION_TIMEOUT_MS
@@ -558,7 +560,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     if (!response.ok) {
       throw new ShiftGuardApiError(body?.error?.code, body?.error?.message ?? copy.unknownError);
     }
-    if ((body?.data as {rw_shift_print_status?:string}|null)?.rw_shift_print_status==="queued") window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+    if ((body?.data as {rw_shift_print_status?:string}|null)?.rw_shift_print_status==="queued") { window.dispatchEvent(new Event("cpi-windows-print-agent-wake")); wakeNativePrintAgent(); }
   }, [copy.unknownError]);
 
   const resetShiftBlocker = useCallback(() => {
@@ -1020,7 +1022,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
             <button
               type="button"
               onClick={() => window.print()}
-              disabled={Boolean(busy) || logoutBusy}
+              disabled={Boolean(busy) || logoutBusy || opticalPolicy?.enabled===true}
               className="h-10 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
             >
               {copy.print}
