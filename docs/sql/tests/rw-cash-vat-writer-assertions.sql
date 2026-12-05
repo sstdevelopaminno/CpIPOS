@@ -11,6 +11,7 @@ select set_config('rw.fixture_fiscal_race_seed', :'rw_fiscal_race_seed', true);
 \ir ../release/rw-native-vat-evidence-rehearsal.sql
 \ir ../release/rw-fiscal-issuance-dormant-rehearsal.sql
 \ir ../release/rw-refund-original-ledger.sql
+\ir ../release/rw-refund-stock-execution.sql
 \ir ../rw-vat-ledger-refund-fixture.sql
 \ir ../rw-fiscal-period-reconciliation-fixture.sql
 do $test$
@@ -219,6 +220,16 @@ begin
  if not(app.rw_fiscal_reconcile_period_fixture(t,b,req,vatacct,(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date) @> '{"eventCount":2,"saleCount":1,"refundCount":1,"netMinor":"0","vatMinor":"0","settlementMinor":"0","cogsMinor":"0","grossProfitMinor":"0"}') then raise exception 'RW_FISCAL_PERIOD_NET';end if;
  if not(app.rw_fiscal_reconcile_period_fixture(t,b,req,vatacct,(now() at time zone 'Asia/Bangkok')::date-1,(now() at time zone 'Asia/Bangkok')::date-1) @> '{"eventCount":0,"saleCount":0,"refundCount":0,"netMinor":"0"}') then raise exception 'RW_FISCAL_PERIOD_OUTSIDE';end if;
  raise notice 'RW FISCAL PERIOD / CANONICAL DOCUMENT / EXACT JOURNAL / VAT AND COGS REVERSAL PASSED (SYNTHETIC)';
+ begin
+  perform app.rw_refund_restore_stock_v1(t,b,req,gen_random_uuid(),a,true);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_STOCK_REPLAY_CONFLICT' then raise;end if;end;
+ begin
+  perform app.rw_refund_restore_stock_v1(t,b,req,refundid,a,false);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_STOCK_CONFLICT' then raise;end if;end;
+ if has_function_privilege('authenticated','app.rw_refund_restore_stock_v1(uuid,uuid,uuid,uuid,uuid,boolean)','EXECUTE') or has_function_privilege('service_role','app.rw_refund_restore_stock_v1(uuid,uuid,uuid,uuid,uuid,boolean)','EXECUTE') then raise exception 'RW_REFUND_STOCK_ACL';end if;
+ raise notice 'RW_REFUND_EXACT_ACK_TENDER_ORIGINAL_STOCK_AND_RESTORE_REPLAY_PASS';
  raise notice 'RW FISCAL APPROVAL CONSUMPTION / ATOMIC ROLLBACK / HISTORICAL REPLAY PASSED';
  if (select count(*) from (select account_id from public.finance_accounting_journal_lines where journal_id in(salej,refundj) group by account_id having sum(debit_minor)=sum(credit_minor)) z)<>5 or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>6 or (select count(*) from public.rw_vat_refund_fixture_v1 where request_id=req)<>1 or (select count(*) from public.payments where order_id=v_order and status='paid' and amount=33.71)<>1 then raise exception 'RW_VAT_REFUND_INVARIANT';end if;
  if (select count(*) from public.finance_accounting_documents d join public.finance_accounting_journals j on j.document_id=d.id where j.id in(salej,refundj) and d.tax_minor=221 and d.amount_minor=3371 and d.request_snapshot->>'source'='rw_native_vat_candidate')<>2 then raise exception 'RW_NATIVE_TAX_PERSISTENCE';end if;

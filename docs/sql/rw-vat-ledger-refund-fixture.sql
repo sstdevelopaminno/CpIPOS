@@ -192,7 +192,7 @@ create trigger rw_fiscal_consumption_fixture_immutable before update or delete o
 
 create function public.rw_refund_vat_fixture_v1(p_tenant uuid,p_branch uuid,p_actor uuid,p_session uuid,p_request uuid,p_invoice uuid,p_draft uuid,p_refund uuid,p_credit_note uuid,p_journal uuid,p_accountant uuid,p_vat_account uuid,p_hash text,p_evidence text)
 returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app as $refund$
-declare s public.pos_sessions%rowtype;q public.rw_checkout_quotes%rowtype;orig public.rw_vat_ledger_fixture_v1%rowtype;old public.rw_vat_refund_fixture_v1%rowtype;proposal jsonb;lines jsonb;item record;stock public.ingredients%rowtype;doc uuid;note text;issued jsonb;day date;approval_id uuid;original_plan jsonb;actual_reverse jsonb;
+declare s public.pos_sessions%rowtype;q public.rw_checkout_quotes%rowtype;orig public.rw_vat_ledger_fixture_v1%rowtype;old public.rw_vat_refund_fixture_v1%rowtype;proposal jsonb;lines jsonb;doc uuid;note text;issued jsonb;day date;approval_id uuid;original_plan jsonb;actual_reverse jsonb;
 begin
  s:=app.rw_vat_fixture_scope_v1(p_tenant,p_branch,p_actor,p_session,p_accountant);
  if p_refund is null or p_credit_note is null or p_journal is null or p_hash is null or p_hash !~ '^[0-9a-f]{64}$' or p_evidence is null or p_evidence !~ '^SYNTHETIC-[A-Z0-9-]{8,80}$' then raise exception 'RW_REFUND_INVALID';end if;
@@ -210,6 +210,7 @@ begin
   if not exists(select 1 from public.rw_fiscal_approval_consumption_fixture_v1 c where c.tenant_id=p_tenant and c.branch_id=p_branch and c.request_id=p_request and c.refund_id=p_refund and c.approval_id::text=old.issued_snapshot->>'approvalId') then raise exception 'RW_FISCAL_CONSUMPTION_INTEGRITY';end if;
   select jsonb_agg(jsonb_build_object('accountId',l.account_id,'debitMinor',l.debit_minor,'creditMinor',l.credit_minor) order by l.line_no) into actual_reverse from public.finance_accounting_journal_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.journal_id=old.journal_id and l.currency='THB';
   if actual_reverse is distinct from original_plan->'inverseLines' then raise exception 'RW_REFUND_REPLAY_LEDGER_CONFLICT';end if;
+  perform app.rw_refund_restore_stock_v1(p_tenant,p_branch,p_request,p_refund,p_actor,true);
   return jsonb_build_object('status','synthetic_refund_recorded','refundId',p_refund,'creditNoteId',p_credit_note,'journalId',p_journal,'duplicate',true);
  end if;
 
@@ -230,12 +231,7 @@ begin
  day:=(clock_timestamp() at time zone 'Asia/Bangkok')::date;
  perform 1 from public.finance_accounting_periods where tenant_id=p_tenant and branch_id=p_branch and period_month=date_trunc('month',day)::date and locked_at is null for update;
  if not found then raise exception 'RW_COMPENSATION_PERIOD_CLOSED';end if;
- for item in select l.ingredient_id,l.base_quantity,l.cogs_minor from public.rw_checkout_quote_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.request_id=p_request order by l.ingredient_id loop
-  select * into stock from public.ingredients where id=item.ingredient_id and tenant_id=p_tenant and branch_id=p_branch and base_unit='piece' for update;
-  if not found or stock.quantity_on_hand<0 or stock.avg_unit_cost*item.base_quantity*100 is distinct from item.cogs_minor::numeric then raise exception 'RW_COMPENSATION_VALUATION_REVIEW';end if;
-  update public.ingredients set quantity_on_hand=quantity_on_hand+item.base_quantity where id=stock.id;
-  insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,ref_table,ref_id,created_by,request_id) values(p_tenant,p_branch,stock.id,'sale_void_restore',item.base_quantity,'Synthetic full VAT return only','orders',q.order_id,p_actor,'rw-vat-fixture:'||p_refund::text||':'||stock.id::text);
- end loop;
+ perform app.rw_refund_restore_stock_v1(p_tenant,p_branch,p_request,p_refund,p_actor,false);
  doc:=(original_plan->>'sourceDocumentId')::uuid;
  lines:=original_plan->'inverseLines';
  perform app.rw_vat_fixture_gl_v1(q,p_actor,p_accountant,p_refund,p_journal,lines,orig.cogs_minor,doc,'full_refund',day,p_invoice);
