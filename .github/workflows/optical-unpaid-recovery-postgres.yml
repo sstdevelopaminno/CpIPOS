@@ -7,6 +7,9 @@ on:
       - 'scripts/sql/optical-unpaid-recovery-synthetic.sql'
       - 'supabase/migrations/20261205090500_optical_manual_shift_reconciliation.sql'
       - 'scripts/sql/optical-mixed-ledger-synthetic.sql'
+      - 'supabase/migrations/20261205092000_optical_existing_order_cash_recovery.sql'
+      - 'scripts/sql/optical-existing-cash-synthetic.sql'
+      - 'scripts/sql/optical-close-concurrency.sh'
       - '.github/workflows/optical-unpaid-recovery-postgres.yml'
   push:
     branches: [main]
@@ -15,6 +18,9 @@ on:
       - 'scripts/sql/optical-unpaid-recovery-synthetic.sql'
       - 'supabase/migrations/20261205090500_optical_manual_shift_reconciliation.sql'
       - 'scripts/sql/optical-mixed-ledger-synthetic.sql'
+      - 'supabase/migrations/20261205092000_optical_existing_order_cash_recovery.sql'
+      - 'scripts/sql/optical-existing-cash-synthetic.sql'
+      - 'scripts/sql/optical-close-concurrency.sh'
       - '.github/workflows/optical-unpaid-recovery-postgres.yml'
 permissions:
   contents: read
@@ -52,3 +58,8 @@ jobs:
         run: |
           createdb optical_mixed_ledger_test
           psql -X -v ON_ERROR_STOP=1 -d optical_mixed_ledger_test -f scripts/sql/optical-mixed-ledger-synthetic.sql
+      - name: Exact existing-order recovery and concurrent close regression
+        run: |
+          export PGDATABASE=optical_mixed_ledger_test
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-existing-cash-synthetic.sql
+          bash scripts/sql/optical-close-concurrency.sh
