@@ -1,0 +1,113 @@
+name: RW scoped canonical baseline and dormant DDL rehearsal
+on:
+  push:
+    branches: [rw/production-migration-packaging-20261205]
+    paths:
+      - '.github/workflows/rw-scoped-canonical-baseline.yml'
+      - 'docs/sql/release/rw-existing-schema-fingerprint.sql'
+      - 'docs/ops/rw-existing-schema-fingerprint-20261205.json'
+      - 'scripts/rehearse-rw-canonical-dormant-local.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rw-scoped-baseline-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scoped-baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: rw_warehouse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_warehouse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: rw_warehouse_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reconstruct scoped baseline from tracked DDL and existing synthetic fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = rw_warehouse_test
+          test "$(psql -X -Atc "select current_setting('server_version_num')::int/10000")" = 17
+          test "$(psql -X -Atc "select count(*) from pg_tables where schemaname='public'")" = 0
+          git rev-parse HEAD
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/rw-warehouse-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261129072924_rw_live_branch_release_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261129073333_rw_warehouse_purchasing_schema_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/rw-canonical-rpc-fixture.sql
+          # Reuse only pre-install setup from the already tested cash fixture; no
+          # candidate writer, activation or grant changes on RW foundation.
+          python3 - <<'PY'
+          from pathlib import Path
+          text=Path('docs/sql/tests/rw-checkout-cash-rpc-install-assertions.sql').read_text()
+          start='alter table public.shifts add column device_code text;'
+          end=r'\ir ../../../supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql'
+          assert text.count(start)==1 and text.count(end)==1
+          prefix=text.split(start,1)[1].split(end,1)[0]
+          assert r'\ir' not in prefix and 'rw_checkout_cash_v1' not in prefix
+          Path('/tmp/rw-scoped-fixture-setup.sql').write_text(start+prefix)
+          PY
+          psql -X -v ON_ERROR_STOP=1 -f /tmp/rw-scoped-fixture-setup.sql
+      - name: Compare scoped catalog fingerprints with live reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -At -F $'\t' -f docs/sql/release/rw-existing-schema-fingerprint.sql > /tmp/rw-scoped-observed.tsv
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          expected=json.loads(Path('docs/ops/rw-existing-schema-fingerprint-20261205.json').read_text())['relations']
+          columns=['name','present','column_md5','constraint_md5','policy_md5','trigger_md5','acl_md5','rls','force_rls']
+          observed={}
+          for line in Path('/tmp/rw-scoped-observed.tsv').read_text().splitlines():
+              values=line.split('\t')
+              assert len(values)==len(columns)
+              row=dict(zip(columns,values))
+              for key in ['present','rls','force_rls']:
+                  row[key]={'t':True,'f':False}.get(row[key])
+              observed[row['name']]=row
+          assert len(expected)==len(observed)==15
+          assert set(observed)=={row['name'] for row in expected}
+          mismatched=0
+          for row in expected:
+              diff=[k for k in columns if row[k]!=observed[row['name']][k]]
+              print(row['name'], 'DIFF:'+','.join(diff) if diff else 'MATCH')
+              mismatched+=bool(diff)
+          print(f'RW_SCOPED_RELATIONS_MATCH={15-mismatched}/15')
+          Path('/tmp/rw-scoped-baseline-result').write_text(str(mismatched))
+          PY
+      - name: Run actual dormant A1 and A2 in one rollback-only transaction
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This is a local synthetic projection, NOT a full Primary schema copy.
+          psql -X -v ON_ERROR_STOP=1 -c 'create database rw_production_rehearsal template rw_warehouse_test'
+          psql -X -v ON_ERROR_STOP=1 -c "comment on database rw_production_rehearsal is 'CPI_RW_DISPOSABLE_SCHEMA_ONLY'"
+          RW_LOCAL_PGPORT=5432 bash scripts/rehearse-rw-canonical-dormant-local.sh
+      - name: Enforce scoped baseline match (not release authorization)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat /tmp/rw-scoped-baseline-result)" = 0
+          echo 'RW_SCOPED_BASELINE_MATCH; complete production schema equivalence remains unverified.'
