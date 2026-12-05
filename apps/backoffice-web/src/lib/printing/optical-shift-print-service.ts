@@ -7,7 +7,7 @@ import {resolvePrinterRoutes} from "@/lib/printing/printer-routing-service";
 import {selectOpticalRuntimeRoutes,type OpticalPrintRuntime} from "@/lib/printing/optical-runtime-printer-binding";
 import {enqueuePrintJob,loadReceiptSellerName} from "@/lib/printing/print-service";
 import {loadReceiptStoreProfile} from "@/lib/services/store-profile-service";
-import {renderOpticalShiftSlip} from "@/lib/printing/optical-shift-slip";
+import {renderOpticalShiftSlip,type OpticalShiftSlipInput} from "@/lib/printing/optical-shift-slip";
 import {collectPagedShiftRows,collectShiftRowsForIds} from "@/lib/pos-shift-query-pagination";
 import {calculateShiftSalesSummary} from "@/lib/pos-shift-sales-summary";
 import {resolveOpticalDailyShift} from "@/lib/pos-optical-daily-shift";
@@ -52,8 +52,9 @@ export async function queueOpticalShiftSlip(a:{auth:AuthContext;shiftId:string;d
  }
  const pm=(route.printer.metadata??{}) as Record<string,unknown>;
  const bound=pm.target_runtime==="windows_native"&&pm.windows_device_code===a.deviceCode&&pm.windows_receipt_centered===true;
- const html=renderOpticalShiftSlip({paper,language:lang,currency:policy.currency,kind:a.kind,store:store?.display_name??store?.name??"CpiPOS",branch:branch.data.name??"POS",operator:operator??"—",shiftId:a.shiftId,openedAt:s.opened_at,closedAt:s.closed_at,openingCash:Number(s.opening_cash),expectedCash:finite(s.expected_cash),actualCash:finite(s.actual_cash),workCash,workTransfer,legacySales,legacyCash,legacyTransfer,cancelled,width:bound?finite(pm.windows_receipt_printable_mm)??undefined:undefined,offset:bound?finite(pm.windows_receipt_offset_mm)??undefined:undefined});
- const job=await enqueuePrintJob({auth:a.auth,printer:route.printer,printerRole:route.printer.printer_role as "receipt"|"report",orderId:null,payloadText:"Optical shift "+a.kind+" "+a.shiftId,payloadJson:{shift_id:a.shiftId,document_type:"shift_report"},idempotencyKey:key,metadata:{request_source:a.kind==="open"?"shift_open":"shift_close",document_type:"shift_report",shift_id:a.shiftId,language_code:lang,paper_width_mm:paper,payload_format:"shift_report_html_v1",payload_html:html,routing_source:route.source,routing_purpose:route.purpose,routing_printer_device_id:route.printerDeviceId,routing_runtime_device_code:route.runtimeDeviceCode,copy_count:1,copy_number:1}});
+ const slip:OpticalShiftSlipInput={paper,language:lang,currency:policy.currency,kind:a.kind,store:store?.display_name??store?.name??"CpiPOS",branch:branch.data.name??"POS",operator:operator??"—",shiftId:a.shiftId,openedAt:s.opened_at,closedAt:s.closed_at,openingCash:Number(s.opening_cash),expectedCash:finite(s.expected_cash),actualCash:finite(s.actual_cash),workCash,workTransfer,legacySales,legacyCash,legacyTransfer,cancelled,width:bound?finite(pm.windows_receipt_printable_mm)??undefined:undefined,offset:bound?finite(pm.windows_receipt_offset_mm)??undefined:undefined};
+ const html=renderOpticalShiftSlip(slip);
+ const job=await enqueuePrintJob({auth:a.auth,printer:route.printer,printerRole:route.printer.printer_role as "receipt"|"report",orderId:null,payloadText:renderOpticalShiftSlip(slip,"text"),payloadJson:{shift_id:a.shiftId,document_type:"shift_report"},idempotencyKey:key,metadata:{request_source:a.kind==="open"?"shift_open":"shift_close",document_type:"shift_report",shift_id:a.shiftId,language_code:lang,paper_width_mm:paper,payload_format:"shift_report_html_v1",payload_html:html,routing_source:route.source,routing_purpose:route.purpose,routing_printer_device_id:route.printerDeviceId,routing_runtime_device_code:route.runtimeDeviceCode,copy_count:1,copy_number:1}});
  return [job];
 }
 export async function tryOpticalShiftTransition(a:Parameters<typeof queueOpticalShiftSlip>[0]):Promise<"queued"|"unknown"|"not_configured">{

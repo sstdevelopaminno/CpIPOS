@@ -1448,14 +1448,16 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
     if(opticalDaily){
       if(selectedShift.status!=="closed"&&selectedShift.status!=="open")return;
       printInFlightRef.current=true;setBusy("print");setError(null);
+      const controller=new AbortController();
+      const timeout=window.setTimeout(()=>controller.abort(),12000);
       try{
-        const response=await fetch(`/api/pos/shifts/${selectedShift.id}/print`,{method:"POST",headers:{"Content-Type":"application/json",...opticalPrintRuntimeHeaders()},body:JSON.stringify({print_mode:"manual",request_id:crypto.randomUUID(),document_kind:selectedShift.status==="open"?"open":"close"})});
+        const response=await fetch(`/api/pos/shifts/${selectedShift.id}/print`,{method:"POST",signal:controller.signal,headers:{"Content-Type":"application/json",...opticalPrintRuntimeHeaders()},body:JSON.stringify({print_mode:"manual",request_id:crypto.randomUUID(),document_kind:selectedShift.status==="open"?"open":"close"})});
         const body=await response.json() as RoutedShiftPrintResponseBody;
         if(!response.ok||body.data?.queued!==true)throw Error(body.error?.message??"Print not confirmed");
         window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));wakeNativePrintAgent();
         setMessage(shiftCaption(lang,"ส่งงานพิมพ์แล้ว กรุณาตรวจสอบสถานะที่เครื่องพิมพ์","Print queued. Check the printer."));
-      }catch(e){setError(e instanceof Error?e.message:String(e));}
-      finally{printInFlightRef.current=false;setBusy(null);}
+      }catch(e){setError(controller.signal.aborted?shiftCaption(lang,"ยังยืนยันผลพิมพ์ไม่ได้ กรุณาตรวจสอบคิวและกระดาษก่อนพิมพ์ซ้ำ","Print outcome unconfirmed. Check the queue and paper before retrying."):e instanceof Error?e.message:String(e));}
+      finally{window.clearTimeout(timeout);printInFlightRef.current=false;setBusy(null);}
       return;
     }
     const nativeLayout = hasLocalWindowsPrintBridge() ? rwWindowsLayout : null;

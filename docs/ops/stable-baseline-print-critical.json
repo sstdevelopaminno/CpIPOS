@@ -191,7 +191,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
-      "blob": "070c92f789f38113da7611c2dcb053a8ede66ed5"
+      "blob": "662db7c4f7a96aa7ad0e5343f70cd3c93fe06604"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/recycling-batch-print.tsx",
@@ -567,11 +567,11 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-shift-print-service.ts",
-      "blob": "d79c2b95a05734409d16453bb2abca10467eae69"
+      "blob": "7b3422f163f13e48a844bf37f3f5786ecba5278a"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-shift-slip.ts",
-      "blob": "815f708028e12b8f1e6665dff21ae919b1e4c006"
+      "blob": "d914c70f071a367efcdfbe946cd55d3a1d1da7d0"
     }
   ]
 }
