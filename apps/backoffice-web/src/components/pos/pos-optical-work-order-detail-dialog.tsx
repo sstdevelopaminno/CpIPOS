@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
+import {opticalPrintRuntimeHeaders} from "@/lib/printing/optical-runtime-printer-binding";
 import type {Language} from "@/lib/i18n";
 import {opticalDetailText,opticalDetailStatus,opticalDetailDate} from "@/lib/optical-detail-i18n";
 type WorkOrder={id:string;status:string;currency_code:string;total_amount:number;paid_total:number;accepted_at:string;due_at:string|null;note:string|null};
@@ -52,7 +53,7 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
   })();
   void (async()=>{
    try{
-    const response=await fetch(`/api/pos/optical/work-orders/${encodeURIComponent(id)}/print`,{cache:"no-store",credentials:"same-origin"});
+    const response=await fetch(`/api/pos/optical/work-orders/${encodeURIComponent(id)}/print`,{cache:"no-store",credentials:"same-origin",headers:opticalPrintRuntimeHeaders()});
     const body=await response.json() as {data?:PrinterInfo};
     if(live&&response.ok&&body.data)setPrinter(body.data);
    }catch{/* Preview link stays available if printers cannot be resolved. */}
@@ -95,7 +96,7 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
    if(asCopy&&copyAttempt.current?.paymentId!==latestPaymentId){
      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
      try{
-       const response=await fetch(`/api/pos/optical/work-orders/${encodeURIComponent(id)}/print?payment_id=${encodeURIComponent(latestPaymentId)}`,{cache:"no-store",credentials:"same-origin",signal:controller.signal});
+       const response=await fetch(`/api/pos/optical/work-orders/${encodeURIComponent(id)}/print?payment_id=${encodeURIComponent(latestPaymentId)}`,{cache:"no-store",credentials:"same-origin",signal:controller.signal,headers:opticalPrintRuntimeHeaders()});
        const payload=await response.json() as {data?:{copy_after_job_id?:string|null};error?:{message?:string}};
        const predecessor=payload.data?.copy_after_job_id;
        if(!response.ok||!predecessor)throw Error(payload.error?.message??(lang==="en"?"Wait for confirmed printing before requesting a copy.":lang==="lo"?"ລໍຖ້າຢືນຢັນການພິມກ່ອນ":"กรุณาตรวจสอบผลพิมพ์เดิมก่อนขอสำเนา"));
