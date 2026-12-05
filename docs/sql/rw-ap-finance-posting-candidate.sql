@@ -37,26 +37,26 @@ alter table public.rw_ap_finance_review enable row level security;
 alter table public.rw_ap_gl_links enable row level security;
 revoke all on public.rw_ap_gl_mapping,public.rw_ap_finance_review,public.rw_ap_gl_links from public,anon,authenticated,service_role;
 grant select,insert on public.rw_ap_gl_mapping,public.rw_ap_finance_review to service_role;
-grant update(input_vat_id) on public.rw_ap_gl_mapping to service_role;
 grant select on public.rw_ap_gl_links to service_role;
 
-create function public.rw_ap_configure_mapping_candidate(p_tenant uuid,p_branch uuid,p_actor uuid,p_inventory uuid,p_grni uuid,p_ap uuid,p_cash uuid,p_bank uuid)
+create function public.rw_ap_configure_mapping_candidate(p_tenant uuid,p_branch uuid,p_actor uuid,p_inventory uuid,p_grni uuid,p_ap uuid,p_cash uuid,p_bank uuid,p_input_vat uuid default null)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $mapping$
 declare m public.rw_ap_gl_mapping%rowtype;
 begin
  perform public.rw_ap_review_candidate(p_tenant,p_branch,p_actor,true,null);
  if (select count(distinct id) from public.finance_accounting_chart where tenant_id=p_tenant and account_type='asset' and id in(p_inventory,p_cash,p_bank))<>3
  or (select count(distinct id) from public.finance_accounting_chart where tenant_id=p_tenant and account_type='liability' and id in(p_grni,p_ap))<>2
+ or (p_input_vat is not null and (p_input_vat in(p_inventory,p_cash,p_bank) or not exists(select 1 from public.finance_accounting_chart where tenant_id=p_tenant and id=p_input_vat and account_type='asset')))
  then raise exception 'finance_accounting_rw_mapping_invalid'; end if;
  perform pg_advisory_xact_lock(hashtextextended('rw-ap-map:'||p_tenant::text||':'||p_branch::text,0));
  select * into m from public.rw_ap_gl_mapping where tenant_id=p_tenant and branch_id=p_branch;
  if found then
- if (m.inventory_id,m.grni_id,m.ap_id,m.cash_id,m.bank_id) is distinct from (p_inventory,p_grni,p_ap,p_cash,p_bank)
+ if (m.inventory_id,m.grni_id,m.ap_id,m.cash_id,m.bank_id,m.input_vat_id) is distinct from (p_inventory,p_grni,p_ap,p_cash,p_bank,p_input_vat)
  then raise exception 'finance_accounting_rw_mapping_immutable'; end if;
  return jsonb_build_object('configured',true,'idempotent',true);
  end if;
- insert into public.rw_ap_gl_mapping(tenant_id,branch_id,inventory_id,grni_id,ap_id,cash_id,bank_id,configured_by)
- values(p_tenant,p_branch,p_inventory,p_grni,p_ap,p_cash,p_bank,p_actor);
+ insert into public.rw_ap_gl_mapping(tenant_id,branch_id,inventory_id,grni_id,ap_id,cash_id,bank_id,input_vat_id,configured_by)
+ values(p_tenant,p_branch,p_inventory,p_grni,p_ap,p_cash,p_bank,p_input_vat,p_actor);
  return jsonb_build_object('configured',true,'idempotent',false);
 end $mapping$;
 
@@ -204,10 +204,10 @@ begin
  into result;
  return result;
 end $report$;
-revoke all on function public.rw_ap_configure_mapping_candidate(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid),
+revoke all on function public.rw_ap_configure_mapping_candidate(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid),
  public.rw_ap_source_candidate(uuid,uuid,text,uuid),public.rw_ap_approve_review_candidate(uuid,uuid,uuid,text,uuid,text,text),
  public.rw_ap_finance_report_candidate(uuid,uuid,uuid,date) from public,anon,authenticated;
-grant execute on function public.rw_ap_configure_mapping_candidate(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid),
+grant execute on function public.rw_ap_configure_mapping_candidate(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid),
  public.rw_ap_source_candidate(uuid,uuid,text,uuid),public.rw_ap_approve_review_candidate(uuid,uuid,uuid,text,uuid,text,text),
  public.rw_ap_finance_report_candidate(uuid,uuid,uuid,date) to service_role;
 commit;
