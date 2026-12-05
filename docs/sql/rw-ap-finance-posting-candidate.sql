@@ -94,7 +94,7 @@ begin
  perform pg_advisory_xact_lock(hashtextextended('rw-ap-review:'||p_tenant::text||':'||p_branch::text||':'||p_kind||':'||p_source::text,0));
  select * into prior from public.rw_ap_finance_review where tenant_id=p_tenant and branch_id=p_branch and event_kind=p_kind and source_id=p_source;
  if found then
- if prior.reviewer<>p_actor or prior.evidence_note<>btrim(p_note) or prior.tax_disposition<>p_tax_disposition then raise exception 'finance_accounting_rw_review_conflict'; end if;
+ if prior.reviewer is distinct from p_actor or prior.evidence_note is distinct from btrim(p_note) or prior.tax_disposition is distinct from p_tax_disposition or prior.amount_minor is distinct from s.amount or prior.source_actor is distinct from s.actor then raise exception 'finance_accounting_rw_review_conflict'; end if;
  return jsonb_build_object('reviewed',true,'idempotent',true,'glPosted',false);
  end if;
  insert into public.rw_ap_finance_review(tenant_id,branch_id,event_kind,source_id,amount_minor,source_actor,reviewer,evidence_note,tax_disposition)
@@ -111,7 +111,7 @@ grant usage on schema rw_ap_test_private to service_role;
 create function rw_ap_test_private.post_candidate(p_tenant uuid,p_branch uuid,p_actor uuid,p_kind text,p_source uuid)
 returns jsonb language plpgsql security definer set search_path='' as $post$
 declare s record; v public.rw_ap_finance_review%rowtype; m public.rw_ap_gl_mapping%rowtype; old_link public.rw_ap_gl_links%rowtype;
- debit_id uuid; credit_id uuid; doc_id uuid; posted_journal uuid; parent_doc uuid; doc_kind text; allocated numeric; expected numeric; input_tax bigint:=0;
+ debit_id uuid; credit_id uuid; doc_id uuid; posted_journal uuid; parent_doc uuid; doc_kind text; allocated numeric; expected numeric; input_tax bigint:=0; expected_lines jsonb; actual_lines jsonb;
 begin
  if current_database()<>'rw_warehouse_test' then raise exception 'finance_accounting_rw_disposable_only'; end if;
  perform public.rw_ap_review_candidate(p_tenant,p_branch,p_actor,true,null);
@@ -124,11 +124,32 @@ begin
  then raise exception 'finance_accounting_rw_source_invalid'; end if;
  select * into old_link from public.rw_ap_gl_links where tenant_id=p_tenant and branch_id=p_branch and event_kind=p_kind and source_id=p_source;
  if found then
+  -- Historical mapping is insert-only; compare exact account/side/amount and
+  -- line number, not merely balanced totals. This cannot issue another journal.
+  select * into m from public.rw_ap_gl_mapping where tenant_id=p_tenant and branch_id=p_branch;
+  if not found then raise exception 'finance_accounting_rw_replay_reconciliation';end if;
+  if p_kind='receipt' then debit_id:=m.inventory_id;credit_id:=m.grni_id;doc_kind:='goods_receipt';
+  elsif p_kind='invoice' then
+   select tax_minor into strict input_tax from public.rw_supplier_invoices where tenant_id=p_tenant and branch_id=p_branch and id=p_source;
+   debit_id:=m.grni_id;credit_id:=m.ap_id;doc_kind:='supplier_bill';
+   if input_tax>0 and (m.input_vat_id is null or v.tax_disposition<>'verified_input_vat_candidate') then raise exception 'finance_accounting_rw_replay_reconciliation';end if;
+  elsif p_kind='payment' then
+   debit_id:=m.ap_id;credit_id:=case s.method when 'cash' then m.cash_id when 'bank_transfer' then m.bank_id else null end;doc_kind:='payment_voucher';
+   select document_id into parent_doc from public.rw_ap_gl_links where tenant_id=p_tenant and branch_id=p_branch and event_kind='invoice' and source_id=s.invoice_id and accounting_date<=s.event_day;
+   if not found then raise exception 'finance_accounting_rw_replay_reconciliation';end if;
+  else raise exception 'finance_accounting_rw_replay_reconciliation';end if;
+  if debit_id is null or credit_id is null or input_tax<0 or input_tax>=s.amount then raise exception 'finance_accounting_rw_replay_reconciliation';end if;
+  expected_lines:=jsonb_build_array(jsonb_build_array(1,debit_id,'THB',s.amount-input_tax,0),jsonb_build_array(2,credit_id,'THB',0,s.amount));
+  if input_tax>0 then expected_lines:=expected_lines||jsonb_build_array(jsonb_build_array(3,m.input_vat_id,'THB',input_tax,0));end if;
+  select jsonb_agg(jsonb_build_array(l.line_no,l.account_id,l.currency,l.debit_minor,l.credit_minor) order by l.line_no) into actual_lines
+   from public.finance_accounting_journal_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.journal_id=old_link.journal_id;
+  if actual_lines is distinct from expected_lines then raise exception 'finance_accounting_rw_replay_reconciliation';end if;
+  if p_kind='payment' and ((select count(*) from public.finance_accounting_allocations a where a.tenant_id=p_tenant and a.branch_id=p_branch and a.settlement_document_id=old_link.document_id)<>1 or not exists(select 1 from public.finance_accounting_allocations a where a.tenant_id=p_tenant and a.branch_id=p_branch and a.source_document_id=parent_doc and a.settlement_document_id=old_link.document_id and a.amount_minor=s.amount and a.currency='THB')) then raise exception 'finance_accounting_rw_replay_reconciliation';end if;
   if old_link.amount_minor is distinct from s.amount or old_link.accounting_date is distinct from s.event_day or not exists(
    select 1 from public.finance_accounting_documents d join public.finance_accounting_journals j
     on j.tenant_id=d.tenant_id and j.branch_id=d.branch_id and j.document_id=d.id and j.id=d.posted_journal_id
    where d.tenant_id=p_tenant and d.branch_id=p_branch and d.id=old_link.document_id and j.id=old_link.journal_id
-    and d.amount_minor=s.amount and d.currency='THB' and d.status='issued'
+    and d.amount_minor=s.amount and d.tax_minor=input_tax and d.document_kind=doc_kind and d.source_document_id is not distinct from parent_doc and d.currency='THB' and d.status='issued'
     and d.prepared_by=s.actor and d.approved_by=p_actor and j.posted_by=p_actor
     and j.currency='THB' and j.accounting_date=s.event_day and j.debit_total_minor=s.amount and j.credit_total_minor=s.amount
     and d.request_snapshot @> jsonb_build_object('source','rw_ap_synthetic','kind',p_kind,'source_id',p_source)

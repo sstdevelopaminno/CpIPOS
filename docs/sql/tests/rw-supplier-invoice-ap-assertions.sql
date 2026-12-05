@@ -120,6 +120,7 @@ begin
  begin perform public.rw_ap_approve_review_candidate(t,b,accountant,'invoice',vat_inv,'SYNTHETIC: vat invoice','no_vat_candidate');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'finance_accounting_rw_verified_vat_required' then raise;end if;end;
  perform public.rw_ap_approve_review_candidate(t,b,accountant,'invoice',vat_inv,'SYNTHETIC: vat invoice','verified_input_vat_candidate');
  perform rw_ap_test_private.post_candidate(t,b,accountant,'invoice',vat_inv);
+ if rw_ap_test_private.post_candidate(t,b,accountant,'invoice',vat_inv)->>'idempotent' is distinct from 'true' then raise exception 'RW_AP_VAT_REPLAY';end if;
  if not(public.rw_ap_outstanding_candidate(t,b,owner_id) @> '{"postedOutstandingMinor":107000,"aging":{"current":107000}}') then raise exception 'RW_AP_VAT_GROSS';end if;
  if not exists(select 1 from public.rw_ap_gl_links g join public.finance_accounting_documents d on d.id=g.document_id join public.finance_accounting_journal_lines j on j.journal_id=g.journal_id where g.tenant_id=t and g.branch_id=b and g.source_id=vat_inv and d.tax_minor=7000 and d.amount_minor=107000 and j.account_id='00000000-0000-0000-0000-000000000606' and j.debit_minor=7000) then raise exception 'RW_AP_INPUT_VAT_GL';end if;
  perform public.rw_propose_ap_payment_candidate(t,b,owner_id,vat_pay,vat_inv,40000,'bank_transfer','synthetic-vat-pay1');
@@ -129,6 +130,9 @@ begin
  if not(public.rw_ap_outstanding_candidate(t,b,owner_id) @> '{"postedOutstandingMinor":67000,"pendingPaymentMinor":67000,"aging":{"current":67000}}') then raise exception 'RW_AP_VAT_PARTIAL';end if;
  perform public.rw_ap_approve_review_candidate(t,b,accountant,'payment',vat_pay2,'SYNTHETIC: vat payment2','no_vat_candidate');
  perform rw_ap_test_private.post_candidate(t,b,accountant,'payment',vat_pay2);
+ if rw_ap_test_private.post_candidate(t,b,accountant,'receipt',vat_receipt)->>'idempotent' is distinct from 'true' or rw_ap_test_private.post_candidate(t,b,accountant,'payment',vat_pay)->>'idempotent' is distinct from 'true' or rw_ap_test_private.post_candidate(t,b,accountant,'payment',vat_pay2)->>'idempotent' is distinct from 'true' then raise exception 'RW_AP_VAT_PAYMENT_REPLAY';end if;
+ if (select count(*) from public.finance_accounting_allocations a join public.rw_ap_gl_links g on g.tenant_id=a.tenant_id and g.branch_id=a.branch_id and g.document_id=a.settlement_document_id where g.tenant_id=t and g.branch_id=b and g.source_id in(vat_pay,vat_pay2))<>2 then raise exception 'RW_AP_REPLAY_DUPLICATE_ALLOCATION';end if;
+ raise notice 'RW_AP_EXACT_VAT_JOURNAL_AND_PAYMENT_ALLOCATION_REPLAY_PASSED';
  result:=public.rw_ap_finance_report_candidate(t,b,accountant,today);
  if (result->>'outstanding_minor')::bigint<>0 or (result->>'reconciliation_errors')::int<>0 then raise exception 'RW_AP_VAT_RECONCILE';end if;
 end $test$;
