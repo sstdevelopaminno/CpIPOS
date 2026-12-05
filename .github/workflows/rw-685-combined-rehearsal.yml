@@ -1,0 +1,126 @@
+name: RW 685 combined dormant migration rehearsal
+on:
+  push:
+    branches: [rw/rehearsal-685-20261205]
+permissions:
+  contents: read
+jobs:
+  combined-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: rw_warehouse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_warehouse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: rw_warehouse_test
+      CONTAINER_ID: ${{ job.services.postgres.id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Construct isolated synthetic schema from existing tested fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = rw_warehouse_test
+          test "$(psql -X -Atc "select current_database() || ':' || current_setting('server_version_num')::integer/10000")" = rw_warehouse_test:17
+          python3 - <<'PY'
+          from pathlib import Path
+          runner = Path('docs/sql/tests/run-rw-warehouse-postgres.sh').read_text()
+          marker = '"${PSQL[@]}" -f docs/sql/rw-supplier-invoice-ap-candidate.sql'
+          assert runner.count(marker) == 1
+          Path('/tmp/rw-seed.sh').write_text(runner[:runner.index(marker)+len(marker)]+'\n')
+          fixture = Path('docs/sql/tests/rw-checkout-cash-rpc-install-assertions.sql').read_text()
+          start = 'alter table public.shifts add column device_code text;'
+          end = '\\ir ../../../supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql'
+          assert fixture.count(start)==fixture.count(end)==1
+          Path('/tmp/rw-scope.sql').write_text(fixture[fixture.index(start):fixture.index(end)])
+          PY
+          bash /tmp/rw-seed.sh
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/rw-canonical-rpc-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f /tmp/rw-scope.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/20260825072057_pos_tax_invoice_registry_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/20260825162500_pos_tax_invoice_routed_print_compat.sql
+          # Remove only the synthetic, pre-existing candidate evidence relation,
+          # to reproduce the observed Primary absence of A3. No CASCADE.
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          do $$ begin
+            if current_database()<>'rw_warehouse_test' or exists(select 1 from public.rw_input_vat_evidence_candidate) then
+              raise exception 'UNSAFE_FIXTURE_BASELINE';
+            end if;
+          end $$;
+          drop table public.rw_input_vat_evidence_candidate;
+          revoke insert,update,delete,truncate on public.rw_supplier_invoices,public.rw_supplier_invoice_receipts,public.rw_ap_payment_proposals from service_role;
+          SQL
+      - name: Rehearse exact A1–A5 and AP candidate installation in one rollback transaction
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -At -F '|' -f docs/sql/release/rw-canonical-production-preflight.sql | tee /tmp/rw-preflight
+          test "$(grep -c '|PASS|' /tmp/rw-preflight)" = 20
+          dump_schema() {
+            docker exec "$CONTAINER_ID" pg_dump -U postgres -d rw_warehouse_test --schema-only --schema=public --schema=app | sed -E '/^\\\\(un)?restrict /d'
+          }
+          dump_schema >/tmp/rw-before.sql
+          python3 - <<'PY'
+          from pathlib import Path
+          migrations=Path('supabase/migrations')
+          names=['20261203160836_rw_checkout_foundation_dormant.sql','20261203162532_rw_checkout_cash_rpc_dormant.sql','20261205112954_rw_financial_foundation_dormant.sql','20261205112955_rw_fiscal_foundation_dormant.sql','20261205144724_rw_recovery_rpc_dormant.sql']
+          parts=['begin;\n']
+          for i,name in enumerate(names):
+              data=(migrations/name).read_text()
+              # Normalize only the transaction delimiters of A3–A5 so the
+              # whole rehearsal has exactly one outer transaction.
+              if i>=2:
+                  assert data.startswith('begin;\n') and data.endswith('commit;\n')
+                  data=data[len('begin;\n'):-len('commit;\n')]
+              parts.append(data+'\n')
+          for name in ['rw-finance-accountant-authorization.sql','rw-ap-operational-writer.sql','rw-ap-payment-writer.sql','rw-ap-scoped-vat-authorization.sql','rw-ap-verified-admission.sql','rw-ap-operational-api.sql']:
+              parts.append((Path('docs/sql/release')/name).read_text()+'\n')
+          Path('/tmp/rw-rehearsal.sql').write_text(''.join(parts))
+          PY
+          cat >> /tmp/rw-rehearsal.sql <<'SQL'
+          do $verify$
+          declare n text; oid_table oid; r text; ct bigint;
+          begin
+            foreach n in array array['public.rw_checkout_release','public.rw_checkout_quotes','public.rw_checkout_quote_lines','public.rw_checkout_tenders','public.rw_checkout_transfer_uses','public.rw_checkout_document_identity','app.rw_cash_price_permits_v1','public.rw_input_vat_evidence_candidate','public.rw_ap_gl_mapping','public.rw_ap_finance_review','public.rw_ap_gl_links','public.rw_native_vat_evidence_candidate_v1','public.rw_fiscal_issuance_candidate_v1','public.rw_cash_intents_v1','public.rw_cash_cancel_audit_v1','public.rw_cash_resolution_audit_v1','public.rw_cash_reversal_review_v1','app.rw_ap_bank_evidence_v1','app.rw_ap_release_v1'] loop
+              select oid into strict oid_table from pg_class where oid=to_regclass(n) and relrowsecurity;
+              execute format('select count(*) from %s',oid_table::regclass) into ct;
+              if ct<>0 then raise exception 'REHEARSAL_NOT_EMPTY:%',n;end if;
+              foreach r in array array['anon','authenticated','service_role'] loop
+                if has_table_privilege(r,oid_table,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(r,oid_table,'INSERT,UPDATE,REFERENCES') then raise exception 'REHEARSAL_WRITE_ACL:%:%',n,r;end if;
+              end loop;
+            end loop;
+            if (select count(*) from pg_constraint where convalidated and pg_get_expr(conbin,conrelid)='false' and conname in ('rw_checkout_install_empty_fence','rw_financial_install_empty_fence','rw_native_vat_evidence_empty_fence','rw_fiscal_issuance_candidate_empty_fence','rw_recovery_install_empty_fence','rw_ap_release_empty_fence'))<>12 then
+              raise exception 'REHEARSAL_FENCE_COUNT';
+            end if;
+            if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname like 'rw_ap_api_%')<>6 then raise exception 'REHEARSAL_API_COUNT';end if;
+            if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and (p.proname like 'rw_ap_api_%' or p.proname in ('rw_checkout_cash_v1','rw_cash_register_intent_v1','rw_cash_reconcile_atomic_v1','rw_cash_pending_v1','rw_cash_ack_paid_v1','rw_cash_cancel_uncommitted_v1','rw_cash_request_reversal_v1','rw_cash_compensation_plan_v1')) and (has_function_privilege('anon',p.oid,'EXECUTE') or has_function_privilege('authenticated',p.oid,'EXECUTE') or has_function_privilege('service_role',p.oid,'EXECUTE'))) then raise exception 'REHEARSAL_RPC_ACL';end if;
+            if not exists(select 1 from pg_constraint where conrelid='public.rw_supplier_invoices'::regclass and convalidated and pg_get_expr(conbin,conrelid)='(tax_minor = 0)') then raise exception 'REHEARSAL_VAT_GUARD';end if;
+            raise notice 'RW_A1_A5_AND_AP_DORMANT_COMBINED_INSTALL_PASS: 19 empty RLS relations, 12 empty fences, 6 AP API wrappers, revoked writer access';
+          end $verify$;
+          rollback;
+          SQL
+          psql -X -v ON_ERROR_STOP=1 -f /tmp/rw-rehearsal.sql
+          dump_schema >/tmp/rw-after.sql
+          cmp /tmp/rw-before.sql /tmp/rw-after.sql
+          psql -X -v ON_ERROR_STOP=1 -At -F '|' -f docs/sql/release/rw-canonical-production-preflight.sql >/tmp/rw-postflight
+          cmp /tmp/rw-preflight /tmp/rw-postflight
+          echo 'RW_COMBINED_SYNTHETIC_SCHEMA_ROLLBACK_PASS'
+          echo 'This is a synthetic schema fixture, NOT a production backup restore, pilot activation, or migration-history certification.'
