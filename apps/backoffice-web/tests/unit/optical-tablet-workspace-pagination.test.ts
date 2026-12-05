@@ -1,5 +1,6 @@
 import {describe,expect,it} from "vitest";
 import {opticalPageSlice} from "@/components/pos/optical-list-pager";
+import {opticalWorkspacePage,opticalOrderSearch} from "@/lib/optical/optical-workspace-pagination";
 import {readFileSync} from "node:fs";
 const src=(p:string)=>readFileSync(new URL("../../src/"+p,import.meta.url),"utf8");
 describe("Optical tablet workspace list and permission closure",()=>{
@@ -12,12 +13,18 @@ describe("Optical tablet workspace list and permission closure",()=>{
  it("collects deterministic scoped workspace batches without changing checkout defaults",()=>{
   for(const p of ["customers/route.ts","work-orders/overview/route.ts"]){
    const code=src("app/api/pos/optical/"+p);
-   expect(code).toContain('searchParams.get("workspace")==="1"');
-   expect(code).toContain("collectPagedShiftRows");
+   expect(code).toContain('params.get("workspace")==="1"');
+   expect(code).toContain(".range(page.from,page.to)");
+   expect(code).not.toContain("collectPagedShiftRows");
    expect(code).toContain('.order("id",{ascending:true})');
    expect(code).toContain('.eq("tenant_id",');
    expect(code).toContain('.eq("branch_id",');
   }
+ });
+ it("bounds requested pages and sanitizes search",()=>{
+  expect(opticalWorkspacePage(new URLSearchParams("page=3&size=25&q=abc"))).toMatchObject({from:50,to:74,q:"abc"});
+  expect(opticalWorkspacePage(new URLSearchParams("page=-9&size=9999&q=a%2Cb%25"))).toMatchObject({page:1,size:10,q:"ab"});
+  expect(opticalOrderSearch("123e4567")).toContain("id.gte.123e4567-0000-0000-0000-000000000000");
  });
  it("keeps write gates and replaces native confirmation with an in-app product action",()=>{
   const ui=src("components/pos/optical-stock-workspace.tsx");

@@ -1,7 +1,8 @@
 "use client";
 import {useState} from "react";
+import {opticalPageSizes} from "@/lib/optical/optical-workspace-pagination";
 import type {Language} from "@/lib/i18n";
-export const opticalPageSizes=[10,25,50] as const;
+
 export function opticalPageSlice<T>(rows:readonly T[],page:number,size:number){
  const safeSize=opticalPageSizes.includes(size as 10|25|50)?size:10;
  const pages=Math.max(1,Math.ceil(rows.length/safeSize));
@@ -12,6 +13,11 @@ export function opticalPageSlice<T>(rows:readonly T[],page:number,size:number){
 export function useOpticalListPage<T>(rows:readonly T[]){
  const [page,setPage]=useState(1),[size,setSize]=useState<number>(10);
  return {...opticalPageSlice(rows,page,size),size,setPage,setSize:(next:number)=>{setSize(next);setPage(1);}};
+}
+export function useOpticalServerPage(total:number){
+ const [page,setPage]=useState(1),[size,setSize]=useState<number>(10);
+ const pages=Math.max(1,Math.ceil(total/size));
+ return {page,size,pages,current:page,start:total?Math.min((page-1)*size+1,total):0,end:Math.min(page*size,total),total,setPage,setSize:(next:number)=>{setSize(next);setPage(1);}};
 }
 type Paging=Pick<ReturnType<typeof useOpticalListPage<unknown>>,"pages"|"current"|"start"|"end"|"total"|"size"|"setPage"|"setSize">;
 export function OpticalListPager({lang,paging:p}:{lang:Language;paging:Paging}){
