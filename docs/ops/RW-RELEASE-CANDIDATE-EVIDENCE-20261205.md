@@ -54,3 +54,28 @@ Record exact commit, application version/build, synthetic tenant/branch, device 
 | P11 | Concurrent cash/settlement / mixed load | No deadlocks or duplicates; record p50/p95/p99, timeouts and reconciliation | NOT RUN |
 
 Sign-off remains blank until actual evidence and exact-head results exist. If a test fails, stop activation, retain the evidence and fix on a development branch; rerun affected and full release gates.
+
+
+## Packaging continuation — 2026-12-05 ICT
+
+Source checkpoint: `058252eafbd45fbc38c42bbdbbee02ef42257ca2` (direct child of `c650a7d4a35d3502cd1b28de85063d3b9b7711a6`, only the isolated Auth workflow changed). Exact source workflow results, verified via GitHub: CI 47480327860 PASS; dormant payload 47480327877 PASS; cash RPC payload 47480327897 PASS; Recycling 47480327887 PASS; isolated Auth 47480327857 PASS (local-auth, logout-first and refund-first all passed). Earlier c650a7d Auth failure is superseded for this exact source SHA only. The revised test waits for the authorized PostgREST RPC schema cache and checks both database EXECUTE privileges and denied request codes; no authorization bypass. Packaging branch is isolated from the ongoing development branch. This document change does not itself have verified CI.
+
+Production verification: main and READY deployment remain a73d463e / dpl_J7CPS2gBqTh4W16XiYLzYS4Y3h6S; Primary has 391 applied migrations. A fresh metadata-only SELECT confirms rw_live_branch_release, rw_supplier_invoices and rw_ap_payment_proposals exist. rw_checkout_release, rw_checkout_quotes, rw_checkout_tenders, rw_supplier_terms_candidate, rw_purchase_requisition_candidate, rw_ar_posting_candidate and rw_warehouse_count_candidate do not exist. No business data accessed or changed.
+
+### Migration packaging inventory (source Git blob IDs, not SHA-256 checksums)
+
+| Order/dependency | Exact source path | Blob | Disposition |
+|---|---|---|---|
+| A1 dormant foundation | supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql | 5b3ec2ed65d911bdba4bd4846b7af9cd308b71ba | Tracked, not applied; hard empty fence, no activation |
+| A2 dormant cash | supabase/migrations/20261203162532_rw_checkout_cash_rpc_dormant.sql | 90325f9e1aeafe13fb33e4592d2f4b087fa0445e | Tracked, not applied; requires A1 and six canonical function fingerprints; modifies shared trigger body, EXECUTE revoked |
+| B procurement | docs/sql/rw-procurement-lifecycle-extension-candidate.sql | de0a6e5d93577c5ac8ee5483d341a0ee05106fd1 | Disposable-only guard; map supplier, requisition and PO relations and authenticated approval |
+| B AP foundation | docs/sql/rw-supplier-invoice-ap-candidate.sql | 4bc5f04d1005956e48c2978c09f6c4eab4792453 | Existing live tables collide with CREATE TABLE; compare columns, constraints, ACL and RPC before additive delta, not replay |
+| C AR | docs/sql/rw-ar-accounting-lifecycle-candidate.sql | 774c626eb86c95f4f37e490dac20ec7ecdedfaf5 | Disposable-only; projected journal is not canonical GL, requires receivable and settlement dependencies |
+| D inventory | docs/sql/rw-advanced-warehouse-candidate.sql | 6aedc18f4e5846c6b6ee70c13b21e3749f443745 | Disposable-only; rewrites two existing ledger constraints, requires exact live constraint definitions and accounting treatment |
+| E analytics | docs/sql/rw-executive-sales-candidate.sql | e75e6f3659ef130cf5d9b7c6111ee571cd593d6c | Disposable credit-only source, depends on AR and profitability; cannot imply complete canonical sales or GL |
+
+B–E are work packages, not runnable migration sequence. Do not remove disposable guards or blindly copy candidate files into migrations. Build exact additive schema deltas against the live metadata on an isolated production-equivalent schema, preserving historical records, RLS, invoker/execute scope and fail-closed enrollment. A2 is not isolated additive DDL because it changes a shared price trigger, so review and cross-mode regression are required before any live install. Existing repository evidence reports unresolved history divergence and review threads; no full reconciliation, restore or independent sign-off performed in this continuation.
+
+### Controlled pilot release decision
+
+NO-GO for live migration/deployment/activation. Exact source CI green is not a production authorization signal. Required next: reconcile live migration history and candidate dependencies, provision/authorize disposable staging or local production-equivalent rehearsal, generate reviewed canonical delta migrations, verify backup/restore and legacy-package parity. Then stage production build, verify default-deny and obtain exact single CUSTOM Retail/Wholesale CPI test tenant/branch identity and scoped activation, with other tenants unchanged. Physical UAT is performed using the safely activated pilot rather than being an excuse to bypass code/schema gates; if staging/production test environment cannot safely host a step, mark it not run. No changes to live flags, grant, data, routing, main, or Vercel were performed.
