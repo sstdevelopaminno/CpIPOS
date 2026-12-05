@@ -906,7 +906,7 @@ jobs:
           tests.write_text(data.replace(marker,"commit;\nselect 'SUPPLIER INVOICE MATCH AND AP PROPOSALS PASSED';",1))
           runner=scratch/"docs/sql/tests/run-rw-warehouse-postgres.sh"
           data=runner.read_text()
-          marker='"\${PSQL[@]}" -f docs/sql/tests/rw-supplier-invoice-ap-assertions.sql'
+          marker='"${PSQL[@]}" -f docs/sql/tests/rw-supplier-invoice-ap-assertions.sql'
           assert data.count(marker)==1
           runner.write_text(data[:data.index(marker)+len(marker)]+"\n")
           env=dict(os.environ,PGHOST="127.0.0.1",PGHOSTADDR="127.0.0.1",PGPORT="5432",PGDATABASE="rw_warehouse_test",PGUSER="postgres",PGPASSWORD="synthetic-test-only")
