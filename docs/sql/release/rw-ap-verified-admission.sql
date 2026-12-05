@@ -114,7 +114,13 @@ declare po public.rw_purchase_orders%rowtype; prior public.rw_supplier_invoices%
  signature jsonb; receipt_id uuid; receipt_row record; expected numeric:=0; normalized uuid[]; rel app.rw_ap_release_v1%rowtype;
 begin
  rel:=app.rw_ap_require_release_v1(p_tenant,p_branch);
- perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,true);
+ -- Release gate already locks the tenant, branch, RW contract and lifecycle.
+ -- Do not depend on the disposable procurement candidate RPC (absent on Primary).
+ perform 1 from public.user_branch_roles r join public.users_profiles u on u.id=r.user_id
+ where r.tenant_id=p_tenant and r.branch_id=p_branch and r.user_id=p_actor
+ and r.role::text='owner' and u.is_active for share of r,u;
+ if not found or (select count(*) from public.user_branch_roles r where r.tenant_id=p_tenant and r.branch_id=p_branch and r.user_id=p_actor)<>1
+ then raise exception 'FORBIDDEN_PROCUREMENT' using errcode='42501';end if;
  if p_tax_minor is null or p_tax_minor<=0 or p_net_minor is null or p_net_minor<=0 or p_invoice_date is null
   or p_invoice_date not between rel.vat_from and rel.vat_until or p_invoice_date>(clock_timestamp() at time zone 'Asia/Bangkok')::date
   or p_tax_minor<>round(p_net_minor::numeric*rel.input_vat_bps/10000)
