@@ -89,4 +89,39 @@ begin
 end $fn$;
 revoke all on function public.rw_post_transfer_gl_candidate(uuid,uuid,uuid,uuid) from public,anon,authenticated;
 grant execute on function public.rw_post_transfer_gl_candidate(uuid,uuid,uuid,uuid) to service_role;
+-- Read-only event-to-journal reconciliation. Not a full balance-sheet certification.
+create function public.rw_transfer_gl_reconcile_candidate(p_tenant uuid,p_branch uuid,p_actor uuid)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public as $reconcile$
+declare result jsonb;
+begin
+ if current_database()<>'rw_warehouse_test' or inet_server_addr() is null then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ perform public.finance_accounting_check_actor(p_tenant,p_branch,p_actor);
+ with events as (
+ select l.id,l.event,l.transfer_id,l.sku,
+ case when l.event='dispatch' then l.transit_value_delta else l.branch_value_delta end amount,
+ case when l.event='dispatch' then m.transit_account_id else m.branch_account_id end debit_id,
+ case when l.event='dispatch' then m.warehouse_account_id else m.transit_account_id end credit_id,
+ d.id document_id,d.posted_journal_id,d.amount_minor document_minor,d.request_snapshot,
+ j.id journal_id,j.debit_total_minor,j.credit_total_minor
+ from public.rw_warehouse_ledger l join public.rw_warehouse_transfers h on h.tenant_id=l.tenant_id and h.id=l.transfer_id
+ left join public.rw_finance_account_mapping m on m.tenant_id=l.tenant_id and m.warehouse_id=l.warehouse_id and m.branch_id=h.destination_branch_id
+ left join public.finance_accounting_documents d on d.tenant_id=l.tenant_id and d.branch_id=h.destination_branch_id and d.request_key=l.id and d.document_kind='inventory_transfer'
+ left join public.finance_accounting_journals j on j.tenant_id=d.tenant_id and j.branch_id=d.branch_id and j.id=d.posted_journal_id and j.document_id=d.id
+ where l.tenant_id=p_tenant and h.destination_branch_id=p_branch and l.event in ('dispatch','branch_receipt')
+ ),checked as (
+ select e.*,case when e.amount=0 and e.document_id is null then 'zero_value'
+ when e.document_id is null then 'pending'
+ when e.journal_id is not null and e.debit_id is not null and e.credit_id is not null and e.document_minor=e.amount and e.debit_total_minor=e.amount and e.credit_total_minor=e.amount
+ and e.request_snapshot->>'ledger_id'=e.id::text
+ and (select count(*) from public.finance_accounting_journal_lines x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.journal_id=e.journal_id)=2
+ and exists(select 1 from public.finance_accounting_journal_lines x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.journal_id=e.journal_id and x.account_id=e.debit_id and x.debit_minor=e.amount and x.credit_minor=0)
+ and exists(select 1 from public.finance_accounting_journal_lines x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.journal_id=e.journal_id and x.account_id=e.credit_id and x.credit_minor=e.amount and x.debit_minor=0)
+ then 'matched' else 'mismatch' end status from events e
+ )
+ select jsonb_build_object('source','warehouse_transfer_gl_candidate','eventCount',count(*),'matchedCount',count(*) filter(where status='matched'),'pendingCount',count(*) filter(where status='pending'),'mismatchCount',count(*) filter(where status='mismatch'),'zeroValueCount',count(*) filter(where status='zero_value'),'pendingMinor',coalesce(sum(amount) filter(where status='pending'),0)::text,'fullInventoryCertified',false) into result from checked;
+ return result;
+end $reconcile$;
+revoke all on function public.rw_transfer_gl_reconcile_candidate(uuid,uuid,uuid) from public,anon,authenticated,service_role;
+grant execute on function public.rw_transfer_gl_reconcile_candidate(uuid,uuid,uuid) to service_role;
+
 commit;

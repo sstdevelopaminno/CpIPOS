@@ -16,6 +16,8 @@ do $fn$ declare d uuid; receipt uuid; response jsonb; begin
  if (select count(*) from public.finance_accounting_journals where tenant_id='00000000-0000-0000-0000-000000000001')<>2 then raise exception 'GL_COUNT'; end if;
  if (select sum(debit_minor)-sum(credit_minor) from public.finance_accounting_journal_lines where tenant_id='00000000-0000-0000-0000-000000000001')<>0 then raise exception 'GL_UNBALANCED'; end if;
  if (select sum(debit_minor)-sum(credit_minor) from public.finance_accounting_journal_lines where account_id='00000000-0000-0000-0000-000000000202')<>100 then raise exception 'GL_TRANSIT_BALANCE'; end if;
+ response:=public.rw_transfer_gl_reconcile_candidate('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000032');
+ if (response->>'matchedCount')::integer<>2 or (response->>'mismatchCount')::integer<>0 or (response->>'pendingCount')::integer<1 or response->>'fullInventoryCertified'<>'false' then raise exception 'RW_TRANSFER_GL_RECONCILE';end if;
  if has_function_privilege('authenticated','public.rw_post_transfer_gl_candidate(uuid,uuid,uuid,uuid)','EXECUTE') then raise exception 'GL_BROWSER_GRANTED'; end if;
 end $fn$;
 reset role;

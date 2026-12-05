@@ -16,6 +16,7 @@ begin
  if p_product is not null then
   select * into v_product from public.products where tenant_id=p_tenant and branch_id=p_branch and id=p_product and is_active and deleted_at is null for update;
   if not found or v_product.updated_at is distinct from p_expected_updated_at or v_product.sku is distinct from p_sku then raise exception 'RW_CATALOG_CONFLICT';end if;
+  if coalesce(v_product.metadata,'{}'::jsonb)?'rw_price_tiers_v1' then raise exception 'RW_CATALOG_CONFLICT';end if;
   if v_product.stock_deduction_mode<>'recipe_deduction' or (select count(*) from public.recipes where product_id=p_product)<>1 or not exists(select 1 from public.recipes r join public.ingredients i on i.id=r.ingredient_id where r.product_id=p_product and r.tenant_id=p_tenant and r.branch_id=p_branch and i.tenant_id=p_tenant and i.branch_id=p_branch and i.base_unit='piece' and i.name like 'STOCK:%' and r.quantity_per_item=1 and not r.applies_when_takeaway_only and (select count(*) from public.recipes where ingredient_id=i.id)=1) then raise exception 'RW_MAPPING_REVIEW';end if;
  end if;
  v_meta:= (coalesce(v_product.metadata,'{}'::jsonb)-'special_price'-'recommended')||jsonb_build_object('is_recommended',p_recommended,'rw_online_price',p_online_price,'rw_wholesale_price',p_wholesale_price);

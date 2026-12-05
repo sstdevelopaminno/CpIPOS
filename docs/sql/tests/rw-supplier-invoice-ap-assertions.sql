@@ -1,6 +1,10 @@
 \set ON_ERROR_STOP on
 do $$ begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED'; end if; end $$;
 begin;
+\ir ../rw-procurement-lifecycle-extension-candidate.sql
+-- Relax the legacy zero-tax constraint ONLY inside this rolled-back rehearsal.
+alter table public.finance_accounting_documents drop constraint finance_accounting_documents_tax_minor_check;
+alter table public.finance_accounting_documents add constraint rw_test_input_tax_check check(tax_minor>=0 and tax_minor<amount_minor and (tax_minor=0 or document_kind='supplier_bill'));
 insert into public.users_profiles(id) values('00000000-0000-0000-0000-000000000034');
 insert into public.user_branch_roles values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000034','manager');
 insert into public.rw_warehouses(tenant_id,id,code,name) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000501','AP-TEST','Synthetic AP');
@@ -10,7 +14,8 @@ insert into public.finance_accounting_chart(id,tenant_id,account_code,account_na
 ('00000000-0000-0000-0000-000000000602','00000000-0000-0000-0000-000000000001','TEST-RW-G','Synthetic GRNI','liability','00000000-0000-0000-0000-000000000032'),
 ('00000000-0000-0000-0000-000000000603','00000000-0000-0000-0000-000000000001','TEST-RW-A','Synthetic AP','liability','00000000-0000-0000-0000-000000000032'),
 ('00000000-0000-0000-0000-000000000604','00000000-0000-0000-0000-000000000001','TEST-RW-C','Synthetic cash','asset','00000000-0000-0000-0000-000000000032'),
-('00000000-0000-0000-0000-000000000605','00000000-0000-0000-0000-000000000001','TEST-RW-B','Synthetic bank','asset','00000000-0000-0000-0000-000000000032');
+('00000000-0000-0000-0000-000000000605','00000000-0000-0000-0000-000000000001','TEST-RW-B','Synthetic bank','asset','00000000-0000-0000-0000-000000000032'),
+('00000000-0000-0000-0000-000000000606','00000000-0000-0000-0000-000000000001','TEST-RW-V','Synthetic input VAT','asset','00000000-0000-0000-0000-000000000032');
 set local role service_role;
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
@@ -19,12 +24,21 @@ declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0
  po uuid:='00000000-0000-0000-0000-000000000503'; r1 uuid:='00000000-0000-0000-0000-000000000504'; r2 uuid:='00000000-0000-0000-0000-000000000505';
  inv uuid:='00000000-0000-0000-0000-000000000506'; inv2 uuid:='00000000-0000-0000-0000-000000000507';
  pay uuid:='00000000-0000-0000-0000-000000000508'; pay2 uuid:='00000000-0000-0000-0000-000000000509';
- l uuid; result jsonb; journal_count bigint; accountant uuid:='00000000-0000-0000-0000-000000000032';
+ vat_po uuid:='00000000-0000-0000-0000-00000000050b';vat_receipt uuid:='00000000-0000-0000-0000-00000000050c';vat_inv uuid:='00000000-0000-0000-0000-00000000050d';vat_pay uuid:='00000000-0000-0000-0000-00000000050e';vat_pay2 uuid:='00000000-0000-0000-0000-00000000050f';today date:=(now() at time zone 'Asia/Bangkok')::date;l uuid; result jsonb; journal_count bigint; pr uuid:='00000000-0000-0000-0000-00000000050a'; pr_lines jsonb:='[{"sku":"X","quantity":3,"unit_net_minor":100}]'; accountant uuid:='00000000-0000-0000-0000-000000000032';
 begin
  if has_table_privilege('authenticated','public.rw_supplier_invoices','SELECT') or has_table_privilege('anon','public.rw_ap_payment_proposals','INSERT') then raise exception 'BROWSER_ACCESS_GRANTED'; end if;
  select count(*) into journal_count from public.finance_accounting_journals;
  perform public.rw_create_supplier_candidate(t,b,owner_id,s,'AP-SUP','Synthetic supplier');
- perform public.rw_create_purchase_order_candidate(t,b,manager_id,po,'AP-PO',s,w,'[{"sku":"X","quantity":3,"unit_net_minor":100}]');
+ if not(public.rw_supplier_terms_save_candidate(t,b,owner_id,s,0,30) @> '{"revision":1,"termDays":30}') then raise exception 'RW_SUPPLIER_TERMS_SAVE';end if;
+ begin perform public.rw_supplier_terms_save_candidate(t,b,owner_id,s,0,60);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_SUPPLIER_TERMS_CONFLICT' then raise;end if;end;
+ perform public.rw_requisition_create_candidate(t,b,manager_id,pr,s,w,1,'Synthetic restock',pr_lines);
+ if public.rw_requisition_create_candidate(t,b,manager_id,pr,s,w,1,'Synthetic restock',pr_lines)<>pr then raise exception 'RW_PR_REPLAY';end if;
+ begin perform public.rw_requisition_convert_candidate(t,b,manager_id,pr,po,'AP-PO');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_REQUISITION_APPROVAL_REQUIRED' then raise;end if;end;
+ perform public.rw_requisition_approve_candidate(t,b,owner_id,pr);
+ begin perform public.rw_supplier_terms_save_candidate(t,b,owner_id,s,1,60);perform public.rw_requisition_convert_candidate(t,b,manager_id,pr,po,'AP-PO');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_SUPPLIER_TERMS_CONFLICT' then raise;end if;end;
+ perform public.rw_requisition_convert_candidate(t,b,manager_id,pr,po,'AP-PO');
+ if public.rw_requisition_convert_candidate(t,b,manager_id,pr,po,'AP-PO')<>po or not(public.rw_procurement_lifecycle_read_candidate(t,b,manager_id) @> jsonb_build_object('requisitions',jsonb_build_array(jsonb_build_object('id',pr,'order_id',po,'approved',true,'term_days',30)))) then raise exception 'RW_PR_CONVERSION';end if;
+ perform public.rw_supplier_terms_save_candidate(t,b,owner_id,s,1,60);
  perform public.rw_approve_purchase_order_candidate(t,b,owner_id,po);
  select id into l from public.rw_purchase_order_lines where tenant_id=t and order_id=po;
  perform public.rw_receive_approved_po_candidate(t,b,owner_id,po,l,r1,1);
@@ -35,6 +49,7 @@ begin
  exception when others then if sqlerrm<>'DUPLICATE_RECEIPT' then raise; end if; end;
  begin perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv,po,'INV-1',(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date+30,'credit','synthetic-ref-1',array[r1,r2],301,0); raise exception 'EXPECTED_FAILURE';
  exception when others then if sqlerrm<>'INVOICE_AMOUNT_MISMATCH' then raise; end if; end;
+ begin perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv,po,'INV-1',(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date+60,'credit','synthetic-ref-1',array[r1,r2],300,0);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_SUPPLIER_TERMS_MISMATCH' then raise;end if;end;
  result:=public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv,po,'INV-1',(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date+30,'credit','synthetic-ref-1',array[r1,r2],300,0);
  if result is distinct from public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv,po,'INV-1',(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date+30,'credit','synthetic-ref-1',array[r2,r1],300,0) then raise exception 'INVOICE_RETRY'; end if;
  begin perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,inv2,po,'INV-2',(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date,'cash','synthetic-ref-2',array[r1],100,0); raise exception 'EXPECTED_FAILURE';
@@ -57,7 +72,8 @@ begin
  exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise; end if; end;
  if has_table_privilege('service_role','public.rw_supplier_invoices','UPDATE') then raise exception 'INVOICE_MUTATION_GRANTED'; end if;
  if (select count(*) from public.finance_accounting_journals)<>journal_count then raise exception 'UNAUTHORIZED_GL_POSTING'; end if;
- perform public.rw_ap_configure_mapping_candidate(t,b,accountant,'00000000-0000-0000-0000-000000000601','00000000-0000-0000-0000-000000000602','00000000-0000-0000-0000-000000000603','00000000-0000-0000-0000-000000000604','00000000-0000-0000-0000-000000000605');
+ if not(public.rw_ap_outstanding_candidate(t,b,owner_id) @> '{"pendingInvoiceMinor":300,"postedOutstandingMinor":0,"pendingPaymentMinor":300}') then raise exception 'RW_AP_PENDING_BALANCE';end if;
+ perform public.rw_ap_configure_mapping_candidate(t,b,accountant,'00000000-0000-0000-0000-000000000601','00000000-0000-0000-0000-000000000602','00000000-0000-0000-0000-000000000603','00000000-0000-0000-0000-000000000604','00000000-0000-0000-0000-000000000605','00000000-0000-0000-0000-000000000606');
  begin perform public.rw_ap_approve_review_candidate(t,b,accountant,'invoice',inv,'SYNTHETIC: fixture review','vat'); raise exception 'EXPECTED_FAILURE';
  exception when others then if sqlerrm<>'finance_accounting_rw_verified_vat_required' then raise; end if; end;
  perform public.rw_ap_approve_review_candidate(t,b,accountant,'invoice',inv,'SYNTHETIC: fixture review','no_vat_candidate');
@@ -71,17 +87,45 @@ begin
  if rw_ap_test_private.post_candidate(t,b,accountant,'invoice',inv)->>'idempotent'<>'true' then raise exception 'RW_AP_POST_REPLAY'; end if;
  result:=public.rw_ap_finance_report_candidate(t,b,accountant,(now() at time zone 'Asia/Bangkok')::date);
  if (result->>'outstanding_minor')::bigint<>300 or (result->>'posted_count')::int<>3 then raise exception 'RW_AP_AGING_BEFORE_PAYMENT'; end if;
+ if not(public.rw_ap_outstanding_candidate(t,b,owner_id) @> '{"pendingInvoiceMinor":0,"postedOutstandingMinor":300,"pendingPaymentMinor":300}') then raise exception 'RW_AP_POSTED_BALANCE';end if;
  perform public.rw_ap_approve_review_candidate(t,b,accountant,'payment',pay,'SYNTHETIC: fixture payment evidence','no_vat_candidate');
  perform public.rw_ap_approve_review_candidate(t,b,accountant,'payment',pay2,'SYNTHETIC: fixture payment evidence','no_vat_candidate');
  perform rw_ap_test_private.post_candidate(t,b,accountant,'payment',pay);
  result:=public.rw_ap_finance_report_candidate(t,b,accountant,(now() at time zone 'Asia/Bangkok')::date);
  if (result->>'outstanding_minor')::bigint<>180 then raise exception 'RW_AP_AGING_PARTIAL'; end if;
+ if not(public.rw_ap_outstanding_candidate(t,b,owner_id) @> '{"postedOutstandingMinor":180,"pendingPaymentMinor":180}') then raise exception 'RW_AP_PARTIAL_BALANCE';end if;
  perform rw_ap_test_private.post_candidate(t,b,accountant,'payment',pay2);
  result:=public.rw_ap_finance_report_candidate(t,b,accountant,(now() at time zone 'Asia/Bangkok')::date);
  if (result->>'outstanding_minor')::bigint<>0 or (result->>'posted_count')::int<>5 or (result->>'reconciliation_errors')::int<>0 then raise exception 'RW_AP_GL_RECONCILIATION'; end if;
  if (select count(*) from public.finance_accounting_journals)<>journal_count+5 then raise exception 'RW_AP_GL_COUNT'; end if;
+ if not(public.rw_ap_outstanding_candidate(t,b,owner_id) @> '{"postedOutstandingMinor":0,"pendingPaymentMinor":0,"pendingInvoiceMinor":0}') then raise exception 'RW_AP_SETTLED_BALANCE';end if;
  if (select coalesce(sum(debit_minor-credit_minor),0) from public.finance_accounting_journal_lines where tenant_id=t and branch_id=b and account_id in('00000000-0000-0000-0000-000000000602','00000000-0000-0000-0000-000000000603'))<>0 then raise exception 'RW_AP_CLEARING_BALANCE'; end if;
  if has_function_privilege('authenticated','rw_ap_test_private.post_candidate(uuid,uuid,uuid,text,uuid)','EXECUTE') then raise exception 'RW_AP_BROWSER_POST'; end if;
+ perform public.rw_create_purchase_order_candidate(t,b,manager_id,vat_po,'AP-VAT-PO',s,w,'[{"sku":"X","quantity":10,"unit_net_minor":10000}]');
+ perform public.rw_approve_purchase_order_candidate(t,b,owner_id,vat_po);
+ select id into strict l from public.rw_purchase_order_lines where tenant_id=t and order_id=vat_po;
+ perform public.rw_receive_approved_po_candidate(t,b,owner_id,vat_po,l,vat_receipt,10);
+ begin perform public.rw_attest_input_vat_candidate(t,b,accountant,vat_inv,s,'VAT-1',today,100000,6999,'SYNTHETIC: VAT 1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'VERIFIED_INPUT_VAT_REQUIRED' then raise;end if;end;
+ perform public.rw_attest_input_vat_candidate(t,b,accountant,vat_inv,s,'VAT-1',today,100000,7000,'SYNTHETIC: VAT 1');
+ perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,vat_inv,vat_po,'VAT-1',today,today+30,'credit','synthetic-vat-doc',array[vat_receipt],100000,7000);
+ perform public.rw_ap_approve_review_candidate(t,b,accountant,'receipt',vat_receipt,'SYNTHETIC: vat receipt','no_vat_candidate');
+ perform rw_ap_test_private.post_candidate(t,b,accountant,'receipt',vat_receipt);
+ begin perform public.rw_ap_approve_review_candidate(t,b,accountant,'invoice',vat_inv,'SYNTHETIC: vat invoice','no_vat_candidate');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'finance_accounting_rw_verified_vat_required' then raise;end if;end;
+ perform public.rw_ap_approve_review_candidate(t,b,accountant,'invoice',vat_inv,'SYNTHETIC: vat invoice','verified_input_vat_candidate');
+ perform rw_ap_test_private.post_candidate(t,b,accountant,'invoice',vat_inv);
+ if not(public.rw_ap_outstanding_candidate(t,b,owner_id) @> '{"postedOutstandingMinor":107000,"aging":{"current":107000}}') then raise exception 'RW_AP_VAT_GROSS';end if;
+ if not exists(select 1 from public.rw_ap_gl_links g join public.finance_accounting_documents d on d.id=g.document_id join public.finance_accounting_journal_lines j on j.journal_id=g.journal_id where g.tenant_id=t and g.branch_id=b and g.source_id=vat_inv and d.tax_minor=7000 and d.amount_minor=107000 and j.account_id='00000000-0000-0000-0000-000000000606' and j.debit_minor=7000) then raise exception 'RW_AP_INPUT_VAT_GL';end if;
+ perform public.rw_propose_ap_payment_candidate(t,b,owner_id,vat_pay,vat_inv,40000,'bank_transfer','synthetic-vat-pay1');
+ perform public.rw_propose_ap_payment_candidate(t,b,owner_id,vat_pay2,vat_inv,67000,'cash','synthetic-vat-pay2');
+ perform public.rw_ap_approve_review_candidate(t,b,accountant,'payment',vat_pay,'SYNTHETIC: vat payment','no_vat_candidate');
+ perform rw_ap_test_private.post_candidate(t,b,accountant,'payment',vat_pay);
+ if not(public.rw_ap_outstanding_candidate(t,b,owner_id) @> '{"postedOutstandingMinor":67000,"pendingPaymentMinor":67000,"aging":{"current":67000}}') then raise exception 'RW_AP_VAT_PARTIAL';end if;
+ perform public.rw_ap_approve_review_candidate(t,b,accountant,'payment',vat_pay2,'SYNTHETIC: vat payment2','no_vat_candidate');
+ perform rw_ap_test_private.post_candidate(t,b,accountant,'payment',vat_pay2);
+ result:=public.rw_ap_finance_report_candidate(t,b,accountant,today);
+ if (result->>'outstanding_minor')::bigint<>0 or (result->>'reconciliation_errors')::int<>0 then raise exception 'RW_AP_VAT_RECONCILE';end if;
 end $test$;
 rollback;
 select 'SUPPLIER INVOICE MATCH AND AP PROPOSALS PASSED';
+select 'RW SUPPLIER TERMS / REQUISITION APPROVAL / EXACT PO CONVERSION / POSTED AP BALANCE PASSED (DISPOSABLE)';
+select 'RW ATTESTED INPUT VAT / GROSS AP / THREE-LINE JOURNAL / PARTIAL SETTLEMENT / AGING PASSED (DISPOSABLE)';

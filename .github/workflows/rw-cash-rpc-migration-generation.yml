@@ -1,0 +1,32 @@
+name: RW scoped cash RPC migration payload verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/rw-cash-rpc-migration-generation.yml'
+      - 'docs/sql/release/rw-checkout-cash-rpc-install.sql'
+      - 'supabase/migrations/*_rw_checkout_cash_rpc_dormant.sql'
+permissions:
+  contents: read
+jobs:
+  verify-payload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify tracked migration payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          file="supabase/migrations/20261203162532_rw_checkout_cash_rpc_dormant.sql"
+          mapfile -t paths < <(git ls-files 'supabase/migrations/*_rw_checkout_cash_rpc_dormant.sql')
+          test "${#paths[@]}" = 1
+          test "${paths[0]}" = "$file"
+          cmp docs/sql/release/rw-checkout-cash-rpc-install.sql "$file"
+          sha256sum "$file"
+          git rev-parse HEAD
+          # CLI filename provenance: run 47150297946. Payload corrected before first tracking.
+          # No database connection, apply, link, repair or push.

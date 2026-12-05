@@ -1,7 +1,9 @@
-import {quoteRetailWholesale} from "./pricing";
+import {quoteRetailWholesale,type WholesaleTier} from "./pricing";
+import {parseRwTiers,RW_TIER_KEY,RW_MAX_MINOR} from "./tier-persistence";
 const MAX=99999999999999;
 export type Unit="piece"|"pack"|"carton";
-export type Rule={id:string;sku:string;name:string;retailMinor:number;wholesaleMinor:number|null;minimum:number|null;pack:number|null;carton:number|null};
+export type RwPriceMode="retail"|"wholesale";
+export type Rule={id:string;sku:string;name:string;retailMinor:number;wholesaleMinor:number|null;minimum:number|null;pack:number|null;carton:number|null;tiers?:WholesaleTier[]};
 export type CartLine={productId:string;unit:Unit;quantity:number};
 export type Customer={id:string;name:string;limitMinor:number};
 export type Sale={id:string;customerId:string|null;date:string;due:string|null;method:"cash"|"bank_transfer"|"credit";totalMinor:number;lines:QuotedLine[]};
@@ -21,19 +23,23 @@ export function mapCatalogRule(row:{id:unknown;sku:unknown;name:unknown;price:un
  const retailMinor=priceMinor(row.price);
  if(!retailMinor||typeof row.id!=="string"||typeof row.sku!=="string"||typeof row.name!=="string")return null;
  const m=row.metadata&&typeof row.metadata==="object"&&!Array.isArray(row.metadata)?row.metadata as Record<string,unknown>:{};
+ let tiers:WholesaleTier[]|undefined;
+ if(Object.hasOwn(m,RW_TIER_KEY)){try{tiers=parseRwTiers(m[RW_TIER_KEY],retailMinor);for(const key of ["rw_pack_pieces","rw_carton_pieces"])if(m[key]!==null&&multiplier(m[key])===null)return null;const first=tiers[0];if(first?(priceMinor(m.rw_wholesale_price)!==first.unitPriceSatang||multiplier(m.rw_wholesale_min_pieces)!==first.minBaseUnits):(m.rw_wholesale_price!==null||m.rw_wholesale_min_pieces!==null))return null;}catch{return null;}}
  const wholesale=priceMinor(m.rw_wholesale_price);
  // Do not invent a threshold or conversion from an unrelated sell-unit field.
  const minimum=multiplier(m.rw_wholesale_min_pieces);
- return {id:row.id,sku:row.sku,name:row.name,retailMinor,wholesaleMinor:wholesale!==null&&wholesale<=retailMinor&&minimum!==null?wholesale:null,minimum,pack:multiplier(m.rw_pack_pieces),carton:multiplier(m.rw_carton_pieces)};
+ return {id:row.id,sku:row.sku,name:row.name,retailMinor,wholesaleMinor:wholesale!==null&&wholesale<=retailMinor&&minimum!==null?wholesale:null,minimum,pack:multiplier(m.rw_pack_pieces),carton:multiplier(m.rw_carton_pieces),...(tiers===undefined?{}:{tiers})};
 }
-export function quoteCart(rules:Rule[],cart:CartLine[]){
+// Preserve the historical wholesale default for existing lab callers.
+export function quoteCart(rules:Rule[],cart:CartLine[],priceMode:RwPriceMode="wholesale"){
  if(!cart.length||cart.length>100||new Set(cart.map(x=>x.productId)).size!==cart.length)throw new Error("RW_INVALID_CART");
  let totalMinor=0;
  const lines=cart.map(l=>{
   const p=rules.find(r=>r.id===l.productId);if(!p)throw new Error("RW_PRODUCT_NOT_FOUND");
   const units=[{code:"piece",baseUnits:1},...(p.pack?[{code:"pack",baseUnits:p.pack}]:[]),...(p.carton?[{code:"carton",baseUnits:p.carton}]:[])];
-  const tiers=p.wholesaleMinor!==null&&p.minimum!==null?[{minBaseUnits:p.minimum,unitPriceSatang:p.wholesaleMinor}]:[];
-  const q=quoteRetailWholesale({retailPriceSatang:p.retailMinor,units,tiers,unitCode:l.unit,quantity:integer(l.quantity,1),priceMode:"wholesale"});
+  const tiers=p.tiers!==undefined?parseRwTiers(p.tiers,p.retailMinor):p.wholesaleMinor!==null&&p.minimum!==null?[{minBaseUnits:p.minimum,unitPriceSatang:p.wholesaleMinor}]:[];
+  const q=quoteRetailWholesale({retailPriceSatang:p.retailMinor,units,tiers,unitCode:l.unit,quantity:integer(l.quantity,1),priceMode});
+  if(p.tiers!==undefined&&(q.baseQuantity>999999999||q.lineTotalSatang>RW_MAX_MINOR))throw new Error("RW_INVALID_TIERS");
   integer(q.lineTotalSatang,1);totalMinor=integer(totalMinor+q.lineTotalSatang,1);
   return {...l,sku:p.sku,name:p.name,...q};
  });
@@ -45,9 +51,9 @@ export function outstanding(s:Sale,receipts:Receipt[]){
 export function exposure(customerId:string,sales:Sale[],receipts:Receipt[]){
  return sales.filter(s=>s.customerId===customerId&&s.method==="credit").reduce((n,s)=>integer(n+outstanding(s,receipts)),0);
 }
-export function simulateSale(input:{id:string;rules:Rule[];cart:CartLine[];method:Sale["method"];customer:Customer|null;date:string;due:string|null;sales:Sale[];receipts:Receipt[]}):Sale{
+export function simulateSale(input:{id:string;rules:Rule[];cart:CartLine[];method:Sale["method"];priceMode?:RwPriceMode;customer:Customer|null;date:string;due:string|null;sales:Sale[];receipts:Receipt[]}):Sale{
  if(!["cash","bank_transfer","credit"].includes(input.method)||input.sales.some(s=>s.id===input.id))throw new Error("RW_INVALID_SALE");
- const q=quoteCart(input.rules,input.cart);const date=isoDay(input.date);
+ const q=quoteCart(input.rules,input.cart,input.priceMode);const date=isoDay(input.date);
  if(input.method==="credit"){
   if(!input.customer||!input.due||isoDay(input.due)<date)throw new Error("RW_CREDIT_TERMS_REQUIRED");
   if(exposure(input.customer.id,input.sales,input.receipts)+q.totalMinor>integer(input.customer.limitMinor))throw new Error("RW_CREDIT_LIMIT_EXCEEDED");

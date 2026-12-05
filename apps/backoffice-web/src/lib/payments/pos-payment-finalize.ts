@@ -1,4 +1,6 @@
 import "server-only";
+import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
+
 
 import type { PaymentMethod } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
@@ -83,6 +85,9 @@ export async function finalizePosPayment(args: FinalizePosPaymentArgs) {
   if (!auth.tenantId || !auth.branchId) {
     return { ok: false as const, code: "missing_scope", status: 401, message: "Missing tenant/branch scope." };
   }
+
+  const rwFence=await checkRwLegacyWriteFence(auth.tenantId,auth.branchId);
+  if(rwFence)return {ok:false as const,...rwFence};
 
   // INET callbacks are asynchronous and can arrive after the cashier POS session
   // expires. The callback route validates provider order, merchant, amount and
