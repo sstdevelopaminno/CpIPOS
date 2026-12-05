@@ -96,7 +96,6 @@ type DateMode = "day" | "month" | "year" | "custom";
 
 const RECEIPTS_PAGE_SIZE = 10;
 const RECEIPT_SUMMARY_VISIBILITY_KEY = "cpipos_receipts_summary_visible_v1";
-const OPTICAL_RECEIPT_SUMMARY_VISIBILITY_KEY = "cpipos_custom_optical_receipts_summary_visible_v1";
 
 type ReprintState = {
   order: ReceiptRecord;
@@ -505,7 +504,10 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
   const [payload, setPayload] = useState<ReceiptPayload | null>(null);
   const [selected, setSelected] = useState<ReceiptRecord | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [summaryVisible, setSummaryVisible] = useState(opticalMode);
+  const [summaryVisible, setSummaryVisible] = useState(false);
+  const [opticalSummaryOpen, setOpticalSummaryOpen] = useState(false);
+  const opticalSummaryDialogRef = useRef<HTMLDialogElement | null>(null);
+  const opticalSummaryTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reprint, setReprint] = useState<ReprintState | null>(null);
@@ -637,10 +639,11 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
 
   useEffect(() => {
     try {
-      const value = window.localStorage.getItem(opticalMode ? OPTICAL_RECEIPT_SUMMARY_VISIBILITY_KEY : RECEIPT_SUMMARY_VISIBILITY_KEY);
-      setSummaryVisible(opticalMode ? value !== "0" : value === "1");
+      if (opticalMode) { setSummaryVisible(false); return; }
+      const value = window.localStorage.getItem(RECEIPT_SUMMARY_VISIBILITY_KEY);
+      setSummaryVisible(value === "1");
     } catch {
-      setSummaryVisible(opticalMode);
+      setSummaryVisible(false);
     }
   }, [opticalMode]);
 
@@ -649,11 +652,28 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, status]);
 
+  const opticalSummaryActive = opticalMode && opticalSummaryOpen && !detailOpen && !reprint;
+  useEffect(() => {
+    if (!opticalSummaryActive) return;
+    const dialog = opticalSummaryDialogRef.current;
+    const trigger = opticalSummaryTriggerRef.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+      if (trigger?.isConnected) trigger.focus();
+    };
+  }, [opticalSummaryActive]);
+  useEffect(() => {
+    if (!opticalMode || detailOpen || reprint) setOpticalSummaryOpen(false);
+  }, [opticalMode, detailOpen, reprint]);
+
   function toggleSummary() {
+    if (opticalMode) { setOpticalSummaryOpen(true); return; }
     setSummaryVisible((current) => {
       const next = !current;
       try {
-        window.localStorage.setItem(opticalMode ? OPTICAL_RECEIPT_SUMMARY_VISIBILITY_KEY : RECEIPT_SUMMARY_VISIBILITY_KEY, next ? "1" : "0");
+        window.localStorage.setItem(RECEIPT_SUMMARY_VISIBILITY_KEY, next ? "1" : "0");
       } catch {
         // Keep the in-memory preference when storage is unavailable.
       }
@@ -682,6 +702,16 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
     printWindow.document.close();
   }
 
+  const summaryTitle = lang === "lo" ? "ສະຫຼຸບໃບຮັບເງິນ" : lang === "th" ? "สรุปใบเสร็จย้อนหลัง" : "Receipt summary";
+  const summaryClose = lang === "lo" ? "ປິດ" : lang === "th" ? "ปิด" : "Close";
+  const summaryMetrics = (<>
+            <Metric label={copy.receipts} value={String(payload?.summary.receiptCount ?? 0)} />
+            <Metric label={copy.completed} value={String(payload?.summary.completedCount ?? 0)} />
+            {(payload?.summary.byCurrency ? (["THB", "LAK", "USD", "UNKNOWN"] as const).filter(code => (payload.summary.byCurrency?.[code]?.count ?? 0) > 0) : [payload?.currencyCode ?? "THB"]).flatMap(code => [
+              <Metric key={code + "-gross"} label={`${copy.gross} (${code==="UNKNOWN"?(lang==="lo"?"ບໍ່ລະບຸສະກຸນເງິນ":lang==="th"?"ไม่ระบุสกุลเงิน":"Unverified currency"):code})`} value={formatMoney(payload?.summary.byCurrency?.[code]?.grossTotal ?? payload?.summary.grossTotal ?? 0, lang, code)} />,
+              <Metric key={code + "-paid"} label={`${copy.paid} (${code==="UNKNOWN"?(lang==="lo"?"ບໍ່ລະບຸສະກຸນເງິນ":lang==="th"?"ไม่ระบุสกุลเงิน":"Unverified currency"):code})`} value={formatMoney(payload?.summary.byCurrency?.[code]?.paidTotal ?? payload?.summary.paidTotal ?? 0, lang, code)} />
+            ])}
+  </>);
   const reprintDialogOpen=Boolean(reprint);
   useEffect(()=>{
     if(reprintDialogOpen&&windowsThermalProfile?.prewarm&&calibratedWindowsThermalLayout(windowsThermalProfile.paper,windowsThermalProfile,selectedWindowsPrinterName())){
@@ -832,15 +862,17 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
             ))}
             <button
               type="button"
+              ref={opticalMode ? opticalSummaryTriggerRef : undefined}
               onClick={toggleSummary}
-              aria-expanded={summaryVisible}
+              aria-haspopup={opticalMode ? "dialog" : undefined}
+              aria-expanded={opticalMode ? opticalSummaryActive : summaryVisible}
               className={`h-9 rounded-lg border px-3 text-sm font-bold ${
-                summaryVisible
+                (opticalMode ? opticalSummaryActive : summaryVisible)
                   ? "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
                   : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
               }`}
             >
-              {summaryVisible ? copy.hideSummary : copy.showSummary}
+              {!opticalMode && summaryVisible ? copy.hideSummary : copy.showSummary}
             </button>
           </div>
 
@@ -882,15 +914,8 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
           </div>
         </section>
 
-        {summaryVisible ? (
-          <section className="grid gap-3 md:grid-cols-4">
-            <Metric label={copy.receipts} value={String(payload?.summary.receiptCount ?? 0)} />
-            <Metric label={copy.completed} value={String(payload?.summary.completedCount ?? 0)} />
-            {(payload?.summary.byCurrency ? (["THB", "LAK", "USD", "UNKNOWN"] as const).filter(code => (payload.summary.byCurrency?.[code]?.count ?? 0) > 0) : [payload?.currencyCode ?? "THB"]).flatMap(code => [
-              <Metric key={code + "-gross"} label={`${copy.gross} (${code==="UNKNOWN"?(lang==="lo"?"ບໍ່ລະບຸສະກຸນເງິນ":lang==="th"?"ไม่ระบุสกุลเงิน":"Unverified currency"):code})`} value={formatMoney(payload?.summary.byCurrency?.[code]?.grossTotal ?? payload?.summary.grossTotal ?? 0, lang, code)} />,
-              <Metric key={code + "-paid"} label={`${copy.paid} (${code==="UNKNOWN"?(lang==="lo"?"ບໍ່ລະບຸສະກຸນເງິນ":lang==="th"?"ไม่ระบุสกุลเงิน":"Unverified currency"):code})`} value={formatMoney(payload?.summary.byCurrency?.[code]?.paidTotal ?? payload?.summary.paidTotal ?? 0, lang, code)} />
-            ])}
-          </section>
+        {!opticalMode && summaryVisible ? (
+          <section className="grid gap-3 md:grid-cols-4">{summaryMetrics}</section>
         ) : null}
 
         {error ? <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-bold text-red-700">{error}</p> : null}
@@ -968,6 +993,36 @@ export function PosReceiptsWorkspace({ lang, opticalMode = false, retailWholesal
           </div>
         </section>
       </section>
+
+      {opticalSummaryActive ? (
+        <dialog
+          ref={opticalSummaryDialogRef}
+          aria-labelledby="optical-receipt-summary-title"
+          aria-modal="true"
+          onCancel={(event) => { event.preventDefault(); setOpticalSummaryOpen(false); }}
+          onClick={(event) => { if (event.target === event.currentTarget) setOpticalSummaryOpen(false); }}
+          className="fixed inset-0 m-auto max-h-[calc(100dvh_-_2rem)] w-[calc(100%_-_2rem)] max-w-3xl overflow-hidden rounded-2xl border border-emerald-200 bg-white p-0 text-slate-950 shadow-2xl backdrop:bg-slate-950/50"
+        >
+          <div className="flex max-h-[calc(100dvh_-_2rem)] flex-col">
+            <header className="flex shrink-0 items-start justify-between gap-3 border-b border-emerald-100 bg-emerald-50 px-4 py-3 sm:px-5">
+              <div className="min-w-0">
+                <h2 id="optical-receipt-summary-title" className="text-lg font-black text-emerald-950">{summaryTitle}</h2>
+                {payload && !loading && !error ? <p className="mt-1 break-words text-sm text-slate-600">{payload.range.label}</p> : null}
+              </div>
+              <button type="button" aria-label={summaryClose} onClick={() => setOpticalSummaryOpen(false)} className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-emerald-200 bg-white text-xl font-bold text-slate-700 hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-emerald-700">×</button>
+            </header>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50 p-4 sm:p-5">
+              {loading ? <p role="status" className="p-5 text-center text-sm text-slate-600">{lang === "lo" ? "ກຳລັງໂຫຼດ..." : lang === "th" ? "กำลังโหลดข้อมูล..." : "Loading..."}</p>
+                : error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>
+                : !payload ? <p role="status" className="p-5 text-center text-sm text-slate-600">{copy.noData}</p>
+                : <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">{summaryMetrics}</section>}
+            </div>
+            <footer className="flex shrink-0 justify-end border-t border-slate-200 p-4">
+              <button type="button" onClick={() => setOpticalSummaryOpen(false)} className="min-h-11 rounded-lg bg-emerald-700 px-6 text-sm font-bold text-white hover:bg-emerald-800">{summaryClose}</button>
+            </footer>
+          </div>
+        </dialog>
+      ) : null}
 
       {detailOpen && selected ? (
         <div className="fixed inset-0 z-[95] bg-slate-950/35" role="presentation" onClick={() => setDetailOpen(false)}>

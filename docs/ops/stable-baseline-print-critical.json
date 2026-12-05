@@ -159,7 +159,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
-      "blob": "66d386eebfbdb1b7ede14e1e8a13433d0cd2bdea"
+      "blob": "b05eb7798cc437d8300670cc13082d80188d35b2"
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-sales-summary-dashboard.tsx",
