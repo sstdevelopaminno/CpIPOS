@@ -15,7 +15,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts",
-      "blob": "3cd98390ed1d40dace4c677b0580951222e022de"
+      "blob": "78c620b72782ff0f0c3b1748a9797ec38c989a1f"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/kitchen-dispatch/route.ts",
@@ -358,8 +358,12 @@
       "blob": "b1bd8adb07b6af2a49058da52895f119ab4fc64b"
     },
     {
+      "path": "apps/backoffice-web/src/lib/printing/optical-runtime-printer-binding.ts",
+      "blob": "8d55f158525f3d3521614eca9cfcc1868577913b"
+    },
+    {
       "path": "apps/backoffice-web/src/lib/printing/optical-work-order-print-client.ts",
-      "blob": "7c8e9ccfb59b3f8c9df33323064a5806701dbf1a"
+      "blob": "a39f1e28ee8f462eabbe137772652aefcded2453"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/payment-notice-html-template.ts",
