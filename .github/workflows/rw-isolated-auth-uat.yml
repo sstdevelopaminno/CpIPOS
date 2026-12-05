@@ -204,6 +204,26 @@ jobs:
             ('{tenant}','{branch}','{req}','{draft}','{invoice}','{actor}','{sid}','{{"proposedRefundMinor":3371}}','{digest_hex}'),
             ('{tenant}','{branch}','{self_req}','{self_draft}','{self_invoice}','{accountant}','{sid}','{{"proposedRefundMinor":3371}}','{digest_hex}');
           """)
+          # Execute the exact production-shaped private Auth helper, not a rewritten body.
+          auth_source=(Path(os.environ["GITHUB_WORKSPACE"]) / "docs/sql/release/rw-finance-accountant-authorization.sql").read_text()
+          sql(auth_source + """
+          create function public.rw_auth_uat_accountant(p_tenant uuid,p_branch uuid)
+          returns uuid language plpgsql security definer set search_path=pg_catalog as $probe$
+          begin return app.rw_finance_accountant_identity_v1(p_tenant,p_branch);end $probe$;
+          revoke all on function public.rw_auth_uat_accountant(uuid,uuid) from public,anon,authenticated,service_role;
+          grant execute on function public.rw_auth_uat_accountant(uuid,uuid) to authenticated;
+          notify pgrst,'reload schema';
+          """)
+          accountant_probe="/rest/v1/rpc/rw_auth_uat_accountant"
+          probe_payload=dict(p_tenant=tenant,p_branch=branch)
+          request(accountant_probe,data=probe_payload,expected=(401,403))
+          request(accountant_probe,key=service,data=probe_payload,expected=(401,403))
+          request(accountant_probe,token=aal1,data=probe_payload,expected=(403,))
+          request(accountant_probe,token=owner_token,data=probe_payload,expected=(403,))
+          request(accountant_probe,token=token,data=dict(p_tenant=tenant,p_branch=other_branch),expected=(403,))
+          assert request(accountant_probe,token=token,data=probe_payload)==accountant
+          assert sql("select has_function_privilege('authenticated','app.rw_finance_accountant_identity_v1(uuid,uuid)','EXECUTE');")=="f"
+          print("RW EXACT PRIVATE ACCOUNTANT AUTH HELPER REAL MFA JWT AND SCOPE PASSED")
           endpoint = "/rest/v1/rpc/rw_approve_fiscal_refund_fixture_v1"
           payload = dict(p_tenant=tenant,p_branch=branch,p_request=req,p_draft=draft,p_invoice=invoice,p_refund=refund,p_credit_note=cn,p_journal=journal,p_hash=digest_hex,p_evidence="SYNTHETIC-AUTH-APPROVAL")
           def denied(changed, message):

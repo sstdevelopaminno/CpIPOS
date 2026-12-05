@@ -136,6 +136,43 @@ begin
  result:=public.rw_ap_finance_report_candidate(t,b,accountant,today);
  if (result->>'outstanding_minor')::bigint<>0 or (result->>'reconciliation_errors')::int<>0 then raise exception 'RW_AP_VAT_RECONCILE';end if;
 end $test$;
+-- Exercise the exact operational core against new source records; all changes roll back.
+reset role;
+create schema if not exists app;
+\ir ../release/rw-finance-accountant-authorization.sql
+\ir ../release/rw-ap-operational-writer.sql
+do $operational$
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
+ a uuid:='00000000-0000-0000-0000-000000000032'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; manager_id uuid:='00000000-0000-0000-0000-000000000034';
+ w uuid:='00000000-0000-0000-0000-000000000501'; supplier uuid:='00000000-0000-0000-0000-000000000502';
+ po uuid:=gen_random_uuid(); receipt uuid:=gen_random_uuid(); invoice uuid:=gen_random_uuid(); l uuid; j uuid; h text; day date:=(now() at time zone 'Asia/Bangkok')::date; baseline bigint;
+begin
+ if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ select count(*) into baseline from public.finance_accounting_journals;
+ perform public.rw_create_purchase_order_candidate(t,b,manager_id,po,'AP-OP-PO',supplier,w,'[{"sku":"X","quantity":2,"unit_net_minor":500}]');
+ perform public.rw_approve_purchase_order_candidate(t,b,owner_id,po);
+ select id into strict l from public.rw_purchase_order_lines where tenant_id=t and order_id=po;
+ perform public.rw_receive_approved_po_candidate(t,b,owner_id,po,l,receipt,2);
+ perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,invoice,po,'OP-INV',day,day+30,'credit','fixture-operational-evidence',array[receipt],1000,0);
+ begin perform app.rw_ap_post_core_v1(t,b,a,'invoice',invoice);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_REVIEW_REQUIRED' then raise;end if;end;
+ h:=app.rw_ap_review_core_v1(t,b,a,'invoice',invoice,'Reviewed exact supplier invoice');
+ if length(h)<>64 then raise exception 'RW_AP_REVIEW_HASH';end if;
+ begin perform app.rw_ap_post_core_v1(t,b,a,'invoice',invoice);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_GRNI_REQUIRED' then raise;end if;end;
+ perform app.rw_ap_review_core_v1(t,b,a,'receipt',receipt,'Reviewed exact goods receipt');
+ insert into public.finance_accounting_periods(tenant_id,branch_id,period_month,locked_at) values(t,b,date_trunc('month',day)::date,clock_timestamp()) on conflict(tenant_id,branch_id,period_month) do update set locked_at=excluded.locked_at;
+ begin perform app.rw_ap_post_core_v1(t,b,a,'receipt',receipt);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_PERIOD_NOT_OPEN' then raise;end if;end;
+ if (select count(*) from public.finance_accounting_journals)<>baseline then raise exception 'RW_AP_FAILED_POST_LEAK';end if;
+ update public.finance_accounting_periods set locked_at=null where tenant_id=t and branch_id=b and period_month=date_trunc('month',day)::date;
+ perform app.rw_ap_post_core_v1(t,b,a,'receipt',receipt);
+ j:=(app.rw_ap_post_core_v1(t,b,a,'invoice',invoice)->>'journalId')::uuid;
+ if not(app.rw_ap_post_core_v1(t,b,a,'invoice',invoice) @> jsonb_build_object('journalId',j,'idempotent',true)) then raise exception 'RW_AP_OPERATIONAL_REPLAY';end if;
+ if (select count(*) from public.finance_accounting_journals)<>baseline+2 then raise exception 'RW_AP_OPERATIONAL_DUPLICATE';end if;
+ if not exists(select 1 from public.finance_accounting_journal_lines where journal_id=j and line_no=1 and account_id='00000000-0000-0000-0000-000000000602' and debit_minor=1000) or not exists(select 1 from public.finance_accounting_journal_lines where journal_id=j and line_no=2 and account_id='00000000-0000-0000-0000-000000000603' and credit_minor=1000) then raise exception 'RW_AP_OPERATIONAL_GL';end if;
+ begin perform app.rw_ap_post_core_v1(t,b,a,'payment',invoice);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_UNSUPPORTED' then raise;end if;end;
+ begin perform app.rw_ap_post_core_v1(t,b,a,'invoice','00000000-0000-0000-0000-00000000050d');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_SOURCE_INVALID' then raise;end if;end;
+ if has_function_privilege('authenticated','app.rw_ap_post_verified_v1(uuid,uuid,text,uuid)','EXECUTE') or has_function_privilege('service_role','app.rw_ap_post_core_v1(uuid,uuid,uuid,text,uuid)','EXECUTE') then raise exception 'RW_AP_OPERATIONAL_ACL';end if;
+ raise notice 'RW_OPERATIONAL_AP_RECEIPT_AND_ZERO_VAT_INVOICE_ATOMIC_GL_REPLAY_PASS';
+end $operational$;
 rollback;
 select 'SUPPLIER INVOICE MATCH AND AP PROPOSALS PASSED';
 select 'RW SUPPLIER TERMS / REQUISITION APPROVAL / EXACT PO CONVERSION / POSTED AP BALANCE PASSED (DISPOSABLE)';
