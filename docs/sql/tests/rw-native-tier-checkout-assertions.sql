@@ -24,6 +24,17 @@ begin
  update public.products set metadata=m||'{"rw_price_tiers_v1":[],"rw_wholesale_price":null,"rw_wholesale_min_pieces":null}'::jsonb,updated_at=rev::timestamptz+interval '1 second' where id=p;
  if not(public.rw_checkout_cash_v1(t,b,a,s,req,lines,98400,100000,'wholesale',tax,taxrev) @> '{"duplicate":true}') or (select quantity_on_hand from public.ingredients where id=i)<>12 or (select count(*) from public.payments where order_id=oid)<>1 then raise exception 'RW_NATIVE_TIER_HISTORICAL_REPLAY';end if;
 end $test$;
+\ir ../rw-native-cash-originals-report-candidate.sql
+set local role service_role;
+do $report$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';day date:=(now() at time zone 'Asia/Bangkok')::date;x jsonb;
+begin
+ x:=public.rw_native_cash_originals_candidate(t,b,a,day,day);
+ if not(x @> '{"receiptCount":2,"mismatchCount":0,"netMinor":"101550","vatMinor":"0","paidMinor":"101550","cogsMinor":"41520","profitMinor":"60030","refundAdjusted":false}') then raise exception 'RW_E2E_NATIVE_REPORT';end if;
+ if not(public.rw_native_cash_originals_candidate(t,b,a,day-1,day-1) @> '{"receiptCount":0,"mismatchCount":0,"netMinor":"0"}') then raise exception 'RW_E2E_NATIVE_DATE';end if;
+ if has_function_privilege('authenticated','public.rw_native_cash_originals_candidate(uuid,uuid,uuid,date,date)','execute') then raise exception 'RW_E2E_NATIVE_REPORT_ACL';end if;
+end $report$;
+reset role;
 rollback to savepoint rw_native_tier_rehearsal;
 release savepoint rw_native_tier_rehearsal;
 select 'RW NATIVE MULTI-TIER CASH / 48 PIECE STOCK / HISTORICAL REPLAY PASSED (ROLLBACK ONLY)';
