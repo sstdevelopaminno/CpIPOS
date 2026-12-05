@@ -23,7 +23,7 @@ grant select,insert,update on public.rw_ar_number_candidate to service_role;
 grant select,insert on public.rw_ar_posting_candidate,public.rw_ar_collection_candidate to service_role;
 create function public.rw_ar_post_candidate()
 returns trigger language plpgsql security invoker set search_path=pg_catalog,public set lock_timeout='3s' as $post$
-declare v_kind text;evt uuid;day date;n bigint;v_month text;no text;amt bigint;net bigint;vat bigint;lines jsonb;doc jsonb;so jsonb;inv public.rw_ar_posting_candidate%rowtype;prior numeric;debits numeric;credits numeric;method text;
+declare v_kind text;evt uuid;day date;n bigint;v_month text;no text;amt bigint;net bigint;vat bigint;lines jsonb;doc jsonb;so jsonb;inv public.rw_ar_posting_candidate%rowtype;prior numeric;debits numeric;credits numeric;method text;cost numeric:=0;cost_net numeric;cost_count bigint;
 begin
  if current_database()<>'rw_warehouse_test' or current_user<>'service_role' or inet_server_addr() is null then raise exception 'RW_AR_POST_DENIED';end if;
  perform public.rw_credit_scope_candidate(new.tenant_id,new.branch_id,new.actor_id);
@@ -34,7 +34,10 @@ begin
   if net<=0 or vat<0 or net+vat<>amt then raise exception 'RW_AR_GL_TOTAL_CONFLICT';end if;
   lines:=jsonb_build_array(jsonb_build_object('accountRole','receivable','debitMinor',amt,'creditMinor',0),jsonb_build_object('accountRole','sales_revenue','debitMinor',0,'creditMinor',net));
   if vat>0 then lines:=lines||jsonb_build_array(jsonb_build_object('accountRole','output_vat','debitMinor',0,'creditMinor',vat));end if;
-  doc:=jsonb_build_object('seller',so->'quotation'->'seller','customerName',so->'quotation'->'customerName','memberId',new.member_id,'salesOrderNo',new.document_no,'dueOn',new.due_on,'fiscal',so->'quotation'->'fiscal','items',so->'quotation'->'lines','evidence',new.evidence);
+  select coalesce(sum(cogs_minor),0),coalesce(sum(net_minor),0),count(*) into cost,cost_net,cost_count from public.rw_fulfillment_cost_candidate where tenant_id=new.tenant_id and branch_id=new.branch_id and quotation_id=new.quotation_id;
+  if cost_count<>jsonb_array_length(so->'quotation'->'lines') or cost_net<>net then raise exception 'RW_AR_COGS_SNAPSHOT_REQUIRED';end if;
+  if cost>0 then lines:=lines||jsonb_build_array(jsonb_build_object('accountRole','cogs','debitMinor',cost,'creditMinor',0),jsonb_build_object('accountRole','inventory','debitMinor',0,'creditMinor',cost));end if;
+  doc:=jsonb_build_object('cogsMinor',cost,'seller',so->'quotation'->'seller','customerName',so->'quotation'->'customerName','memberId',new.member_id,'salesOrderNo',new.document_no,'dueOn',new.due_on,'fiscal',so->'quotation'->'fiscal','items',so->'quotation'->'lines','evidence',new.evidence);
  else
   v_kind:='RC';evt:=new.request_id;day:=(new.received_at at time zone 'Asia/Bangkok')::date;amt:=new.amount_minor;method:=new.method;
   select * into strict inv from public.rw_ar_posting_candidate where tenant_id=new.tenant_id and branch_id=new.branch_id and quotation_id=new.quotation_id and rw_ar_posting_candidate.kind='CI';
@@ -46,7 +49,7 @@ begin
  perform 1 from public.rw_ar_period_candidate where tenant_id=new.tenant_id and branch_id=new.branch_id and period_month=date_trunc('month',day)::date and locked_at is null for share;
  if not found then raise exception 'RW_AR_PERIOD_CLOSED';end if;
  select sum((x->>'debitMinor')::numeric),sum((x->>'creditMinor')::numeric) into debits,credits from jsonb_array_elements(lines) x;
- if debits<>amt or credits<>amt then raise exception 'RW_AR_GL_UNBALANCED';end if;
+ if debits<>amt+cost or credits<>amt+cost then raise exception 'RW_AR_GL_UNBALANCED';end if;
  v_month:=to_char(day,'YYYYMM');
  insert into public.rw_ar_number_candidate values(new.tenant_id,new.branch_id,v_kind,v_month,1)
  on conflict(tenant_id,branch_id,kind,month_key) do update set last_no=rw_ar_number_candidate.last_no+1 returning last_no into n;
