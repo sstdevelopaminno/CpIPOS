@@ -12,6 +12,8 @@ describe("Optical active shift pending sales visibility",()=>{
   expect(route).toContain('pos_payment_intents');
   expect(route).toContain('transfer_payment_verifications');
   expect(route).toContain('if(intents.error)');
+  expect(route).toContain("can_pay_cash:eligible&&cashWithinDay");
+  expect(route).toContain("Date.now()<cashDay.cutoffAt.getTime()");
   expect(route).not.toMatch(/\.update\(|\.delete\(/);
   expect(route).not.toContain(".rpc(");
   const cancel=src("app/api/pos/optical/shift-close-blockers/cancel/route.ts");

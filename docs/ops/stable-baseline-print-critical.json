@@ -567,7 +567,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-shift-print-service.ts",
-      "blob": "7b3422f163f13e48a844bf37f3f5786ecba5278a"
+      "blob": "fe1027f2bca3440b95e21bb06c3ea8b3ba50cabb"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-shift-slip.ts",
@@ -576,6 +576,10 @@
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",
       "blob": "3cc0928fe3bbc5c060c8c29101fbb55db8a7cb1e"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/optical-closed-shift-snapshot.ts",
+      "blob": "379b6435b8027650f3e09807858fe7f44bceb21e"
     }
   ]
 }

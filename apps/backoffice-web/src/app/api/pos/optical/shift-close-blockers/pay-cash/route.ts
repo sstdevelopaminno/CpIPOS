@@ -21,6 +21,7 @@ export async function POST(req:Request){
   const body=await req.json().catch(()=>null) as {shift_id?:string;order_id?:string;amount?:number;confirmed_exact_cash?:boolean}|null;
   if(!body||body.shift_id!==shift.id||!uuid.test(body.order_id??"")||typeof body.amount!=="number"||!Number.isSafeInteger(body.amount)||body.amount<=0||body.confirmed_exact_cash!==true)return fail("invalid_recovery","Confirm exact cash received for the existing bill",422);
   const {data,error}=await getSupabaseServiceClient().rpc("optical_recover_existing_cash_order_v1",{p_tenant_id:tenantId,p_branch_id:branchId,p_shift_id:shift.id,p_order_id:body.order_id!,p_actor_user_id:scope.session.user_id,p_amount:body.amount});
+  if(error?.message?.includes("OPTICAL_RECOVERY_SHIFT_CUTOFF"))return fail("optical_recovery_shift_cutoff","กะนี้พ้นวันทำการแล้ว กรุณาให้ผู้จัดการตรวจสอบบิลเดิมก่อนปิดกะ ห้ามรับเงินซ้ำ",409);
   if(error||data?.order_id!==body.order_id||data.status!=="completed"||Number(data.total_paid)!==body.amount)return fail("optical_recovery_unconfirmed","Payment not confirmed. Check original bill before any retry.",409);
   invalidatePosScopeRuntimeCaches({tenantId,branchId});
   invalidatePosSalesListCacheForScope({tenantId,branchId});

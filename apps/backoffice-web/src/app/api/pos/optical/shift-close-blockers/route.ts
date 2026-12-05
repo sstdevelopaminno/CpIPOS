@@ -4,6 +4,7 @@ import {getSupabaseServiceClient} from "@/lib/supabase-admin";
 import {getOpticalShiftUiPolicy} from "@/lib/server/optical-shift-ui-policy";
 import {getTenantPosCurrencyCode} from "@/lib/server/custom-pos-currency";
 import {orderCurrencyFromMetadata} from "@/lib/pos-money";
+import {resolveOpticalDailyShift} from "@/lib/pos-optical-daily-shift";
 
 export async function GET(request?:Request){
   try{
@@ -67,6 +68,9 @@ export async function GET(request?:Request){
     const intentIds=new Set((intents.data??[]).map(i=>i.order_id));
     const incomplete=(intents.data??[]).length>=1000||(stock.data??[]).length>=1000;
     const lak=await getTenantPosCurrencyCode(tenantId)==="LAK";
+    const cashDay=metadata.optical_currency==="LAK"&&metadata.optical_timezone==="Asia/Vientiane"
+      ?resolveOpticalDailyShift({openedAt:shift.opened_at,country:"LA",approvedTimeZone:"Asia/Vientiane"}):null;
+    const cashWithinDay=cashDay!==null&&Date.now()>=cashDay.openedAt.getTime()&&Date.now()<cashDay.cutoffAt.getTime();
     const response=NextResponse.json({data:{shift_id:shift.id,count:pending.count,page,size,
       blockers:rows.map(o=>{
         const paymentEvidence=incomplete||o.paid_total===null||Number(o.paid_total)!==0||o.payment_completed_at!==null||
@@ -75,7 +79,7 @@ export async function GET(request?:Request){
         const eligible=lak&&orderCurrencyFromMetadata(o.metadata)==="LAK"&&scope.permissions.includes("sale:create")&&o.status==="queued"&&o.order_type==="takeaway"&&o.table_id===null&&!paymentEvidence;
         return {order_id:o.id,order_no:o.order_no,status:o.status,total:o.grand_total??o.total_amount??null,
           created_at:o.created_at,paid_total:o.paid_total,currency_code:orderCurrencyFromMetadata(o.metadata),payment_evidence:paymentEvidence,
-          can_cancel:eligible,can_pay_cash:eligible&&scope.permissions.includes("receipts:view")&&Number(o.grand_total??o.total_amount)>0};
+          can_cancel:eligible,can_pay_cash:eligible&&cashWithinDay&&scope.permissions.includes("receipts:view")&&Number(o.grand_total??o.total_amount)>0};
       })},error:null});
     response.headers.set("cache-control","private, no-store");
     return withPosSessionCookie(response,scope.session.id);

@@ -11,6 +11,7 @@ import {renderOpticalShiftSlip,type OpticalShiftSlipInput} from "@/lib/printing/
 import {collectPagedShiftRows,collectShiftRowsForIds} from "@/lib/pos-shift-query-pagination";
 import {calculateShiftSalesSummary} from "@/lib/pos-shift-sales-summary";
 import {resolveOpticalDailyShift} from "@/lib/pos-optical-daily-shift";
+import {readOpticalClosedShiftSnapshot} from "@/lib/printing/optical-closed-shift-snapshot";
 const finite=(x:unknown):number|null=>x===null||x===undefined||x===""||!Number.isFinite(Number(x))?null:Number(x);
 export async function queueOpticalShiftSlip(a:{auth:AuthContext;shiftId:string;deviceCode:string|null;runtime:OpticalPrintRuntime|null;kind:"open"|"close";requestId:string;autoFirst:boolean}){
  if(!a.auth.tenantId||!a.auth.branchId||!a.deviceCode)throw Error("optical_shift_printer_not_configured");
@@ -37,6 +38,11 @@ export async function queueOpticalShiftSlip(a:{auth:AuthContext;shiftId:string;d
  if(branch.error||!branch.data)throw Error("optical_shift_branch_unavailable");
  let workCash:number|null=null,workTransfer:number|null=null,legacySales:number|null=null,legacyCash:number|null=null,legacyTransfer:number|null=null,cancelled:number|null=null;
  if(a.kind==="close"){
+  if(!s.closed_at)throw Error("optical_shift_snapshot_unavailable");
+  const saved=readOpticalClosedShiftSnapshot({metadata:m,shiftId:a.shiftId,currency:policy.currency,openingCash:finite(s.opening_cash),expectedCash:finite(s.expected_cash)});
+  if(saved){({workCash,workTransfer,legacySales,legacyCash,legacyTransfer,cancelled}=saved);}
+  else{
+  // Historical shifts without a manual reconciliation retain their legacy renderer.
   workCash=finite(m.optical_cash_received??m.optical_cash_received_lak);
   workTransfer=finite(m.optical_transfer_received??m.optical_transfer_received_lak);
   if(workCash===null||workTransfer===null||!s.closed_at)throw Error("optical_shift_snapshot_unavailable");
@@ -49,6 +55,7 @@ export async function queueOpticalShiftSlip(a:{auth:AuthContext;shiftId:string;d
   if(payments.error)throw Error("optical_shift_summary_unavailable");
   const summary=calculateShiftSalesSummary({orders:orders.data??[],payments:payments.data??[],openedAt:s.opened_at,endAt:end});
   legacySales=summary.sales_total;legacyCash=summary.cash_total;legacyTransfer=summary.transfer_total;cancelled=summary.cancelled_order_count;
+  }
  }
  const pm=(route.printer.metadata??{}) as Record<string,unknown>;
  const bound=pm.target_runtime==="windows_native"&&pm.windows_device_code===a.deviceCode&&pm.windows_receipt_centered===true;

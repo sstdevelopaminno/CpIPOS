@@ -6,7 +6,7 @@ CREATE OR REPLACE FUNCTION public.optical_recover_existing_cash_order_v1(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'pg_catalog','public','app','extensions'
 SET lock_timeout TO '5s'
 AS $fn$
-DECLARE o public.orders%ROWTYPE; tx record; v_key text:='optical-existing-cash:'||p_order_id::text; v_total numeric;
+DECLARE o public.orders%ROWTYPE; s public.shifts%ROWTYPE; tx record; v_key text:='optical-existing-cash:'||p_order_id::text; v_total numeric;
 BEGIN
  IF p_amount IS NULL OR p_amount<=0 OR p_amount<>trunc(p_amount) THEN RAISE EXCEPTION 'OPTICAL_RECOVERY_AMOUNT_INVALID'; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.user_branch_roles r JOIN public.users_profiles u ON u.id=r.user_id
@@ -27,9 +27,15 @@ BEGIN
   AND EXISTS(SELECT 1 FROM public.optical_pos_sale_stock_ledger l WHERE l.order_id=o.id AND l.tenant_id=p_tenant_id AND l.branch_id=p_branch_id AND l.paid_request_group_id=v_key)
  THEN RETURN jsonb_build_object('order_id',o.id,'status','completed','total_paid',p_amount,'duplicate_request',true); END IF;
  IF o.status::text<>'queued' THEN RAISE EXCEPTION 'OPTICAL_RECOVERY_NOT_ELIGIBLE'; END IF;
- PERFORM 1 FROM public.shifts s WHERE s.id=p_shift_id AND s.tenant_id=p_tenant_id AND s.branch_id=p_branch_id
-  AND s.status::text='open' AND s.metadata->>'business_shift_mode'='optical_daily' AND s.metadata->>'optical_currency'='LAK' FOR SHARE;
+ SELECT sh.* INTO s FROM public.shifts sh WHERE sh.id=p_shift_id AND sh.tenant_id=p_tenant_id AND sh.branch_id=p_branch_id
+  AND sh.status::text='open' AND sh.metadata->>'business_shift_mode'='optical_daily' AND sh.metadata->>'optical_currency'='LAK' FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION 'OPTICAL_RECOVERY_NOT_ELIGIBLE'; END IF;
+ -- Match the reconciler's persisted civil-day cutoff; never create a payment
+ -- that the same shift cannot reconcile. Replays above remain read-only.
+ IF s.metadata->>'optical_timezone' IS DISTINCT FROM 'Asia/Vientiane'
+  OR s.opened_at IS NULL OR now()<s.opened_at
+  OR clock_timestamp()>=((date_trunc('day',s.opened_at AT TIME ZONE 'Asia/Vientiane')+interval '1 day') AT TIME ZONE 'Asia/Vientiane')
+ THEN RAISE EXCEPTION 'OPTICAL_RECOVERY_SHIFT_CUTOFF'; END IF;
  IF o.paid_total IS DISTINCT FROM 0 OR o.payment_completed_at IS NOT NULL OR coalesce(o.cash_received,0)<>0
   OR EXISTS(SELECT 1 FROM public.payments p WHERE p.order_id=o.id)
   OR EXISTS(SELECT 1 FROM public.transfer_payment_verifications p WHERE p.order_id=o.id)

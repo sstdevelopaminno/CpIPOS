@@ -57,6 +57,18 @@ BEGIN
  OR (SELECT count(*) FROM public.optical_pos_sale_stock_ledger WHERE order_id=o)<>1
  OR (SELECT count(*) FROM public.orders WHERE shift_id=sh)<>2
  OR (SELECT cash_received FROM public.orders WHERE id=o)<>1000 THEN RAISE EXCEPTION 'duplicate recovery mutation'; END IF;
+ -- Overdue queued bill cannot create a new out-of-day payment; replay remains read-only.
+ DELETE FROM public.pos_payment_intents WHERE order_id=x;
+ UPDATE public.shifts SET opened_at=opened_at-interval '1 day' WHERE id=sh;
+ BEGIN
+  PERFORM public.optical_recover_existing_cash_order_v1(t,b,sh,x,a,2000);
+  RAISE EXCEPTION 'late cash accepted';
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'OPTICAL_RECOVERY_SHIFT_CUTOFF' THEN RAISE; END IF; END;
+ IF EXISTS(SELECT 1 FROM public.payments WHERE order_id=x) OR EXISTS(SELECT 1 FROM public.optical_pos_sale_stock_ledger WHERE order_id=x) OR (SELECT status FROM public.orders WHERE id=x)<>'queued' THEN RAISE EXCEPTION 'late cash mutated'; END IF;
+ v:=public.optical_recover_existing_cash_order_v1(t,b,sh,o,a,1000);
+ IF v->>'duplicate_request'<>'true' THEN RAISE EXCEPTION 'late replay wrong'; END IF;
+ UPDATE public.shifts SET opened_at=opened_at+interval '1 day' WHERE id=sh;
+ RAISE NOTICE 'PASS cutoff rejects late cash with no mutation and permits read-only replay';
  RAISE NOTICE 'PASS original order, exact amount, store authority, prior evidence and single payment/stock delegation';
 END;
 $test$;
