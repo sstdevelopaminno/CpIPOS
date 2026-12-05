@@ -28,6 +28,15 @@ async function scope(){
 export async function GET(req:Request){try{
  const {a,db,t,b}=await scope();
  const url=new URL(req.url),view=url.searchParams.get("view")??"catalog";
+ if(view==="credit-profitability"){
+  if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
+  const from=url.searchParams.get("from"),to=url.searchParams.get("to");
+  const valid=(s:string|null):s is string=>s!==null&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+  if(!valid(from)||!valid(to)||Date.parse(to)<Date.parse(from)||Date.parse(to)-Date.parse(from)>366*86400000)throw new BoundaryError("RW_PROFIT_DATE_INVALID",422);
+  const result=await db.rpc("rw_credit_profitability_candidate",{t,b,a:a.userId,p_from:from,p_to:to});
+  if(result.error||!result.data||result.data.checkoutEnabled!==false||result.data.canonicalGlPosted!==false)throw new BoundaryError("RW_PROFIT_UNAVAILABLE",503);
+  return nc(ok(result.data));
+ }
  if(view==="ar-documents"||view==="ar-statement"){
   if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
   let id:string;try{id=rwUuid(url.searchParams.get("id")).toLowerCase();}catch{throw new BoundaryError("RW_INVALID_ID",422);}
