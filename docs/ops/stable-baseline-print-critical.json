@@ -535,7 +535,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt",
-      "blob": "5372d99e19a8bac2fce2c14b25a61924adf2ddef"
+      "blob": "5c9486da04fb7d05bac0798ecb4ce173939a3cd9"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosMdmAgent.kt",
@@ -564,6 +564,10 @@
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/HtmlReceiptRasterizer.kt",
       "blob": "97716f2f420a048cc0e934daaca5dbc0b8a8badf"
+    },
+    {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",
+      "blob": "3cc0928fe3bbc5c060c8c29101fbb55db8a7cb1e"
     }
   ]
 }
