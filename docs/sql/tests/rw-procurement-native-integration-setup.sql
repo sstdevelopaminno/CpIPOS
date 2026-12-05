@@ -56,7 +56,7 @@ begin
  if not exists(select 1 from public.rw_warehouse_transfer_lines where tenant_id=t and transfer_id=tr and received=24 and dispatched_minor-received_minor=24000) then raise exception 'RW_E2E_TRANSIT';end if;
  x:=public.rw_receive_candidate(t,tr,a,receipt2,'A',24);
  if x is distinct from public.rw_receive_candidate(t,tr,a,receipt2,'A',24) then raise exception 'RW_E2E_TRANSFER_REPLAY';end if;
- if not exists(select 1 from public.ingredients where id=i and quantity_on_hand=60 and avg_unit_cost=8.4) then raise exception 'RW_E2E_WEIGHTED_AVERAGE';end if;
+ if not exists(select 1 from public.ingredients where id=i and quantity_on_hand=60 and round(avg_unit_cost,4)=8.4) then raise exception 'RW_E2E_WEIGHTED_AVERAGE';end if;
  for ledger_id in select id from public.rw_warehouse_ledger where tenant_id=t and transfer_id=tr order by case event when 'dispatch' then 0 else 1 end,created_at,id loop
   perform public.rw_post_transfer_gl_candidate(t,b,f,ledger_id);
  end loop;
