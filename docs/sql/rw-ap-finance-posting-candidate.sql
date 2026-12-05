@@ -116,13 +116,28 @@ begin
  if current_database()<>'rw_warehouse_test' then raise exception 'finance_accounting_rw_disposable_only'; end if;
  perform public.rw_ap_review_candidate(p_tenant,p_branch,p_actor,true,null);
  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('rw-ap-post:'||p_tenant::text||':'||p_branch::text,0));
- select * into old_link from public.rw_ap_gl_links where tenant_id=p_tenant and branch_id=p_branch and event_kind=p_kind and source_id=p_source;
- if found then return jsonb_build_object('journalId',old_link.journal_id,'idempotent',true); end if;
+ -- A replay is authorized by the original independent review, never merely by a link.
  select * into v from public.rw_ap_finance_review where tenant_id=p_tenant and branch_id=p_branch and event_kind=p_kind and source_id=p_source;
- if not found or v.reviewer<>p_actor or v.evidence_note not like 'SYNTHETIC:%' then raise exception 'finance_accounting_rw_review_required'; end if;
+ if not found or v.reviewer is distinct from p_actor or v.evidence_note not like 'SYNTHETIC:%' then raise exception 'finance_accounting_rw_review_required'; end if;
  select * into s from public.rw_ap_source_candidate(p_tenant,p_branch,p_kind,p_source);
- if not found or s.amount<>v.amount_minor or s.actor<>v.source_actor or s.actor=p_actor or s.amount<=0
+ if not found or s.amount is distinct from v.amount_minor or s.actor is distinct from v.source_actor or s.actor=p_actor or s.amount<=0
  then raise exception 'finance_accounting_rw_source_invalid'; end if;
+ select * into old_link from public.rw_ap_gl_links where tenant_id=p_tenant and branch_id=p_branch and event_kind=p_kind and source_id=p_source;
+ if found then
+  if old_link.amount_minor is distinct from s.amount or old_link.accounting_date is distinct from s.event_day or not exists(
+   select 1 from public.finance_accounting_documents d join public.finance_accounting_journals j
+    on j.tenant_id=d.tenant_id and j.branch_id=d.branch_id and j.document_id=d.id and j.id=d.posted_journal_id
+   where d.tenant_id=p_tenant and d.branch_id=p_branch and d.id=old_link.document_id and j.id=old_link.journal_id
+    and d.amount_minor=s.amount and d.currency='THB' and d.status='issued'
+    and d.prepared_by=s.actor and d.approved_by=p_actor and j.posted_by=p_actor
+    and j.currency='THB' and j.accounting_date=s.event_day and j.debit_total_minor=s.amount and j.credit_total_minor=s.amount
+    and d.request_snapshot @> jsonb_build_object('source','rw_ap_synthetic','kind',p_kind,'source_id',p_source)
+    and j.posting_key='rw-ap/'||p_kind||'/'||p_source::text
+    and (select coalesce(sum(l.debit_minor),0) from public.finance_accounting_journal_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.journal_id=j.id and l.currency='THB')=s.amount
+    and (select coalesce(sum(l.credit_minor),0) from public.finance_accounting_journal_lines l where l.tenant_id=p_tenant and l.branch_id=p_branch and l.journal_id=j.id and l.currency='THB')=s.amount
+  ) then raise exception 'finance_accounting_rw_replay_reconciliation';end if;
+  return jsonb_build_object('journalId',old_link.journal_id,'idempotent',true);
+ end if;
  select * into m from public.rw_ap_gl_mapping where tenant_id=p_tenant and branch_id=p_branch;
  if not found then raise exception 'finance_accounting_rw_mapping_required'; end if;
  if (select count(*) from public.finance_accounting_chart where tenant_id=p_tenant and account_type='asset' and id in(m.inventory_id,m.cash_id,m.bank_id))<>3
