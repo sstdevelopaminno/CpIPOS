@@ -224,6 +224,10 @@ begin
  j:=(app.rw_ap_post_core_v1(t,b,a,'invoice',invoice)->>'journalId')::uuid;
  if not(app.rw_ap_post_core_v1(t,b,a,'invoice',invoice) @> jsonb_build_object('journalId',j,'idempotent',true)) then raise exception 'RW_AP_VAT_OPERATIONAL_REPLAY';end if;
  if (select count(*) from public.finance_accounting_journals)<>baseline+2 or not exists(select 1 from public.finance_accounting_journal_lines where journal_id=j and line_no=3 and account_id='00000000-0000-0000-0000-000000000606' and debit_minor=70) or not exists(select 1 from public.finance_accounting_documents d join public.finance_accounting_journals z on z.document_id=d.id where z.id=j and d.tax_minor=70 and d.amount_minor=1070) then raise exception 'RW_AP_VAT_OPERATIONAL_GL';end if;
+ begin
+  update public.finance_accounting_documents set tax_minor=0,request_snapshot='{"source":"recycling","tax_state":"vat_recorded"}' where tenant_id=t and branch_id=b and posted_journal_id=j;
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_AP_VAT_IDENTITY_IMMUTABLE' then raise;end if;end;
  raise notice 'RW_OPERATIONAL_AP_VERIFIED_INPUT_VAT_EXACT_GL_AND_LIVE_GUARD_ROLLBACK_PASS';
  perform public.rw_propose_ap_payment_candidate(t,b,owner_id,pay1,invoice,400,'bank_transfer','fixture-proposal-1');
  perform public.rw_propose_ap_payment_candidate(t,b,owner_id,pay2,invoice,670,'bank_transfer','fixture-proposal-2');

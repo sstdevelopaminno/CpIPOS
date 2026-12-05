@@ -7,8 +7,12 @@ create function app.rw_ap_scoped_vat_guard_v1()
 returns trigger language plpgsql security invoker set search_path=pg_catalog,public,app as $vat$
 declare src uuid; s record; v public.rw_ap_finance_review%rowtype; h text;
 begin
- if new.tax_minor=0 then return new;end if;
- if new.request_snapshot->>'source'='recycling' then return new;end if;
+ if tg_op='UPDATE' then
+  if old.tax_minor>0 and old.request_snapshot->>'source'='rw_ap_verified_v1' then
+   if (old.tenant_id,old.branch_id,old.request_key,old.tax_minor,old.amount_minor,old.request_snapshot,old.prepared_by,old.approved_by,old.document_kind,old.document_no,old.document_date,old.due_date,old.counterparty_name,old.currency,old.status,old.source_document_id) is distinct from (new.tenant_id,new.branch_id,new.request_key,new.tax_minor,new.amount_minor,new.request_snapshot,new.prepared_by,new.approved_by,new.document_kind,new.document_no,new.document_date,new.due_date,new.counterparty_name,new.currency,new.status,new.source_document_id) then raise exception 'RW_AP_VAT_IDENTITY_IMMUTABLE';end if;
+  end if;
+ end if;
+ if new.tax_minor=0 or new.request_snapshot->>'source' is distinct from 'rw_ap_verified_v1' then return new;end if;
  if new.tax_minor<0 or new.request_snapshot->>'source' is distinct from 'rw_ap_verified_v1' or new.request_snapshot->>'kind' is distinct from 'invoice'
  or new.document_kind<>'supplier_bill' or new.currency<>'THB' or new.status<>'issued' or new.source_document_id is not null or new.tax_minor>=new.amount_minor
  then raise exception 'RW_AP_VAT_SCOPE_DENIED';end if;
@@ -24,7 +28,6 @@ begin
  or v.reviewer is distinct from s.vat_reviewer or v.source_actor is distinct from s.actor or v.amount_minor is distinct from s.amount or v.tax_disposition<>'verified_input_vat_candidate'
  or v.evidence_note not like 'RW-VERIFIED:'||h||':%' or new.request_snapshot->>'source_hash' is distinct from h
  then raise exception 'RW_AP_VAT_EVIDENCE_DENIED';end if;
- if tg_op='UPDATE' and (old.tenant_id,old.branch_id,old.request_key,old.tax_minor,old.amount_minor,old.request_snapshot,old.prepared_by,old.approved_by) is distinct from (new.tenant_id,new.branch_id,new.request_key,new.tax_minor,new.amount_minor,new.request_snapshot,new.prepared_by,new.approved_by) then raise exception 'RW_AP_VAT_IDENTITY_IMMUTABLE';end if;
  return new;
 end $vat$;
 revoke all on function app.rw_ap_scoped_vat_guard_v1() from public,anon,authenticated,service_role;
@@ -33,5 +36,5 @@ revoke all on function app.rw_ap_scoped_vat_guard_v1() from public,anon,authenti
 -- The actual production constraint swap must be separately authorized,
 -- preceded by a catalog/data preflight and tested against all shared modes.
 create trigger rw_ap_scoped_vat_guard_v1 before insert or update on public.finance_accounting_documents
-for each row when (new.tax_minor<>0 and (new.request_snapshot->>'source'='rw_ap_verified_v1') is true)
+for each row
 execute function app.rw_ap_scoped_vat_guard_v1();

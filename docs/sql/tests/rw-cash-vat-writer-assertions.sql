@@ -10,6 +10,7 @@ select set_config('rw.fixture_fiscal_race_seed', :'rw_fiscal_race_seed', true);
 \ir ../rw-cash-credit-note-review-fixture.sql
 \ir ../release/rw-native-vat-evidence-rehearsal.sql
 \ir ../release/rw-fiscal-issuance-dormant-rehearsal.sql
+\ir ../release/rw-refund-original-ledger.sql
 \ir ../rw-vat-ledger-refund-fixture.sql
 \ir ../rw-fiscal-period-reconciliation-fixture.sql
 do $test$
@@ -59,6 +60,16 @@ begin
  ) or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relname in ('rw_native_vat_evidence_candidate_v1','rw_fiscal_issuance_candidate_v1') and c.relrowsecurity)<>2 then raise exception 'RW_NATIVE_VAT_ACL';end if;
  begin perform public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,a,vatacct);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_VAT_APPROVAL_REQUIRED' then raise;end if;end;
  if not(public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,accountant,vatacct) @> '{"duplicate":false}') then raise exception 'RW_VAT_GL_POST';end if;
+ begin
+  perform app.rw_refund_original_ledger_v1(t,b,req,invoice,salej,'[]'::jsonb);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_ORIGINAL_LINES' then raise;end if;end;
+ begin
+  perform app.rw_refund_original_ledger_v1(t,b,req,invoice,gen_random_uuid(),'[]'::jsonb);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_ORIGINAL_DOCUMENT' then raise;end if;end;
+ if has_function_privilege('authenticated','app.rw_refund_original_ledger_v1(uuid,uuid,uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('service_role','app.rw_refund_original_ledger_v1(uuid,uuid,uuid,uuid,uuid,jsonb)','EXECUTE') then raise exception 'RW_REFUND_ORIGINAL_LEDGER_ACL';end if;
+ raise notice 'RW_REFUND_ORIGINAL_DOCUMENT_AND_JOURNAL_NEGATIVE_SCOPE_PASS';
  if not(public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,accountant,vatacct) @> '{"duplicate":true}') then raise exception 'RW_VAT_GL_REPLAY';end if;
  if not exists(select 1 from public.finance_accounting_journal_lines where journal_id=salej and account_id=vatacct and debit_minor=0 and credit_minor=221) then raise exception 'RW_VAT_GL_OUTPUT';end if;
  if not(app.rw_fiscal_reconcile_period_fixture(t,b,req,vatacct,(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date) @> '{"eventCount":1,"saleCount":1,"refundCount":0,"netMinor":"3150","vatMinor":"221","settlementMinor":"3371","cogsMinor":"1200","grossProfitMinor":"1950","physicalCashVerified":false,"fiscalIssued":false}') then raise exception 'RW_FISCAL_PERIOD_SALE';end if;
