@@ -1,4 +1,5 @@
 "use client";
+import {useOpticalShiftReconciliation} from "@/lib/optical/use-shift-reconciliation";
 import {opticalPrintRuntimeHeaders} from "@/lib/printing/optical-runtime-printer-binding";
 import {wakeNativePrintAgent} from "@/lib/native-print-wake";
 
@@ -744,6 +745,9 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     }
   }
 
+  const reconciliation=useOpticalShiftReconciliation(shift?.id,opticalPolicy?.enabled===true&&showCloseModal);
+  const opticalSnapshot=reconciliation.snapshot;
+  const expectedVerified=!opticalPolicy?.enabled||opticalSnapshot?.expected_cash!=null;
   if (loading || !shift || !cycle || phase === "on_time") return null;
 
   const opticalManualCloseRequired=opticalPolicy?.enabled===true && !opticalPolicy.automaticClosureReady;
@@ -770,7 +774,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
   const hasClosingCashInput = closingCash.trim().length > 0;
   const closingCashAmount = Number(closingCash.trim() || "0");
   const closingCashIsValid = Number.isFinite(closingCashAmount) && closingCashAmount >= 0;
-  const expectedCash = shift.metrics.cash_total;
+  const expectedCash = opticalPolicy?.enabled?(opticalSnapshot?.expected_cash??0):shift.metrics.cash_total;
   const cashVariance = closingCashIsValid ? Number((closingCashAmount - expectedCash).toFixed(2)) : 0;
   const cashStatusClass =
     !hasClosingCashInput
@@ -1007,7 +1011,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
           <div className="mt-3 grid gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-sm">
             <div className="flex items-center justify-between gap-3">
               <span className="font-semibold text-slate-600">{copy.cashSales}</span>
-              <strong className="text-slate-950">{formatMoney(expectedCash, lang)}</strong>
+              <strong className="text-slate-950">{expectedVerified?formatMoney(expectedCash, lang):"—"}</strong>
             </div>
             <div className="flex items-center justify-between gap-3">
               <span className="font-semibold text-slate-600">{copy.transferSales}</span>
@@ -1015,9 +1019,10 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
             </div>
             <div className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2 ${cashStatusClass}`}>
               <span className="font-bold">{copy.cashStatus}</span>
-              <strong>{cashStatusText}</strong>
+              <strong>{expectedVerified?cashStatusText:"—"}</strong>
             </div>
           </div>
+          {opticalPolicy?.enabled?<div className="mt-2 text-sm">{!expectedVerified?<p role="status">{lang==="th"?"ตรวจสอบยอดหรือบิลค้างกับผู้จัดการร้านก่อนปิดกะ":"Verify shift totals or pending bills with the store manager."}</p>:null}<button type="button" className="min-h-10 rounded-lg border bg-white px-3" onClick={reconciliation.refresh}>{lang==="th"?"ตรวจสอบยอดใหม่":"Refresh totals"}</button></div>:null}
           <div className="mt-4 flex flex-wrap justify-end gap-2">
             <button
               type="button"
@@ -1046,7 +1051,7 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
             <button
               type="button"
               onClick={() => void handleManualClose()}
-              disabled={Boolean(busy) || logoutBusy}
+              disabled={Boolean(busy) || logoutBusy || !expectedVerified}
               className="h-10 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-60"
             >
               {busy === "close" ? copy.closingProgress : copy.confirmClose}

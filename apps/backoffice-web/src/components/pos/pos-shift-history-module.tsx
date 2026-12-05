@@ -1,4 +1,5 @@
 "use client";
+import {useOpticalShiftReconciliation} from "@/lib/optical/use-shift-reconciliation";
 import {opticalPrintRuntimeHeaders} from "@/lib/printing/optical-runtime-printer-binding";
 import {wakeNativePrintAgent} from "@/lib/native-print-wake";
 
@@ -964,7 +965,10 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
   const hasClosingCashInput = closingCash.trim().length > 0;
   const closingCashAmount = Number(closingCash.trim() || "0");
   const closingCashIsValid = Number.isFinite(closingCashAmount) && closingCashAmount >= 0;
-  const closingCashExpected = Number((activeShiftOpeningCash + (activeShiftMetrics?.cash_total ?? 0)).toFixed(2));
+  const reconciliation=useOpticalShiftReconciliation(sessionShift?.id,opticalDaily&&modalKind==="close");
+  const opticalSnapshot=reconciliation.snapshot;
+  const expectedVerified=!opticalDaily||opticalSnapshot?.expected_cash!=null;
+  const closingCashExpected = opticalDaily?(opticalSnapshot?.expected_cash??0):Number((activeShiftOpeningCash + (activeShiftMetrics?.cash_total ?? 0)).toFixed(2));
   const closingCashVariance = closingCashIsValid ? Number((closingCashAmount - closingCashExpected).toFixed(2)) : 0;
   const cashFloatLabel = shiftCaption(lang, "ใส่เงินทอน", "Cash float");
   const cashVarianceLabel = shiftCaption(lang, "สถานะเงินสด", "Cash status");
@@ -1184,6 +1188,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
 
   async function closeShiftNow() {
     if (busy || !sessionShift?.id) return;
+    if(opticalDaily&&!expectedVerified){setError(shiftCaption(lang,"ยังตรวจสอบยอดกะไม่ได้ กรุณาตรวจสอบบิลค้างและโหลดข้อมูลใหม่","Shift reconciliation unavailable. Check pending bills and refresh."));return;}
     const parsed = Number(closingCash.trim() || "0");
     if (!closingCash.trim() || !Number.isFinite(parsed) || parsed < 0) {
       setError(text.invalidMoney);
@@ -1212,6 +1217,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
               (shiftCaption(lang, "ยังมีบิลค้างอยู่ในหน้าขาย กรุณากลับไปชำระหรือยกเลิกบิลให้เรียบร้อยก่อนปิดกะ", "There are open bills in sales. Please pay or cancel them before closing this shift."))
           );
         }
+        if(opticalDaily)reconciliation.refresh();
         throw new Error(closeBody?.error?.message ?? "Close shift failed.");
       }
       setCloseRecoveryHref(null);
@@ -1928,12 +1934,18 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                   <strong>{formatMoney(activeShiftMetrics?.transfer_total ?? 0, lang)}</strong>
                 </p>
                 <p className="flex items-center justify-between gap-3 border-t border-slate-200 pt-2"><span>{cashFloatLabel}</span><strong>{formatMoney(activeShiftOpeningCash, lang)}</strong></p>
-                <p className="flex items-center justify-between gap-3"><span>{text.receiptExpectedCash}</span><strong>{formatMoney(closingCashExpected, lang)}</strong></p>
+                {opticalDaily?<div className="grid gap-2 border-t border-slate-200 pt-2">
+                  <p className="flex justify-between gap-2"><span>{lang==="lo"?"ຮັບເງິນສົດໃບວຽກ":lang==="th"?"รับเงินสดใบงาน":"Work-order cash"}</span><strong>{opticalSnapshot?formatMoney(opticalSnapshot.work_cash,lang):"—"}</strong></p>
+                  <p className="flex justify-between gap-2"><span>{lang==="lo"?"ຮັບເງິນໂອນໃບວຽກ":lang==="th"?"รับเงินโอนใบงาน":"Work-order transfer"}</span><strong>{opticalSnapshot?formatMoney(opticalSnapshot.work_transfer,lang):"—"}</strong></p>
+                  {!expectedVerified?<p role="status" className="text-rose-700">{opticalSnapshot?.pending_count?shiftCaption(lang,"มีบิลค้าง กรุณาจัดการก่อนปิดกะ","Resolve pending bills first."):reconciliation.failed||opticalSnapshot?shiftCaption(lang,"ยังตรวจสอบยอดไม่ได้ กรุณาให้ผู้จัดการร้านตรวจสอบรายการ","Reconciliation unavailable. Review with store manager."):shiftCaption(lang,"กำลังตรวจสอบยอดกะ...","Checking shift totals...")}</p>:null}
+                  <div className="flex flex-wrap gap-2"><button type="button" onClick={reconciliation.refresh} disabled={Boolean(busy)} className="min-h-10 rounded-lg border bg-white px-3">{shiftCaption(lang,"ตรวจสอบยอดใหม่","Refresh totals")}</button>{opticalSnapshot?.pending_count?<a href="/preview/pos/sales-list?pending_bills=1#optical-pending-bills" className="rounded-lg border bg-white px-3 py-2">{shiftCaption(lang,"จัดการบิลค้าง","Pending bills")}</a>:null}</div>
+                </div>:null}
+                <p className="flex items-center justify-between gap-3"><span>{text.receiptExpectedCash}</span><strong>{expectedVerified?formatMoney(closingCashExpected, lang):"—"}</strong></p>
                 <p className="flex items-center justify-between gap-3 border-t border-slate-200 pt-2">
                   <span>{cashVarianceLabel}</span>
                   <strong
                     className={
-                      !hasClosingCashInput
+                      !hasClosingCashInput||!expectedVerified
                         ? "text-slate-600"
                         : !closingCashIsValid || Math.abs(closingCashVariance) < 0.01
                         ? "text-emerald-700"
@@ -1942,7 +1954,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                           : "text-orange-600"
                     }
                   >
-                    {!hasClosingCashInput
+                    {!expectedVerified?"—":!hasClosingCashInput
                       ? cashWaitingLabel
                       : !closingCashIsValid || Math.abs(closingCashVariance) < 0.01
                       ? cashBalancedLabel
@@ -2147,7 +2159,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                     <button
                       type="button"
                       onClick={() => void (modalKind === "open" ? openShiftNow() : closeShiftNow())}
-                      disabled={Boolean(busy)}
+                      disabled={Boolean(busy)||(modalKind==="close"&&!expectedVerified)}
                       className="h-10 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white disabled:opacity-60"
                     >
                       {busy === "open" ? text.openingShiftTitle : busy === "close" ? "..." : text.confirm}

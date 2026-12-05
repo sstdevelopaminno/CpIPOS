@@ -187,11 +187,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
-      "blob": "9434d6b699a1cfb120e2e489cc332d16c2387955"
+      "blob": "eb1c79742516fa211fb5816be894f9596a33f595"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
-      "blob": "b9eb1e0d0b7cc795b50396c12fb6aeea05fa80ac"
+      "blob": "070c92f789f38113da7611c2dcb053a8ede66ed5"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/recycling-batch-print.tsx",
