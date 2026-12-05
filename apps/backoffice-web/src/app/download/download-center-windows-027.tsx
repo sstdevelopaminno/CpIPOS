@@ -137,6 +137,15 @@ export function DownloadCenterWindows027() {
           />
         </section>
 
+        <section className="mx-auto mt-6 w-full max-w-5xl rounded-3xl border border-emerald-300/30 bg-slate-950/50 p-6">
+          <p className="text-sm font-bold text-emerald-300">CONTROLLED PILOT · Android 1.0.30 · Build 39</p>
+          <h2 className="mt-2 text-xl font-black text-white">Android POS — Thermal Cutter QA</h2>
+          <p className="mt-2 text-sm leading-6 text-slate-300">สำหรับเครื่องที่ได้รับอนุญาตให้ทดสอบการพิมพ์และตัดกระดาษ รองรับการอัปเดตทับ 1.0.29 ด้วยลายเซ็นเดิม ไม่ใช่การอัปเดตอัตโนมัติสำหรับลูกค้าทุกร้าน</p>
+          <a href="/download/android/thermal-pilot-1030" className="mt-4 inline-flex min-h-12 items-center gap-2 rounded-xl bg-emerald-300 px-4 font-bold text-slate-950 hover:bg-emerald-200">
+            <DownloadIcon /> ตรวจสอบและดาวน์โหลด Signed APK 1.0.30
+          </a>
+        </section>
+
         <footer className="mt-auto pt-14 text-center text-sm font-semibold text-slate-500">© CpIPOS Download Center</footer>
       </div>
     </main>
