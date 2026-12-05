@@ -267,11 +267,11 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/optical/optical-deposit-receipt-80mm.ts",
-      "blob": "7ac34256a98d58bcf1084acaf8f8d6ca9de6aac8"
+      "blob": "697bfeba188d2b2d650d77e52961bc7240ca097c"
     },
     {
       "path": "apps/backoffice-web/src/lib/optical/optical-receipt-i18n.ts",
-      "blob": "f0ace45132fda86404bb54e81366e2a00c90e786"
+      "blob": "5960cf8ca8105e125a229fc78a616c7f6b84f965"
     },
     {
       "path": "apps/backoffice-web/src/lib/pos-api-feature-guard.ts",

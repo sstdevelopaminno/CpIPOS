@@ -41,7 +41,7 @@ describe("Optical work order UI uses existing printer settings",()=>{
   expect(route).not.toContain('cashierName:payment.received_by');
   const html=src("src/lib/optical/optical-deposit-receipt-80mm.ts");
   expect(html).toContain('input.cashierName');
-  expect(html).toContain('class="barcode"');
+  expect(html).toContain('class="qr"');
  });
 
  it("accepts real UUIDs and queues a single original against a confirmed ledger payment",()=>{

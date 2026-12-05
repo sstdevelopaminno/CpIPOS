@@ -74,7 +74,8 @@ describe("Optical 80mm partial-payment receipt preview", () => {
     expect(html).toContain("₭1,000");
     expect(html).toContain("₭500");
     expect(html).toContain(buildOpticalPickupBarcode(bill.orderId));
-    expect(html).toContain('class="barcode"');
+    expect(html).toContain('class="qr"');
+    expect(html).not.toContain('class="barcode"');
   });
   it("refuses unpaid/cancelled and allows fully paid receipt", () => {
     expect(() => renderOpticalDepositReceipt80mm({ ...receipt, bill })).toThrow("optical_receipt_requires_confirmed_payment");
@@ -82,7 +83,7 @@ describe("Optical 80mm partial-payment receipt preview", () => {
       ...receipt, bill: { ...depositBill, paidAmount: 1000, status: "paid" }
     })).toContain("ใบเสร็จชำระเต็มจำนวน");
   });
-  it("escapes customer product HTML and emits only generated barcode SVG", () => {
+  it("escapes customer product HTML and emits only generated QR SVG", () => {
     const html = renderOpticalDepositReceipt80mm({
       ...receipt,
       customerLabel: "<script>alert(1)</script>",
@@ -93,5 +94,7 @@ describe("Optical 80mm partial-payment receipt preview", () => {
     expect(html).not.toContain("<img onerror");
     expect(html).not.toContain("javascript:alert");
     expect(html).toContain("&lt;script&gt;");
+    expect(html).toContain('class="qr"');
+    expect(html).toContain("data:image/svg+xml;base64,");
   });
 });

@@ -20,18 +20,21 @@ describe("Optical pickup, due date and barcode contracts",()=>{
   expect(svg).toContain('<rect');
   expect(()=>opticalCode128Svg("❌")).toThrow();
  });
- it("prints partial AND full paid Thermal receipts in 58mm/80mm with barcode and due date",()=>{
+ it("prints partial AND full paid Thermal receipts in 58mm/80mm with pickup QR and due date",()=>{
   const bill={tenantId:id,branchId:id,orderId:id,currencyCode:"LAK" as const,totalAmount:50000,paidAmount:35000,status:"partially_paid" as const};
   const base={bill,receiptNumber:"OPT-001",storeName:"IMDC OPTICAL",branchName:"สาขาหลัก",createdAtIso:"2026-10-20T10:00:00Z",cashierName:"Cashier",paymentMethod:"cash" as const,
     pickupDateIso:"2026-10-28T05:00:00Z",items:[{description:"แว่นกันแดด",quantity:1,lineTotal:50000}]};
   const partial=renderOpticalDepositReceipt80mm({...base,receiptWidthMm:58});
   expect(partial).toContain("58mm auto");
-  expect(partial).toContain('class="barcode"');
+  expect(partial).toContain('class="qr"');
   expect(partial).toContain("2026-10-28");
-  expect(partial).not.toContain('class="qr"');
+  expect(partial).not.toContain('class="barcode"');
+  expect(partial).toContain(buildOpticalPickupBarcode(id));
+  expect(parseOpticalBillRecallCode(buildOpticalPickupBarcode(id)!)).toBe(id);
   const paid=renderOpticalDepositReceipt80mm({...base,bill:{...bill,paidAmount:50000,status:"paid"},receiptWidthMm:80});
   expect(paid).toContain("ใบเสร็จชำระเต็มจำนวน");
   expect(paid).toContain("80mm auto");
+  expect(paid).toContain('class="qr"');
  });
  it("requires date in deposit dialog and atomic server RPC, never changes ordinary checkout",()=>{
   const dialog=src("src/components/pos/pos-optical-deposit-dialog.tsx");
