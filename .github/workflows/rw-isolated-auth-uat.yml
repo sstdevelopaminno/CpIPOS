@@ -216,8 +216,18 @@ jobs:
           """)
           accountant_probe="/rest/v1/rpc/rw_auth_uat_accountant"
           probe_payload=dict(p_tenant=tenant,p_branch=branch)
-          request(accountant_probe,data=probe_payload,expected=(401,403))
-          request(accountant_probe,key=service,data=probe_payload,expected=(401,403))
+          # PostgREST NOTIFY is asynchronous. Confirm exact authorized route is ready
+          # before testing access denials; never treat arbitrary 404 as authorization.
+          for attempt in range(30):
+              ready = request(accountant_probe,token=token,data=probe_payload,expected=(200,404))
+              if ready == accountant:
+                  break
+              assert isinstance(ready,dict) and ready.get("code")=="PGRST202", "Unexpected accountant readiness response"
+              time.sleep(.5)
+          else:
+              raise AssertionError("Accountant probe did not enter PostgREST schema cache")
+          request(accountant_probe,data=probe_payload,expected=(401,403,404))
+          request(accountant_probe,key=service,data=probe_payload,expected=(401,403,404))
           request(accountant_probe,token=aal1,data=probe_payload,expected=(403,))
           request(accountant_probe,token=owner_token,data=probe_payload,expected=(403,))
           request(accountant_probe,token=token,data=dict(p_tenant=tenant,p_branch=other_branch),expected=(403,))

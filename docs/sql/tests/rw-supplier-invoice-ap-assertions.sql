@@ -169,10 +169,50 @@ begin
  if (select count(*) from public.finance_accounting_journals)<>baseline+2 then raise exception 'RW_AP_OPERATIONAL_DUPLICATE';end if;
  if not exists(select 1 from public.finance_accounting_journal_lines where journal_id=j and line_no=1 and account_id='00000000-0000-0000-0000-000000000602' and debit_minor=1000) or not exists(select 1 from public.finance_accounting_journal_lines where journal_id=j and line_no=2 and account_id='00000000-0000-0000-0000-000000000603' and credit_minor=1000) then raise exception 'RW_AP_OPERATIONAL_GL';end if;
  begin perform app.rw_ap_post_core_v1(t,b,a,'payment',invoice);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_UNSUPPORTED' then raise;end if;end;
- begin perform app.rw_ap_post_core_v1(t,b,a,'invoice','00000000-0000-0000-0000-00000000050d');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_SOURCE_INVALID' then raise;end if;end;
+ begin perform app.rw_ap_post_core_v1(t,b,a,'invoice','00000000-0000-0000-0000-00000000050d');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_REVIEW_REQUIRED' then raise;end if;end;
  if has_function_privilege('authenticated','app.rw_ap_post_verified_v1(uuid,uuid,text,uuid)','EXECUTE') or has_function_privilege('service_role','app.rw_ap_post_core_v1(uuid,uuid,uuid,text,uuid)','EXECUTE') then raise exception 'RW_AP_OPERATIONAL_ACL';end if;
  raise notice 'RW_OPERATIONAL_AP_RECEIPT_AND_ZERO_VAT_INVOICE_ATOMIC_GL_REPLAY_PASS';
 end $operational$;
+-- Exact operational VAT core, new source records only. No live tax guard change.
+do $vat$
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
+ a uuid:='00000000-0000-0000-0000-000000000032'; a2 uuid:='00000000-0000-0000-0000-000000000035'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; manager_id uuid:='00000000-0000-0000-0000-000000000034';
+ w uuid:='00000000-0000-0000-0000-000000000501'; supplier uuid:='00000000-0000-0000-0000-000000000502';
+ po uuid:=gen_random_uuid(); receipt uuid:=gen_random_uuid(); invoice uuid:=gen_random_uuid(); l uuid; j uuid; day date:=(now() at time zone 'Asia/Bangkok')::date; baseline bigint;
+begin
+ select count(*) into baseline from public.finance_accounting_journals;
+ perform public.rw_create_purchase_order_candidate(t,b,manager_id,po,'AP-OP-VAT-PO',supplier,w,'[{"sku":"X","quantity":2,"unit_net_minor":500}]');
+ perform public.rw_approve_purchase_order_candidate(t,b,owner_id,po);
+ select id into strict l from public.rw_purchase_order_lines where tenant_id=t and order_id=po;
+ perform public.rw_receive_approved_po_candidate(t,b,owner_id,po,l,receipt,2);
+ perform public.rw_attest_input_vat_candidate(t,b,a,invoice,supplier,'OP-VAT-INV',day,1000,70,'SYNTHETIC: OP VAT evidence');
+ perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,invoice,po,'OP-VAT-INV',day,day+30,'credit','fixture-operational-vat',array[receipt],1000,70);
+ begin perform app.rw_ap_review_core_v1(t,b,a2,'invoice',invoice,'Wrong attesting accountant');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_VERIFIED_VAT_REQUIRED' then raise;end if;end;
+ -- Simulate missing evidence only within a rolled-back subtransaction.
+ begin
+  delete from public.rw_input_vat_evidence_candidate e where e.tenant_id=t and e.branch_id=b and e.invoice_id=invoice;
+  perform app.rw_ap_review_core_v1(t,b,a,'invoice',invoice,'Missing verified VAT evidence');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_AP_VERIFIED_VAT_REQUIRED' then raise;end if;end;
+ perform app.rw_ap_review_core_v1(t,b,a,'receipt',receipt,'Verified VAT goods receipt');
+ perform app.rw_ap_post_core_v1(t,b,a,'receipt',receipt);
+ perform app.rw_ap_review_core_v1(t,b,a,'invoice',invoice,'Verified exact VAT evidence');
+ -- Apply the actual production VAT restriction as NOT VALID locally only,
+ -- so existing fixture rows need not validate; new positive-VAT writes must fail.
+ begin
+  alter table public.finance_accounting_documents add constraint rw_test_live_vat_gate check(tax_minor=0 or (tax_minor>0 and tax_minor<=amount_minor and request_snapshot->>'source'='recycling' and request_snapshot->>'tax_state'='vat_recorded')) not valid;
+  perform app.rw_ap_post_core_v1(t,b,a,'invoice',invoice);
+  raise exception 'EXPECTED_FAILURE';
+ exception when check_violation then
+  if not exists(select 1 from public.rw_ap_gl_links where tenant_id=t and branch_id=b and source_id=receipt) or exists(select 1 from public.rw_ap_gl_links where tenant_id=t and branch_id=b and source_id=invoice) then raise exception 'RW_AP_VAT_GUARD_ROLLBACK';end if;
+ end;
+ if (select count(*) from public.finance_accounting_journals)<>baseline+1 then raise exception 'RW_AP_VAT_GUARD_LEAK';end if;
+ -- The surrounding synthetic tax check permits this, unlike Production.
+ j:=(app.rw_ap_post_core_v1(t,b,a,'invoice',invoice)->>'journalId')::uuid;
+ if not(app.rw_ap_post_core_v1(t,b,a,'invoice',invoice) @> jsonb_build_object('journalId',j,'idempotent',true)) then raise exception 'RW_AP_VAT_OPERATIONAL_REPLAY';end if;
+ if (select count(*) from public.finance_accounting_journals)<>baseline+2 or not exists(select 1 from public.finance_accounting_journal_lines where journal_id=j and line_no=3 and account_id='00000000-0000-0000-0000-000000000606' and debit_minor=70) or not exists(select 1 from public.finance_accounting_documents d join public.finance_accounting_journals z on z.document_id=d.id where z.id=j and d.tax_minor=70 and d.amount_minor=1070) then raise exception 'RW_AP_VAT_OPERATIONAL_GL';end if;
+ raise notice 'RW_OPERATIONAL_AP_VERIFIED_INPUT_VAT_EXACT_GL_AND_LIVE_GUARD_ROLLBACK_PASS';
+end $vat$;
 rollback;
 select 'SUPPLIER INVOICE MATCH AND AP PROPOSALS PASSED';
 select 'RW SUPPLIER TERMS / REQUISITION APPROVAL / EXACT PO CONVERSION / POSTED AP BALANCE PASSED (DISPOSABLE)';
