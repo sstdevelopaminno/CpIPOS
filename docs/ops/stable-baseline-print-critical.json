@@ -535,7 +535,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt",
-      "blob": "5c9486da04fb7d05bac0798ecb4ce173939a3cd9"
+      "blob": "9ddf150a84abc214bab66a88db90b286368933f7"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosMdmAgent.kt",

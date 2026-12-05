@@ -65,7 +65,7 @@ internal class NativePrintTransport(context: Context) {
 
     fun print(job: NativePrintJob): NativePrintResult {
         val mode = job.printer.metadata.optString("transport_mode", "").trim().lowercase()
-        val compatibility = job.printer.connectionType == "BLUETOOTH_BRIDGE" &&
+        val compatibility = job.printer.connectionType == "BLUETOOTH_BRIDGE" && mode != "lan" && mode != "usb" &&
             job.printer.paperWidthMm == 80 && job.printer.metadata.optBoolean("android_centered_raster", false) &&
             job.printer.metadata.optBoolean("android_thermal_compatibility", true) &&
             job.metadata.optString("command", "").trim().lowercase() != "open_cash_drawer" &&
@@ -138,12 +138,16 @@ internal class NativePrintTransport(context: Context) {
     }
 
     private fun cutSuffix(profile: JSONObject): ByteArray =
-        ThermalCompatibility.cutSuffix(
-            profile.optBoolean("auto_cut", false),
-            profile.optString("cut_mode", "full"),
-            profile.optString("cut_command_variant", "feed"),
-            profile.optInt("feed_lines_before_cut", 2)
-        )
+        try {
+            ThermalCompatibility.cutSuffix(
+                profile.optBoolean("auto_cut", false),
+                profile.optString("cut_mode", "full"),
+                profile.optString("cut_command_variant", "feed"),
+                profile.optInt("feed_lines_before_cut", 2)
+            )
+        } catch (error: IllegalArgumentException) {
+            throw NativePrintException("thermal_cut_profile_invalid", false, "Invalid cutter profile; no bytes sent", error)
+        }
 
     private fun printLan(printer: NativePrinterProfile, payload: ByteArray): NativePrintResult {
         val host = printer.ipAddress?.trim().orEmpty()
