@@ -143,6 +143,7 @@ create schema if not exists app;
 \ir ../release/rw-ap-operational-writer.sql
 \ir ../release/rw-ap-payment-writer.sql
 \ir ../release/rw-ap-scoped-vat-authorization.sql
+\ir ../release/rw-ap-verified-admission.sql
 do $operational$
 declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
  a uuid:='00000000-0000-0000-0000-000000000032'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; manager_id uuid:='00000000-0000-0000-0000-000000000034';
@@ -205,7 +206,13 @@ begin
  exception when check_violation then
   if exists(select 1 from public.rw_supplier_invoices x where x.tenant_id=t and x.id=invoice) or exists(select 1 from public.rw_supplier_invoice_receipts x where x.tenant_id=t and x.invoice_id=invoice) then raise exception 'RW_SUPPLIER_VAT_GATE_LEAK';end if;
  end;
+ -- Regression for Codex P2: run the real legacy admission under service_role.
+ -- No UPDATE grant on immutable evidence; only trigger's narrow lock is privileged.
+ if has_table_privilege('service_role','public.rw_input_vat_evidence_candidate','UPDATE') then raise exception 'RW_VAT_EVIDENCE_UPDATE_GRANTED';end if;
+ execute 'set local role service_role';
  perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,invoice,po,'OP-VAT-INV',day,day+30,'credit','fixture-operational-vat',array[receipt],1000,70);
+ execute 'reset role';
+ raise notice 'RW_SUPPLIER_VAT_SERVICE_ROLE_LOCK_PASS';
  begin
   update public.rw_supplier_invoices x set tax_minor=0 where x.tenant_id=t and x.id=invoice;
   raise exception 'EXPECTED_FAILURE';
@@ -274,6 +281,51 @@ begin
  if has_function_privilege('authenticated','app.rw_ap_post_bank_verified_v1(uuid,uuid,uuid)','EXECUTE') or has_table_privilege('service_role','app.rw_ap_bank_evidence_v1','INSERT') then raise exception 'RW_AP_BANK_ACL';end if;
  raise notice 'RW_OPERATIONAL_AP_BANK_EVIDENCE_ATOMIC_PARTIAL_SETTLEMENT_REPLAY_PASS';
 end $vat$;
+-- Verify that the new private admission is fail-closed, then exercise an
+-- explicitly enrolled synthetic branch inside this rollback-only transaction.
+create table if not exists public.tenant_data_lifecycle(tenant_id uuid primary key,data_home text,desired_data_home text,lifecycle_status text,migration_status text,access_locked boolean,lock_reason text);
+create table if not exists public.tenant_subscription_runtime(tenant_id uuid primary key,lifecycle_status text,access_locked boolean,lock_reason text,expires_at timestamptz);
+do $admission$
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
+ a uuid:='00000000-0000-0000-0000-000000000032'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; manager_id uuid:='00000000-0000-0000-0000-000000000034';
+ w uuid:='00000000-0000-0000-0000-000000000501'; supplier uuid:='00000000-0000-0000-0000-000000000502';
+ po uuid:=gen_random_uuid(); receipt uuid:=gen_random_uuid(); invoice uuid:=gen_random_uuid(); l uuid;
+ day date:=(clock_timestamp() at time zone 'Asia/Bangkok')::date; result jsonb;
+begin
+ if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ begin perform app.rw_ap_require_release_v1(t,b);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_RELEASE_DISABLED' then raise;end if;end;
+ if has_function_privilege('authenticated','app.rw_ap_match_input_verified_v1(uuid,uuid,uuid,uuid,text,date,date,text,text,uuid[],bigint,bigint)','EXECUTE')
+ or has_function_privilege('service_role','app.rw_ap_attest_input_core_v1(uuid,uuid,uuid,uuid,uuid,text,date,bigint,bigint,text)','EXECUTE')
+ or has_table_privilege('service_role','app.rw_ap_release_v1','INSERT') then raise exception 'RW_AP_RELEASE_ACL';end if;
+ -- The only removal of the new empty fence is inside this disposable transaction.
+ alter table app.rw_ap_release_v1 drop constraint rw_ap_release_empty_fence;
+ insert into app.rw_ap_release_v1(tenant_id,branch_id,enabled,revision,approval_ref,approved_by,input_vat_bps,vat_from,vat_until)
+ values(t,b,true,1,'UAT-AP-SCOPE-APPROVAL',owner_id,700,day-1,day+1);
+ insert into public.tenant_data_lifecycle(tenant_id,data_home,desired_data_home,lifecycle_status,migration_status,access_locked,lock_reason)
+ values(t,'primary','primary','active','idle',false,null);
+ insert into public.tenant_subscription_runtime(tenant_id,lifecycle_status,access_locked,lock_reason,expires_at)
+ values(t,'active',false,null,clock_timestamp()+interval '1 day');
+ insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref)
+ values(t,b,'readiness',owner_id,'UAT-AP-READINESS') on conflict(tenant_id,branch_id) do update set stage='readiness';
+ perform app.rw_ap_require_release_v1(t,b);
+ perform public.rw_create_purchase_order_candidate(t,b,manager_id,po,'AP-VERIFIED-PO',supplier,w,'[{"sku":"X","quantity":2,"unit_net_minor":500}]');
+ perform public.rw_approve_purchase_order_candidate(t,b,owner_id,po);
+ select id into strict l from public.rw_purchase_order_lines where tenant_id=t and order_id=po;
+ perform public.rw_receive_approved_po_candidate(t,b,owner_id,po,l,receipt,2);
+ begin perform app.rw_ap_match_input_core_v1(t,b,owner_id,invoice,po,'AP-VERIFIED-INV',day,day+30,'credit','fixture-invoice-verified',array[receipt],1000,70);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'VERIFIED_INPUT_VAT_REQUIRED' then raise;end if;end;
+ begin perform app.rw_ap_attest_input_core_v1(t,b,a,invoice,po,'AP-VERIFIED-INV',day,1000,69,'UAT-DOC-VERIFIED-001');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'VERIFIED_INPUT_VAT_REQUIRED' then raise;end if;end;
+ perform app.rw_ap_attest_input_core_v1(t,b,a,invoice,po,'AP-VERIFIED-INV',day,1000,70,'UAT-DOC-VERIFIED-001');
+ result:=app.rw_ap_match_input_core_v1(t,b,owner_id,invoice,po,'AP-VERIFIED-INV',day,day+30,'credit','fixture-invoice-verified',array[receipt],1000,70);
+ if result->>'id' is distinct from invoice::text then raise exception 'RW_AP_ADMISSION_RESULT';end if;
+ if app.rw_ap_match_input_core_v1(t,b,owner_id,invoice,po,'AP-VERIFIED-INV',day,day+30,'credit','fixture-invoice-verified',array[receipt],1000,70) is distinct from result then raise exception 'RW_AP_ADMISSION_REPLAY';end if;
+ if (select count(*) from public.rw_supplier_invoice_receipts x where x.tenant_id=t and x.invoice_id=invoice)<>1 then raise exception 'RW_AP_ADMISSION_DUPLICATE';end if;
+ update public.tenant_data_lifecycle set access_locked=true where tenant_id=t;
+ begin perform app.rw_ap_require_release_v1(t,b);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_LIFECYCLE_DENIED' then raise;end if;end;
+ update public.tenant_data_lifecycle set access_locked=false where tenant_id=t;
+ update app.rw_ap_release_v1 set enabled=false where tenant_id=t and branch_id=b;
+ begin perform app.rw_ap_require_release_v1(t,b);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_RELEASE_DISABLED' then raise;end if;end;
+ raise notice 'RW_AP_PRIVATE_VAT_ADMISSION_RELEASE_SCOPE_REPLAY_LIFECYCLE_PASS';
+end $admission$;
 rollback;
 select 'SUPPLIER INVOICE MATCH AND AP PROPOSALS PASSED';
 select 'RW SUPPLIER TERMS / REQUISITION APPROVAL / EXACT PO CONVERSION / POSTED AP BALANCE PASSED (DISPOSABLE)';
