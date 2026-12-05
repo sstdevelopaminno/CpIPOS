@@ -2,6 +2,8 @@ name: RW isolated Auth boundary UAT (local only)
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [rw/production-migration-packaging-20261205]
   workflow_dispatch:
 permissions:
   contents: read
