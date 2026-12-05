@@ -65,7 +65,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
         <button type="button" onClick={() => void refresh()} disabled={busy}
           className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{busy ? "..." : th ? "รีเฟรช" : "Refresh"}</button>
       </div>
-      <OpticalPendingBillsPanel lang={lang} recovery={recovery} onVerified={setVerifiedPending}/>
+      <OpticalPendingBillsPanel lang={lang} recovery={recovery} onVerified={setVerifiedPending} onChanged={()=>void refresh()}/>
       {recovery ? (
         <div role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
           <p className="font-bold">{th ? "จัดการบิลค้างก่อนปิดกะ" : "Resolve pending bill before shift close"}</p>
@@ -75,7 +75,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
           {recoveryBill ? (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
               <strong>{recoveryBill.billNo} · {formatSalesMoney(recoveryBill.total, recoveryBill.currencyCode, locale)} · {recoveryBill.saleStatus}</strong>
-              {verifiedPending?.shift_id===recovery.shiftId&&verifiedPending.blockers.some(b=>b.order_id===recovery.orderId&&b.can_cancel)?<p className="font-semibold text-amber-900">{th?"ตรวจสอบแล้วไม่พบหลักฐานรับเงินในระบบ ต้องให้ผู้จัดการยืนยันและตรวจสอบการยกเลิกอย่างปลอดภัย":"No recorded payment evidence. Manager reconciliation required before cancellation."}</p>:null}
+              {verifiedPending?.shift_id===recovery.shiftId&&verifiedPending.blockers.some(b=>b.order_id===recovery.orderId&&b.can_cancel)?<p className="font-semibold text-amber-900">{th?"ตรวจสอบแล้วไม่พบหลักฐานรับเงินในระบบ หากไม่ได้รับเงินจริง ให้ใช้ปุ่มยกเลิกบิลด้านบนและยืนยัน PIN":"No recorded payment evidence. Use the guarded cancellation above only if no funds were received."}</p>:null}
               {recoveryBill.saleStatus === "void" ? <p>{th ? "ยกเลิกแล้ว โปรดกลับไปตรวจปิดกะ" : "Bill voided; return to shift close."}</p> : null}
               {recoveryBill.paymentStatus !== "unpaid" ? <p>{th ? "พบช่องทางชำระเงิน โปรดตรวจสอบรายการรับเงินก่อน" : "Payment information exists; reconcile before taking any action."}</p> : null}
             </div>
