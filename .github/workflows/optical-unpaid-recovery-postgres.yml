@@ -5,12 +5,16 @@ on:
     paths:
       - 'supabase/migrations/20261205084500_optical_cancel_unpaid_shift_bill_guard.sql'
       - 'scripts/sql/optical-unpaid-recovery-synthetic.sql'
+      - 'supabase/migrations/20261205090500_optical_manual_shift_reconciliation.sql'
+      - 'scripts/sql/optical-mixed-ledger-synthetic.sql'
       - '.github/workflows/optical-unpaid-recovery-postgres.yml'
   push:
     branches: [main]
     paths:
       - 'supabase/migrations/20261205084500_optical_cancel_unpaid_shift_bill_guard.sql'
       - 'scripts/sql/optical-unpaid-recovery-synthetic.sql'
+      - 'supabase/migrations/20261205090500_optical_manual_shift_reconciliation.sql'
+      - 'scripts/sql/optical-mixed-ledger-synthetic.sql'
       - '.github/workflows/optical-unpaid-recovery-postgres.yml'
 permissions:
   contents: read
@@ -44,3 +48,7 @@ jobs:
           persist-credentials: false
       - name: Run actual SQL guard and queued wrapper on disposable schema
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-unpaid-recovery-synthetic.sql
+      - name: Run mixed-ledger manual close regression on separate disposable database
+        run: |
+          createdb optical_mixed_ledger_test
+          psql -X -v ON_ERROR_STOP=1 -d optical_mixed_ledger_test -f scripts/sql/optical-mixed-ledger-synthetic.sql
