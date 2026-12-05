@@ -535,7 +535,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt",
-      "blob": "e981f33c2d5382f377c74bf347247bf65bf659d3"
+      "blob": "5372d99e19a8bac2fce2c14b25a61924adf2ddef"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosMdmAgent.kt",
@@ -543,7 +543,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosPrintAgent.kt",
-      "blob": "848df7dfdbb4ffb19587d65d4559f36f5b77511d"
+      "blob": "81370af9094daf45342d3a1ba6c3d59b299c9952"
     },
     {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/LocalPrintBridge.cs",
@@ -560,6 +560,10 @@
     {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/WarmHtmlReceiptPrinter.cs",
       "blob": "960ba3b469f8a9ba182ce3bfe689186687d5d0ba"
+    },
+    {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/HtmlReceiptRasterizer.kt",
+      "blob": "97716f2f420a048cc0e934daaca5dbc0b8a8badf"
     }
   ]
 }
