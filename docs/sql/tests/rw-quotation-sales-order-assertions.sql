@@ -20,6 +20,7 @@ grant select on public.tenants to service_role;
 \ir ../rw-credit-receivable-candidate.sql
 \ir ../rw-ar-accounting-lifecycle-candidate.sql
 \ir ../rw-credit-profitability-candidate.sql
+\ir ../rw-executive-sales-candidate.sql
 insert into public.rw_ar_period_candidate values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011',date_trunc('month',clock_timestamp() at time zone 'Asia/Bangkok')::date,null);
 set local role service_role;
 do $test$
@@ -104,6 +105,11 @@ begin
  update public.ingredients set avg_unit_cost=99 where id=ingredient;
  if not(public.rw_credit_profitability_candidate(t,b,a,(clock_timestamp() at time zone 'Asia/Bangkok')::date,(clock_timestamp() at time zone 'Asia/Bangkok')::date) @> '{"invoiceCount":1,"mismatchCount":0,"grossMinor":"98400","discountMinor":"4800","netMinor":"93600","cogsMinor":"48000","profitMinor":"45600","products":[{"quantity":"48","netMinor":"93600","cogsMinor":"48000","profitMinor":"45600"}]}') then raise exception 'RW_PROFIT_FROZEN_COST';end if;
  if (select count(*) from public.rw_fulfillment_cost_candidate where tenant_id=t and branch_id=b and quotation_id=q2)<>1 then raise exception 'RW_PROFIT_DUPLICATE_COST';end if;
+ x:=public.rw_executive_sales_candidate(t,b,a,(clock_timestamp() at time zone 'Asia/Bangkok')::date,(clock_timestamp() at time zone 'Asia/Bangkok')::date);
+ if not(x @> jsonb_build_object('branchId',b,'scope','authorized_owner_branches_only','current',jsonb_build_object('netMinor','93600','cogsMinor','48000','profitMinor','45600','invoiceCount',1,'mismatchCount',0),'branches',jsonb_build_array(jsonb_build_object('branchId',b,'netMinor','93600','profitMinor','45600')),'daily',jsonb_build_array(jsonb_build_object('netMinor','93600','profitMinor','45600')))) then raise exception 'RW_EXECUTIVE_REPORT';end if;
+ if exists(select 1 from jsonb_array_elements(x->'branches') z where not exists(select 1 from public.user_branch_roles r where r.tenant_id=t and r.branch_id=(z->>'branchId')::uuid and r.user_id=a and r.role='owner')) then raise exception 'RW_EXECUTIVE_BRANCH_SCOPE';end if;
+ begin perform public.rw_executive_sales_candidate(t,b,a,current_date,current_date-1);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_PROFIT_DATE_INVALID' then raise;end if;end;
+ if has_function_privilege('authenticated','public.rw_executive_sales_candidate(uuid,uuid,uuid,date,date)','execute') then raise exception 'RW_EXECUTIVE_ACL';end if;
  if has_function_privilege('authenticated','public.rw_credit_profitability_candidate(uuid,uuid,uuid,date,date)','execute') then raise exception 'RW_PROFIT_ACL';end if;
  if (select count(*) from public.stock_movements)<>stock_count then raise exception 'RW_LEGACY_STOCK_MOVEMENT_CHANGED';end if;
 end $test$;
@@ -114,3 +120,5 @@ select 'RW CREDIT LIMIT / ATOMIC FULFILLMENT / PARTIAL PAYMENT / EXACT REPLAY / 
 select 'RW AR INVOICE / RECEIPT / BALANCED GL PROJECTION / CLOSED PERIOD ROLLBACK / STATEMENT / COLLECTION PASSED (DISPOSABLE)';
 
 select 'RW CREDIT COGS / FROZEN PROMOTION NET / PRODUCT PROFIT / GL PROJECTION RECONCILIATION PASSED (DISPOSABLE)';
+
+select 'RW EXECUTIVE DAILY SALES / AUTHORIZED BRANCH COMPARISON / FROZEN COST / REPORT ACL PASSED (DISPOSABLE)';
