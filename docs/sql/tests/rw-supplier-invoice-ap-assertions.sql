@@ -16,6 +16,8 @@ insert into public.finance_accounting_chart(id,tenant_id,account_code,account_na
 ('00000000-0000-0000-0000-000000000604','00000000-0000-0000-0000-000000000001','TEST-RW-C','Synthetic cash','asset','00000000-0000-0000-0000-000000000032'),
 ('00000000-0000-0000-0000-000000000605','00000000-0000-0000-0000-000000000001','TEST-RW-B','Synthetic bank','asset','00000000-0000-0000-0000-000000000032'),
 ('00000000-0000-0000-0000-000000000606','00000000-0000-0000-0000-000000000001','TEST-RW-V','Synthetic input VAT','asset','00000000-0000-0000-0000-000000000032');
+insert into public.users_profiles(id) values('00000000-0000-0000-0000-000000000035');
+insert into public.user_branch_roles values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000035','accountant');
 set local role service_role;
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
@@ -85,6 +87,11 @@ begin
  perform rw_ap_test_private.post_candidate(t,b,accountant,'receipt',r2);
  perform rw_ap_test_private.post_candidate(t,b,accountant,'invoice',inv);
  if rw_ap_test_private.post_candidate(t,b,accountant,'invoice',inv)->>'idempotent'<>'true' then raise exception 'RW_AP_POST_REPLAY'; end if;
+ -- An independently authorized accountant is still not the original reviewer.
+ begin perform rw_ap_test_private.post_candidate(t,b,'00000000-0000-0000-0000-000000000035','invoice',inv);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'finance_accounting_rw_review_required' then raise;end if;end;
+ if (select count(*) from public.finance_accounting_journals)<>journal_count+3 then raise exception 'RW_AP_REPLAY_DUPLICATE_JOURNAL';end if;
+ raise notice 'RW_AP_REPLAY_ORIGINAL_REVIEWER_AND_CANONICAL_JOURNAL_PASSED';
  result:=public.rw_ap_finance_report_candidate(t,b,accountant,(now() at time zone 'Asia/Bangkok')::date);
  if (result->>'outstanding_minor')::bigint<>300 or (result->>'posted_count')::int<>3 then raise exception 'RW_AP_AGING_BEFORE_PAYMENT'; end if;
  if not(public.rw_ap_outstanding_candidate(t,b,owner_id) @> '{"pendingInvoiceMinor":0,"postedOutstandingMinor":300,"pendingPaymentMinor":300}') then raise exception 'RW_AP_POSTED_BALANCE';end if;
