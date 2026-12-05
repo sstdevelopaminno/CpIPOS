@@ -3,6 +3,7 @@ import type {AuthContext} from "@/lib/auth-context";
 import {PosGuardError,requirePermission,requirePosSession} from "@/lib/pos-session-guard";
 import {requireOpticalFinanceModule} from "@/lib/server/optical-finance-policy";
 import {resolvePrinterRoutes} from "@/lib/printing/printer-routing-service";
+import {opticalRuntimeFromHeader,selectOpticalRuntimeRoutes} from "@/lib/printing/optical-runtime-printer-binding";
 import {enqueuePrintJob} from "@/lib/printing/print-service";
 import {getSupabaseServiceClient} from "@/lib/supabase-admin";
 import {GET as loadReceipt} from "../deposit-receipt/route";
@@ -20,9 +21,15 @@ async function context(){
  };
  return {auth,runtimeDeviceCode:scope.session.device_code};
 }
-async function getRoutes(){
+async function getRoutes(request:Request){
  const {auth,runtimeDeviceCode}=await context();
- const routes=await resolvePrinterRoutes({auth,purpose:"work_order",fallbackPurposes:["receipt"],legacyRole:"receipt",runtimeDeviceCode});
+ const runtime=opticalRuntimeFromHeader(request.headers.get("x-optical-print-runtime"));
+ const candidates=await resolvePrinterRoutes({auth,purpose:"work_order",fallbackPurposes:["receipt"],legacyRole:"receipt",runtimeDeviceCode});
+ let routes=selectOpticalRuntimeRoutes(candidates,runtime);
+ if(runtime&&routes.length===0){
+   const receiptRoutes=await resolvePrinterRoutes({auth,purpose:"receipt",legacyRole:"receipt",runtimeDeviceCode});
+   routes=selectOpticalRuntimeRoutes(receiptRoutes,runtime);
+ }
  return {auth,routes};
 }
 function errorResponse(e:unknown){
@@ -33,7 +40,7 @@ export async function GET(request:Request,{params}:{params:Promise<{workOrderId:
  try{
    const {workOrderId}=await params;
    if(!uuid.test(workOrderId))return fail("invalid_order_id","รหัสใบสั่งงานไม่ถูกต้อง",422);
-   const {auth,routes}=await getRoutes();
+   const {auth,routes}=await getRoutes(request);
    const selected=routes[0]??null;
    const canReprint=["owner","manager"].includes(String(auth.branchRole));
    let copyAfterJobId:string|null=null;
@@ -73,7 +80,7 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
      catch{return reject("invalid_origin","Invalid print request origin.",403);}}
    const {workOrderId}=await params;
    if(!uuid.test(workOrderId))return reject("invalid_order_id","รหัสใบสั่งงานไม่ถูกต้อง",422);
-   const {auth,routes}=await getRoutes();
+   const {auth,routes}=await getRoutes(request);
    const reprint=request.headers.get("x-optical-print-mode")==="copy";
    if(reprint&&(!origin||new URL(origin).origin!==new URL(request.url).origin||!["owner","manager"].includes(String(auth.branchRole))))
      return reject("optical_reprint_denied","พิมพ์สำเนาได้เฉพาะเจ้าของร้านหรือผู้จัดการที่เข้าสู่ระบบ",403);
