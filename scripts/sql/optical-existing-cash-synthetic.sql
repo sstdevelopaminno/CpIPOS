@@ -1,8 +1,6 @@
 \set ON_ERROR_STOP on
 -- Extends the disposable mixed-ledger test database only.
 ALTER TABLE public.orders ADD COLUMN order_type text DEFAULT 'takeaway',ADD COLUMN table_id uuid,ADD COLUMN cash_received numeric,ADD COLUMN change_amount numeric;
-ALTER TABLE public.payments ADD COLUMN request_group_id text;
-ALTER TABLE public.optical_pos_sale_stock_ledger ADD COLUMN tenant_id uuid,ADD COLUMN branch_id uuid,ADD COLUMN paid_request_group_id text;
 CREATE TABLE public.users_profiles(id uuid PRIMARY KEY,is_active boolean,archived_at timestamptz,platform_role text);
 CREATE TABLE public.user_branch_roles(user_id uuid,tenant_id uuid,branch_id uuid,role text);
 CREATE TABLE public.transfer_payment_verifications(id uuid PRIMARY KEY,order_id uuid REFERENCES public.orders(id));
@@ -18,7 +16,7 @@ BEGIN
  IF $5->0->>'method'<>'cash' THEN RAISE EXCEPTION 'wrong method'; END IF;
  INSERT INTO public.payments(id,tenant_id,branch_id,order_id,shift_id,method,amount,status,created_at,request_group_id)
  SELECT gen_random_uuid(),$1,$2,$3,o.shift_id,'cash',amount,'paid',clock_timestamp(),$6 FROM public.orders o WHERE o.id=$3;
- INSERT INTO public.optical_pos_sale_stock_ledger VALUES(gen_random_uuid(),$3,$1,$2,$6);
+ INSERT INTO public.optical_pos_sale_stock_ledger(id,order_id,tenant_id,branch_id,paid_request_group_id) VALUES(gen_random_uuid(),$3,$1,$2,$6);
  UPDATE public.orders SET status='completed',paid_total=amount,payment_completed_at=clock_timestamp() WHERE id=$3 AND tenant_id=$1 AND branch_id=$2;
  RETURN QUERY SELECT $6,amount,'completed'::text,false;
 END;
