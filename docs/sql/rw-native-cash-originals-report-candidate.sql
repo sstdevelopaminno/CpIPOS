@@ -21,7 +21,7 @@ begin
  and exists(select 1 from public.payments p where p.tenant_id=t and p.branch_id=b and p.order_id=q.order_id and p.method='cash' and p.status='paid' and p.amount*100=q.payable_minor and p.request_group_id=d.payment_group_key and p.pos_session_id=q.session_id and p.shift_id=q.shift_id),false) valid
  from public.rw_checkout_quotes q
  left join public.orders o on o.tenant_id=q.tenant_id and o.branch_id=q.branch_id and o.id=q.order_id
- left join public.rw_checkout_tenders d using(tenant_id,branch_id,request_id)
+ left join public.rw_checkout_tenders d on d.tenant_id=q.tenant_id and d.branch_id=q.branch_id and d.request_id=q.request_id
  left join lateral (select count(*) n,sum(x.net_minor) net,sum(x.vat_minor) vat,sum(x.payable_minor) payable,sum(x.gross_minor) gross,sum(x.line_discount_minor+x.bill_discount_minor) discount,sum(x.cogs_minor) cost from public.rw_checkout_quote_lines x where x.tenant_id=q.tenant_id and x.branch_id=q.branch_id and x.request_id=q.request_id) l on true
  where q.tenant_id=t and q.branch_id=b and (q.created_at at time zone 'Asia/Bangkok')::date between p_from and p_to
  )
