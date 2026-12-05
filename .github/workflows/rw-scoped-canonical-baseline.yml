@@ -197,6 +197,68 @@ jobs:
           select 'RW_FISCAL_DORMANT_DRAFT_ROLLBACK_VERIFIED';
           SQL
           } | psql -X -v ON_ERROR_STOP=1
+      - name: Execute registered A1 through A4 on a fresh disposable clone, prove dormant activation fence
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = rw_warehouse_test
+          test "$(psql -X -Atc "select shobj_description(oid,'pg_database') from pg_database where datname=current_database()")" = CPI_RW_SYNTHETIC_CATALOG_PROJECTION
+          clone=rw_registered_migration_test
+          psql -X -v ON_ERROR_STOP=1 -c "create database $clone template rw_warehouse_test"
+          trap 'psql -X -v ON_ERROR_STOP=1 -c "drop database if exists rw_registered_migration_test"' EXIT
+          psql -X -v ON_ERROR_STOP=1 -c "comment on database $clone is 'CPI_RW_REGISTERED_MIGRATION_DISPOSABLE'"
+          local_psql=(psql -X -v ON_ERROR_STOP=1 -d "$clone")
+          test "$("${local_psql[@]}" -Atc "select current_database() || ':' || shobj_description(oid,'pg_database') from pg_database where datname=current_database()")" = "$clone:CPI_RW_REGISTERED_MIGRATION_DISPOSABLE"
+          # Project the verified current Recycling VAT condition ONLY on the clone.
+          "${local_psql[@]}" <<'SQL'
+          alter table public.finance_accounting_documents drop constraint finance_accounting_documents_tax_minor_check;
+          alter table public.finance_accounting_documents add constraint finance_accounting_documents_tax_minor_check
+           check(tax_minor=0 or (tax_minor>0 and tax_minor<=amount_minor and request_snapshot->>'source'='recycling' and request_snapshot->>'tax_state'='vat_recorded'));
+          SQL
+          shared_guard="$("${local_psql[@]}" -Atc "select pg_get_constraintdef(oid) from pg_constraint where conrelid='public.finance_accounting_documents'::regclass and conname='finance_accounting_documents_tax_minor_check'")"
+          test -n "$shared_guard"
+          for file in supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql supabase/migrations/20261203162532_rw_checkout_cash_rpc_dormant.sql; do
+            "${local_psql[@]}" -1 -f "$file"
+          done
+          for file in supabase/migrations/20261205112954_rw_financial_foundation_dormant.sql supabase/migrations/20261205112955_rw_fiscal_foundation_dormant.sql; do
+            "${local_psql[@]}" -f "$file"
+          done
+          test "$shared_guard" = "$("${local_psql[@]}" -Atc "select pg_get_constraintdef(oid) from pg_constraint where conrelid='public.finance_accounting_documents'::regclass and conname='finance_accounting_documents_tax_minor_check'")"
+          "${local_psql[@]}" <<'SQL'
+          do $gate$
+          declare n text; r text; obj regclass; ct bigint;
+          begin
+           foreach n in array array['public.rw_checkout_release','public.rw_checkout_quotes','public.rw_checkout_quote_lines','public.rw_checkout_tenders','public.rw_checkout_transfer_uses','public.rw_checkout_document_identity','app.rw_cash_price_permits_v1','public.rw_input_vat_evidence_candidate','public.rw_ap_gl_mapping','public.rw_ap_finance_review','public.rw_ap_gl_links','public.rw_native_vat_evidence_candidate_v1','public.rw_fiscal_issuance_candidate_v1'] loop
+            obj:=to_regclass(n);
+            if obj is null or not exists(select 1 from pg_class where oid=obj and relrowsecurity) then raise exception 'RW_REGISTERED_RLS:%',n;end if;
+            execute format('select count(*) from %s',obj) into ct;
+            if ct<>0 then raise exception 'RW_REGISTERED_NOT_EMPTY:%',n;end if;
+            foreach r in array array['anon','authenticated','service_role'] loop
+             if has_table_privilege(r,obj,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(r,obj,'INSERT,UPDATE,REFERENCES') then raise exception 'RW_REGISTERED_WRITE_ACL:%:%',n,r;end if;
+            end loop;
+           end loop;
+           foreach n in array array['public.rw_checkout_release','public.rw_input_vat_evidence_candidate','public.rw_ap_gl_mapping','public.rw_ap_finance_review','public.rw_ap_gl_links','public.rw_native_vat_evidence_candidate_v1','public.rw_fiscal_issuance_candidate_v1'] loop
+            if not exists(select 1 from pg_constraint where conrelid=to_regclass(n) and convalidated and pg_get_expr(conbin,conrelid)='false') then raise exception 'RW_REGISTERED_HARD_FENCE:%',n;end if;
+           end loop;
+           foreach r in array array['anon','authenticated','service_role'] loop
+            if has_function_privilege(r,'public.rw_checkout_cash_v1(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,uuid,text)','EXECUTE') or has_function_privilege(r,'app.rw_fiscal_original_identity_guard_v1()','EXECUTE') then raise exception 'RW_REGISTERED_EXECUTE_ACL:%',r;end if;
+           end loop;
+           if not exists(select 1 from pg_constraint where conrelid='public.rw_supplier_invoices'::regclass and convalidated and pg_get_expr(conbin,conrelid)='(tax_minor = 0)') then raise exception 'RW_EXISTING_AP_TAX_CHANGED';end if;
+           foreach n in array array['public.rw_supplier_invoices','public.rw_supplier_invoice_receipts','public.rw_ap_payment_proposals'] loop
+            if has_table_privilege('service_role',n,'INSERT,UPDATE,DELETE,TRUNCATE') or has_any_column_privilege('service_role',n,'INSERT,UPDATE') then raise exception 'RW_EXISTING_AP_ACL_CHANGED:%',n;end if;
+           end loop;
+           if to_regprocedure('rw_ap_test_private.post_candidate(uuid,uuid,uuid,text,uuid)') is not null then raise exception 'RW_TEST_WRITER_LEAK';end if;
+           raise notice 'RW_REGISTERED_A1_A4_INSTALL_PASS_13_RELATIONS_7_HARD_FENCES';
+           raise notice 'RW_FINANCIAL_WRITER_ACTIVATION_BLOCKED_BY_DESIGN';
+          end $gate$;
+          SQL
+          psql -X -v ON_ERROR_STOP=1 -c "drop database $clone"
+          trap - EXIT
+          test "$(psql -X -Atc "select count(*) from pg_database where datname='rw_registered_migration_test'")" = 0
+          test "$(psql -X -Atc "select to_regclass('public.rw_checkout_release') is null and to_regclass('public.rw_ap_gl_mapping') is null and to_regclass('public.rw_fiscal_issuance_candidate_v1') is null")" = t
+          echo 'RW_REGISTERED_CLONE_REMOVED_SOURCE_UNCHANGED'
       - name: Enforce scoped baseline match (not release authorization)
         shell: bash
         run: |
