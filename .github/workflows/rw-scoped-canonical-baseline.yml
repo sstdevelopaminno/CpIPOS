@@ -184,8 +184,12 @@ jobs:
                 if has_table_privilege(r,obj,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(r,obj,'SELECT,INSERT,UPDATE,REFERENCES') then raise exception 'RW_FISCAL_ACL:%:%',n,r;end if;
               end loop;
             end loop;
+            if has_function_privilege('anon','app.rw_fiscal_original_identity_guard_v1()','EXECUTE') or has_function_privilege('authenticated','app.rw_fiscal_original_identity_guard_v1()','EXECUTE') or has_function_privilege('service_role','app.rw_fiscal_original_identity_guard_v1()','EXECUTE') then raise exception 'RW_FISCAL_GUARD_EXECUTE';end if;
             raise notice 'RW_FISCAL_DORMANT_DRAFT_POSTFLIGHT_PASS';
           end $verify$;
+          SQL
+            cat docs/sql/tests/rw-fiscal-original-identity-assertions.sql
+            cat <<'SQL'
           ROLLBACK;
           do $rollback$ begin
             if to_regclass('public.rw_native_vat_evidence_candidate_v1') is not null or to_regclass('public.rw_fiscal_issuance_candidate_v1') is not null or to_regclass('public.rw_checkout_quotes') is not null then raise exception 'RW_FISCAL_DRAFT_ROLLBACK_FAILED';end if;
