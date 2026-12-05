@@ -1,3 +1,4 @@
+import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import type { BranchRole, PlatformRole } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
 import { appendAuditLog } from "@/lib/audit-log";
@@ -374,6 +375,11 @@ export async function POST(request: Request) {
       return ok({ status: "processed" });
     }
 
+    const rwFence=await checkRwLegacyWriteFence(intent.tenant_id,intent.branch_id);
+    if(rwFence){
+      await updateCallbackLog(logId,"error",rwFence.code);
+      return Response.json({data:null,error:{code:rwFence.code,message:rwFence.message}},{status:503});
+    }
     const claim = await claimPendingPaymentIntent(intent);
     if (!claim) {
       await updateCallbackLog(logId, "duplicate", "Payment intent is already being processed.");

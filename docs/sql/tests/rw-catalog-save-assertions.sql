@@ -9,6 +9,7 @@ grant select,insert on public.product_categories,public.recipes to service_role;
 grant insert on public.products,public.ingredients to service_role;
 \ir ../rw-catalog-save-candidate.sql
 \ir ../rw-bulk-catalog-save-candidate.sql
+\ir ../rw-multi-tier-pricing-candidate.sql
 do $$begin if has_function_privilege('authenticated','public.rw_catalog_save_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean)','EXECUTE') or has_function_privilege('anon','public.rw_catalog_save_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean)','EXECUTE') then raise exception 'RW_CATALOG_PUBLIC_GRANT';end if;end$$;
 insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','readiness','00000000-0000-0000-0000-000000000031','synthetic catalog gate');
 set local role service_role;
@@ -65,5 +66,40 @@ begin
  begin perform public.rw_bulk_catalog_save_v1(t,b,a,'[]');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_CATALOG' then raise;end if;end;
 end $bulk_test$;
 reset role;
+do $$begin
+ if has_function_privilege('anon','public.rw_catalog_price_tiers_save_candidate(uuid,uuid,uuid,uuid,timestamptz,bigint,bigint,jsonb)','execute') or has_function_privilege('authenticated','public.rw_catalog_price_tiers_save_candidate(uuid,uuid,uuid,uuid,timestamptz,bigint,bigint,jsonb)','execute') then raise exception 'RW_TIER_ACL';end if;
+end$$;
+set local role service_role;
+do $tier_test$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';p uuid;rev timestamptz;nextrev timestamptz;result jsonb;m jsonb;ingredient uuid;
+ tiers jsonb:='[{"minBaseUnits":48,"unitPriceSatang":2050},{"minBaseUnits":6,"unitPriceSatang":2300},{"minBaseUnits":24,"unitPriceSatang":2200}]';
+ normalized jsonb:='[{"minBaseUnits":6,"unitPriceSatang":2300},{"minBaseUnits":24,"unitPriceSatang":2200},{"minBaseUnits":48,"unitPriceSatang":2050}]';
+begin
+ result:=public.rw_catalog_save_v1(t,b,a,null,null,'000456','Tier sample','Catalog',25,29,24,23,false);
+ p:=(result->>'id')::uuid;rev:=(result->>'updated_at')::timestamptz;
+ select ingredient_id into strict ingredient from public.recipes where product_id=p;
+ result:=public.rw_catalog_price_tiers_save_candidate(t,b,a,p,rev,6,24,tiers);
+ nextrev:=(result->>'revision')::timestamptz;
+ select metadata into strict m from public.products where id=p and tenant_id=t and branch_id=b and updated_at=nextrev and sku='000456' and price=25;
+ if nextrev<=rev or not(m @> jsonb_build_object('rw_price_tiers_v1',normalized,'rw_pack_pieces',6,'rw_carton_pieces',24,'rw_wholesale_price',23,'rw_wholesale_min_pieces',6,'rw_online_price',29,'special_price',24)) then raise exception 'RW_TIER_PERSISTENCE';end if;
+ if public.rw_quote_price_tiers_candidate(2500,m,'piece',5,'wholesale')<> '{"baseQuantity":5,"unitPriceSatang":2500,"lineTotalSatang":12500,"appliedTier":null}'::jsonb
+ or public.rw_quote_price_tiers_candidate(2500,m,'pack',1,'wholesale')<> '{"baseQuantity":6,"unitPriceSatang":2300,"lineTotalSatang":13800,"appliedTier":6}'::jsonb
+ or public.rw_quote_price_tiers_candidate(2500,m,'carton',1,'wholesale')<> '{"baseQuantity":24,"unitPriceSatang":2200,"lineTotalSatang":52800,"appliedTier":24}'::jsonb
+ or public.rw_quote_price_tiers_candidate(2500,m,'carton',2,'wholesale')<> '{"baseQuantity":48,"unitPriceSatang":2050,"lineTotalSatang":98400,"appliedTier":48}'::jsonb
+ or public.rw_quote_price_tiers_candidate(2500,m,'carton',2,'retail')<> '{"baseQuantity":48,"unitPriceSatang":2500,"lineTotalSatang":120000,"appliedTier":null}'::jsonb then raise exception 'RW_TIER_QUOTE_PARITY';end if;
+ begin perform public.rw_catalog_price_tiers_save_candidate(t,b,a,p,rev,6,24,tiers);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_PRICE_CONFLICT' then raise;end if;end;
+ begin perform public.rw_catalog_price_tiers_save_candidate(t,b,'00000000-0000-0000-0000-000000000032',p,nextrev,6,24,tiers);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ begin perform public.rw_catalog_price_tiers_save_candidate('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012',a,p,nextrev,6,24,tiers);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ begin perform public.rw_catalog_price_tiers_save_candidate(t,b,a,p,nextrev,0,24,tiers);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_TIERS' then raise;end if;end;
+ begin perform public.rw_catalog_price_tiers_save_candidate(t,b,a,p,nextrev,6,24,'[{"minBaseUnits":6,"unitPriceSatang":2300},{"minBaseUnits":6,"unitPriceSatang":2200}]');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_TIERS' then raise;end if;end;
+ begin perform public.rw_catalog_save_v1(t,b,a,p,nextrev,'000456','Tier sample','Catalog',25,null,null,1,false);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CATALOG_CONFLICT' then raise;end if;end;
+ if not exists(select 1 from public.products where id=p and updated_at=nextrev and metadata=m) or not exists(select 1 from public.ingredients where id=ingredient and quantity_on_hand=0 and avg_unit_cost=0) or exists(select 1 from public.stock_movements where ingredient_id=ingredient) then raise exception 'RW_TIER_SIDE_EFFECT';end if;
+ result:=public.rw_catalog_price_tiers_save_candidate(t,b,a,p,nextrev,null,null,'[]');
+ if not exists(select 1 from public.products where id=p and metadata @> '{"rw_price_tiers_v1":[],"rw_wholesale_price":null,"rw_wholesale_min_pieces":null,"rw_pack_pieces":null,"rw_carton_pieces":null}') then raise exception 'RW_TIER_CLEAR';end if;
+end $tier_test$;
+reset role;
+\ir rw-promotion-persistence-assertions.sql
+\ir rw-quotation-sales-order-assertions.sql
 rollback;
 select 'RW CATALOG AND BULK ATOMIC MAPPING PASSED';
+select 'RW MULTI-TIER PERSISTENCE / SCOPED REVISION / SQL QUOTE / STOCK INTEGRITY PASSED (DISPOSABLE)';

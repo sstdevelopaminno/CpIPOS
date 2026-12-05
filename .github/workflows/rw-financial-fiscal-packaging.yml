@@ -1,0 +1,44 @@
+name: RW financial and fiscal migration packaging (no database)
+on:
+  push:
+    branches: [rw/production-migration-packaging-20261205]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rw-fiscal-packaging-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  payload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify registered exact CLI-generated dormant payloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOST PGHOSTADDR PGDATABASE PGSERVICE PGPASSWORD
+          a3=supabase/migrations/20261205112954_rw_financial_foundation_dormant.sql
+          a4=supabase/migrations/20261205112955_rw_fiscal_foundation_dormant.sql
+          test "$(git ls-files 'supabase/migrations/*_rw_financial_foundation_dormant.sql' | wc -l)" = 1
+          test "$(git ls-files 'supabase/migrations/*_rw_fiscal_foundation_dormant.sql' | wc -l)" = 1
+          { echo 'begin;'; cat docs/sql/release/rw-financial-foundation-dormant-draft.sql; echo 'commit;'; } | cmp - "$a3"
+          { echo 'begin;'; cat docs/sql/release/rw-fiscal-foundation-dormant-draft.sql; echo 'commit;'; } | cmp - "$a4"
+          printf '%s  %s\n' '95c46400278a7511c12a71cfc637d6698dcb0466462ac7915bcc8421bccda6ba' "$a3" | sha256sum -c -
+          printf '%s  %s\n' '84f55b0386e9432df4cadbfe5c6a45adb6af28a1f86884351ef61d8f475e6da0' "$a4" | sha256sum -c -
+          # CLI provenance: 47514720151, job 145657632482. No apply or activation.
+          echo "RW_REGISTERED_DORMANT_PAYLOADS_VERIFIED $(git rev-parse HEAD)"
+      - name: Verify registered A5 exact CLI-generated recovery payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          a5=supabase/migrations/20261205144724_rw_recovery_rpc_dormant.sql
+          test "$(git ls-files 'supabase/migrations/*_rw_recovery_rpc_dormant.sql' | wc -l)" = 1
+          { echo 'begin;'; cat docs/sql/release/rw-recovery-rpc-dormant-draft.sql; echo 'commit;'; } | cmp - "$a5"
+          printf '%s  %s\n' '4947e1e528bcfc5a467c2cd5cc6f8ed75abe738adf10cdecc2386a0e9df60630' "$a5" | sha256sum -c -
+          # CLI provenance: 47532460491, job 145712467261.
+          echo 'RW_A5_REGISTERED_EXACT_PAYLOAD_VERIFIED'

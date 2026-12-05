@@ -23,7 +23,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/pay/route.ts",
-      "blob": "d2b2fd120e9429aa9f30a0990227054672f96cab"
+      "blob": "02c56e51dd41ba9f03f141e81023a87893dbb119"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payment-notice/route.ts",
@@ -43,7 +43,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
-      "blob": "025c1566933c2a5fe6f41fb6085cd5000240a83b"
+      "blob": "2ddd44225212e4f19d17cd9e29af60aadf894f34"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/slip-verify/route.ts",
@@ -358,8 +358,20 @@
       "blob": "b1bd8adb07b6af2a49058da52895f119ab4fc64b"
     },
     {
+      "path": "apps/backoffice-web/src/lib/printing/optical-closed-shift-snapshot.ts",
+      "blob": "379b6435b8027650f3e09807858fe7f44bceb21e"
+    },
+    {
       "path": "apps/backoffice-web/src/lib/printing/optical-runtime-printer-binding.ts",
       "blob": "8dcf836f55d7fae8d934f39a432005758ae69ea7"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/optical-shift-print-service.ts",
+      "blob": "fe1027f2bca3440b95e21bb06c3ea8b3ba50cabb"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/optical-shift-slip.ts",
+      "blob": "d914c70f071a367efcdfbe946cd55d3a1d1da7d0"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-work-order-print-client.ts",
@@ -458,6 +470,14 @@
       "blob": "c051c2a763d3e08e400625246378c4fd63757bcc"
     },
     {
+      "path": "apps/backoffice-web/src/lib/printing/rw-committed-receipt.ts",
+      "blob": "e0de28a2e45363c0081beb3f1b4c81b209f53c29"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/rw-document-queue-candidate.ts",
+      "blob": "a902bee7e6d30b354341a0848dfd3700d11c66ca"
+    },
+    {
       "path": "apps/backoffice-web/src/lib/printing/rw-thermal-layout.ts",
       "blob": "cf4faa5600b3dccf3a4c0ba80efa05439048dcd5"
     },
@@ -518,6 +538,10 @@
       "blob": "820ca805ed430fd8b7a1d5c023f5557d924a30c8"
     },
     {
+      "path": "apps/backoffice-web/src/lib/server/rw-legacy-write-fence.ts",
+      "blob": "147836edf1334bbb411c52f04c79631f1599ff5a"
+    },
+    {
       "path": "apps/backoffice-web/src/lib/services/kitchen-routing-service.ts",
       "blob": "8f8edac3127eb123248b296929f913dcbc51992f"
     },
@@ -528,6 +552,10 @@
     {
       "path": "apps/backoffice-web/src/lib/table-qr-ordering.ts",
       "blob": "aabaa49a00170104d4a91255f0f81036222163f4"
+    },
+    {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/HtmlReceiptRasterizer.kt",
+      "blob": "97716f2f420a048cc0e934daaca5dbc0b8a8badf"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/MainActivity.kt",
@@ -546,6 +574,10 @@
       "blob": "81370af9094daf45342d3a1ba6c3d59b299c9952"
     },
     {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",
+      "blob": "3cc0928fe3bbc5c060c8c29101fbb55db8a7cb1e"
+    },
+    {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/LocalPrintBridge.cs",
       "blob": "37a4b03889e836539ff60103d6593e535419a1bd"
     },
@@ -560,26 +592,6 @@
     {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/WarmHtmlReceiptPrinter.cs",
       "blob": "960ba3b469f8a9ba182ce3bfe689186687d5d0ba"
-    },
-    {
-      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/HtmlReceiptRasterizer.kt",
-      "blob": "97716f2f420a048cc0e934daaca5dbc0b8a8badf"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/optical-shift-print-service.ts",
-      "blob": "fe1027f2bca3440b95e21bb06c3ea8b3ba50cabb"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/optical-shift-slip.ts",
-      "blob": "d914c70f071a367efcdfbe946cd55d3a1d1da7d0"
-    },
-    {
-      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",
-      "blob": "3cc0928fe3bbc5c060c8c29101fbb55db8a7cb1e"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/optical-closed-shift-snapshot.ts",
-      "blob": "379b6435b8027650f3e09807858fe7f44bceb21e"
     }
   ]
 }

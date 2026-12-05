@@ -1,3 +1,4 @@
+import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { PaymentMethod } from "@pos/shared-types";
 import { after } from "next/server";
@@ -88,6 +89,8 @@ export async function POST(req: Request) {
   try {
     const scope = await requirePosSession();
     requirePermission(scope, "receipts:view");
+    const rwFence=await checkRwLegacyWriteFence(scope.session.tenant_id,scope.session.branch_id);
+    if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
     const devicePolicy = await loadPosRuntimeDevicePolicyForSession(scope.session);
     if (devicePolicy.block_sales) {
       const response = fail(devicePolicy.reason_code ?? "pos_device_unavailable", getDevicePolicyBlockMessage(devicePolicy), 423);

@@ -1,3 +1,4 @@
+import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import crypto from "node:crypto";
 import { after, NextResponse } from "next/server";
 import { getCurrentLanguage } from "@/lib/i18n";
@@ -33,6 +34,8 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
   try {
     const scope = await requirePosSession();
     requirePermission(scope, "sale:create");
+    const rwFence=await checkRwLegacyWriteFence(scope.session.tenant_id,scope.session.branch_id);
+    if(rwFence)return NextResponse.json({data:null,error:{code:rwFence.code,message:rwFence.message}},{status:rwFence.status});
     const { shift } = await requireActiveShift(scope);
     await requireTenantFeature(scope.session.tenant_id, "core_pos_sales", scope.session.branch_id);
     const { orderId: rawOrderId } = await context.params;

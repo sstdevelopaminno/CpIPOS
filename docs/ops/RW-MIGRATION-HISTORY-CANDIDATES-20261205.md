@@ -1,0 +1,275 @@
+# RW migration history reconciliation candidates — 2026-12-05
+
+Source: live CpiPOS-001 migration metadata (versions and names only), exact Git tree a73d463e2d84b548fbd0a2041401c595135d38bd. No customer rows or migration statements were retrieved. This inventory is diagnostic, not a migration repair plan.
+
+- Primary versions: 391; Git versions: 277; shared version IDs: 176.
+- Unmatched by version: 215 Primary, 101 Git.
+- Exact migration name matches despite different version IDs: 60 Primary versions, 59 distinct Git files. Some names repeat. NOT verified SQL equivalent.
+- Remaining without exact-name candidate: 155 Primary, 42 Git.
+- Do not rename, repair, replay or mark migrations applied from this table. Compare actual approved SQL and resulting object definitions, permissions, constraints and transaction invariants in isolation. Keep production history gate blocked until reconciled or an independently reviewed schema-only baseline is established.
+
+| Primary version | Name | Git candidate filename |
+|---|---|---|
+| 20260809152005 | kitchen_routing_print_foundation | 20260809022000_kitchen_routing_print_foundation.sql |
+| 20260809152023 | kitchen_order_event_triggers | 20260809022200_kitchen_order_event_triggers.sql |
+| 20260809152050 | kitchen_config_queue_functions | 20260809030000_kitchen_config_queue_functions.sql |
+| 20260809152132 | print_execution_queue_hardening | 20260809033000_print_execution_queue_hardening.sql |
+| 20260810034704 | remove_legacy_create_pos_order_tx_overload | 20260810031505_remove_legacy_create_pos_order_tx_overload.sql |
+| 20260810043342 | fix_pos_order_tx_ambiguous_columns | 20260810040401_fix_pos_order_tx_ambiguous_columns.sql |
+| 20260810064458 | register_primary_table_qr_object_routes | 20260810064000_register_primary_table_qr_object_routes.sql |
+| 20260810070846 | fix_kitchen_enqueue_zone_conflict | 20260810065000_fix_kitchen_enqueue_zone_conflict.sql |
+| 20260810111134 | table_order_concurrency_dinein_sync | 20260810075709_table_order_concurrency_dinein_sync.sql |
+| 20260810111904 | fix_cancel_empty_bill_order_status | 20260810112000_fix_cancel_empty_bill_order_status.sql |
+| 20260810190217 | remove_retired_package_runtime_assignments | 20260811022000_remove_retired_package_runtime_assignments.sql |
+| 20260811074906 | product_media_v1 | 20260811072000_product_media_v1.sql |
+| 20260811150112 | table_qr_customer_ingredient_selection | 20260811143000_table_qr_customer_ingredient_selection.sql |
+| 20260811182713 | printer_device_registry_v2 | 20260812012000_printer_device_registry_v2.sql |
+| 20260811200350 | allow_test_printer_device_command | 202608120001_allow_test_printer_device_command.sql |
+| 20260813185401 | kds_release_status_and_pos_decoupling | 202608140140_kds_release_status_and_pos_decoupling.sql |
+| 20260816211658 | add_kitchen_branch_role | 202608170001_add_kitchen_branch_role.sql |
+| 20260817072131 | prioritize_cash_drawer_print_claim | 202608170002_prioritize_cash_drawer_print_claim.sql |
+| 20260817080927 | fix_dine_in_cancelled_item_quantity | 202608170003_fix_dine_in_cancelled_item_quantity.sql |
+| 20260817080940 | fix_dine_in_cancelled_item_quantity | 202608170003_fix_dine_in_cancelled_item_quantity.sql |
+| 20260817093030 | finalize_dine_in_kitchen_on_terminal | 20260817163000_finalize_dine_in_kitchen_on_terminal.sql |
+| 20260817093426 | guard_terminal_dine_in_kitchen_tickets | 20260817164000_guard_terminal_dine_in_kitchen_tickets.sql |
+| 20260818041741 | fg0003_table_qr_toppings | 20260818043000_fg0003_table_qr_toppings.sql |
+| 20260821173951 | pos_shift_table_bill_terminal_safety | 20260822004000_pos_shift_table_bill_terminal_safety.sql |
+| 20260821174238 | fix_replace_queued_dine_in_order_tx | 20260822004500_fix_replace_queued_dine_in_order_tx.sql |
+| 20260821192447 | pos_payment_financial_invariant | 20260822020000_pos_payment_financial_invariant.sql |
+| 20260821192515 | print_agent_durable_retry_backoff | 20260822021000_print_agent_durable_retry_backoff.sql |
+| 20260821192525 | product_active_bill_deactivation_guard | 20260822022000_product_active_bill_deactivation_guard.sql |
+| 20260822161129 | table_lifecycle_move_and_paid_cleanup | 20260822143729_table_lifecycle_move_and_paid_cleanup.sql |
+| 20260823163459 | prevent_duplicate_kitchen_enqueue_for_new_pos_items | 20260823164000_prevent_duplicate_kitchen_enqueue_for_new_pos_items.sql |
+| 20260823201558 | fg0003_qr_pos_review_lifecycle | 202608240001_fg0003_qr_pos_review_lifecycle.sql |
+| 20260824015310 | fg0003_close_pending_qr_on_terminal_table_session | 20260824015110_fg0003_close_pending_qr_on_terminal_table_session.sql |
+| 20260824035309 | fg0003_qr_order_timeline_7d | 20260824104500_fg0003_qr_order_timeline_7d.sql |
+| 20260824035428 | fg0003_qr_timeline_trigger_security | 20260824105500_fg0003_qr_timeline_trigger_security.sql |
+| 20260824035559 | fg0003_qr_timeline_skip_internal_review | 20260824110000_fg0003_qr_timeline_skip_internal_review.sql |
+| 20260824171831 | fg0003_cancelled_order_print_claim_guard | 202608240002_fg0003_cancelled_order_print_claim_guard.sql |
+| 20260825093052 | pos_tax_invoice_routed_print_compat | 20260825162500_pos_tax_invoice_routed_print_compat.sql |
+| 20260911160411 | mdm_android_1023_web_production | 20260911184500_mdm_android_1023_web_production.sql |
+| 20260911160629 | mdm_rls_and_function_search_path_hardening | 20260911160645_mdm_rls_and_function_search_path_hardening.sql |
+| 20260913141412 | add_product_trash_metadata | 202609131410_add_product_trash_metadata.sql |
+| 20260913174410 | bundle_products_growth_feature | 202609140001_bundle_products_growth_feature.sql |
+| 20260914054018 | table_qr_order_kitchen_controls | 20260914121000_table_qr_order_kitchen_controls.sql |
+| 20260914063500 | add_updated_by_to_pos_notification_settings | 20260914133000_add_updated_by_to_pos_notification_settings.sql |
+| 20260916181120 | mdm_phase2_transport_hardening | 20260914134500_mdm_phase2_transport_hardening.sql |
+| 20260926191421 | subscription_receipt_annotations | 20260927023000_subscription_receipt_annotations.sql |
+| 20260928081359 | sales_retention_archive_pipeline | 20260928190000_sales_retention_archive_pipeline.sql |
+| 20260928091752 | custom_package_commercial_controls | 20260928210000_custom_package_commercial_controls.sql |
+| 20260929121423 | pos_ai_openai_conversation_links | 20260929183000_pos_ai_openai_conversation_links.sql |
+| 20260929153823 | pos_ai_usage_quota | 20260929224000_pos_ai_usage_quota.sql |
+| 20260929153915 | pos_ai_usage_summary_rpc | 20260929224500_pos_ai_usage_summary_rpc.sql |
+| 20260929154551 | pos_ai_it_usage_rpcs | 20260929225000_pos_ai_it_usage_rpcs.sql |
+| 20260929231038 | one_time_manager_pin_approvals | 20260930062000_one_time_manager_pin_approvals.sql |
+| 20260930062519 | cpipos_ai_chat_rooms_retention | 20260930133000_cpipos_ai_chat_rooms_retention.sql |
+| 20260930082201 | cpipos_ai_document_vault | 20260930143000_cpipos_ai_document_vault.sql |
+| 20260930082522 | cpipos_ai_document_tenant_usage_rpc | 20260930144500_cpipos_ai_document_tenant_usage_rpc.sql |
+| 20261002041300 | ai_addon_paid_monthly_topups | 20261002043000_ai_addon_paid_monthly_topups.sql |
+| 20261015102054 | optical_schema_only_qa_disabled | 20261015091500_optical_schema_only_qa_disabled.sql |
+| 20261025084959 | native_pos_fcm_device_registrations | 20261025070000_native_pos_fcm_device_registrations.sql |
+| 20261107105940 | atomic_queued_pos_cancel_restore_stock | 20261107173000_atomic_queued_pos_cancel_restore_stock.sql |
+| 20261107173430 | platform_news_posts_user_reads_storage | 20261108003500_platform_news_posts_user_reads_storage.sql |
+
+## Remaining Primary versions (no exact-name candidate)
+
+- 20260716023955 create_mobile_push_subscriptions
+- 20260725114923 desktop_offline_sync
+- 20260810165646 kitchen_item_lifecycle_and_payment_gate
+- 20260810173210 fix_kitchen_enqueue_conflict_target
+- 20260810173416 fix_table_qr_output_variable_conflicts
+- 20260813083307 kitchen_k1_foundation_20260812192703
+- 20260813084026 kitchen_k1_dispatch_routing_functions_20260812192703
+- 20260813173906 fix_kitchen_enqueue_queue_no_ambiguity
+- 20260813174113 fix_kitchen_ticket_items_conflict_ambiguity
+- 20260813191811 fix_kitchen_add_delta_quantity
+- 20260813191859 batch_pos_order_items_for_single_kitchen_round
+- 20260813194803 safe_failed_print_job_requeue
+- 20260814194456 db_io_hot_path_indexes
+- 20260815071227 temporary_enable_http_for_it_admin_bootstrap
+- 20260815071328 temporary_disable_http_after_it_admin_bootstrap
+- 20260817081312 harden_dine_in_cancelled_item_quantity
+- 20260822100150 stabilize_pos_order_financial_snapshot_20260822
+- 20260823202916 fg0003_close_generated_qr_review_child_event
+- 20260823203338 fg0003_mark_internal_qr_review_child_nonpending
+- 20260825130010 fix_completed_payment_replay_idempotency
+- 20260825132743 hotfix_pos_payment_existing_full_payment_replay
+- 20260828094706 retire_trial_business_data_plane_autopromotion
+- 20260828174600 it_store_provisioning_p0
+- 20260828183108 it_database_metrics_rpc
+- 20260913045308 enable_http_extension_for_owner_recovery
+- 20260913050519 enable_pg_net_for_owner_recovery
+- 20260913050706 disable_pg_net_after_owner_recovery
+- 20260913121639 allow_product_media_fallback_content_types
+- 20260913122028 harden_product_channel_price_audit_refs
+- 20260913122303 allow_product_media_storage_fallback_mime_types
+- 20260913123040 allow_product_deactivation_with_active_bills
+- 20260917145759 desktop_license_control_plane
+- 20260917145904 desktop_license_sales_reporting_views
+- 20260917150044 desktop_license_device_authorization_flag
+- 20260917165956 desktop_license_mdm_sales_modes_v030
+- 20260917174206 desktop_cloud_backup_commercial_flow
+- 20260917175314 desktop_cloud_backup_fk_indexes
+- 20260917181837 desktop_cloud_archive_retention_lifecycle
+- 20260917182444 lock_down_cloud_lifecycle_rpcs
+- 20260918095157 add_cpipos_license_signing_key_vault_rpc
+- 20260918095537 prefer_cpipos_license_signing_seed_vault
+- 20260920132544 store_registration_requests
+- 20260924123222 it_tenant_cascade_delete
+- 20260924131645 prepaid_trial_handoff
+- 20260924145704 tenant_pos_menu_policies
+- 20260925045231 cpipos_protect_primary_owner_and_self_role_escalation
+- 20260925045630 cpipos_guard_direct_owner_role_mutations
+- 20260925050028 limit_internal_trigger_function_execute_to_service_role
+- 20260925050243 deny_inactive_users_in_tenant_and_role_access_helpers
+- 20260925051254 index_tenant_primary_owner_reference
+- 20260925062307 it_communication_settings
+- 20260925065733 it_billing_identity_settings
+- 20260925073316 subscription_open_request_guard
+- 20260925073321 subscription_private_evidence
+- 20260926054545 platform_emergency_broadcast
+- 20260926062525 public_company_emergency_broadcast_read
+- 20260926162621 subscription_settlement_receipts
+- 20260926164053 retire_legacy_paid_activation
+- 20260927015416 customer_email_delivery
+- 20260927032837 it_email_footer_settings
+- 20260928035726 it_system_user_soft_delete
+- 20260928061025 support_chat_phase1_notification_heads
+- 20260928061815 support_chat_phase1_bridge_signer
+- 20260928063404 support_chat_heads_policy_cleanup
+- 20260929053021 add_it_manual_incidents
+- 20260929080159 sync_device_command_allowlist_for_remote_printer_discovery
+- 20260930031659 business_package_catalog_20260930
+- 20260930032311 internal_demo_ai_entitlement_20260930
+- 20261002041522 growth_ai_addon_token_allowance
+- 20261003092534 retention_v2_bangkok_and_operational_cleanup
+- 20261003093413 operational_cleanup_preserve_active_print_attempts
+- 20261003094555 operational_cleanup_exact_preview
+- 20261003102908 it_retention_maintenance_overview
+- 20261003103713 retention_cleanup_supporting_indexes
+- 20261003153719 daily_sales_summary_email_system
+- 20261003155247 daily_sales_email_operations_index
+- 20261003160440 daily_sales_email_preview_and_test
+- 20261004072903 line_support_gateway_identity
+- 20261006053425 restrict_settle_ai_addon_payment_execute
+- 20261006072326 customer_portal_phase2_reports_staff
+- 20261006145457 customer_portal_pos_admin_crud_parity
+- 20261006150624 customer_portal_pos_admin_parity_fix
+- 20261006150832 customer_portal_pos_admin_helper_lockdown
+- 20261006152300 customer_portal_pos_admin_phase2
+- 20261006153731 customer_portal_pos_admin_phase2_pairing_hardening
+- 20261007060917 customer_portal_pos_admin_phase4_remote_print_fix
+- 20261007071930 subscription_due_state_and_reminders
+- 20261007072726 customer_portal_billing_due_state
+- 20261007073010 subscription_due_state_suspend_guard
+- 20261007073703 subscription_reminder_worker_privileges
+- 20261007080539 contract_billing_period_sync
+- 20261007080817 contract_billing_period_immutable_overlay
+- 20261007090841 subscription_billing_lifecycle_v2
+- 20261007090958 subscription_settlement_auto_cycle
+- 20261007091711 subscription_settlement_auto_cycle
+- 20261007092011 subscription_reminder_review_guard
+- 20261007095014 subscription_billing_automation_v3
+- 20261007152015 pos_runtime_stability_session_shift_20261007
+- 20261007152544 subscription_retention_it_confirmation_policy_20261007
+- 20261007153311 tenant_deletion_review_confirmation_guard_20261007
+- 20261007153344 mdm_release_device_owner_command_20261007
+- 20261007160844 pos_runtime_stability_remove_db_cron_20261007
+- 20261007161955 subscription_retention_deletion_review_v2_20261007
+- 20261007162401 it_support_tenant_delete_guard_20261007
+- 20261007165444 normalize_emergency_broadcast_window_20261007
+- 20261008221616 settlement_reuse_canonical_open_billing_cycle
+- 20261011034843 operational_cleanup_all_safeupdate_guard
+- 20261013142129 customer_portal_custom_explicit_menu_policy_20261013
+- 20261013153105 customer_portal_it_internal_qa_access_20261013
+- 20261014052233 optical_customer_exam_history_20261014
+- 20261014062809 pos_sales_currency_snapshot_on_order_insert
+- 20261015170129 custom_optical_branch_branding_crm_access_20261015
+- 20261017172521 custom_optical_atomic_finance_v1_20261018
+- 20261018162858 it_custom_proposed_billing_interval_20261018
+- 20261018165529 package_catalog_versions_tenant_addon_proposals_20261018
+- 20261018173434 support_chat_heads_auth_uid_initplan_20261019
+- 20261018173443 billing_period_end_date_search_path_20261019
+- 20261019164600 optical_stock_adjustment_audit_v1_20261019
+- 20261019164626 optical_pos_paid_sale_atomic_deduction_20261019
+- 20261020053058 optical_manage_work_order_guarded_v1_20261020
+- 20261020073044 optical_open_deposit_due_date_v1_20261020
+- 20261020073051 optical_work_order_manager_pin_v2_20261020
+- 20261020073441 optical_pickup_date_local_noon_fix_20261020
+- 20261020084159 optical_stable_document_numbers_v1_20261020
+- 20261020084205 optical_printer_work_order_purpose_20261020
+- 20261020112455 restrict_optical_document_trigger_exec_20261020
+- 20261020162656 subscription_it_manual_review_without_timeout_20261020
+- 20261020162714 subscription_it_manual_review_without_timeout_20261020
+- 20261021020340 optical_custom_daily_shift_auto_close_worker_20261021
+- 20261021024425 optical_manager_pin_bcrypt_variant_compatible_20261021
+- 20261021052404 subscription_due_state_manual_review_no_timeout_20261021
+- 20261021060252 custom_explicit_it_provisioning_limits_20261021
+- 20261021061415 custom_it_operational_provisioning_limits_20261021
+- 20261021064714 it_custom_settlement_preserve_approved_limits_20261021
+- 20261027030936 tenant_android_developer_options_security_policy_20261027
+- 20261106102912 tenant_deletion_complete_cross_plane_cleanup
+- 20261106103529 remove_authenticated_tenant_deletion_verifier_rpc
+- 20261108005638 store_registration_support_alerts_20261108
+- 20261113221628 paid_grace_month_and_recovery_mail_policy
+- 20261113222401 it_settle_overdue_support_required_paid_cycles
+- 20261113223155 paid_suspension_notice_requires_actual_lock
+- 20261114021924 paid_two_unpaid_months_grace_and_thirty_day_retention
+- 20261114091435 it_tenant_delete_review_gate_and_command_fence_20261114
+- 20261114091503 review_suspended_tenants_after_retention_20261114
+- 20261114091506 it_tenant_communications_cleanup_journal_20261114
+- 20261114091510 preserve_confirmed_offboarding_lock_during_billing_20261114
+- 20261114093829 harden_internal_sales_summary_worker_exec_privileges
+- 20261118064426 finance_receipt_append_only_revisions_20261118
+- 20261120214714 store_registration_marketing_attribution_20261121
+- 20261125062054 cpipos_targeted_sync_foreign_key_indexes
+- 20261125063155 audit_system_actor_integrity
+- 20261127040113 recycling_cashier_document_time
+- 20261128073239 public_company_news
+- 20261129145850 preserve_same_package_sales_modes_on_settlement
+- 20261203024550 optical_rpc_identity_guard_20261203
+
+## Remaining Git files (no exact-name candidate)
+
+- 202607220001_product_trash_soft_delete.sql
+- 202607220002_product_modifiers.sql
+- 20260810235500_canonical_package_catalog_starter_growth_custom.sql
+- 20260812192703_kitchen_k1_foundation.sql
+- 20260814004000_fix_kitchen_enqueue_output_ambiguities.sql
+- 20260818170516_trial_temp_chaos_recovery_harness_enable.sql
+- 20260818170819_trial_temp_chaos_dblink_enable.sql
+- 20260818171221_trial_fix_expired_print_lease_status_cast.sql
+- 20260818171535_trial_temp_chaos_recovery_harness_disable.sql
+- 20260822012439_advisor_fk_indexes_rls_policy_debt.sql
+- 20260822020331_kitchen_qr_line_cancel_sync.sql
+- 20260822025619_table_qr_payload_dedupe_and_pos_table_autosend.sql
+- 20260822033000_pos_midnight_recovery.sql
+- 20260912181500_expand_device_command_allowlist.sql
+- 20260914022721_enforce_bundle_item_integer_quantity.sql
+- 20260914040000_custom_bundle_products_entitlement.sql
+- 20260928183000_support_chat_phase1_heads.sql
+- 20260928184000_support_chat_bridge_signer.sql
+- 20260929012000_support_push_notifications.sql
+- 20260929024000_subscription_runtime_realtime.sql
+- 20260930090000_business_package_catalog.sql
+- 20260930093500_internal_demo_ai_entitlement.sql
+- 20261007223000_pos_runtime_stability_session_shift.sql
+- 20261007224000_mdm_release_device_owner_command.sql
+- 20261014120000_optical_customer_exam_history.sql
+- 20261014130000_pos_sales_currency_snapshot.sql
+- 20261018001500_custom_optical_atomic_finance_v1.sql
+- 20261019010000_support_chat_heads_auth_uid_initplan.sql
+- 20261019011000_billing_period_end_date_search_path.sql
+- 20261019211500_optical_stock_adjustment_audit_v1.sql
+- 20261019223000_optical_pos_paid_sale_atomic_deduction.sql
+- 20261020130000_optical_manage_work_order_guarded_v1.sql
+- 20261020180000_optical_open_deposit_due_date_v1.sql
+- 20261020181000_optical_work_order_manager_pin_v2.sql
+- 20261020182000_optical_pickup_date_local_noon_fix.sql
+- 20261020200000_optical_stable_document_numbers_v1.sql
+- 20261020201000_optical_printer_work_order_purpose.sql
+- 20261020202000_restrict_optical_document_trigger_exec.sql
+- 20261021090000_optical_daily_shift_auto_close_worker.sql
+- 20261021180000_optical_manager_pin_bcrypt_compat.sql
+- 20261027033000_tenant_android_developer_options_security_policy.sql
+- 20261118070000_finance_receipt_append_only_revisions.sql

@@ -1,3 +1,4 @@
+import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { OrderType } from "@pos/shared-types";
 import { FeatureGateError, requireTenantFeature } from "@/lib/feature-gate";
@@ -1116,6 +1117,8 @@ export async function POST(req: Request) {
   const startedAt = Date.now();
   try {
     const { auth, devicePolicy, scope } = await requireSalesSessionContext("sales:enter");
+    const rwFence=await checkRwLegacyWriteFence(scope.session.tenant_id,scope.session.branch_id);
+    if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
     if (devicePolicy.block_sales) {
       const response = fail(devicePolicy.reason_code ?? "pos_device_unavailable", getDevicePolicyBlockMessage(devicePolicy), 423);
       response.headers.set("x-pos-sales-device-status", devicePolicy.status);

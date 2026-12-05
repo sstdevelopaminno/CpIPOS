@@ -1,0 +1,9 @@
+# RW isolated schema provisioning evidence — 2026-12-05 ICT
+
+Decision: HOLD production; do not repair migration history or activate any tenant.
+- Primary production main a73d463e2d84b548fbd0a2041401c595135d38bd; packaging source 7f30975efa158b81131fe1bad88e69da028cfdee.
+- Live inventory captured from read-only Supabase list_migrations (391 unique versions); immutable inventory commit 8654591575fcdd725823dab880418539de69e637.
+- GitHub directory at exact main: 277 versions; 176 common, 215 live-only versions, 101 Git-only versions, zero duplicate Git versions. This is a version-set comparison, not proof of SQL equivalence. Do not rename, replay, or repair any migration solely by name.
+- Exact workflow commit 9fb5a7f75ecf60326749566a10f124a0017c7bdc. Actions run https://github.com/sstdevelopaminno/CpIPOS/actions/runs/47482809143 completed failure, job 145557469443. Log: PRIMARY_VERSIONS=391 GIT_VERSIONS=277 MISSING=215 EXTRA=101 DUPLICATE=0; RW_SCHEMA_HISTORY_DIVERGENCE: local replay blocked. Checkout passed. No DB provisioned by this workflow.
+- Hosted disposable branch request refused by provider pending cost consent. No branch created. Communications is not a rehearsal target. Local execution environment lacks PostgreSQL/Docker. No production migration, flags, routing, data, or app deployment changed in this continuation.
+- Preferred next path: authorize schema-only isolated branch or supply a securely restored schema-only local clone; verify target is not Primary or Communications and has no customer data, reconcile metadata/fingerprints against exact current Primary, run A1/A2 rollback-only rehearsal, then separate canonical procurement/AR/AP/VAT/GL deltas and cross-mode tests. Do not treat an isolated branch as equivalent merely because it exists. No pilot until remaining release gates pass.

@@ -1,0 +1,171 @@
+{
+  "scope": "15 existing RW relations; deterministic C collation ordering; catalog metadata hashes only, not full schema",
+  "productionCommit": "a73d463e2d84b548fbd0a2041401c595135d38bd",
+  "relations": [
+    {
+      "name": "rw_ap_payment_proposals",
+      "present": true,
+      "column_md5": "f31dd05a7ca0cb899ffbb29f693c20b0",
+      "constraint_md5": "c6c75eafb914b12ec12d99a65582520b",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "5a97df26261e1ca48edf6c94d75bda5b",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_live_branch_release",
+      "present": true,
+      "column_md5": "781223114bbffc173c8dc3d789fc0370",
+      "constraint_md5": "b8f9354d9ebbc5772547e2c6cacbf5bf",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "5a97df26261e1ca48edf6c94d75bda5b",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_purchase_order_lines",
+      "present": true,
+      "column_md5": "995c5e65a10705b6635cb3fb338628c0",
+      "constraint_md5": "ddddf3d8bf79f923ad5b1c5467998489",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "8f33e29a58d1dc28a222f9c579ea5fbb",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_purchase_orders",
+      "present": true,
+      "column_md5": "d6a24627c76be3f65e6c82ec1ac91758",
+      "constraint_md5": "f8ea10d872ca2b388fd908c04b3657be",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "055c82dd90c63f4ef33e4f342d2dd6fb",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_purchase_receipt_events",
+      "present": true,
+      "column_md5": "6f9f56410cb76cc414c420ef1e317c96",
+      "constraint_md5": "9b87b2db9fac4ac85a980db8b9861739",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "e0a1891f95ab98daa78e4c603b42f12b",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_supplier_invoice_receipts",
+      "present": true,
+      "column_md5": "7654ffa7e6033fd4ff4655550b946af2",
+      "constraint_md5": "e3a9c4a3e2c997687746136783e2289b",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "5a97df26261e1ca48edf6c94d75bda5b",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "present": true,
+      "column_md5": "6b1a1f75a1450097e9f75387382d2adc",
+      "constraint_md5": "73706bab402138bc09a345bc434a9c7f",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "5a97df26261e1ca48edf6c94d75bda5b",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_suppliers",
+      "present": true,
+      "column_md5": "69778b8e5e9cde395a08151406f3fcb0",
+      "constraint_md5": "075c2614bb97f2d0cd08f70ab641baca",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "8f33e29a58d1dc28a222f9c579ea5fbb",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "present": true,
+      "column_md5": "e975e3d6c09e21f76a9b5b54095205d0",
+      "constraint_md5": "29c951788c6dd5c7fa77d9969ea4d3c4",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "055c82dd90c63f4ef33e4f342d2dd6fb",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_warehouse_balances",
+      "present": true,
+      "column_md5": "b2447a1dba1892666a88c08a7bff06ee",
+      "constraint_md5": "ec27aa70115a4ea38ae5eab406563e29",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "055c82dd90c63f4ef33e4f342d2dd6fb",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_warehouse_commands",
+      "present": true,
+      "column_md5": "5628eee73f9558b1622ed8f754eb2dbd",
+      "constraint_md5": "187ebe802a6cec3c1c750a298c001074",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "e0a1891f95ab98daa78e4c603b42f12b",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_warehouse_ledger",
+      "present": true,
+      "column_md5": "9f5b6dbdcccc302b77650a529ffe1565",
+      "constraint_md5": "1b3b570409796be7cea87155c83fe17c",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "e0a1891f95ab98daa78e4c603b42f12b",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "present": true,
+      "column_md5": "21bc0c8c9e547e9db3790892f09861ba",
+      "constraint_md5": "63db78c70142cf12d91bc64854cec60a",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "8f33e29a58d1dc28a222f9c579ea5fbb",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_warehouse_transfers",
+      "present": true,
+      "column_md5": "14c947f1d4057da29faf1f65970b808b",
+      "constraint_md5": "8286ba2bac81b1420d4a332ca0607adb",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "8f33e29a58d1dc28a222f9c579ea5fbb",
+      "rls": true,
+      "force_rls": false
+    },
+    {
+      "name": "rw_warehouses",
+      "present": true,
+      "column_md5": "8a191d4b76e5e612aadfff907d73333b",
+      "constraint_md5": "f9fe50f739a7df8260ba373728567a16",
+      "policy_md5": "d751713988987e9331980363e24189ce",
+      "trigger_md5": "d751713988987e9331980363e24189ce",
+      "acl_md5": "8f33e29a58d1dc28a222f9c579ea5fbb",
+      "rls": true,
+      "force_rls": false
+    }
+  ]
+}
