@@ -589,8 +589,23 @@ jobs:
               assert result.get("message")==message,"Unexpected full native refund rejection"
           def clean():
               return sql(f"select not exists(select 1 from public.rw_fiscal_approval_consumption_fixture_v1 where request_id='{req}') and not exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id='{req}') and not exists(select 1 from public.finance_accounting_journals where id='{journal}') and not exists(select 1 from public.rw_native_vat_evidence_candidate_v1 where finance_request_key='{refund}') and (select quantity_on_hand=0 from public.ingredients where id='00000000-0000-0000-0000-000000000051');")=="t"
-          request(execute,data=payload,expected=(401,403))
-          request(execute,key=service,data=payload,expected=(401,403))
+          # Schema reload is asynchronous; first prove the authorized route is present.
+          # The probe is a business-denied request before any approval exists, never a successful write.
+          wrapper_sig="public.rw_auth_uat_full_refund(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text)"
+          assert sql(f"select has_function_privilege('authenticated','{wrapper_sig}','execute') and not has_function_privilege('anon','{wrapper_sig}','execute') and not has_function_privilege('service_role','{wrapper_sig}','execute');")=="t"
+          for attempt in range(30):
+              response=request(execute,token=owner_token,data=payload,expected=(400,403,404))
+              if response.get("message")=="RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED":
+                  break
+              assert response.get("code")=="PGRST202","Unexpected readiness rejection"
+              time.sleep(.5)
+          else:
+              raise AssertionError("Authorized refund RPC did not enter PostgREST schema cache")
+          # An inaccessible RPC may be hidden by the gateway; require a specific
+          # denial code and independently prove the same signature works for the authorized role.
+          for key in (anon,service):
+              response=request(execute,key=key,data=payload,expected=(401,403,404))
+              assert response.get("code") in ("42501","PGRST202"),"Unexpected unauthorized RPC response"
           reject(payload,"RW_AUTH_UAT_OWNER_REQUIRED",token)
           reject(payload,"RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED")
           assert clean()
