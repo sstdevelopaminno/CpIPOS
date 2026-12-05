@@ -936,22 +936,16 @@ jobs:
           po,receipt,invoice,other_branch=[str(uuid.uuid4()) for _ in range(4)]
           day=datetime.now(ZoneInfo("Asia/Bangkok")).date()
           due=day+timedelta(days=30)
-          # Expose only temporary UAT shims; invoke unchanged private entry points.
+          # Install exact public API wrappers, still ungranted by default.
+          api_source=(workspace/"docs/sql/release/rw-ap-operational-api.sql").read_text()
+          sql(api_source)
+          assert sql("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname like 'rw_ap_api_%' and (has_function_privilege('authenticated',p.oid,'EXECUTE') or has_function_privilege('service_role',p.oid,'EXECUTE') or has_function_privilege('anon',p.oid,'EXECUTE'));")=="0"
+          # Explicit grants ONLY in disposable local UAT, never in the release file.
           sql("""
-          create function public.rw_uat_ap_attest(t uuid,b uuid,i uuid,po uuid,n text,d date,p_net bigint,p_tax bigint,p_ref text)
-          returns void language plpgsql security definer set search_path=pg_catalog as $$
-          begin perform app.rw_ap_attest_input_verified_v1(t,b,i,po,n,d,p_net,p_tax,p_ref);end $$;
-          create function public.rw_uat_ap_match(t uuid,b uuid,i uuid,po uuid,n text,d date,due date,terms text,evidence text,receipts uuid[],net bigint,tax bigint)
-          returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
-          begin return app.rw_ap_match_input_verified_v1(t,b,i,po,n,d,due,terms,evidence,receipts,net,tax);end $$;
-          create function public.rw_uat_ap_review(t uuid,b uuid,k text,src uuid,note text)
-          returns text language plpgsql security definer set search_path=pg_catalog as $$
-          begin return app.rw_ap_review_verified_v1(t,b,k,src,note);end $$;
-          create function public.rw_uat_ap_post(t uuid,b uuid,k text,src uuid)
-          returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
-          begin return app.rw_ap_post_verified_v1(t,b,k,src);end $$;
-          revoke all on function public.rw_uat_ap_attest(uuid,uuid,uuid,uuid,text,date,bigint,bigint,text),public.rw_uat_ap_match(uuid,uuid,uuid,uuid,text,date,date,text,text,uuid[],bigint,bigint),public.rw_uat_ap_review(uuid,uuid,text,uuid,text),public.rw_uat_ap_post(uuid,uuid,text,uuid) from public,anon,authenticated,service_role;
-          grant execute on function public.rw_uat_ap_attest(uuid,uuid,uuid,uuid,text,date,bigint,bigint,text),public.rw_uat_ap_match(uuid,uuid,uuid,uuid,text,date,date,text,text,uuid[],bigint,bigint),public.rw_uat_ap_review(uuid,uuid,text,uuid,text),public.rw_uat_ap_post(uuid,uuid,text,uuid) to authenticated;
+          grant execute on function public.rw_ap_api_attest_input_v1(uuid,uuid,uuid,uuid,text,date,bigint,bigint,text),
+          public.rw_ap_api_match_input_v1(uuid,uuid,uuid,uuid,text,date,date,text,text,uuid[],bigint,bigint),
+          public.rw_ap_api_review_v1(uuid,uuid,text,uuid,text),public.rw_ap_api_post_v1(uuid,uuid,text,uuid),
+          public.rw_ap_api_attest_bank_v1(uuid,uuid,uuid,bigint,text,text,date),public.rw_ap_api_post_bank_v1(uuid,uuid,uuid) to authenticated;
           notify pgrst,'reload schema';
           """)
           sql(f"""
@@ -960,10 +954,10 @@ jobs:
           select public.rw_approve_purchase_order_candidate('{tenant}','{branch}','{actor}','{po}');
           select public.rw_receive_approved_po_candidate('{tenant}','{branch}','{actor}','{po}',(select id from public.rw_purchase_order_lines where tenant_id='{tenant}' and order_id='{po}'),'{receipt}',2);
           """)
-          attest="/rest/v1/rpc/rw_uat_ap_attest"
-          match="/rest/v1/rpc/rw_uat_ap_match"
-          review="/rest/v1/rpc/rw_uat_ap_review"
-          post="/rest/v1/rpc/rw_uat_ap_post"
+          attest="/rest/v1/rpc/rw_ap_api_attest_input_v1"
+          match="/rest/v1/rpc/rw_ap_api_match_input_v1"
+          review="/rest/v1/rpc/rw_ap_api_review_v1"
+          post="/rest/v1/rpc/rw_ap_api_post_v1"
           ap=dict(t=tenant,b=branch,i=invoice,po=po,n="AUTH-AP-INV",d=str(day),p_net=1000,p_tax=70,p_ref="AUTH-UAT-DOC-001")
           mp=dict(t=tenant,b=branch,i=invoice,po=po,n="AUTH-AP-INV",d=str(day),due=str(due),terms="credit",evidence="auth-uat-invoice",receipts=[receipt],net=1000,tax=70)
           def deny(endpoint,user,params,message):
