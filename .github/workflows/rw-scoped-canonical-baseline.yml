@@ -8,6 +8,7 @@ on:
       - 'docs/ops/rw-existing-schema-fingerprint-20261205.json'
       - 'scripts/rehearse-rw-canonical-dormant-local.sh'
       - 'docs/sql/tests/rw-scoped-live-catalog-overlay.sql'
+      - 'docs/ops/rw-scoped-constraint-reference-20261205.json'
   workflow_dispatch:
 permissions:
   contents: read
@@ -99,6 +100,24 @@ jobs:
               mismatched+=bool(diff)
           print(f'RW_SCOPED_RELATIONS_MATCH={15-mismatched}/15')
           Path('/tmp/rw-scoped-baseline-result').write_text(str(mismatched))
+          PY
+      - name: Diagnose remaining constraint-definition differences
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -At -c "select coalesce(jsonb_agg(jsonb_build_object('name',c.relname,'kind',k.contype,'constraint_name',k.conname,'definition',pg_get_constraintdef(k.oid)) order by c.relname,k.contype,k.conname),'[]'::jsonb) from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relname in ('rw_ap_payment_proposals','rw_purchase_order_lines','rw_purchase_orders','rw_supplier_invoices','rw_verified_purchase_lines','rw_warehouse_ledger','rw_warehouse_transfer_lines')" > /tmp/rw-constraints.json
+          python3 - <<'PY'
+          import json, collections
+          from pathlib import Path
+          live=json.loads(Path('docs/ops/rw-scoped-constraint-reference-20261205.json').read_text())['relations']
+          local=json.loads(Path('/tmp/rw-constraints.json').read_text())
+          def grouped(rows):
+              return collections.Counter((x['name'],x['kind'],x['definition']) for x in rows)
+          a,b=grouped(live),grouped(local)
+          for label,diff in [('LIVE_ONLY',a-b),('LOCAL_ONLY',b-a)]:
+              for row,n in sorted(diff.items()):
+                  print(label,n,*row,sep=' | ')
+          print(f'RW_CONSTRAINT_REFERENCE={len(live)} LOCAL={len(local)} LIVE_ONLY={sum((a-b).values())} LOCAL_ONLY={sum((b-a).values())}')
           PY
       - name: Run actual dormant A1 and A2 in one rollback-only transaction
         shell: bash
