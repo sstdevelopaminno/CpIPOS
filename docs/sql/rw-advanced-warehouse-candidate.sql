@@ -33,16 +33,16 @@ alter table public.rw_warehouse_count_decision_candidate enable row level securi
 revoke all on public.rw_warehouse_count_candidate,public.rw_warehouse_count_decision_candidate from public,anon,authenticated,service_role;
 grant select,insert on public.rw_warehouse_count_candidate,public.rw_warehouse_count_decision_candidate to service_role;
 create index rw_warehouse_count_ledger_candidate_idx on public.rw_warehouse_ledger(tenant_id,warehouse_id,sku,created_at,id);
-create function public.rw_warehouse_count_prepare_candidate(t uuid,b uuid,a uuid,p_id uuid,w uuid,p_sku text,p_count bigint,p_reason text)
+create function public.rw_warehouse_count_prepare_candidate(t uuid,b uuid,a uuid,p_id uuid,w uuid,p_sku text,p_count bigint,p_reason text,p_expected_qty bigint,p_expected_minor bigint,p_expected_ledger bigint)
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public set lock_timeout='3s' as $f$
 declare oldrow public.rw_warehouse_count_candidate%rowtype;bal public.rw_warehouse_balances%rowtype;n bigint;
 begin
  perform public.rw_require_procurement_actor_candidate(t,b,a,true);
- if current_database()<>'rw_warehouse_test' or p_id is null or w is null or p_sku is null or length(p_sku) not between 1 and 40 or p_count is null or p_count not between 0 and 999999999 or p_reason is null or length(btrim(p_reason)) not between 3 and 300 then raise exception 'RW_COUNT_INVALID';end if;
+ if current_database()<>'rw_warehouse_test' or p_id is null or w is null or p_sku is null or length(p_sku) not between 1 and 40 or p_count is null or p_count not between 0 and 999999999 or p_reason is null or length(btrim(p_reason)) not between 3 and 300 or p_expected_qty is null or p_expected_qty<0 or p_expected_minor is null or p_expected_minor<0 or p_expected_ledger is null or p_expected_ledger<0 then raise exception 'RW_COUNT_INVALID';end if;
  perform pg_advisory_xact_lock(hashtextextended(t::text||':'||p_id::text,0));
  select * into oldrow from public.rw_warehouse_count_candidate where tenant_id=t and id=p_id;
  if found then
-  if (oldrow.branch_id,oldrow.prepared_by,oldrow.warehouse_id,oldrow.sku,oldrow.counted_quantity,oldrow.reason) is distinct from (b,a,w,p_sku,p_count,btrim(p_reason)) then raise exception 'REQUEST_CONFLICT';end if;
+  if (oldrow.branch_id,oldrow.prepared_by,oldrow.warehouse_id,oldrow.sku,oldrow.counted_quantity,oldrow.reason,oldrow.expected_quantity,oldrow.expected_minor,oldrow.ledger_count) is distinct from (b,a,w,p_sku,p_count,btrim(p_reason),p_expected_qty,p_expected_minor,p_expected_ledger) then raise exception 'REQUEST_CONFLICT';end if;
   return to_jsonb(oldrow)||jsonb_build_object('duplicate',true);
  end if;
  if exists(select 1 from public.rw_warehouse_commands where tenant_id=t and request_id=p_id) then raise exception 'REQUEST_CONFLICT';end if;
@@ -51,6 +51,7 @@ begin
  select * into bal from public.rw_warehouse_balances where tenant_id=t and warehouse_id=w and sku=p_sku for update;
  if not found then raise exception 'SKU_NOT_REGISTERED';end if;
  select count(*) into n from public.rw_warehouse_ledger where tenant_id=t and warehouse_id=w and sku=p_sku;
+ if (bal.quantity,bal.carrying_minor,n) is distinct from (p_expected_qty,p_expected_minor,p_expected_ledger) then raise exception 'RW_COUNT_STALE';end if;
  insert into public.rw_warehouse_count_candidate(tenant_id,branch_id,id,warehouse_id,sku,expected_quantity,expected_minor,ledger_count,counted_quantity,reason,prepared_by)
  values(t,b,p_id,w,p_sku,bal.quantity,bal.carrying_minor,n,p_count,btrim(p_reason),a) returning * into oldrow;
  return to_jsonb(oldrow)||jsonb_build_object('duplicate',false);
@@ -100,12 +101,12 @@ begin
  if (select count(*) from public.rw_warehouses where tenant_id=t)>100 then raise exception 'RW_WAREHOUSE_LIMIT';end if;
  select jsonb_build_object('checkoutEnabled',false,'glPosted',false,
  'warehouses',coalesce((select jsonb_agg(to_jsonb(x) order by x.code,x.id) from (select w.id,w.code,w.name,w.active,coalesce(sum(z.quantity),0)::text quantity,coalesce(sum(z.carrying_minor),0)::text carrying_minor from public.rw_warehouses w left join public.rw_warehouse_balances z on z.tenant_id=w.tenant_id and z.warehouse_id=w.id where w.tenant_id=t group by w.tenant_id,w.id) x),'[]'),
- 'balances',coalesce((select jsonb_agg(to_jsonb(x) order by x.sku) from (select sku,quantity::text,carrying_minor::text from public.rw_warehouse_balances where tenant_id=t and warehouse_id=p_warehouse order by sku limit 50 offset p_page*50) x),'[]'),
+ 'balances',coalesce((select jsonb_agg(to_jsonb(x) order by x.sku) from (select z.sku,z.quantity::text,z.carrying_minor::text,(select count(*)::text from public.rw_warehouse_ledger l where l.tenant_id=z.tenant_id and l.warehouse_id=z.warehouse_id and l.sku=z.sku) as ledger_count from public.rw_warehouse_balances z where z.tenant_id=t and z.warehouse_id=p_warehouse order by z.sku limit 50 offset p_page*50) x),'[]'),
  'movements',coalesce((select jsonb_agg(to_jsonb(x) order by x.created_at desc,x.id) from (select id,sku,event,warehouse_delta::text,transit_delta::text,branch_delta::text,warehouse_value_delta::text,transit_value_delta::text,branch_value_delta::text,created_at from public.rw_warehouse_ledger where tenant_id=t and warehouse_id=p_warehouse order by created_at desc,id limit 50 offset p_page*50) x),'[]'),
  'transitMinor',(select coalesce(sum(l.dispatched_minor-l.received_minor),0)::text from public.rw_warehouse_transfer_lines l join public.rw_warehouse_transfers h on h.tenant_id=l.tenant_id and h.id=l.transfer_id where h.tenant_id=t and (p_warehouse is null or h.warehouse_id=p_warehouse) and h.status in ('in_transit','partially_received')),
  'transfers',coalesce((select jsonb_agg(to_jsonb(x) order by x.created_at desc,x.id) from (select h.id,h.status,h.destination_branch_id,h.created_at,(select coalesce(sum(l.quantity-l.received),0)::text from public.rw_warehouse_transfer_lines l where l.tenant_id=h.tenant_id and l.transfer_id=h.id) remaining from public.rw_warehouse_transfers h where h.tenant_id=t and h.warehouse_id=p_warehouse order by h.created_at desc,h.id limit 50 offset p_page*50) x),'[]'),
  'counts',coalesce((select jsonb_agg(to_jsonb(x) order by x.created_at desc,x.id) from (select q.id,q.sku,q.expected_quantity::text,q.counted_quantity::text,q.reason,q.prepared_by=a as own_count,q.created_at,d.decision,d.quantity_delta::text,d.value_delta_minor::text from public.rw_warehouse_count_candidate q left join public.rw_warehouse_count_decision_candidate d on d.tenant_id=q.tenant_id and d.count_id=q.id where q.tenant_id=t and q.branch_id=b and q.warehouse_id=p_warehouse order by q.created_at desc,q.id limit 50 offset p_page*50) x),'[]')) into result;
  return result;
 end $f$;
-revoke all on function public.rw_warehouse_count_prepare_candidate(uuid,uuid,uuid,uuid,uuid,text,bigint,text),public.rw_warehouse_count_decide_candidate(uuid,uuid,uuid,uuid,text),public.rw_warehouse_dashboard_candidate(uuid,uuid,uuid,uuid,integer) from public,anon,authenticated,service_role;
-grant execute on function public.rw_warehouse_count_prepare_candidate(uuid,uuid,uuid,uuid,uuid,text,bigint,text),public.rw_warehouse_count_decide_candidate(uuid,uuid,uuid,uuid,text),public.rw_warehouse_dashboard_candidate(uuid,uuid,uuid,uuid,integer) to service_role;
+revoke all on function public.rw_warehouse_count_prepare_candidate(uuid,uuid,uuid,uuid,uuid,text,bigint,text,bigint,bigint,bigint),public.rw_warehouse_count_decide_candidate(uuid,uuid,uuid,uuid,text),public.rw_warehouse_dashboard_candidate(uuid,uuid,uuid,uuid,integer) from public,anon,authenticated,service_role;
+grant execute on function public.rw_warehouse_count_prepare_candidate(uuid,uuid,uuid,uuid,uuid,text,bigint,text,bigint,bigint,bigint),public.rw_warehouse_count_decide_candidate(uuid,uuid,uuid,uuid,text),public.rw_warehouse_dashboard_candidate(uuid,uuid,uuid,uuid,integer) to service_role;
