@@ -5,7 +5,7 @@ export function opticalWorkspacePage(params:URLSearchParams){
  const raw=Number(params.get("page")??1);
  const page=Number.isSafeInteger(raw)&&raw>0?Math.min(raw,1000000):1;
  const from=(page-1)*size;
- const q=(params.get("q")??"").trim().slice(0,48).replace(/[^\p{L}\p{M}\p{N} +\-]/gu,"").trim();
+ const q=(params.get("q")??"").trim().slice(0,48).replace(/[^\p{L}\p{M}\p{N} '’+\-]/gu,"").trim();
  return {page,size,from,to:from+size-1,q};
 }
 export function opticalOrderSearch(q:string){

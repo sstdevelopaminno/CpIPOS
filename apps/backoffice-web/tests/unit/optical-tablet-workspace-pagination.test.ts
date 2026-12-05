@@ -24,6 +24,13 @@ describe("Optical tablet workspace list and permission closure",()=>{
  it("bounds requested pages and sanitizes search",()=>{
   expect(opticalWorkspacePage(new URLSearchParams("page=3&size=25&q=abc"))).toMatchObject({from:50,to:74,q:"abc"});
   expect(opticalWorkspacePage(new URLSearchParams("page=-9&size=9999&q=a%2Cb%25"))).toMatchObject({page:1,size:10,q:"ab"});
+  for(const name of ["O'Connor","O’Connor","Anne-Marie"]){
+   const params=new URLSearchParams({q:name});
+   expect(opticalWorkspacePage(params).q).toBe(name);
+   expect(opticalOrderSearch(name)).toContain("status.ilike.%"+name+"%");
+  }
+  // Filter delimiters and wildcard controls cannot enter an OR expression.
+  expect(opticalWorkspacePage(new URLSearchParams({q:"a),b%*_\""})).q).toBe("ab");
   expect(opticalOrderSearch("123e4567")).toContain("id.gte.123e4567-0000-0000-0000-000000000000");
  });
  it("keeps write gates and replaces native confirmation with an in-app product action",()=>{
