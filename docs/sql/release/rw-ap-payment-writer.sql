@@ -32,7 +32,7 @@ begin
  select * into strict s from app.rw_ap_verified_source_v1(t,b,'invoice',p.invoice_id);
  h:=encode(sha256(convert_to(s.snapshot::text,'UTF8')),'hex');
  select * into v from public.rw_ap_finance_review r where r.tenant_id=t and r.branch_id=b and r.event_kind='invoice' and r.source_id=p.invoice_id for share;
- if not found or v.amount_minor is distinct from s.amount or v.source_actor is distinct from s.actor or v.reviewer=s.actor or v.evidence_note not like 'RW-VERIFIED:'||h||':%' or v.tax_disposition is distinct from case when s.tax>0 then 'verified_input_vat_candidate' else 'no_vat_candidate' end then raise exception 'RW_AP_ORIGINAL_INVOICE_REQUIRED';end if;
+ if not found or v.amount_minor is distinct from s.amount or v.source_actor is distinct from s.actor or v.reviewer=s.actor or v.evidence_note not like 'RW-VERIFIED:'||h||':%' or v.tax_disposition is distinct from (case when s.tax>0 then 'verified_input_vat_candidate' else 'no_vat_candidate' end) or (s.tax>0 and s.vat_reviewer is distinct from v.reviewer) then raise exception 'RW_AP_ORIGINAL_INVOICE_REQUIRED';end if;
  select * into m from public.rw_ap_gl_mapping g where g.tenant_id=t and g.branch_id=b for share;
  if not found then raise exception 'RW_AP_MAPPING_REQUIRED';end if;
  perform 1 from public.finance_accounting_chart c where c.tenant_id=t and c.id in(m.ap_id,m.bank_id) order by c.id for share;
@@ -78,10 +78,10 @@ begin
  select * into l from public.rw_ap_gl_links x where x.tenant_id=t and x.branch_id=b and x.event_kind='payment' and x.source_id=src;
  if found then
   select jsonb_agg(jsonb_build_array(z.line_no,z.account_id,z.currency,z.debit_minor,z.credit_minor) order by z.line_no) into lines from public.finance_accounting_journal_lines z where z.tenant_id=t and z.branch_id=b and z.journal_id=l.journal_id;
-  if l.amount_minor is distinct from s.amount or l.accounting_date is distinct from e.settled_on or lines is distinct from jsonb_build_array(jsonb_build_array(1,s.ap_id,'THB',s.amount,0),jsonb_build_array(2,s.bank_id,'THB',0,s.amount))
+  if not exists(select 1 from public.rw_ap_finance_review rv where rv.tenant_id=t and rv.branch_id=b and rv.event_kind='payment' and rv.source_id=src and rv.amount_minor=s.amount and rv.source_actor=s.preparer and rv.reviewer=a and rv.evidence_note='RW-BANK-VERIFIED:'||h and rv.tax_disposition='no_vat_candidate') or l.amount_minor is distinct from s.amount or l.accounting_date is distinct from e.settled_on or lines is distinct from jsonb_build_array(jsonb_build_array(1,s.ap_id,'THB',s.amount,0),jsonb_build_array(2,s.bank_id,'THB',0,s.amount))
   or not exists(select 1 from public.finance_accounting_documents f join public.finance_accounting_journals z on z.tenant_id=f.tenant_id and z.branch_id=f.branch_id and z.document_id=f.id and z.id=f.posted_journal_id
   join public.finance_accounting_allocations al on al.tenant_id=f.tenant_id and al.branch_id=f.branch_id and al.settlement_document_id=f.id
-  where f.tenant_id=t and f.branch_id=b and f.id=l.document_id and z.id=l.journal_id and f.status='issued' and f.document_kind='payment_voucher' and f.tax_minor=0 and f.currency='THB' and f.amount_minor=s.amount and f.source_document_id=s.parent_doc and f.prepared_by=s.preparer and f.approved_by=a
+  where f.tenant_id=t and f.branch_id=b and f.id=l.document_id and z.id=l.journal_id and f.status='issued' and f.document_kind='payment_voucher' and f.tax_minor=0 and f.currency='THB' and f.amount_minor=s.amount and f.document_date=e.settled_on and f.source_document_id=s.parent_doc and f.prepared_by=s.preparer and f.approved_by=a
     and f.request_snapshot @> jsonb_build_object('source','rw_ap_bank_verified_v1','proposalId',src,'evidenceHash',h)
     and z.posting_key='rw-ap-bank/'||src::text and z.posted_by=a and z.currency='THB' and z.accounting_date=e.settled_on and z.debit_total_minor=s.amount and z.credit_total_minor=s.amount and al.source_document_id=s.parent_doc and al.amount_minor=s.amount and al.currency='THB')
   then raise exception 'RW_AP_BANK_REPLAY_CONFLICT';end if;
@@ -104,6 +104,8 @@ begin
  update public.finance_accounting_documents set posted_journal_id=j,version=version+1,updated_at=clock_timestamp() where tenant_id=t and branch_id=b and id=d;
  insert into public.finance_accounting_document_events(tenant_id,branch_id,document_id,action,old_status,new_status,actor_user_id,event_payload) values(t,b,d,'posted','issued','issued',a,jsonb_build_object('journalId',j,'evidenceHash',h));
  insert into public.rw_ap_gl_links(tenant_id,branch_id,event_kind,source_id,document_id,journal_id,amount_minor,accounting_date) values(t,b,'payment',src,d,j,s.amount,e.settled_on);
+ -- Verify the committed-shape rows through the same replay branch, before return.
+ if (app.rw_ap_post_bank_core_v1(t,b,a,src)->>'journalId')::uuid is distinct from j then raise exception 'RW_AP_BANK_REPLAY_CONFLICT';end if;
  return jsonb_build_object('journalId',j,'idempotent',false);
 end $post$;
 

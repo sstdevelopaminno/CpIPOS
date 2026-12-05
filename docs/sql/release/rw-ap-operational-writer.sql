@@ -89,7 +89,7 @@ begin
  if l.amount_minor is distinct from amt or l.accounting_date is distinct from dy or lines is distinct from expected
  or not exists(select 1 from public.finance_accounting_documents d join public.finance_accounting_journals j on j.tenant_id=d.tenant_id and j.branch_id=d.branch_id and j.document_id=d.id and j.id=d.posted_journal_id
  where d.tenant_id=t and d.branch_id=b and d.id=l.document_id and j.id=l.journal_id and d.status='issued' and d.tax_minor=input_tax and d.amount_minor=amt and d.currency='THB' and d.source_document_id is null
- and d.document_kind=case k when 'receipt' then 'goods_receipt' else 'supplier_bill' end and d.prepared_by=preparer and d.approved_by=reviewer and d.document_date=dy
+ and d.document_kind=case k when 'receipt' then 'goods_receipt' else 'supplier_bill' end and d.request_key=src and d.prepared_by=preparer and d.approved_by=reviewer and d.document_date=dy
  and d.request_snapshot @> jsonb_build_object('source','rw_ap_verified_v1','kind',k,'source_id',src,'source_hash',h)
  and j.posting_key='rw-ap-verified/'||k||'/'||src::text and j.posted_by=reviewer and j.accounting_date=dy and j.currency='THB' and j.debit_total_minor=amt and j.credit_total_minor=amt)
  then raise exception 'RW_AP_POST_RECONCILIATION';end if;
@@ -134,7 +134,7 @@ begin
  perform 1 from public.finance_accounting_periods where tenant_id=t and branch_id=b and period_month=date_trunc('month',s.day)::date and locked_at is null for update;
  if not found then raise exception 'RW_AP_PERIOD_NOT_OPEN';end if;
  insert into public.finance_accounting_documents(tenant_id,branch_id,document_kind,document_no,counterparty_name,document_date,due_date,currency,amount_minor,tax_minor,status,request_key,request_snapshot,prepared_by,approved_by,approved_at,issued_at)
- values(t,b,doc_kind,'RW-AP-'||k||'-'||src::text,s.party,s.day,s.due_day,'THB',s.amount,s.tax,'issued',gen_random_uuid(),jsonb_build_object('source','rw_ap_verified_v1','kind',k,'source_id',src,'source_hash',h),s.actor,a,v.reviewed_at,clock_timestamp()) returning id into d;
+ values(t,b,doc_kind,'RW-AP-'||k||'-'||src::text,s.party,s.day,s.due_day,'THB',s.amount,s.tax,'issued',src,jsonb_build_object('source','rw_ap_verified_v1','kind',k,'source_id',src,'source_hash',h),s.actor,a,v.reviewed_at,clock_timestamp()) returning id into d;
  insert into public.finance_accounting_document_lines(tenant_id,branch_id,document_id,line_no,description,quantity,unit_minor,line_minor) values(t,b,d,1,'RW '||k||' '||src::text,1,s.amount,s.amount);
  insert into public.finance_accounting_journals(tenant_id,branch_id,document_id,posting_key,event_type,currency,accounting_date,debit_total_minor,credit_total_minor,posted_by)
  values(t,b,d,'rw-ap-verified/'||k||'/'||src::text,'document_issued','THB',s.day,s.amount,s.amount,a) returning id into j;

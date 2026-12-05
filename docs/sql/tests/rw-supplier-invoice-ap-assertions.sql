@@ -142,6 +142,7 @@ create schema if not exists app;
 \ir ../release/rw-finance-accountant-authorization.sql
 \ir ../release/rw-ap-operational-writer.sql
 \ir ../release/rw-ap-payment-writer.sql
+\ir ../release/rw-ap-scoped-vat-authorization.sql
 do $operational$
 declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
  a uuid:='00000000-0000-0000-0000-000000000032'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; manager_id uuid:='00000000-0000-0000-0000-000000000034';
@@ -209,7 +210,17 @@ begin
   if not exists(select 1 from public.rw_ap_gl_links where tenant_id=t and branch_id=b and source_id=receipt) or exists(select 1 from public.rw_ap_gl_links where tenant_id=t and branch_id=b and source_id=invoice) then raise exception 'RW_AP_VAT_GUARD_ROLLBACK';end if;
  end;
  if (select count(*) from public.finance_accounting_journals)<>baseline+1 then raise exception 'RW_AP_VAT_GUARD_LEAK';end if;
- -- The surrounding synthetic tax check permits this, unlike Production.
+ -- Test the narrower proposed CHECK alongside the exact evidence trigger.
+ -- Existing fixture rows are synthetic; NOT VALID affects new writes only.
+ alter table public.finance_accounting_documents add constraint rw_test_scoped_vat_gate check(
+  tax_minor=0 or (((tax_minor>0 and tax_minor<=amount_minor and request_snapshot->>'source'='recycling' and request_snapshot->>'tax_state'='vat_recorded') or
+  (tax_minor>0 and tax_minor<amount_minor and document_kind='supplier_bill' and request_snapshot->>'source'='rw_ap_verified_v1' and request_snapshot->>'kind'='invoice')) is true)
+ ) not valid;
+ begin
+  insert into public.finance_accounting_documents(tenant_id,branch_id,document_kind,document_no,counterparty_name,document_date,due_date,currency,amount_minor,tax_minor,status,request_key,request_snapshot,prepared_by,approved_by,approved_at,issued_at)
+  values(t,b,'supplier_bill','RW-FAKE-VAT','Fake invoice',day,day+30,'THB',1070,70,'issued',invoice,jsonb_build_object('source','rw_ap_verified_v1','kind','invoice','source_id',invoice,'source_hash',repeat('0',64)),owner_id,a,now(),now());
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_AP_VAT_EVIDENCE_DENIED' then raise;end if;end;
  j:=(app.rw_ap_post_core_v1(t,b,a,'invoice',invoice)->>'journalId')::uuid;
  if not(app.rw_ap_post_core_v1(t,b,a,'invoice',invoice) @> jsonb_build_object('journalId',j,'idempotent',true)) then raise exception 'RW_AP_VAT_OPERATIONAL_REPLAY';end if;
  if (select count(*) from public.finance_accounting_journals)<>baseline+2 or not exists(select 1 from public.finance_accounting_journal_lines where journal_id=j and line_no=3 and account_id='00000000-0000-0000-0000-000000000606' and debit_minor=70) or not exists(select 1 from public.finance_accounting_documents d join public.finance_accounting_journals z on z.document_id=d.id where z.id=j and d.tax_minor=70 and d.amount_minor=1070) then raise exception 'RW_AP_VAT_OPERATIONAL_GL';end if;
