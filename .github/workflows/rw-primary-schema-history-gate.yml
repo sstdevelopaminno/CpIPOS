@@ -1,0 +1,45 @@
+name: RW Primary schema history gate (local only)
+on:
+  push:
+    branches: [rw/production-migration-packaging-20261205]
+    paths:
+      - '.github/workflows/rw-primary-schema-history-gate.yml'
+      - 'docs/ops/rw-primary-migration-versions-20261205.txt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare exact live migration version inventory against production Git tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re, subprocess, collections
+          base = 'a73d463e2d84b548fbd0a2041401c595135d38bd'
+          expected = pathlib.Path('docs/ops/rw-primary-migration-versions-20261205.txt').read_text().splitlines()
+          assert len(expected) == len(set(expected)) == 391
+          paths = subprocess.check_output(['git','ls-tree','-r','--name-only',base,'--','supabase/migrations'],text=True).splitlines()
+          local = collections.defaultdict(list)
+          for p in paths:
+              match = re.fullmatch(r'supabase/migrations/(\d{12,14})_[^/]+\.sql',p)
+              if match: local[match.group(1)].append(p)
+          missing = sorted(set(expected)-set(local))
+          extra = sorted(set(local)-set(expected))
+          duplicates = sorted(k for k,v in local.items() if len(v)!=1)
+          print(f'PRIMARY_VERSIONS={len(expected)} GIT_VERSIONS={len(local)} MISSING={len(missing)} EXTRA={len(extra)} DUPLICATE={len(duplicates)}')
+          for label, values in [('MISSING',missing),('EXTRA',extra),('DUPLICATE',duplicates)]:
+              for v in values: print(label,v)
+          # Never repair history or silently skip an applied migration.
+          if missing or extra or duplicates:
+              raise SystemExit('RW_SCHEMA_HISTORY_DIVERGENCE: local replay blocked')
+          print('RW_HISTORY_VERSION_SET_MATCH: file contents and schema equivalence still require verification')
+          PY
