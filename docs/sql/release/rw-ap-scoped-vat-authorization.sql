@@ -46,7 +46,8 @@ execute function app.rw_ap_scoped_vat_guard_v1();
 -- invoice row. This is a candidate defense-in-depth trigger, NOT a replacement
 -- for verified actor/RPC receipt matching, enrollment, or production CHECK.
 create function app.rw_supplier_invoice_vat_guard_v1()
-returns trigger language plpgsql security invoker set search_path=pg_catalog,public as $invoice_vat$
+-- Trigger-only privileged lock: the writer must not gain UPDATE on evidence.
+returns trigger language plpgsql security definer set search_path=pg_catalog as $invoice_vat$
 begin
  if tg_op='UPDATE' then
   if (old.tax_minor>0 or new.tax_minor>0) and new is distinct from old then
