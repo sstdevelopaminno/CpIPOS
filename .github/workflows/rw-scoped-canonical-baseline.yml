@@ -254,10 +254,10 @@ jobs:
            raise notice 'RW_FINANCIAL_WRITER_ACTIVATION_BLOCKED_BY_DESIGN';
           end $gate$;
           SQL
-          # Install the separate A5 recovery draft only after the exact A1-A4 checks.
+          # Install the exact registered A5 payload only after A1-A4 checks.
           # Existing shared trigger definitions must remain byte-identical.
           trigger_hash="$("${local_psql[@]}" -Atc "select md5(coalesce(string_agg(pg_get_triggerdef(t.oid),E'\\n' order by t.tgname,t.tgrelid),'') ) from pg_trigger t where not t.tgisinternal and t.tgrelid in ('public.orders'::regclass,'public.payments'::regclass,'public.order_items'::regclass,'public.rw_checkout_quotes'::regclass)")"
-          "${local_psql[@]}" -1 -f docs/sql/release/rw-recovery-rpc-dormant-draft.sql
+          "${local_psql[@]}" -f supabase/migrations/20261205144724_rw_recovery_rpc_dormant.sql
           "${local_psql[@]}" -f docs/sql/tests/rw-recovery-dormant-install-assertions.sql
           test "$trigger_hash" = "$("${local_psql[@]}" -Atc "select md5(coalesce(string_agg(pg_get_triggerdef(t.oid),E'\\n' order by t.tgname,t.tgrelid),'') ) from pg_trigger t where not t.tgisinternal and t.tgrelid in ('public.orders'::regclass,'public.payments'::regclass,'public.order_items'::regclass,'public.rw_checkout_quotes'::regclass)")"
           echo 'RW_RECOVERY_DORMANT_SHARED_TRIGGER_HASH_UNCHANGED'
