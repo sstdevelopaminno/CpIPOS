@@ -12,6 +12,7 @@ CREATE TABLE public.orders(id uuid PRIMARY KEY,tenant_id uuid,branch_id uuid,shi
 CREATE TABLE public.payments(id uuid PRIMARY KEY,order_id uuid REFERENCES public.orders(id));
 CREATE TABLE public.transfer_payment_verifications(id uuid PRIMARY KEY,order_id uuid REFERENCES public.orders(id));
 CREATE TABLE public.pos_payment_intents(id uuid PRIMARY KEY,order_id uuid);
+CREATE TABLE public.optical_pos_sale_stock_ledger(id uuid PRIMARY KEY,order_id uuid);
 CREATE TABLE public.kitchen_tickets(id uuid PRIMARY KEY,order_id uuid REFERENCES public.orders(id));
 CREATE TABLE public.manager_pin_approvals(id uuid PRIMARY KEY,tenant_id uuid,branch_id uuid,action text,target_table text,target_id uuid,expires_at timestamptz,consumed_at timestamptz);
 CREATE TABLE public.table_bill_sessions(id uuid PRIMARY KEY,tenant_id uuid,branch_id uuid,order_id uuid,table_id uuid,status text,closed_by uuid,closed_at timestamptz);
@@ -50,7 +51,7 @@ BEGIN
  OR has_function_privilege('authenticated','public.optical_cancel_unpaid_shift_bill_tx(uuid,uuid,uuid,uuid,uuid,uuid)','EXECUTE')
  OR NOT has_function_privilege('service_role','public.optical_cancel_unpaid_shift_bill_tx(uuid,uuid,uuid,uuid,uuid,uuid)','EXECUTE')
  THEN RAISE EXCEPTION 'guard grants incorrect'; END IF;
- FOREACH scenario IN ARRAY ARRAY['payment','partial','transfer','intent','completed_timestamp','cash_received','kitchen','wrong_branch','wrong_currency','wrong_pin','closed_shift','success'] LOOP
+ FOREACH scenario IN ARRAY ARRAY['payment','partial','transfer','intent','stock_ledger','completed_timestamp','cash_received','kitchen','wrong_branch','wrong_currency','wrong_pin','closed_shift','success'] LOOP
   n:=n+1;
   ord:=('50000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid;
   approval:=('60000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid;
@@ -63,6 +64,7 @@ BEGIN
    WHEN 'partial' THEN UPDATE public.orders SET paid_total=1 WHERE id=ord;
    WHEN 'transfer' THEN INSERT INTO public.transfer_payment_verifications VALUES(approval,ord);
    WHEN 'intent' THEN INSERT INTO public.pos_payment_intents VALUES(approval,ord);
+   WHEN 'stock_ledger' THEN INSERT INTO public.optical_pos_sale_stock_ledger VALUES(approval,ord);
    WHEN 'completed_timestamp' THEN UPDATE public.orders SET payment_completed_at=now() WHERE id=ord;
    WHEN 'cash_received' THEN UPDATE public.orders SET cash_received=1 WHERE id=ord;
    WHEN 'kitchen' THEN INSERT INTO public.kitchen_tickets VALUES(approval,ord); expected:='OPTICAL_RECOVERY_NOT_ELIGIBLE';

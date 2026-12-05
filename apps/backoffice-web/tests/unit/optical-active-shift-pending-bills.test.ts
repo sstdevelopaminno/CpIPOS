@@ -13,8 +13,10 @@ describe("Optical active shift pending sales visibility",()=>{
   expect(route).toContain('transfer_payment_verifications');
   expect(route).toContain('if(intents.error)');
   expect(route).not.toMatch(/\.update\(|\.delete\(/);
-  expect(route).toContain('db.rpc("optical_cancel_unpaid_shift_bill_tx"');
-  expect(route).not.toContain('db.rpc("cancel_queued_pos_order_and_restore_stock_tx"');
+  expect(route).not.toContain(".rpc(");
+  const cancel=src("app/api/pos/optical/shift-close-blockers/cancel/route.ts");
+  expect(cancel).toContain('db.rpc("optical_cancel_unpaid_shift_bill_tx"');
+  expect(cancel).not.toContain('db.rpc("cancel_queued_pos_order_and_restore_stock_tx"');
  });
  it("keeps a touch-friendly direct menu link and fresh pending check independent of cached history",()=>{
   expect(src("components/pos-preview/pos-staff-menu.tsx")).toContain("sales-list?pending_bills=1#optical-pending-bills");

@@ -44,7 +44,7 @@ export function OpticalPendingBillsPanel({lang,recovery,onVerified,onChanged}:{l
   cancelLock.current=true;setCancelBusy(true);setApproval(null);setConfirm(null);setNotice("");
   const c=new AbortController(),timeout=window.setTimeout(()=>c.abort(),15000);
   try{
-   const r=await fetch("/api/pos/optical/shift-close-blockers",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:c.signal,
+   const r=await fetch("/api/pos/optical/shift-close-blockers/cancel",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:c.signal,
     body:JSON.stringify({shift_id:shiftId,order_id:target.order_id,approval_id:approvalId,confirmed_no_funds:true})});
    const b=await r.json() as {data?:{id:string;status:string};error?:{message?:string}};
    if(!r.ok||b.data?.id!==target.order_id||b.data.status!=="cancelled")throw Error(b.error?.message??"Cancellation outcome unknown");

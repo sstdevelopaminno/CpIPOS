@@ -37,6 +37,7 @@ BEGIN
     OR EXISTS(SELECT 1 FROM public.payments p WHERE p.order_id=p_order_id)
     OR EXISTS(SELECT 1 FROM public.transfer_payment_verifications p WHERE p.order_id=p_order_id)
     OR EXISTS(SELECT 1 FROM public.pos_payment_intents p WHERE p.order_id=p_order_id)
+    OR EXISTS(SELECT 1 FROM public.optical_pos_sale_stock_ledger l WHERE l.order_id=p_order_id)
  THEN RAISE EXCEPTION 'OPTICAL_RECOVERY_PAYMENT_EVIDENCE'; END IF;
  IF EXISTS(SELECT 1 FROM public.kitchen_tickets k WHERE k.order_id=p_order_id) THEN
   RAISE EXCEPTION 'OPTICAL_RECOVERY_NOT_ELIGIBLE';
