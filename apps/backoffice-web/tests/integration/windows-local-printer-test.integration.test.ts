@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { renderOpticalShiftSlip, type OpticalShiftSlipInput } from "@/lib/printing/optical-shift-slip";
+import { resolveWindowsAgentJob } from "@/lib/printing/windows-print-job-policy";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml, testInstalledWindowsPrinter, windowsReceiptHtmlToText } from "@/lib/printing/windows-local-printer-test";
 
@@ -241,5 +244,79 @@ describe("calibrated Windows manual thermal documents",()=>{
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(printWindowsReceiptHtml(html,{reprint:true,thermalProfile:profile,thermalPaper:80,thermalDocument:"receipt"})).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("Optical shift native-text worker payload regression", () => {
+  const cases = [
+    { paper: 58, kind: "open" },
+    { paper: 58, kind: "close" },
+    { paper: 80, kind: "open" },
+    { paper: 80, kind: "close" }
+  ] as const;
+
+  it.each(cases)("preserves the complete $paper mm $kind slip through the native bridge without a sale receipt key", async ({ paper, kind }) => {
+    stubWindowsRuntime();
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return { ok: true, json: async () => ({ ok: true, data: {
+        printed: true, provider: "native_dotnet_print_document", printer_name: "Synthetic printer", job_id: "synthetic-optical-shift"
+      } }) } as Response;
+    }));
+    const slip: OpticalShiftSlipInput = {
+      paper, kind, language: "en", currency: "LAK", store: "Synthetic Optical",
+      branch: "QA branch", operator: "QA cashier", shiftId: "synthetic-shift",
+      openedAt: "2026-12-05T00:00:00Z", closedAt: kind === "close" ? "2026-12-05T03:00:00Z" : null,
+      openingCash: 100, expectedCash: 350, actualCash: 340, workCash: 200, workTransfer: 75,
+      legacySales: 80, legacyCash: 50, legacyTransfer: 30, cancelled: 1
+    };
+    const html = renderOpticalShiftSlip(slip);
+    const text = renderOpticalShiftSlip(slip, "text");
+    const resolved = resolveWindowsAgentJob({
+      printerRole: "report", printerAssigned: true,
+      metadata: { request_source: kind === "open" ? "shift_open" : "shift_close", payload_format: "shift_report_html_v1" },
+      html
+    });
+    expect(resolved).toEqual({ kind: "html", saleReceipt: false });
+    expect(html).toContain("@page{size:" + paper + "mm auto;margin:0}");
+    await expect(printWindowsReceiptHtml(html, {
+      orderNo: null, plainText: text, renderMode: "native_text"
+    })).resolves.toEqual({ printer: "Synthetic printer", spoolJobId: "synthetic-optical-shift" });
+    const spool = calls.filter(call => call.url === "http://127.0.0.1:3210/print");
+    expect(spool).toHaveLength(1);
+    const payload = JSON.parse(String(spool[0].init?.body));
+    expect(payload).not.toHaveProperty("html");
+    expect(payload.order_no).toBeNull();
+    expect(payload.text).toBe(text);
+    expect(payload.text).toContain("Operator: QA cashier");
+    expect(payload.text).toContain("Opening cash: 100 LAK");
+    if (kind === "close") {
+      for (const line of ["Work-order cash receipts: 200 LAK", "Work-order transfer receipts: 75 LAK",
+        "POS sales: 80 LAK", "POS cash: 50 LAK", "POS transfer: 30 LAK",
+        "Cancelled bills: 1", "Expected cash: 350 LAK", "Counted cash: 340 LAK", "Difference: -10 LAK"]) {
+        expect(payload.text).toContain(line);
+      }
+    } else {
+      expect(payload.text).not.toContain("Counted cash");
+      expect(payload.text).not.toContain("Work-order cash receipts");
+    }
+  });
+
+  it("keeps the production producer, queue, claim API and worker wired to the tested native payload", () => {
+    const read = (path: string) => readFileSync(new URL("../../src/" + path, import.meta.url), "utf8");
+    const producer = read("lib/printing/optical-shift-print-service.ts");
+    const queue = read("lib/printing/print-service.ts");
+    const claim = read("app/api/pos/windows-print/agent/route.ts");
+    const worker = read("components/printing/windows-native-print-agent.tsx");
+    expect(producer).toContain('payloadText:renderOpticalShiftSlip(slip,"text")');
+    expect(queue).toContain("payload_text: input.payloadText");
+    expect(claim).toContain("job.payload_text.slice(0, 14_000)");
+    expect(claim).toContain('windows_print_render_mode === "native_text"');
+    expect(worker).toContain("plainText: job.text ?? null");
+    expect(worker).toContain('renderMode: job.render_mode === "native_text" ? "native_text" : "html"');
+    expect(worker.indexOf("markAttempted(job.id)")).toBeLessThan(worker.indexOf("printWindowsReceiptHtml(job.html"));
+    expect(worker).toContain("if (spoolAccepted) throw error;");
   });
 });

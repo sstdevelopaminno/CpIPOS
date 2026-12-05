@@ -111,7 +111,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/[shiftId]/print/route.ts",
-      "blob": "26f9a00e4c174eef0d20cb688db1140391b8d057"
+      "blob": "49f91bb3a456b19689eb3e42a3b064523d80cfa2"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/clear-open-bills/route.ts",
@@ -119,7 +119,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/close/route.ts",
-      "blob": "2ff7b974dd14db5869c5daed893badf50dfa6d7d"
+      "blob": "2990df5216c446012a0e3eea3153cc006024b272"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/current/route.ts",
@@ -135,7 +135,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/open/route.ts",
-      "blob": "d65876b78fc5b567a7d61231c22cc99bdd6f846c"
+      "blob": "74fe4b740fc1a0941e45978f99748e2c3fe2785e"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
@@ -187,11 +187,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
-      "blob": "6f37ee7ff3cb6790a83f647f53ec970503a36e14"
+      "blob": "eb1c79742516fa211fb5816be894f9596a33f595"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
-      "blob": "1d4dc79a400fad33f4996a10436cc765c8596b25"
+      "blob": "662db7c4f7a96aa7ad0e5343f70cd3c93fe06604"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/recycling-batch-print.tsx",
@@ -566,8 +566,20 @@
       "blob": "97716f2f420a048cc0e934daaca5dbc0b8a8badf"
     },
     {
+      "path": "apps/backoffice-web/src/lib/printing/optical-shift-print-service.ts",
+      "blob": "fe1027f2bca3440b95e21bb06c3ea8b3ba50cabb"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/optical-shift-slip.ts",
+      "blob": "d914c70f071a367efcdfbe946cd55d3a1d1da7d0"
+    },
+    {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",
       "blob": "3cc0928fe3bbc5c060c8c29101fbb55db8a7cb1e"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/optical-closed-shift-snapshot.ts",
+      "blob": "379b6435b8027650f3e09807858fe7f44bceb21e"
     }
   ]
 }
