@@ -34,7 +34,7 @@ describe("Optical receipt printable area",()=>{
 
  it.each([[80,36],[58,32]] as const)("preserves exact QR matrix, quiet zone and thermal size on %s mm roll",(paper,qrMm)=>{
   const html=renderOpticalDepositReceipt80mm({...input,receiptWidthMm:paper});
-  const data=html.match(/data:image\\/svg\\+xml;base64,([^"]+)/)?.[1];
+  const data=html.match(/data:image\/svg\+xml;base64,([^"]+)/)?.[1];
   expect(data).toBeTruthy();
   const svg=Buffer.from(data!,"base64").toString("utf8");
   const code=buildOpticalPickupBarcode(input.bill.orderId)!;
@@ -42,7 +42,7 @@ describe("Optical receipt printable area",()=>{
   const size=modules.size+8;
   expect(svg).toContain(`viewBox="0 0 ${size} ${size}"`);
   expect(svg).toContain('shape-rendering="crispEdges"');
-  const actual=new Set(Array.from(svg.matchAll(/M(\\d+) (\\d+)h1v1h-1z/g),m=>`${m[1]},${m[2]}`));
+  const actual=new Set(Array.from(svg.matchAll(/M(\d+) (\d+)h1v1h-1z/g),m=>`${m[1]},${m[2]}`));
   const expected=new Set<string>();
   for(let y=0;y<modules.size;y++)for(let x=0;x<modules.size;x++)if(modules.get(y,x))expected.add(`${x+4},${y+4}`);
   expect(actual).toEqual(expected);
