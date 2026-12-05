@@ -1,4 +1,6 @@
 "use client";
+import {OpticalListPager,useOpticalListPage} from "@/components/pos/optical-list-pager";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
 import { readShiftBillRecovery } from "@/lib/pos-shift-bill-recovery";
@@ -30,7 +32,8 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
   const rows = useMemo(() => history.records.filter(item =>
     (branch === "all" || item.branchId === branch) &&
     (!query || [item.id, item.billNo, item.customerName, item.cashier].some(v => v.toLowerCase().includes(query.toLowerCase())))
-  ).slice(0, 500), [history.records, query, branch]);
+  ), [history.records, query, branch]);
+  const paging=useOpticalListPage(rows);
   const recoveryBill = recovery
     ? history.records.find(item => item.id === recovery.orderId && item.shiftId === recovery.shiftId) ?? null
     : null;
@@ -99,7 +102,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
     document.addEventListener("visibilitychange", listener);
     return () => document.removeEventListener("visibilitychange", listener);
   }, [refresh]);
-  return <main className="h-full min-h-0 overflow-y-auto bg-slate-50 p-4">
+  return <main className="h-full min-h-0 min-w-0 flex-1 self-stretch overflow-auto bg-slate-50 p-4">
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><h1 className="text-xl font-bold text-slate-950">{th ? "รายการขายร้านแว่นตา" : "Optical sales history"}</h1>
@@ -135,16 +138,18 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
       {cancelNotice ? <p role="status" className="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">{cancelNotice}</p> : null}
       {error ? <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       <div className="my-4 flex flex-wrap items-center gap-2">
-        <input value={query} onChange={event => setQuery(event.target.value)} placeholder={th ? "ค้นหาเลขบิล / ลูกค้า / พนักงาน" : "Search bills, customers, cashiers"}
+        <input value={query} onChange={event => {setQuery(event.target.value);paging.setPage(1);}} placeholder={th ? "ค้นหาเลขบิล / ลูกค้า / พนักงาน" : "Search bills, customers, cashiers"}
           className="min-w-52 rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-        {history.branches.length > 1 ? <select value={branch} onChange={event => setBranch(event.target.value)}
+        {history.branches.length > 1 ? <select value={branch} onChange={event => {setBranch(event.target.value);paging.setPage(1);}}
           className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
           <option value="all">{th ? "ทุกสาขาที่มีสิทธิ์" : "Accessible branches"}</option>
           {history.branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select> : null}
         <span className="text-sm text-slate-500">{th ? "จำนวนบิล" : "Bills"}: {rows.length}</span>
       </div>
-      <div className="overflow-auto rounded-xl border border-slate-200">
+      {history.records.length>=500?<p className="text-xs text-amber-800">{th?"แสดงข้อมูลล่าสุดที่ระบบโหลดมาได้ (สูงสุด 500 บิล)":"Showing the latest loaded sales (up to 500 bills)."}</p>:null}
+      <OpticalListPager lang={lang} paging={paging}/>
+      <div className="min-w-0 overflow-x-auto rounded-xl border border-slate-200" role="region" aria-label="Sales table" tabIndex={0}>
         <table className="w-full min-w-[720px] text-left text-sm">
           <thead className="bg-slate-100 text-slate-700"><tr>
             <th className="p-3">{th ? "เลขบิล" : "Bill"}</th><th className="p-3">{th ? "วันที่" : "Date"}</th>
@@ -153,7 +158,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
           </tr></thead>
           <tbody className="divide-y divide-slate-100">
             {rows.length === 0 ? <tr><td colSpan={6} className="p-8 text-center text-slate-500">{th ? "ยังไม่มีรายการขาย" : "No sales"}</td></tr> :
-              rows.map(item => <tr key={item.id}>
+              paging.visible.map(item => <tr key={item.id}>
                 <td className="p-3 font-semibold">{item.billNo}</td>
                 <td className="p-3">{formatDate.format(new Date(item.openedAt))}</td>
                 <td className="p-3">{branches.get(item.branchId) ?? "-"}</td>
@@ -164,6 +169,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
           </tbody>
         </table>
       </div>
+      <OpticalListPager lang={lang} paging={paging}/>
     </section>
     <PosManagerApprovalModal
       open={Boolean(cancelTarget) && !cancelBusy}

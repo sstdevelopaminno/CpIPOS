@@ -12,7 +12,7 @@ export default async function PosOpticalCustomersPage(){
   if(!await requireOpticalRetailEntitlement(scope.session.tenant_id))notFound();
   await assertPosMenuPageAllowed(scope.session.tenant_id,"/preview/pos/optical/customers");
   const language=await getCurrentLanguage();
-  return <main className="h-full min-h-0 w-full overflow-auto bg-slate-50 p-3 md:p-5">
+  return <main className="h-full min-h-0 min-w-0 w-full flex-1 self-stretch overflow-auto bg-slate-50 p-3 md:p-5">
     <PosOpticalCustomersWorkspace lang={language}/>
   </main>;
 }
