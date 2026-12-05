@@ -1,0 +1,1 @@
+export type OpticalShiftReconciliation={shift_id:string;currency:"LAK"|"THB";opening_cash:number;order_count:number;cancelled_count:number;pending_count:number;invalid_pos_count:number;invalid_work_count:number;pos_sales:number;pos_cash:number;pos_transfer:number;work_cash:number;work_transfer:number;expected_cash:number|null};

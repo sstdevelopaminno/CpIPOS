@@ -2,8 +2,11 @@ import {NextResponse} from "next/server";
 import {requirePosSession,requireActiveShift,requirePermission,PosGuardError,withPosSessionCookie} from "@/lib/pos-session-guard";
 import {getSupabaseServiceClient} from "@/lib/supabase-admin";
 import {getOpticalShiftUiPolicy} from "@/lib/server/optical-shift-ui-policy";
+import {getTenantPosCurrencyCode} from "@/lib/server/custom-pos-currency";
+import {orderCurrencyFromMetadata} from "@/lib/pos-money";
+import {resolveOpticalDailyShift} from "@/lib/pos-optical-daily-shift";
 
-export async function GET(){
+export async function GET(request?:Request){
   try{
     const scope=await requirePosSession();
     requirePermission(scope,"shift:close");
@@ -21,15 +24,63 @@ export async function GET(){
       return NextResponse.json({data:null,error:{code:"shift_lookup_degraded",message:"Cannot verify the active shift."}},{status:503});
     const metadata=identity.data.metadata as Record<string,unknown>|null;
     if(metadata?.business_shift_mode!=="optical_daily")
-      return NextResponse.json({data:null,error:{code:"optical_shift_legacy_review_required",message:"This shift requires IT review."}},{status:409});
-    const pending=await supabase.from("orders").select("id,order_no,status,total_amount,grand_total",{count:"exact"})
-      .eq("tenant_id",scope.session.tenant_id).eq("branch_id",scope.session.branch_id)
+      return NextResponse.json({data:null,error:{code:"optical_shift_legacy_review_required",message:"กรุณาให้เจ้าของร้านหรือผู้จัดการตรวจสอบกะเดิม"}},{status:409});
+    const params=request?new URL(request.url).searchParams:new URLSearchParams();
+    const workspace=params.get("workspace")==="1";
+    // The existing shift-close preflight stays lightweight and independent of
+    // extra evidence lookups used only by the management workspace.
+    if(!workspace){
+      const pending=await supabase.from("orders").select("id,order_no,status,total_amount,grand_total",{count:"exact"})
+        .eq("tenant_id",scope.session.tenant_id).eq("branch_id",scope.session.branch_id)
+        .eq("shift_id",shift.id).not("status","in","(completed,cancelled)")
+        .order("created_at",{ascending:true}).order("id").limit(5);
+      if(pending.error||pending.count===null)
+        return NextResponse.json({data:null,error:{code:"optical_shift_pending_orders_unavailable",message:"Cannot verify pending sales."}},{status:503});
+      const response=NextResponse.json({data:{shift_id:shift.id,count:pending.count,
+        blockers:(pending.data??[]).map(o=>({order_id:o.id,order_no:o.order_no,status:o.status,total:o.grand_total??o.total_amount??null}))},error:null});
+      response.headers.set("cache-control","private, no-store");
+      return withPosSessionCookie(response,scope.session.id);
+    }
+    const raw=Number(params.get("page")??1);
+    const page=Number.isSafeInteger(raw)&&raw>0?Math.min(raw,1000000):1;
+    const size=10;
+    const tenantId=scope.session.tenant_id,branchId=scope.session.branch_id;
+    const query=supabase.from("orders").select("id,order_no,status,total_amount,grand_total,paid_total,payment_completed_at,cash_received,created_at,order_type,table_id,metadata,payments!payments_order_id_fkey(id),transfer_payment_verifications!transfer_payment_verifications_order_id_fkey(id)",{count:"exact"})
+      .eq("tenant_id",tenantId).eq("branch_id",branchId)
       .eq("shift_id",shift.id).not("status","in","(completed,cancelled)")
-      .order("created_at",{ascending:true}).order("id").limit(5);
+      .eq("payments.tenant_id",tenantId).eq("payments.branch_id",branchId)
+      .eq("transfer_payment_verifications.tenant_id",tenantId).eq("transfer_payment_verifications.branch_id",branchId)
+      .limit(1,{referencedTable:"payments"}).limit(1,{referencedTable:"transfer_payment_verifications"})
+      .order("created_at",{ascending:true}).order("id");
+    const pending=await query.range((page-1)*size,page*size-1);
     if(pending.error||pending.count===null)
       return NextResponse.json({data:null,error:{code:"optical_shift_pending_orders_unavailable",message:"Cannot verify pending sales."}},{status:503});
-    const response=NextResponse.json({data:{shift_id:shift.id,count:pending.count,
-      blockers:(pending.data??[]).map(o=>({order_id:o.id,order_no:o.order_no,status:o.status,total:o.grand_total??o.total_amount??null}))},error:null});
+    const rows=pending.data??[];
+    // A provider intent has no orders FK in the current schema. Fetch evidence
+    // for at most this page's IDs; any evidence or ambiguous read blocks cancel.
+    const intents=rows.length?await supabase.from("pos_payment_intents").select("order_id")
+      .eq("tenant_id",tenantId).eq("branch_id",branchId).in("order_id",rows.map(o=>o.id)).limit(1000):{data:[],error:null};
+    if(intents.error)return NextResponse.json({data:null,error:{code:"optical_pending_evidence_unavailable",message:"Cannot verify payment evidence."}},{status:503});
+    const stock=rows.length?await supabase.from("optical_pos_sale_stock_ledger").select("order_id")
+      .eq("tenant_id",tenantId).eq("branch_id",branchId).in("order_id",rows.map(o=>o.id)).limit(1000):{data:[],error:null};
+    if(stock.error)return NextResponse.json({data:null,error:{code:"optical_pending_evidence_unavailable",message:"Cannot verify stock evidence."}},{status:503});
+    const stockIds=new Set((stock.data??[]).map(i=>i.order_id));
+    const intentIds=new Set((intents.data??[]).map(i=>i.order_id));
+    const incomplete=(intents.data??[]).length>=1000||(stock.data??[]).length>=1000;
+    const lak=await getTenantPosCurrencyCode(tenantId)==="LAK";
+    const cashDay=metadata.optical_currency==="LAK"&&metadata.optical_timezone==="Asia/Vientiane"
+      ?resolveOpticalDailyShift({openedAt:shift.opened_at,country:"LA",approvedTimeZone:"Asia/Vientiane"}):null;
+    const cashWithinDay=cashDay!==null&&Date.now()>=cashDay.openedAt.getTime()&&Date.now()<cashDay.cutoffAt.getTime();
+    const response=NextResponse.json({data:{shift_id:shift.id,count:pending.count,page,size,
+      blockers:rows.map(o=>{
+        const paymentEvidence=incomplete||o.paid_total===null||Number(o.paid_total)!==0||o.payment_completed_at!==null||
+          Number(o.cash_received??0)!==0||!Array.isArray(o.payments)||o.payments.length>0||
+          !Array.isArray(o.transfer_payment_verifications)||o.transfer_payment_verifications.length>0||intentIds.has(o.id)||stockIds.has(o.id);
+        const eligible=lak&&orderCurrencyFromMetadata(o.metadata)==="LAK"&&scope.permissions.includes("sale:create")&&o.status==="queued"&&o.order_type==="takeaway"&&o.table_id===null&&!paymentEvidence;
+        return {order_id:o.id,order_no:o.order_no,status:o.status,total:o.grand_total??o.total_amount??null,
+          created_at:o.created_at,paid_total:o.paid_total,currency_code:orderCurrencyFromMetadata(o.metadata),payment_evidence:paymentEvidence,
+          can_cancel:eligible,can_pay_cash:eligible&&cashWithinDay&&scope.permissions.includes("receipts:view")&&Number(o.grand_total??o.total_amount)>0};
+      })},error:null});
     response.headers.set("cache-control","private, no-store");
     return withPosSessionCookie(response,scope.session.id);
   }catch(error){
@@ -38,3 +89,4 @@ export async function GET(){
     return NextResponse.json({data:null,error:{code:"optical_pending_check_failed",message:"Cannot verify pending sales."}},{status:503});
   }
 }
+

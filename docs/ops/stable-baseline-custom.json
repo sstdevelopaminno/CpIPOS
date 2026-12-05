@@ -41,11 +41,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-optical-pickup-balance-dialog.tsx",
-      "blob": "ffa71bca591456dd8e15c69d978c01839ca5fc95"
+      "blob": "63b77dbd9ac6d1188ae19a76e92fc1a4e3e7f165"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-work-order-print-client.ts",
-      "blob": "7c8e9ccfb59b3f8c9df33323064a5806701dbf1a"
+      "blob": "a39f1e28ee8f462eabbe137772652aefcded2453"
     },
     {
       "path": "apps/backoffice-web/src/lib/server/recycling-pos-service.ts",

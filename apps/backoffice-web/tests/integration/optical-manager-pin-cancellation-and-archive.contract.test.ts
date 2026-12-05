@@ -33,7 +33,8 @@ describe("CUSTOM Optical manager PIN, due date, protected catalog",()=>{
   const ui=view("components/pos/optical-stock-workspace.tsx");
   const page=view("app/preview/pos/stock/custom/page.tsx");
   const api=view("app/api/pos/optical/catalog/route.ts");
-  expect(ui).toContain('changeSaleVisibility(row,row.is_active?"archive":"restore")');
+  expect(ui).toContain('show("visibility",row)');
+  expect(ui).toContain('changeSaleVisibility(selected,selected.is_active?"archive":"restore")');
   expect(ui).toContain('show_inactive=1');
   expect(ui).toContain('T("ลบ")');
   expect(page).toContain("showInactive");

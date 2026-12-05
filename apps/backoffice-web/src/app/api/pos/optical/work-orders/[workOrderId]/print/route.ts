@@ -3,6 +3,7 @@ import type {AuthContext} from "@/lib/auth-context";
 import {PosGuardError,requirePermission,requirePosSession} from "@/lib/pos-session-guard";
 import {requireOpticalFinanceModule} from "@/lib/server/optical-finance-policy";
 import {resolvePrinterRoutes} from "@/lib/printing/printer-routing-service";
+import {opticalRuntimeFromHeader,selectOpticalRuntimeRoutes} from "@/lib/printing/optical-runtime-printer-binding";
 import {enqueuePrintJob} from "@/lib/printing/print-service";
 import {getSupabaseServiceClient} from "@/lib/supabase-admin";
 import {GET as loadReceipt} from "../deposit-receipt/route";
@@ -20,9 +21,15 @@ async function context(){
  };
  return {auth,runtimeDeviceCode:scope.session.device_code};
 }
-async function getRoutes(){
+async function getRoutes(request:Request){
  const {auth,runtimeDeviceCode}=await context();
- const routes=await resolvePrinterRoutes({auth,purpose:"work_order",fallbackPurposes:["receipt"],legacyRole:"receipt",runtimeDeviceCode});
+ const runtime=opticalRuntimeFromHeader(request.headers.get("x-optical-print-runtime"));
+ const candidates=await resolvePrinterRoutes({auth,purpose:"work_order",fallbackPurposes:["receipt"],legacyRole:"receipt",runtimeDeviceCode});
+ let routes=selectOpticalRuntimeRoutes(candidates,runtime);
+ if(runtime&&routes.length===0){
+   const receiptRoutes=await resolvePrinterRoutes({auth,purpose:"receipt",legacyRole:"receipt",runtimeDeviceCode});
+   routes=selectOpticalRuntimeRoutes(receiptRoutes,runtime);
+ }
  return {auth,routes};
 }
 function errorResponse(e:unknown){
@@ -33,7 +40,7 @@ export async function GET(request:Request,{params}:{params:Promise<{workOrderId:
  try{
    const {workOrderId}=await params;
    if(!uuid.test(workOrderId))return fail("invalid_order_id","รหัสใบสั่งงานไม่ถูกต้อง",422);
-   const {auth,routes}=await getRoutes();
+   const {auth,routes}=await getRoutes(request);
    const selected=routes[0]??null;
    const canReprint=["owner","manager"].includes(String(auth.branchRole));
    let copyAfterJobId:string|null=null;
@@ -73,7 +80,7 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
      catch{return reject("invalid_origin","Invalid print request origin.",403);}}
    const {workOrderId}=await params;
    if(!uuid.test(workOrderId))return reject("invalid_order_id","รหัสใบสั่งงานไม่ถูกต้อง",422);
-   const {auth,routes}=await getRoutes();
+   const {auth,routes}=await getRoutes(request);
    const reprint=request.headers.get("x-optical-print-mode")==="copy";
    if(reprint&&(!origin||new URL(origin).origin!==new URL(request.url).origin||!["owner","manager"].includes(String(auth.branchRole))))
      return reject("optical_reprint_denied","พิมพ์สำเนาได้เฉพาะเจ้าของร้านหรือผู้จัดการที่เข้าสู่ระบบ",403);
@@ -142,10 +149,17 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
      let html=await receipt.text();
      if(reprint){
        if(!html.includes('<main class="receipt">'))return reject("optical_copy_template_invalid","ไม่พบตำแหน่งระบุสำเนา",503);
-       html=html.replace('<main class="receipt">','<main class="receipt"><p class="center bold">สำเนา / COPY</p>');
+       const lang=receipt.headers.get("X-Optical-Receipt-Language");
+       const copyLabel=lang==="lo"?"ສຳເນົາ":lang==="en"?"COPY":"สำเนา / COPY";
+       html=html.replace('<main class="receipt">','<main class="receipt"><p class="center bold">'+copyLabel+'</p>');
      }
-     if(!html.includes('class="barcode"')||!html.includes("data:image/svg+xml;base64,"))
-       return reject("optical_receipt_invalid","Receipt barcode is missing.",503);
+     // Receipt state comes from the scoped committed ledger, not client input.
+     const receiptState=receipt.headers.get("X-Optical-Receipt-State");
+     const hasQr=/<img class="qr"[^>]*\bsrc="data:image\/svg\+xml;base64,[A-Za-z0-9+/]+={0,2}"/.test(html);
+     const paidMarker=html.includes('data-optical-paid-in-full="true"');
+     if(!html.includes('<main class="receipt">')||html.includes('class="barcode"')||
+       (receiptState==="partial"?(!hasQr||paidMarker):receiptState==="paid"?(!paidMarker||html.includes('class="qr"')||html.includes('class="pickup-code"')):true))
+       return reject("optical_receipt_invalid","Receipt payment state does not match the pickup QR.",503);
      for(let copy=1;copy<=(reprint?1:Math.min(5,route.copies));copy++){
        enqueueAttempted=true;
        const job=await enqueuePrintJob({

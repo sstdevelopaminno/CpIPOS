@@ -359,6 +359,11 @@ export function PosStaffMenu({ lang, collapsed, orientation = "vertical", sessio
             ) : null}
             {renderLock(locked)}
           </Link>
+          {item.href === "/preview/pos" && !locked && isCustom && opticalMenuAllowed && isPosMenuEnabled("main.sales_list",menuPolicy) && operationAlerts.sales.pending_sales>0 ? (
+            <Link href="/preview/pos/sales-list?pending_bills=1#optical-pending-bills" className="min-h-11 rounded-lg bg-rose-950/35 px-3 py-2 text-xs font-semibold text-rose-100" title="Pending sales" aria-label={lang==="lo"?"ກວດສອບບິນຂາຍຄ້າງ":lang==="en"?"Inspect pending sales":"ตรวจสอบบิลขายค้าง"}>
+              {collapsed&&!isHorizontal?"!":lang==="lo"?"ບິນຂາຍຄ້າງ":lang==="en"?"Pending sales":"ตรวจสอบบิลขายค้าง"} {operationAlerts.sales.pending_sales}
+            </Link>
+          ):null}
           {item.href === "/preview/pos" && !locked && pendingServiceRequests.length > 0 ? (
             <button type="button"
               onClick={() => { setServiceAckError(""); setServiceInboxOpen(true); }}

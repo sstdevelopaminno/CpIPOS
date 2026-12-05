@@ -24,14 +24,13 @@ describe("Optical pending-bill shift recovery and opening/closing invariants", (
     expect(normalHistory).toContain("row.id, row.billNo");
   });
 
-  it("Optical basic history retains normal read-only reporting; only targeted recovery has an authorized cancellation", () => {
+  it("Optical basic history shows authoritative pending evidence and does not use cached history to authorize cancellation", () => {
     expect(basicHistory).toContain("readShiftBillRecovery(window.location.search)");
     expect(basicHistory).toContain("item.id === recovery.orderId && item.shiftId === recovery.shiftId");
-    expect(basicHistory).toContain('recoveryBill.paymentStatus === "unpaid"');
-    expect(basicHistory).toContain('action="cancel_bill"');
-    expect(basicHistory).toContain('targetTable="orders"');
-    expect(basicHistory).toContain("/api/pos/orders/");
-    expect(basicHistory).toContain("cancellation_approval_id: approvalId");
+    expect(basicHistory).toContain("OpticalPendingBillsPanel");
+    expect(basicHistory).toContain("verifiedPending.blockers.some");
+    expect(basicHistory).not.toContain("cancelPendingBill(");
+    expect(basicHistory).not.toContain("cancellation_approval_id: approvalId");
     expect(basicHistory).not.toContain('method: "DELETE"');
     expect(basicHistory).not.toContain('from("payments")');
   });

@@ -12,6 +12,8 @@ vi.mock("@/lib/printing/print-service",()=>({enqueuePrintJob:m.enqueue}));
 vi.mock("@/lib/supabase-admin",()=>({getSupabaseServiceClient:()=>({from:m.from})}));
 vi.mock("@/app/api/pos/optical/work-orders/[workOrderId]/deposit-receipt/route",()=>({GET:m.receipt}));
 import {GET,POST} from "../../src/app/api/pos/optical/work-orders/[workOrderId]/print/route";
+import {renderOpticalDepositReceipt80mm} from "@/lib/optical/optical-deposit-receipt-80mm";
+import {buildOpticalPickupBarcode} from "@/lib/optical/optical-deposit-contract";
 const order="1e4823a4-0000-4000-8000-000000000001",payment="a0000000-0000-4000-8000-000000000002",requestId="b0000000-0000-4000-8000-000000000003";
 const params={params:Promise.resolve({workOrderId:order})};
 const endpoint="https://pos.example/api/pos/optical/work-orders/"+order+"/print";
@@ -21,13 +23,21 @@ function route(width:58|80){
 }
 const ledger=()=>{const q={select:vi.fn(),eq:vi.fn(),order:vi.fn(),limit:vi.fn(),maybeSingle:vi.fn(async()=>({data:{id:payment},error:null}))};for(const fn of [q.select,q.eq,q.order,q.limit])fn.mockReturnValue(q);return q;};
 const history=(data:unknown[]=[])=>{const q={select:vi.fn(),eq:vi.fn(),is:vi.fn(),limit:vi.fn(async()=>({data,error:null}))};for(const fn of [q.select,q.eq,q.is])fn.mockReturnValue(q);return q;};
+function renderedReceipt(request:Request,paid=false){
+ const width=new URL(request.url).searchParams.get("width")==="58"?58:80;
+ return new Response(renderOpticalDepositReceipt80mm({
+  bill:{tenantId:"tenant",branchId:"branch",orderId:order,currencyCode:"LAK",totalAmount:1000,paidAmount:paid?1000:500,status:paid?"paid":"partially_paid"},
+  receiptNumber:"QA-001",storeName:"Test Optical",branchName:"Test branch",createdAtIso:"2026-12-05T06:00:00Z",
+  cashierName:"QA",paymentMethod:"cash",receiptWidthMm:width,items:[{description:"Frames",quantity:1,lineTotal:1000}]
+ }),{headers:{"X-Optical-Receipt-State":paid?"paid":"partial","X-Optical-Receipt-Language":"th"}});
+}
 beforeEach(()=>{
  vi.resetAllMocks();
  m.scope.mockResolvedValue({session:{tenant_id:"tenant",branch_id:"branch",user_id:"actor",role:"owner",device_code:"POS-001"}});
  m.finance.mockResolvedValue(true);
  m.routes.mockResolvedValue([route(80)]);
  m.from.mockImplementation((table:string)=>table==="optical_payment_ledger"?ledger():history());
- m.receipt.mockImplementation(async()=>new Response('<img class="barcode" src="data:image/svg+xml;base64,abc">'));
+ m.receipt.mockImplementation(async(request:Request)=>renderedReceipt(request));
  m.enqueue.mockResolvedValue({status:"pending"});
 });
 describe("Optical booking thermal print route",()=>{
@@ -36,6 +46,38 @@ describe("Optical booking thermal print route",()=>{
   expect(result.status).toBe(200);
   expect((await result.json()).data).toMatchObject({configured:true,paper_width_mm:80});
   expect(m.routes).toHaveBeenCalledWith(expect.objectContaining({runtimeDeviceCode:"POS-001",purpose:"work_order"}));
+ });
+ it("keeps Android and Windows work-order receipts isolated when both share a POS code",async()=>{
+  const android={...route(58),printer:{...route(58).printer,id:"android",connection_type:"BLUETOOTH_BRIDGE",metadata:{bluetooth_address:"10:20:30:40:50:60"}}};
+  const windows={...route(80),printer:{...route(80).printer,id:"windows",connection_type:"LOCAL_BRIDGE",metadata:{target_runtime:"windows_native"}}};
+  m.routes.mockResolvedValue([windows,android]);
+  for(const runtime of ["android","windows"]){
+   const result=await POST(new Request(endpoint+"?payment_id="+payment,{method:"POST",headers:{origin:"https://pos.example","X-Optical-Print-Request":requestId,"X-Optical-Print-Runtime":runtime}}),params);
+   expect(result.status).toBe(200);
+   expect(m.enqueue.mock.lastCall?.[0].printer.id).toBe(runtime);
+   const html=m.enqueue.mock.lastCall?.[0].metadata.payload_html;
+   expect(html).toContain('class="qr"');
+   expect(html).toContain(buildOpticalPickupBarcode(order));
+   expect(html).not.toContain('class="barcode"');
+  }
+ });
+ it.each(["NETWORK_ESC_POS","STAR_WEBPRNT"])("preserves configured %s work-order printer on Windows",async connection_type=>{
+  const network={...route(80),printer:{...route(80).printer,id:"network",connection_type,metadata:{}}};
+  m.routes.mockResolvedValue([network]);
+  const headers={origin:"https://pos.example","X-Optical-Print-Request":requestId,"X-Optical-Print-Runtime":"windows"};
+  const check=await GET(new Request(endpoint,{headers}),params);
+  expect((await check.json()).data).toMatchObject({configured:true});
+  const result=await POST(new Request(endpoint+"?payment_id="+payment,{method:"POST",headers}),params);
+  expect(result.status).toBe(200);
+  expect(m.enqueue.mock.lastCall?.[0].printer.id).toBe("network");
+ });
+ it("does not send Android work-order receipts to a Windows-only profile",async()=>{
+  const windows={...route(80),printer:{...route(80).printer,metadata:{target_runtime:"windows_native"}}};
+  m.routes.mockResolvedValue([windows]);
+  const result=await POST(new Request(endpoint,{method:"POST",headers:{origin:"https://pos.example","X-Optical-Print-Request":requestId,"X-Optical-Print-Runtime":"android"}}),params);
+  expect(result.status).toBe(409);
+  expect(result.headers.get("X-Optical-Print-State")).toBe("not-enqueued");
+  expect(m.enqueue).not.toHaveBeenCalled();
  });
  it.each([58,80] as const)("queues the committed receipt at configured %s mm",async width=>{
   m.routes.mockResolvedValue([route(width)]);
@@ -90,11 +132,32 @@ describe("Optical booking thermal print route",()=>{
  }
  it("queues one marked copy only for a confirmed original and authorized manager",async()=>{
   copyHistory("printed");
-  m.receipt.mockResolvedValue(new Response('<main class="receipt"><img class="barcode" src="data:image/svg+xml;base64,abc"></main>'));
+  m.receipt.mockImplementation(async(request:Request)=>renderedReceipt(request));
   const result=await POST(copyReq(),params);
   expect(result.status).toBe(200);
   expect(m.enqueue).toHaveBeenCalledTimes(1);
   expect(m.enqueue).toHaveBeenCalledWith(expect.objectContaining({idempotencyKey:"optical:copy:"+payment+":"+requestId,metadata:expect.objectContaining({optical_reprint:true,reprint_authorized_by:"actor",quarantine_replay_allowed:false,payload_html:expect.stringContaining("สำเนา / COPY")})}));
+ });
+ it.each(['<img class="barcode" src="data:image/svg+xml;base64,abc">','<img class="qr" src="https://example.org/qr.svg">','<div class="qr"></div><img src="data:image/svg+xml;base64,abc">'])("rejects missing or incorrect QR before queueing",async html=>{
+  m.receipt.mockResolvedValue(new Response(html));
+  const result=await POST(req(),params);
+  expect(result.status).toBe(503);
+  expect(result.headers.get("X-Optical-Print-State")).toBe("not-enqueued");
+  expect(m.enqueue).not.toHaveBeenCalled();
+ });
+ it.each([58,80] as const)("queues a fully paid %s mm receipt without QR",async width=>{
+  m.routes.mockResolvedValue([route(width)]);
+  m.receipt.mockImplementation(async(request:Request)=>renderedReceipt(request,true));
+  const result=await POST(req("?payment_id="+payment),params);
+  expect(result.status).toBe(200);
+  const html=m.enqueue.mock.lastCall?.[0].metadata.payload_html;
+  expect(html).toContain('data-optical-paid-in-full="true"');
+  expect(html).not.toContain('class="qr"');
+ });
+ it("rejects a partial receipt mislabeled as fully paid",async()=>{
+  m.receipt.mockImplementation(async(request:Request)=>new Response(await renderedReceipt(request).text(),{headers:{"X-Optical-Receipt-State":"paid"}}));
+  expect((await POST(req(),params)).status).toBe(503);
+  expect(m.enqueue).not.toHaveBeenCalled();
  });
  it("does not authorize a staff copy",async()=>{
   m.scope.mockResolvedValue({session:{tenant_id:"tenant",branch_id:"branch",user_id:"actor",role:"staff",device_code:"POS-001"}});
@@ -137,7 +200,7 @@ describe("Optical booking thermal print route",()=>{
    limit.mockImplementation(()=>Object.assign(q,{then:(resolve:(x:unknown)=>void)=>resolve({data:[],error:null})}));
    return q;
   });
-  m.receipt.mockImplementation(async()=>new Response('<main class="receipt"><img class="barcode" src="data:image/svg+xml;base64,abc"></main>'));
+  m.receipt.mockImplementation(async(request:Request)=>renderedReceipt(request));
   m.enqueue.mockImplementation(async(input:{idempotencyKey:string})=>{
    const prior=rows.get(input.idempotencyKey);if(prior)return prior;
    const job={status:"pending"};rows.set(input.idempotencyKey,job);return job;

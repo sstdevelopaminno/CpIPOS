@@ -1,6 +1,8 @@
 "use client";
+import {OpticalListPager,useOpticalListPage} from "@/components/pos/optical-list-pager";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
+import { OpticalPendingBillsPanel } from "@/components/pos/optical-pending-bills-panel";
 import { readShiftBillRecovery } from "@/lib/pos-shift-bill-recovery";
 import type { Language } from "@/lib/i18n";
 import { formatSalesMoney } from "@/lib/pos-money";
@@ -18,9 +20,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [recovery, setRecovery] = useState<{ shiftId: string; orderId: string } | null>(null);
-  const [cancelTarget, setCancelTarget] = useState<PosSalesListRecord | null>(null);
-  const [cancelBusy, setCancelBusy] = useState(false);
-  const [cancelNotice, setCancelNotice] = useState("");
+  const [verifiedPending,setVerifiedPending] = useState<{shift_id:string;count:number;blockers:Array<{order_id:string;can_cancel:boolean}>}|null>(null);
   const locale = lang === "lo" ? "lo-LA" : lang === "en" ? "en-US" : "th-TH";
   const th = lang !== "en";
   const formatDate = useMemo(() => new Intl.DateTimeFormat(locale, {
@@ -30,7 +30,8 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
   const rows = useMemo(() => history.records.filter(item =>
     (branch === "all" || item.branchId === branch) &&
     (!query || [item.id, item.billNo, item.customerName, item.cashier].some(v => v.toLowerCase().includes(query.toLowerCase())))
-  ).slice(0, 500), [history.records, query, branch]);
+  ), [history.records, query, branch]);
+  const paging=useOpticalListPage(rows);
   const recoveryBill = recovery
     ? history.records.find(item => item.id === recovery.orderId && item.shiftId === recovery.shiftId) ?? null
     : null;
@@ -52,54 +53,11 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
       setError(err instanceof Error ? err.message : "Unable to refresh sales history");
     } finally { setBusy(false); }
   }, []);
-  async function cancelPendingBill(approvalId: string) {
-    if (!cancelTarget || cancelBusy) return;
-    setCancelBusy(true);
-    setError("");
-    setCancelNotice("");
-    const orderId = cancelTarget.id;
-    try {
-      const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 15000);
-      let response: Response;
-      try {
-        response = await fetch(`/api/pos/orders/${encodeURIComponent(orderId)}/cancel`, {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            reason: "Authorized operator confirmed unpaid Optical shift bill cancellation",
-            cancellation_approval_id: approvalId
-          })
-        });
-      } finally {
-        window.clearTimeout(timeout);
-      }
-      const payload = (await response.json().catch(() => null)) as { error?: { message?: string }; data?: { status?: string } } | null;
-      if (!response.ok || payload?.error || payload?.data?.status !== "cancelled") {
-        throw new Error(payload?.error?.message ?? "Unable to verify bill cancellation.");
-      }
-      setCancelTarget(null);
-      setCancelNotice(lang === "lo" ? "ຍົກເລີກບິນສຳເລັດແລ້ວ ກັບໄປປິດກະ"
-        : lang === "th" ? "ยกเลิกบิลผ่านระบบและคืนสต๊อกสำเร็จ กลับไปตรวจปิดกะอีกครั้ง"
-        : "Order cancelled with stock reconciled. Return to close the shift.");
-      await refresh();
-    } catch (cancelError) {
-      // A network timeout does not prove the cancellation failed. Reload the
-      // authoritative history rather than automatically retrying a mutation.
-      setCancelTarget(null);
-      await refresh();
-      setError(cancelError instanceof Error ? cancelError.message : "Unable to verify cancellation. Please check the bill state before retrying.");
-    } finally {
-      setCancelBusy(false);
-    }
-  }
   useEffect(() => { const listener = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", listener);
     return () => document.removeEventListener("visibilitychange", listener);
   }, [refresh]);
-  return <main className="h-full min-h-0 overflow-y-auto bg-slate-50 p-4">
+  return <main className="h-full min-h-0 min-w-0 flex-1 self-stretch overflow-auto bg-slate-50 p-4">
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><h1 className="text-xl font-bold text-slate-950">{th ? "รายการขายร้านแว่นตา" : "Optical sales history"}</h1>
@@ -107,6 +65,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
         <button type="button" onClick={() => void refresh()} disabled={busy}
           className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{busy ? "..." : th ? "รีเฟรช" : "Refresh"}</button>
       </div>
+      <OpticalPendingBillsPanel lang={lang} recovery={recovery} onVerified={setVerifiedPending} onChanged={()=>void refresh()}/>
       {recovery ? (
         <div role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
           <p className="font-bold">{th ? "จัดการบิลค้างก่อนปิดกะ" : "Resolve pending bill before shift close"}</p>
@@ -116,13 +75,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
           {recoveryBill ? (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
               <strong>{recoveryBill.billNo} · {formatSalesMoney(recoveryBill.total, recoveryBill.currencyCode, locale)} · {recoveryBill.saleStatus}</strong>
-              {recoveryBill.saleStatus === "open" && recoveryBill.paymentStatus === "unpaid" ? (
-                <button type="button" disabled={cancelBusy}
-                  className="min-h-10 rounded-lg border border-rose-300 bg-white px-3 text-sm font-bold text-rose-700 disabled:opacity-50"
-                  onClick={() => setCancelTarget(recoveryBill)}>
-                  {th ? "ยกเลิกบิลที่ไม่ได้รับเงินจริง (ยืนยัน PIN)" : "Cancel unpaid bill (manager PIN)"}
-                </button>
-              ) : null}
+              {verifiedPending?.shift_id===recovery.shiftId&&verifiedPending.blockers.some(b=>b.order_id===recovery.orderId&&b.can_cancel)?<p className="font-semibold text-amber-900">{th?"ตรวจสอบแล้วไม่พบหลักฐานรับเงินในระบบ หากไม่ได้รับเงินจริง ให้ใช้ปุ่มยกเลิกบิลด้านบนและยืนยัน PIN":"No recorded payment evidence. Use the guarded cancellation above only if no funds were received."}</p>:null}
               {recoveryBill.saleStatus === "void" ? <p>{th ? "ยกเลิกแล้ว โปรดกลับไปตรวจปิดกะ" : "Bill voided; return to shift close."}</p> : null}
               {recoveryBill.paymentStatus !== "unpaid" ? <p>{th ? "พบช่องทางชำระเงิน โปรดตรวจสอบรายการรับเงินก่อน" : "Payment information exists; reconcile before taking any action."}</p> : null}
             </div>
@@ -132,19 +85,20 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
           </a>
         </div>
       ) : null}
-      {cancelNotice ? <p role="status" className="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">{cancelNotice}</p> : null}
       {error ? <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       <div className="my-4 flex flex-wrap items-center gap-2">
-        <input value={query} onChange={event => setQuery(event.target.value)} placeholder={th ? "ค้นหาเลขบิล / ลูกค้า / พนักงาน" : "Search bills, customers, cashiers"}
+        <input value={query} onChange={event => {setQuery(event.target.value);paging.setPage(1);}} placeholder={th ? "ค้นหาเลขบิล / ลูกค้า / พนักงาน" : "Search bills, customers, cashiers"}
           className="min-w-52 rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-        {history.branches.length > 1 ? <select value={branch} onChange={event => setBranch(event.target.value)}
+        {history.branches.length > 1 ? <select value={branch} onChange={event => {setBranch(event.target.value);paging.setPage(1);}}
           className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
           <option value="all">{th ? "ทุกสาขาที่มีสิทธิ์" : "Accessible branches"}</option>
           {history.branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select> : null}
         <span className="text-sm text-slate-500">{th ? "จำนวนบิล" : "Bills"}: {rows.length}</span>
       </div>
-      <div className="overflow-auto rounded-xl border border-slate-200">
+      {history.records.length>=500?<p className="text-xs text-amber-800">{th?"แสดงข้อมูลล่าสุดที่ระบบโหลดมาได้ (สูงสุด 500 บิล)":"Showing the latest loaded sales (up to 500 bills)."}</p>:null}
+      <OpticalListPager lang={lang} paging={paging}/>
+      <div className="min-w-0 overflow-x-auto rounded-xl border border-slate-200" role="region" aria-label="Sales table" tabIndex={0}>
         <table className="w-full min-w-[720px] text-left text-sm">
           <thead className="bg-slate-100 text-slate-700"><tr>
             <th className="p-3">{th ? "เลขบิล" : "Bill"}</th><th className="p-3">{th ? "วันที่" : "Date"}</th>
@@ -153,7 +107,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
           </tr></thead>
           <tbody className="divide-y divide-slate-100">
             {rows.length === 0 ? <tr><td colSpan={6} className="p-8 text-center text-slate-500">{th ? "ยังไม่มีรายการขาย" : "No sales"}</td></tr> :
-              rows.map(item => <tr key={item.id}>
+              paging.visible.map(item => <tr key={item.id}>
                 <td className="p-3 font-semibold">{item.billNo}</td>
                 <td className="p-3">{formatDate.format(new Date(item.openedAt))}</td>
                 <td className="p-3">{branches.get(item.branchId) ?? "-"}</td>
@@ -164,16 +118,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
           </tbody>
         </table>
       </div>
+      <OpticalListPager lang={lang} paging={paging}/>
     </section>
-    <PosManagerApprovalModal
-      open={Boolean(cancelTarget) && !cancelBusy}
-      title={th ? "ยืนยัน PIN เพื่อยกเลิกบิลค้าง" : "Manager approval to cancel pending bill"}
-      action="cancel_bill"
-      targetTable="orders"
-      targetId={cancelTarget?.id ?? ""}
-      onClose={() => setCancelTarget(null)}
-      onApproved={(approvalId) => { void cancelPendingBill(approvalId); }}
-      lang={lang === "en" ? "en" : "th"}
-    />
   </main>;
 }

@@ -5,7 +5,7 @@
  */
 import { formatSalesMoney, type SalesCurrencyCode } from "@/lib/pos-money";
 import {buildOpticalPickupBarcode,type OpticalBillSnapshot} from "./optical-deposit-contract";
-import {opticalCode128Svg} from "./optical-code128-barcode";
+import QRCode from "qrcode";
 import {opticalReceiptLabels,opticalReceiptDate} from "./optical-receipt-i18n";
 import type {Language} from "@/lib/i18n";
 
@@ -43,6 +43,20 @@ function money(value: number, currency: SalesCurrencyCode): string {
   return escapeHtml(formatSalesMoney(value, currency));
 }
 
+// Standard QR, offline and deterministic; four modules of quiet zone on all sides.
+// The existing compact OP locator remains exactly the same for legacy scanners.
+export function opticalPickupQrSvg(code:string):string {
+  const {modules}=QRCode.create(code,{errorCorrectionLevel:"M"});
+  const size=modules.size+8;
+  const cells:string[]=[];
+  for(let y=0;y<modules.size;y++){
+    for(let x=0;x<modules.size;x++){
+      if(modules.get(y,x))cells.push(`M${x+4} ${y+4}h1v1h-1z`);
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#fff"/><path fill="#000" d="${cells.join("")}"/></svg>`;
+}
+
 export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mmInput): string {
   const { bill } = input;
   const lang=input.language??"th";
@@ -64,8 +78,7 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
   const recallCode = buildOpticalPickupBarcode(bill.orderId);
   if (!recallCode) throw new Error("optical_receipt_invalid_order_id");
   const currency = bill.currencyCode;
-  const barcodeSvg=opticalCode128Svg(recallCode).replace('<g fill="black">','<g fill="black" shape-rendering="crispEdges">');
-  const barcodeData="data:image/svg+xml;base64,"+Buffer.from(barcodeSvg,"utf8").toString("base64");
+  const qrData=remaining>0?"data:image/svg+xml;base64,"+Buffer.from(opticalPickupQrSvg(recallCode),"utf8").toString("base64"):null;
   const width=input.receiptWidthMm===58?58:80;
   // Paper width is not the Windows driver printable width. Keep a conservative
   // left-aligned document box instead of centering against the full roll.
@@ -80,7 +93,7 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
     }
     return `<tr><td>${escapeHtml(item.description)}</td><td class="num">${escapeHtml(item.quantity)}</td><td class="num">${money(item.lineTotal,currency)}</td></tr>`;
   }).join("");
-  return `<!doctype html><html lang="th"><head><meta charset="utf-8">
+  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8">
     <title>${escapeHtml(input.storeName)} — ${remaining>0?t.depositTitle:t.fullTitle}</title>
     <style>
       @page { size: ${width}mm auto; margin: 0; }
@@ -90,7 +103,7 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
       h1,h2,p { margin: 0 0 5px; }
       .store-logo {display:block;max-width:25mm;max-height:18mm;object-fit:contain;margin:0 auto 2mm;}
       .store-address {font-size:10px;text-align:center;overflow-wrap:anywhere;}
-      body,html {font-family:"Noto Sans Lao","Noto Sans Thai",Tahoma,sans-serif;}
+      body,html {font-family:${lang==="lo"?'"Noto Sans Lao", "Noto Sans Lao UI", Tahoma, sans-serif':lang==="th"?'"Noto Sans Thai", "Noto Sans Thai UI", Tahoma, sans-serif':'Arial, Tahoma, sans-serif'};}
       h1 { text-align: center; font-size: 17px; }
       h2 { text-align: center; font-size: 14px; }
       .center { text-align: center; }
@@ -105,8 +118,9 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
       th:nth-child(2) { width: 15%; }
       th:nth-child(3) { width: 36%; }
       .num { text-align: right; }
-      .barcode { display: block; width: 100%; max-width: 100%; height: auto; max-height: 22mm; margin: 5px auto; object-fit: contain; image-rendering: crisp-edges; }
-      @media print { .barcode { break-inside: avoid; } }
+      .qr { display: block; width: ${width===58?32:36}mm; max-width: 100%; height: auto; margin: 5px auto; object-fit: contain; image-rendering: pixelated; }
+      .pickup-code { break-inside: avoid; page-break-inside: avoid; }
+      @media print { .qr { break-inside: avoid; } }
       .code { text-align: center; font-size: 9px; overflow-wrap: anywhere; }
       hr { border: 0; border-top: 1px dashed #666; }
     </style></head><body><main class="receipt">
@@ -129,9 +143,9 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
       <div class="line bold"><span>${t.remainder}</span><strong>${money(Math.max(0,remaining),currency)}</strong></div>
       ${input.pickupDateIso?`<p class="bold">${t.due}: ${escapeHtml(input.pickupDateIso.slice(0,10))}</p>`:""}
       <p>${t.payment}: ${input.paymentMethod==="cash"?t.cash:t.bank}</p>
-      <hr><p class="center bold">${t.barcode}</p>
-      <img class="barcode" alt="บาร์โค้ดใบงาน" src="${barcodeData}" />
+      <hr>${qrData?`<section class="pickup-code"><p class="center bold">${t.barcode}</p>
+      <img class="qr" alt="${escapeHtml(t.barcode)}" src="${qrData}" />
       <p class="code">${escapeHtml(recallCode)}</p>
-      <p class="center muted">${remaining>0?t.scan:t.completed}</p>
+      <p class="center muted">${t.scan}</p></section>`:`<p class="center bold" data-optical-paid-in-full="true">${t.completed}</p>`}
     </main></body></html>`;
 }
