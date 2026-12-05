@@ -28,6 +28,13 @@ async function scope(){
 export async function GET(req:Request){try{
  const {a,db,t,b}=await scope();
  const url=new URL(req.url),view=url.searchParams.get("view")??"catalog";
+ if(view==="ar-documents"||view==="ar-statement"){
+  if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
+  let id:string;try{id=rwUuid(url.searchParams.get("id")).toLowerCase();}catch{throw new BoundaryError("RW_INVALID_ID",422);}
+  const result=view==="ar-documents"?await db.rpc("rw_ar_documents_candidate",{t,b,a:a.userId,p_id:id}):await db.rpc("rw_ar_statement_candidate",{t,b,a:a.userId,m:id});
+  if(result.error||!result.data||result.data.checkoutEnabled!==false)throw new BoundaryError("RW_AR_UNAVAILABLE",503);
+  return nc(ok(result.data));
+ }
  if(["credit-account","receivable","ar-aging"].includes(view)){
   if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
   let id:string|null=null;
@@ -93,6 +100,16 @@ export async function POST(req:Request){try{
  let raw="",bytes=0;const decoder=new TextDecoder("utf-8",{fatal:true});
  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>maxBytes){await reader.cancel();throw new BoundaryError("RW_INVALID_INPUT",422);}raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{reader.releaseLock();}
  let payload:unknown;try{payload=JSON.parse(raw);}catch{throw new BoundaryError("RW_INVALID_INPUT",422);}
+ if(documentView==="ar-collection"){
+  const v=payload as Record<string,unknown>|null;
+  if(!v||typeof v!=="object"||Array.isArray(v)||Object.keys(v).length!==4||["id","requestId","note","followUpOn"].some(k=>!Object.hasOwn(v,k))||typeof v.note!=="string"||v.note.trim().length<3||v.note.trim().length>300)throw new BoundaryError("RW_AR_INVALID",422);
+  const day=v.followUpOn;
+  if(day!==null&&(typeof day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day))throw new BoundaryError("RW_AR_INVALID",422);
+  let id:string,requestId:string;try{id=rwUuid(v.id).toLowerCase();requestId=rwUuid(v.requestId).toLowerCase();}catch{throw new BoundaryError("RW_AR_INVALID",422);}
+  const result=await db.rpc("rw_ar_collection_save_candidate",{t,b,a:a.userId,p_id:id,p_request:requestId,p_note:v.note.trim(),p_follow:day});
+  if(result.error||!result.data||result.data.checkoutEnabled!==false||result.data.quotationId!==id)throw new BoundaryError("RW_AR_COLLECTION_UNCONFIRMED",409);
+  return nc(ok(result.data));
+ }
  if(documentView==="credit-save"||documentView==="credit-fulfill"||documentView==="ar-payment"){
   let result;
   if(documentView==="credit-save"){
@@ -105,7 +122,7 @@ export async function POST(req:Request){try{
    let x;try{x=parseRwArPayment(payload);}catch{throw new BoundaryError("RW_AR_INVALID",422);}
    result=await db.rpc("rw_receivable_pay_candidate",{t,b,a:a.userId,p_id:x.id,p_request:x.requestId,p_amount:x.amountMinor,p_method:x.method,p_evidence:x.evidence});
   }
-  if(result.error){const code=result.error.message?.split("\n")[0]??"";if(["RW_CREDIT_LIMIT_EXCEEDED","RW_CREDIT_DISABLED","RW_CREDIT_CONFLICT","RW_CREDIT_ISSUE_CONFLICT","RW_CREDIT_MEMBER_DENIED","RW_CREDIT_ORDER_NOT_RESERVED","RW_AR_PAYMENT_CONFLICT","RW_AR_OVERPAYMENT","RW_AR_EVIDENCE_DUPLICATE","RW_AR_NOT_FOUND"].includes(code))throw new BoundaryError(code,409);throw new BoundaryError("RW_AR_UNAVAILABLE",503);}
+  if(result.error){const code=result.error.message?.split("\n")[0]??"";if(["RW_CREDIT_LIMIT_EXCEEDED","RW_CREDIT_DISABLED","RW_CREDIT_CONFLICT","RW_CREDIT_ISSUE_CONFLICT","RW_CREDIT_MEMBER_DENIED","RW_CREDIT_ORDER_NOT_RESERVED","RW_AR_PAYMENT_CONFLICT","RW_AR_OVERPAYMENT","RW_AR_EVIDENCE_DUPLICATE","RW_AR_NOT_FOUND","RW_AR_PERIOD_CLOSED"].includes(code))throw new BoundaryError(code,409);throw new BoundaryError("RW_AR_UNAVAILABLE",503);}
   if(!result.data||result.data.checkoutEnabled!==false)throw new BoundaryError("RW_AR_UNAVAILABLE",503);
   return nc(ok(result.data));
  }
