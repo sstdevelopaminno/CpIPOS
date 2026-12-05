@@ -1,0 +1,33 @@
+name: Android Thermal Finishing Regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/pos-android/**'
+      - '.github/workflows/android-thermal-finishing-regression.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  android-thermal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Android unit regression and debug compile (no signing or publishing)
+        working-directory: apps/pos-android
+        run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace

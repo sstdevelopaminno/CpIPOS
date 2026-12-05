@@ -30,7 +30,8 @@ internal data class NativePrinterProfile(
     val connectionType: String,
     val ipAddress: String?,
     val port: Int?,
-    val metadata: JSONObject
+    val metadata: JSONObject,
+    val paperWidthMm: Int = 58
 )
 
 internal data class NativePrintJob(
@@ -93,8 +94,17 @@ internal class NativePrintTransport(context: Context) {
 
         val html = job.metadata.optString("payload_html", "").trim()
         if (html.isNotEmpty()) {
-            val paperWidthMm = job.metadata.optInt("paper_width_mm", 58).let { if (it >= 80) 80 else 58 }
-            return htmlRasterizer.render(html, paperWidthMm)
+            val profile = job.printer.metadata
+            val paperWidthMm = resolveHtmlPaperWidth(
+                intOrNull(job.metadata, "paper_width_mm"),
+                intOrNull(job.metadata, "html_paper_width_mm"),
+                job.printer.paperWidthMm
+            )
+            val centered = paperWidthMm == 80 &&
+                job.printer.connectionType == "BLUETOOTH_BRIDGE" &&
+                profile.optBoolean("android_centered_raster", false)
+            val raster = htmlRasterizer.render(html, paperWidthMm, centered)
+            return finishHtmlRaster(raster, centered, profile.optBoolean("auto_cut", false))
         }
 
         val profileMetadata = job.printer.metadata
@@ -427,6 +437,17 @@ internal class NativePrintTransport(context: Context) {
     }
 
     companion object {
+        internal fun resolveHtmlPaperWidth(jobWidth: Int?, htmlWidth: Int?, profileWidth: Int): Int =
+            listOf(jobWidth, htmlWidth, profileWidth).firstOrNull { it == 58 || it == 80 } ?: 58
+
+        // Rasterizer already emits three line feeds. Match the existing text-path
+        // cut opcode, and never append it unless explicitly enabled on the profile.
+        internal fun finishHtmlRaster(raster: ByteArray, centered: Boolean, autoCut: Boolean): ByteArray {
+            val prefix = if (centered) byteArrayOf(0x1B, 0x40, 0x1B, 0x61, 0x00) else byteArrayOf()
+            val suffix = if (autoCut) byteArrayOf(0x1D, 0x56, 0x00) else byteArrayOf()
+            return prefix + raster + suffix
+        }
+
         private const val USB_PERMISSION_ACTION = "com.cpipos.pos.USB_PRINTER_PERMISSION"
         private const val USB_BINDING_PREFS = "cpipos_usb_printer_binding_v2"
         private const val USB_BINDING_KEY_PREFIX = "profile:"

@@ -476,7 +476,8 @@ class PosPrintAgent(
                 connectionType = printer.optString("connection_type", ""),
                 ipAddress = printer.optString("ip_address", "").trim().takeIf { it.isNotEmpty() },
                 port = if (printer.has("port") && !printer.isNull("port")) printer.optInt("port", 9100) else null,
-                metadata = profileMetadata
+                metadata = profileMetadata,
+                paperWidthMm = printer.optInt("paper_width_mm", profileMetadata.optInt("paper_width_mm", 58))
             )
         )
     }
