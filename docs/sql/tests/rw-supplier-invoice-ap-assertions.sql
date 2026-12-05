@@ -141,6 +141,7 @@ reset role;
 create schema if not exists app;
 \ir ../release/rw-finance-accountant-authorization.sql
 \ir ../release/rw-ap-operational-writer.sql
+\ir ../release/rw-ap-payment-writer.sql
 do $operational$
 declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
  a uuid:='00000000-0000-0000-0000-000000000032'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; manager_id uuid:='00000000-0000-0000-0000-000000000034';
@@ -179,6 +180,7 @@ declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0
  a uuid:='00000000-0000-0000-0000-000000000032'; a2 uuid:='00000000-0000-0000-0000-000000000035'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; manager_id uuid:='00000000-0000-0000-0000-000000000034';
  w uuid:='00000000-0000-0000-0000-000000000501'; supplier uuid:='00000000-0000-0000-0000-000000000502';
  po uuid:=gen_random_uuid(); receipt uuid:=gen_random_uuid(); invoice uuid:=gen_random_uuid(); l uuid; j uuid; day date:=(now() at time zone 'Asia/Bangkok')::date; baseline bigint;
+ pay1 uuid:=gen_random_uuid(); pay2 uuid:=gen_random_uuid(); pj uuid; statement_hash text:=repeat('c',64);
 begin
  select count(*) into baseline from public.finance_accounting_journals;
  perform public.rw_create_purchase_order_candidate(t,b,manager_id,po,'AP-OP-VAT-PO',supplier,w,'[{"sku":"X","quantity":2,"unit_net_minor":500}]');
@@ -212,6 +214,23 @@ begin
  if not(app.rw_ap_post_core_v1(t,b,a,'invoice',invoice) @> jsonb_build_object('journalId',j,'idempotent',true)) then raise exception 'RW_AP_VAT_OPERATIONAL_REPLAY';end if;
  if (select count(*) from public.finance_accounting_journals)<>baseline+2 or not exists(select 1 from public.finance_accounting_journal_lines where journal_id=j and line_no=3 and account_id='00000000-0000-0000-0000-000000000606' and debit_minor=70) or not exists(select 1 from public.finance_accounting_documents d join public.finance_accounting_journals z on z.document_id=d.id where z.id=j and d.tax_minor=70 and d.amount_minor=1070) then raise exception 'RW_AP_VAT_OPERATIONAL_GL';end if;
  raise notice 'RW_OPERATIONAL_AP_VERIFIED_INPUT_VAT_EXACT_GL_AND_LIVE_GUARD_ROLLBACK_PASS';
+ perform public.rw_propose_ap_payment_candidate(t,b,owner_id,pay1,invoice,400,'bank_transfer','fixture-proposal-1');
+ perform public.rw_propose_ap_payment_candidate(t,b,owner_id,pay2,invoice,670,'bank_transfer','fixture-proposal-2');
+ begin perform app.rw_ap_post_bank_core_v1(t,b,a,pay1);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_BANK_EVIDENCE_REQUIRED' then raise;end if;end;
+ begin perform app.rw_ap_attest_bank_core_v1(t,b,a,pay1,401,'BANK-FIX-0001',statement_hash,day);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_BANK_EVIDENCE_INVALID' then raise;end if;end;
+ perform app.rw_ap_attest_bank_core_v1(t,b,a,pay1,400,'BANK-FIX-0001',statement_hash,day);
+ begin perform app.rw_ap_attest_bank_core_v1(t,b,a,pay2,670,'BANK-FIX-0001',statement_hash,day);raise exception 'EXPECTED_FAILURE';exception when unique_violation then null;end;
+ begin perform app.rw_ap_post_bank_core_v1(t,b,a2,pay1);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_BANK_EVIDENCE_REQUIRED' then raise;end if;end;
+ -- All journal and allocation writes must disappear on rollback.
+ begin perform app.rw_ap_post_bank_core_v1(t,b,a,pay1);raise exception 'RW_TEST_FORCED_ROLLBACK';exception when others then if sqlerrm<>'RW_TEST_FORCED_ROLLBACK' then raise;end if;end;
+ if (select count(*) from public.finance_accounting_journals)<>baseline+2 or exists(select 1 from public.rw_ap_gl_links where tenant_id=t and branch_id=b and source_id=pay1) then raise exception 'RW_AP_BANK_ATOMICITY';end if;
+ pj:=(app.rw_ap_post_bank_core_v1(t,b,a,pay1)->>'journalId')::uuid;
+ if not(app.rw_ap_post_bank_core_v1(t,b,a,pay1) @> jsonb_build_object('journalId',pj,'idempotent',true)) then raise exception 'RW_AP_BANK_REPLAY';end if;
+ perform app.rw_ap_attest_bank_core_v1(t,b,a,pay2,670,'BANK-FIX-0002',statement_hash,day);
+ perform app.rw_ap_post_bank_core_v1(t,b,a,pay2);
+ if (select count(*) from public.finance_accounting_journals)<>baseline+4 or (select sum(al.amount_minor) from public.finance_accounting_allocations al join public.finance_accounting_journals z on z.document_id=al.source_document_id where z.id=j)<>1070 then raise exception 'RW_AP_BANK_SETTLEMENT';end if;
+ if has_function_privilege('authenticated','app.rw_ap_post_bank_verified_v1(uuid,uuid,uuid)','EXECUTE') or has_table_privilege('service_role','app.rw_ap_bank_evidence_v1','INSERT') then raise exception 'RW_AP_BANK_ACL';end if;
+ raise notice 'RW_OPERATIONAL_AP_BANK_EVIDENCE_ATOMIC_PARTIAL_SETTLEMENT_REPLAY_PASS';
 end $vat$;
 rollback;
 select 'SUPPLIER INVOICE MATCH AND AP PROPOSALS PASSED';
