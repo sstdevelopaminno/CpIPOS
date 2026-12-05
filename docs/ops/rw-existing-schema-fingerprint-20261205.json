@@ -1,5 +1,5 @@
 {
-  "scope": "15 existing RW relations, catalog metadata hashes only; not a full schema backup",
+  "scope": "15 existing RW relations; deterministic C collation ordering; catalog metadata hashes only, not full schema",
   "productionCommit": "a73d463e2d84b548fbd0a2041401c595135d38bd",
   "relations": [
     {
@@ -39,7 +39,7 @@
       "name": "rw_purchase_orders",
       "present": true,
       "column_md5": "d6a24627c76be3f65e6c82ec1ac91758",
-      "constraint_md5": "f235f3852baeb770099e0700d474be56",
+      "constraint_md5": "f8ea10d872ca2b388fd908c04b3657be",
       "policy_md5": "d751713988987e9331980363e24189ce",
       "trigger_md5": "d751713988987e9331980363e24189ce",
       "acl_md5": "055c82dd90c63f4ef33e4f342d2dd6fb",
@@ -94,7 +94,7 @@
       "name": "rw_verified_purchase_lines",
       "present": true,
       "column_md5": "e975e3d6c09e21f76a9b5b54095205d0",
-      "constraint_md5": "556fee9448f37c50428114d13df2ad16",
+      "constraint_md5": "29c951788c6dd5c7fa77d9969ea4d3c4",
       "policy_md5": "d751713988987e9331980363e24189ce",
       "trigger_md5": "d751713988987e9331980363e24189ce",
       "acl_md5": "055c82dd90c63f4ef33e4f342d2dd6fb",
