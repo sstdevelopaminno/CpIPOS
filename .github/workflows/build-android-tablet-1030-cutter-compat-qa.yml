@@ -1,6 +1,10 @@
 name: Build CpIPOS Android Tablet 1.0.30 Thermal Finishing QA
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-android-tablet-1030-cutter-compat-qa.yml'
   workflow_dispatch:
 
 permissions:
@@ -199,7 +203,7 @@ jobs:
 
   publish-thermal-pilot:
     needs: build-android-modern-runtime
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     permissions:
       contents: write
     runs-on: ubuntu-latest
