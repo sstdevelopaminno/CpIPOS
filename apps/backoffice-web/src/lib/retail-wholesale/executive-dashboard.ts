@@ -44,8 +44,14 @@ export function parseExecutiveWarehouse(v:unknown){
  if(new Set(warehouses.map(w=>w.id)).size!==warehouses.length)throw Error("RW_EXEC_INVALID");
  return {checkoutEnabled:false as const,glPosted:false as const,scope:"tenant_warehouses" as const,warehouses,transitMinor:minor(x.transitMinor),carryingMinor:sum(warehouses.map(w=>w.carrying_minor)).toString(),warehouseCount:warehouses.length,quantity:sum(warehouses.map(w=>w.quantity)).toString()};
 }
+export function parseExecutiveNativeCash(v:unknown,branchId:string,from:string,to:string){
+ const x=obj(v);if(x.source!=="native_cash_originals_candidate"||x.checkoutEnabled!==false||x.canonicalGlPosted!==false||x.refundAdjusted!==false||x.branchId!==branchId||x.from!==from||x.to!==to)throw Error("RW_EXEC_INVALID");
+ const s=profit(x),receiptCount=count(x.receiptCount),mismatchCount=count(x.mismatchCount),vatMinor=minor(x.vatMinor),paidMinor=minor(x.paidMinor);
+ if(mismatchCount>receiptCount||BigInt(s.netMinor)+BigInt(vatMinor)!==BigInt(paidMinor)||(receiptCount===mismatchCount&&[s.netMinor,s.cogsMinor,paidMinor,vatMinor].some(v=>v!=="0")))throw Error("RW_EXEC_INVALID");
+ return {source:x.source,checkoutEnabled:false as const,canonicalGlPosted:false as const,refundAdjusted:false as const,branchId,from,to,receiptCount,mismatchCount,...s,vatMinor,paidMinor};
+}
 export function parseExecutiveDashboard(v:unknown,branchId:string,from:string,to:string){
- const x=obj(v);if(x.source!=="rw_executive_candidate"||x.branchId!==branchId||x.from!==from||x.to!==to||x.checkoutEnabled!==false||x.nativeSales!==null)throw Error("RW_EXEC_INVALID");
- return {source:x.source,branchId,from,to,checkoutEnabled:false as const,nativeSales:null,sales:x.sales===null?null:parseExecutiveSales(x.sales,branchId,from,to),ar:x.ar===null?null:parseExecutiveAr(x.ar),ap:x.ap===null?null:parseExecutiveAp(x.ap),warehouse:x.warehouse===null?null:parseExecutiveWarehouse(x.warehouse)};
+ const x=obj(v);if(x.source!=="rw_executive_candidate"||x.branchId!==branchId||x.from!==from||x.to!==to||x.checkoutEnabled!==false)throw Error("RW_EXEC_INVALID");
+ return {source:x.source,branchId,from,to,checkoutEnabled:false as const,nativeSales:x.nativeSales===null?null:parseExecutiveNativeCash(x.nativeSales,branchId,from,to),sales:x.sales===null?null:parseExecutiveSales(x.sales,branchId,from,to),ar:x.ar===null?null:parseExecutiveAr(x.ar),ap:x.ap===null?null:parseExecutiveAp(x.ap),warehouse:x.warehouse===null?null:parseExecutiveWarehouse(x.warehouse)};
 }
 export function optionalExecutiveSource<T>(v:unknown,parse:(v:unknown)=>T):T|null{try{return parse(v);}catch{return null;}}
