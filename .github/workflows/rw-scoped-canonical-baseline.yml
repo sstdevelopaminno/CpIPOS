@@ -7,6 +7,7 @@ on:
       - 'docs/sql/release/rw-existing-schema-fingerprint.sql'
       - 'docs/ops/rw-existing-schema-fingerprint-20261205.json'
       - 'scripts/rehearse-rw-canonical-dormant-local.sh'
+      - 'docs/sql/tests/rw-scoped-live-catalog-overlay.sql'
   workflow_dispatch:
 permissions:
   contents: read
@@ -69,6 +70,8 @@ jobs:
           Path('/tmp/rw-scoped-fixture-setup.sql').write_text(start+prefix)
           PY
           psql -X -v ON_ERROR_STOP=1 -f /tmp/rw-scoped-fixture-setup.sql
+          psql -X -v ON_ERROR_STOP=1 -c "comment on database rw_warehouse_test is 'CPI_RW_SYNTHETIC_CATALOG_PROJECTION'"
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/rw-scoped-live-catalog-overlay.sql
       - name: Compare scoped catalog fingerprints with live reference
         shell: bash
         run: |
