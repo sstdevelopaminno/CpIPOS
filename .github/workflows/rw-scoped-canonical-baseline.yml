@@ -160,6 +160,39 @@ jobs:
           select 'RW_DORMANT_FINANCIAL_DRAFT_ROLLBACK_VERIFIED';
           SQL
           } | psql -X -v ON_ERROR_STOP=1
+      - name: Fiscal evidence and credit-note issuance DDL (rollback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = rw_warehouse_test
+          test "$(psql -X -Atc "select shobj_description(oid,'pg_database') from pg_database where datname=current_database()")" = CPI_RW_SYNTHETIC_CATALOG_PROJECTION
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/20260825072057_pos_tax_invoice_registry_v1.sql
+          {
+            echo 'BEGIN;'
+            cat supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql
+            cat docs/sql/release/rw-fiscal-foundation-dormant-draft.sql
+            cat <<'SQL'
+          do $verify$
+          declare n text; r text; obj regclass;
+          begin
+            foreach n in array array['rw_native_vat_evidence_candidate_v1','rw_fiscal_issuance_candidate_v1'] loop
+              obj:=to_regclass('public.'||n);
+              if obj is null or not exists(select 1 from pg_class where oid=obj and relrowsecurity) then raise exception 'RW_FISCAL_RLS:%',n;end if;
+              if not exists(select 1 from pg_constraint where conrelid=obj and convalidated and pg_get_expr(conbin,conrelid)='false') then raise exception 'RW_FISCAL_EMPTY_FENCE:%',n;end if;
+              foreach r in array array['anon','authenticated','service_role'] loop
+                if has_table_privilege(r,obj,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(r,obj,'SELECT,INSERT,UPDATE,REFERENCES') then raise exception 'RW_FISCAL_ACL:%:%',n,r;end if;
+              end loop;
+            end loop;
+            raise notice 'RW_FISCAL_DORMANT_DRAFT_POSTFLIGHT_PASS';
+          end $verify$;
+          ROLLBACK;
+          do $rollback$ begin
+            if to_regclass('public.rw_native_vat_evidence_candidate_v1') is not null or to_regclass('public.rw_fiscal_issuance_candidate_v1') is not null or to_regclass('public.rw_checkout_quotes') is not null then raise exception 'RW_FISCAL_DRAFT_ROLLBACK_FAILED';end if;
+          end $rollback$;
+          select 'RW_FISCAL_DORMANT_DRAFT_ROLLBACK_VERIFIED';
+          SQL
+          } | psql -X -v ON_ERROR_STOP=1
       - name: Enforce scoped baseline match (not release authorization)
         shell: bash
         run: |
