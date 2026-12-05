@@ -189,7 +189,34 @@ begin
  select id into strict l from public.rw_purchase_order_lines where tenant_id=t and order_id=po;
  perform public.rw_receive_approved_po_candidate(t,b,owner_id,po,l,receipt,2);
  perform public.rw_attest_input_vat_candidate(t,b,a,invoice,supplier,'OP-VAT-INV',day,1000,70,'SYNTHETIC: OP VAT evidence');
+ -- A direct positive-tax insert with a forged evidence identity must be rejected
+ -- even on a disposable schema without the live zero-tax CHECK.
+ begin
+  insert into public.rw_supplier_invoices(tenant_id,id,branch_id,order_id,supplier_id,invoice_no,invoice_date,due_date,evidence_ref,terms,currency,net_minor,tax_minor,prepared_by,request_snapshot)
+  values(t,gen_random_uuid(),b,po,supplier,'OP-VAT-FAKE',day,day+30,'fixture-forged-vat','credit','THB',1000,70,owner_id,
+    jsonb_build_object('order',po,'number','OP-VAT-FAKE','date',day,'net',1000,'tax',70));
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_SUPPLIER_VAT_EVIDENCE_DENIED' then raise;end if;end;
+ -- The original Primary zero-tax CHECK still blocks the exact attested invoice.
+ begin
+  alter table public.rw_supplier_invoices add constraint rw_test_live_supplier_vat_gate check(tax_minor=0) not valid;
  perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,invoice,po,'OP-VAT-INV',day,day+30,'credit','fixture-operational-vat',array[receipt],1000,70);
+  raise exception 'EXPECTED_FAILURE';
+ exception when check_violation then
+  if exists(select 1 from public.rw_supplier_invoices x where x.tenant_id=t and x.id=invoice) or exists(select 1 from public.rw_supplier_invoice_receipts x where x.tenant_id=t and x.invoice_id=invoice) then raise exception 'RW_SUPPLIER_VAT_GATE_LEAK';end if;
+ end;
+ perform public.rw_match_supplier_invoice_candidate(t,b,owner_id,invoice,po,'OP-VAT-INV',day,day+30,'credit','fixture-operational-vat',array[receipt],1000,70);
+ begin
+  update public.rw_supplier_invoices x set tax_minor=0 where x.tenant_id=t and x.id=invoice;
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_SUPPLIER_VAT_IDENTITY_IMMUTABLE' then raise;end if;end;
+ -- Null/unknown GL source is rejected independently of a CHECK's NULL semantics.
+ begin
+  insert into public.finance_accounting_documents(tenant_id,branch_id,document_kind,document_no,counterparty_name,document_date,due_date,currency,amount_minor,tax_minor,status,request_key,request_snapshot,prepared_by,approved_by,approved_at,issued_at)
+  values(t,b,'supplier_bill','RW-UNKNOWN-VAT','Unknown source',day,day+30,'THB',1070,70,'issued',gen_random_uuid(),'{}'::jsonb,owner_id,a,now(),now());
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_AP_VAT_SCOPE_DENIED' then raise;end if;end;
+ raise notice 'RW_SUPPLIER_VAT_ADMISSION_AND_UNKNOWN_GL_SOURCE_GUARD_PASS';
  begin perform app.rw_ap_review_core_v1(t,b,a2,'invoice',invoice,'Wrong attesting accountant');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AP_VERIFIED_VAT_REQUIRED' then raise;end if;end;
  -- Simulate missing evidence only within a rolled-back subtransaction.
  begin
