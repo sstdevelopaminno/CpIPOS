@@ -81,6 +81,7 @@ export async function GET(request:Request,{params}:{params:Promise<{workOrderId:
     // receipt-print queue idempotency check and explicit cashier request.
     return new Response(receipt,{status:200,headers:{
       "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store, private",
+      "X-Optical-Receipt-State":cumulative===total?"paid":"partial","X-Optical-Receipt-Language":language,
       "X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; img-src 'self' https: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     }});
   }catch(error){

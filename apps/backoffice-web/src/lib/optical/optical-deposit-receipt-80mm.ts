@@ -78,7 +78,7 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
   const recallCode = buildOpticalPickupBarcode(bill.orderId);
   if (!recallCode) throw new Error("optical_receipt_invalid_order_id");
   const currency = bill.currencyCode;
-  const qrData="data:image/svg+xml;base64,"+Buffer.from(opticalPickupQrSvg(recallCode),"utf8").toString("base64");
+  const qrData=remaining>0?"data:image/svg+xml;base64,"+Buffer.from(opticalPickupQrSvg(recallCode),"utf8").toString("base64"):null;
   const width=input.receiptWidthMm===58?58:80;
   // Paper width is not the Windows driver printable width. Keep a conservative
   // left-aligned document box instead of centering against the full roll.
@@ -103,7 +103,7 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
       h1,h2,p { margin: 0 0 5px; }
       .store-logo {display:block;max-width:25mm;max-height:18mm;object-fit:contain;margin:0 auto 2mm;}
       .store-address {font-size:10px;text-align:center;overflow-wrap:anywhere;}
-      body,html {font-family:"Noto Sans Lao","Noto Sans Thai",Tahoma,sans-serif;}
+      body,html {font-family:${lang==="lo"?'"Noto Sans Lao", "Noto Sans Lao UI", Tahoma, sans-serif':lang==="th"?'"Noto Sans Thai", "Noto Sans Thai UI", Tahoma, sans-serif':'Arial, Tahoma, sans-serif'};}
       h1 { text-align: center; font-size: 17px; }
       h2 { text-align: center; font-size: 14px; }
       .center { text-align: center; }
@@ -143,9 +143,9 @@ export function renderOpticalDepositReceipt80mm(input: OpticalDepositReceipt80mm
       <div class="line bold"><span>${t.remainder}</span><strong>${money(Math.max(0,remaining),currency)}</strong></div>
       ${input.pickupDateIso?`<p class="bold">${t.due}: ${escapeHtml(input.pickupDateIso.slice(0,10))}</p>`:""}
       <p>${t.payment}: ${input.paymentMethod==="cash"?t.cash:t.bank}</p>
-      <hr><section class="pickup-code"><p class="center bold">${t.barcode}</p>
+      <hr>${qrData?`<section class="pickup-code"><p class="center bold">${t.barcode}</p>
       <img class="qr" alt="${escapeHtml(t.barcode)}" src="${qrData}" />
       <p class="code">${escapeHtml(recallCode)}</p>
-      <p class="center muted">${remaining>0?t.scan:t.completed}</p></section>
+      <p class="center muted">${t.scan}</p></section>`:`<p class="center bold" data-optical-paid-in-full="true">${t.completed}</p>`}
     </main></body></html>`;
 }

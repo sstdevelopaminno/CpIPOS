@@ -29,7 +29,7 @@ describe("Optical work order UI uses existing printer settings",()=>{
   const cashier=src("src/components/pos/pos-sales-module.tsx");
   const pickup=src("src/components/pos/pos-optical-pickup-balance-dialog.tsx");
   expect(cashier).toContain("requestOpticalWorkOrderPrint(workOrderId)");
-  expect(pickup).toContain("requestOpticalWorkOrderPrint(orderId)");
+  expect(pickup).toContain("requestOpticalWorkOrderPrint(orderId,paymentId)");
   expect(pickup).not.toContain("setReceiptWidth");
 
  });
