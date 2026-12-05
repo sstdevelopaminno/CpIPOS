@@ -535,7 +535,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt",
-      "blob": "5372d99e19a8bac2fce2c14b25a61924adf2ddef"
+      "blob": "9ddf150a84abc214bab66a88db90b286368933f7"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosMdmAgent.kt",
@@ -572,6 +572,10 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-shift-slip.ts",
       "blob": "d914c70f071a367efcdfbe946cd55d3a1d1da7d0"
+    },
+    {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",
+      "blob": "3cc0928fe3bbc5c060c8c29101fbb55db8a7cb1e"
     }
   ]
 }
