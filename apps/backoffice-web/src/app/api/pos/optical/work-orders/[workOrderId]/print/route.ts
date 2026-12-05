@@ -151,8 +151,9 @@ export async function POST(request:Request,{params}:{params:Promise<{workOrderId
        if(!html.includes('<main class="receipt">'))return reject("optical_copy_template_invalid","ไม่พบตำแหน่งระบุสำเนา",503);
        html=html.replace('<main class="receipt">','<main class="receipt"><p class="center bold">สำเนา / COPY</p>');
      }
-     if(!html.includes('class="barcode"')||!html.includes("data:image/svg+xml;base64,"))
-       return reject("optical_receipt_invalid","Receipt barcode is missing.",503);
+     // The authoritative receipt renderer now emits a pickup QR, not Code128.
+     if(!/<img class="qr"[^>]*\bsrc="data:image\/svg\+xml;base64,[A-Za-z0-9+/]+={0,2}"/.test(html))
+       return reject("optical_receipt_invalid","Receipt pickup QR is missing.",503);
      for(let copy=1;copy<=(reprint?1:Math.min(5,route.copies));copy++){
        enqueueAttempted=true;
        const job=await enqueuePrintJob({

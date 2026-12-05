@@ -15,7 +15,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts",
-      "blob": "78c620b72782ff0f0c3b1748a9797ec38c989a1f"
+      "blob": "f93cfbc1c53905b501908cd280f201a0589b6431"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/kitchen-dispatch/route.ts",
