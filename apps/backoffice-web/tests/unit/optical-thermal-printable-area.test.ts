@@ -1,4 +1,6 @@
 import {describe,expect,it} from "vitest";
+import QRCode from "qrcode";
+import {buildOpticalPickupBarcode,parseOpticalBillRecallCode} from "../../src/lib/optical/optical-deposit-contract";
 import {renderOpticalDepositReceipt80mm,type OpticalDepositReceipt80mmInput} from "../../src/lib/optical/optical-deposit-receipt-80mm";
 const input:OpticalDepositReceipt80mmInput={
  bill:{tenantId:"tenant",branchId:"branch",orderId:"1e4823a4-0000-4000-8000-000000000001",currencyCode:"LAK",totalAmount:9876543210,paidAmount:1234567890,status:"partially_paid"},
@@ -19,39 +21,35 @@ describe("Optical receipt printable area",()=>{
   expect(html).toContain("LONGSKU".repeat(20));
   expect(html).toContain("000002");
   expect(html).toContain("2026-12-04");
-  expect(html).toContain('class="barcode"');
+  expect(html).toContain('class="qr"');
  });
- it("preserves barcode payload and financial document content between widths",()=>{
+ it("preserves QR payload and financial document content between widths",()=>{
   const wide=renderOpticalDepositReceipt80mm({...input,receiptWidthMm:80});
   const narrow=renderOpticalDepositReceipt80mm({...input,receiptWidthMm:58});
-  const barcode=(html:string)=>html.match(/data:image\/svg\+xml;base64,([^"]+)/)?.[1];
-  expect(barcode(wide)).toBeTruthy();
-  expect(barcode(wide)).toBe(barcode(narrow));
+  const qr=(html:string)=>html.match(/data:image\/svg\+xml;base64,([^"]+)/)?.[1];
+  expect(qr(wide)).toBeTruthy();
+  expect(qr(wide)).toBe(qr(narrow));
   expect(wide.slice(wide.indexOf("</style>"))).toBe(narrow.slice(narrow.indexOf("</style>")));
  });
 
- it.each([[80,66],[58,48]] as const)("retains alternating barcode runs at 203dpi on %s mm roll", (paper,innerMm)=>{
+ it.each([[80,36],[58,32]] as const)("preserves exact QR matrix, quiet zone and thermal size on %s mm roll",(paper,qrMm)=>{
   const html=renderOpticalDepositReceipt80mm({...input,receiptWidthMm:paper});
-  const data=html.match(/data:image\/svg\+xml;base64,([^"]+)/)?.[1];
+  const data=html.match(/data:image\\/svg\\+xml;base64,([^"]+)/)?.[1];
   expect(data).toBeTruthy();
   const svg=Buffer.from(data!,"base64").toString("utf8");
+  const code=buildOpticalPickupBarcode(input.bill.orderId)!;
+  const {modules}=QRCode.create(code,{errorCorrectionLevel:"M"});
+  const size=modules.size+8;
+  expect(svg).toContain(`viewBox="0 0 ${size} ${size}"`);
   expect(svg).toContain('shape-rendering="crispEdges"');
-  const modules=Number(svg.match(/viewBox="0 0 (\d+) 65"/)?.[1]);
-  const dots=Math.floor(innerMm*203/25.4);
-  expect(dots).toBeGreaterThanOrEqual(modules);
-  const bars=Array.from(svg.matchAll(/<rect x="(\d+)" y="0" width="(\d+)" height="65"\/>/g),m=>({x:Number(m[1]),w:Number(m[2])}));
-  expect(bars.length).toBeGreaterThan(0);
-  // Ideal raster sampling: every black bar and every white gap must survive
-  // pixel rounding for different horizontal dot phases. Physical scan is UAT.
-  for(const phase of [0,0.25,0.5,0.75]){
-    const pixel=(x:number)=>Math.floor(x*dots/modules+phase);
-    let end=0;
-    for(const bar of bars){
-      expect(pixel(bar.x)-pixel(end)).toBeGreaterThanOrEqual(1);
-      expect(pixel(bar.x+bar.w)-pixel(bar.x)).toBeGreaterThanOrEqual(1);
-      end=bar.x+bar.w;
-    }
-    expect(pixel(modules)-pixel(end)).toBeGreaterThanOrEqual(10);
-  }
+  const actual=new Set(Array.from(svg.matchAll(/M(\\d+) (\\d+)h1v1h-1z/g),m=>`${m[1]},${m[2]}`));
+  const expected=new Set<string>();
+  for(let y=0;y<modules.size;y++)for(let x=0;x<modules.size;x++)if(modules.get(y,x))expected.add(`${x+4},${y+4}`);
+  expect(actual).toEqual(expected);
+  expect(Math.floor(qrMm*203/25.4/size)).toBeGreaterThanOrEqual(4);
+  expect(html).toContain(`width: ${qrMm}mm; max-width: 100%; height: auto`);
+  expect(html).toContain(code);
+  expect(parseOpticalBillRecallCode(code)).toBe(input.bill.orderId);
+  expect(html).not.toContain('class="barcode"');
  });
 });

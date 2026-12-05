@@ -23,7 +23,7 @@ describe("Optical numeric documents, store profile, and three-language receipts"
   expect(html).toContain('class="store-logo"');
   expect(html).toContain("123 Main Road");
   expect(html).toContain("020-0000");
-  expect(html).toContain('class="barcode"');
+  expect(html).toContain('class="qr"');
   expect(html).not.toContain("เลขบิล: "+uuid);
  });
  it("switches all receipt labels, not only UI, to English and Lao",()=>{
@@ -31,7 +31,7 @@ describe("Optical numeric documents, store profile, and three-language receipts"
   expect(en).toContain("Deposit receipt");
   expect(en).toContain("Bill No.: 000012");
   expect(en).toContain("Balance due");
-  expect(en).toContain("Work order barcode");
+  expect(en).toContain("Work order QR Code");
   expect(en).not.toContain("บาร์โค้ดใบสั่งงาน");
   const lo=renderOpticalDepositReceipt80mm({...input,language:"lo"});
   expect(lo).toContain("ໃບຮັບເງິນມັດຈຳ");
