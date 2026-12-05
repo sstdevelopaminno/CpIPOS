@@ -28,7 +28,6 @@ jobs:
       PGUSER: postgres
       PGPASSWORD: synthetic-test-only
       PGDATABASE: rw_warehouse_test
-      CONTAINER_ID: ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -70,6 +69,8 @@ jobs:
           SQL
       - name: Rehearse exact A1–A5 and AP candidate installation in one rollback transaction
         shell: bash
+        env:
+          CONTAINER_ID: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           psql -X -v ON_ERROR_STOP=1 -At -F '|' -f docs/sql/release/rw-canonical-production-preflight.sql | tee /tmp/rw-preflight
