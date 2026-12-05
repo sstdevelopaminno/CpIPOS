@@ -118,7 +118,7 @@ returns trigger language plpgsql security invoker set search_path=pg_catalog,pub
 declare days integer;
 begin
  select r.term_days into days from public.rw_requisition_po_candidate x join public.rw_purchase_requisition_candidate r on r.tenant_id=x.tenant_id and r.id=x.requisition_id where x.tenant_id=new.tenant_id and x.order_id=new.order_id;
- if found and (new.due_date<>new.invoice_date+days or new.terms<>case when days=0 then 'cash' else 'credit' end) then raise exception 'RW_SUPPLIER_TERMS_MISMATCH';end if;
+ if found and (new.due_date<>new.invoice_date+days or new.terms<>(case when days=0 then 'cash' else 'credit' end)) then raise exception 'RW_SUPPLIER_TERMS_MISMATCH';end if;
  return new;
 end $f$;
 create trigger rw_supplier_invoice_terms_guard_candidate before insert on public.rw_supplier_invoices for each row execute function public.rw_supplier_invoice_terms_guard_candidate();
