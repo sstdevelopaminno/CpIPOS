@@ -42,6 +42,16 @@ BEGIN
  IF EXISTS(SELECT 1 FROM public.kitchen_tickets k WHERE k.order_id=p_order_id) THEN
   RAISE EXCEPTION 'OPTICAL_RECOVERY_NOT_ELIGIBLE';
  END IF;
+ -- Only the store's active owner/manager can authorize this recovery.
+ PERFORM 1 FROM public.manager_pin_approvals a
+ JOIN public.user_branch_roles r ON r.user_id=a.approved_by AND r.tenant_id=a.tenant_id AND r.branch_id=a.branch_id
+ JOIN public.users_profiles u ON u.id=r.user_id
+ WHERE a.id=p_approval_id AND a.tenant_id=p_tenant_id AND a.branch_id=p_branch_id
+  AND a.requested_by=p_actor_user_id AND a.action::text='cancel_bill' AND a.target_table='orders'
+  AND a.target_id=p_order_id AND a.consumed_at IS NULL AND a.expires_at>now()
+  AND r.role::text IN ('owner','manager') AND u.is_active AND u.archived_at IS NULL
+  AND u.platform_role::text IS DISTINCT FROM 'it_admin' FOR SHARE OF r,u;
+ IF NOT FOUND THEN RAISE EXCEPTION 'CANCELLATION_APPROVAL_INVALID'; END IF;
  -- Reuses existing locked, scoped one-use manager approval, stock reversal
  -- and cancellation audit semantics; no payment or stock rewrite directly.
  RETURN QUERY SELECT * FROM public.cancel_queued_pos_order_and_restore_stock_tx(

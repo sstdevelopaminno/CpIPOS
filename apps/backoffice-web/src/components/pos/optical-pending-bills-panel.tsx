@@ -5,12 +5,13 @@ import type {SalesCurrencyCode} from "@/lib/pos-money";
 import type {Language} from "@/lib/i18n";
 import {shiftBillRecoveryHref} from "@/lib/pos-shift-bill-recovery";
 import {formatSalesMoney} from "@/lib/pos-money";
-type Blocker={order_id:string;order_no:string;status:string;total:number|null;created_at:string;paid_total:number|null;currency_code:SalesCurrencyCode;payment_evidence:boolean;can_cancel:boolean};
+type Blocker={order_id:string;order_no:string;status:string;total:number|null;created_at:string;paid_total:number|null;currency_code:SalesCurrencyCode;payment_evidence:boolean;can_cancel:boolean;can_pay_cash:boolean};
 type Pending={shift_id:string;count:number;page:number;size:number;blockers:Blocker[]};
 export function OpticalPendingBillsPanel({lang,recovery,onVerified,onChanged}:{lang:Language;recovery:{shiftId:string;orderId:string}|null;onVerified:(data:Pending|null)=>void;onChanged:()=>void}){
  const [page,setPage]=useState(1),[revision,setRevision]=useState(0),[data,setData]=useState<Pending|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState("");
  const [confirm,setConfirm]=useState<Blocker|null>(null),[approval,setApproval]=useState<Blocker|null>(null),[cancelBusy,setCancelBusy]=useState(false),[notice,setNotice]=useState("");
  const cancelLock=useRef(false);
+ const [cashTarget,setCashTarget]=useState<Blocker|null>(null);
  const tr=(th:string,en:string,lo:string)=>lang==="th"?th:lang==="lo"?lo:en;
  useEffect(()=>{
   const c=new AbortController();
@@ -57,6 +58,19 @@ export function OpticalPendingBillsPanel({lang,recovery,onVerified,onChanged}:{l
    window.dispatchEvent(new Event("cpipos-pos-alerts-refresh"));
   }
  }
+ async function receiveExactCash(){
+  if(cancelLock.current||!cashTarget||!data||!data.blockers.some(b=>b.order_id===cashTarget.order_id&&b.can_pay_cash))return;
+  const target=cashTarget,amount=Number(target.total);
+  cancelLock.current=true;setCancelBusy(true);setCashTarget(null);setNotice("");
+  const c=new AbortController(),timeout=window.setTimeout(()=>c.abort(),15000);
+  try{
+   const r=await fetch("/api/pos/optical/shift-close-blockers/pay-cash",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:c.signal,body:JSON.stringify({shift_id:data.shift_id,order_id:target.order_id,amount,confirmed_exact_cash:true})});
+   const b=await r.json() as {data?:{order_id:string;status:string;total_paid:number}};
+   if(!r.ok||b.data?.order_id!==target.order_id||b.data.status!=="completed"||Number(b.data.total_paid)!==amount)throw Error("unconfirmed");
+   setNotice(tr("บันทึกรับเงินสดในบิลเดิมแล้ว ตรวจสอบใบเสร็จในประวัติการขาย","Existing bill paid. Check receipt in sales history.","ຮັບເງິນບິນເດີມແລ້ວ ກວດໃບຮັບເງິນໃນປະຫວັດຂາຍ"));
+  }catch{setNotice(tr("ยังยืนยันผลรับเงินไม่ได้ ห้ามรับเงินซ้ำ กรุณาตรวจสอบบิลเดิม","Payment unconfirmed. Do not collect cash twice. Check the original bill.","ຍັງຢືນຢັນການຮັບເງິນບໍ່ໄດ້ ຢ່າຮັບເງິນຊ້ຳ"));}
+  finally{window.clearTimeout(timeout);cancelLock.current=false;setCancelBusy(false);setRevision(v=>v+1);onChanged();window.dispatchEvent(new Event("cpipos-pos-alerts-refresh"));}
+ }
  return <section id="optical-pending-bills" data-testid="optical-pending-bills" className="mb-4 min-w-0 rounded-xl border border-amber-300 bg-amber-50 p-3">
   <div className="flex flex-wrap items-center justify-between gap-2">
    <h2 className="font-bold text-amber-950">{tr("บิลขายค้างในกะปัจจุบัน","Pending sales in current shift","ບິນຂາຍຄ້າງໃນກະປັດຈຸບັນ")} {data?data.count:""}</h2>
@@ -74,10 +88,12 @@ export function OpticalPendingBillsPanel({lang,recovery,onVerified,onChanged}:{l
      <p className="text-xs">{b.status} · {tr("รับเงินที่บันทึก","Recorded paid","ຍອດຮັບເງິນ")}: {formatSalesMoney(Number(b.paid_total??0),b.currency_code)}</p>
      <p className="text-xs text-amber-900">{b.payment_evidence?tr("พบหลักฐาน/สถานะการรับเงิน ต้องตรวจสอบก่อน","Payment evidence exists; reconcile first","ພົບຫຼັກຖານຊຳລະ ຕ້ອງກວດສອບ"):tr("ไม่พบหลักฐานรับเงินในระบบ ต้องยืนยันกับผู้จัดการ","No recorded payment evidence; verify with manager","ບໍ່ພົບຫຼັກຖານຮັບເງິນ ກວດສອບກັບຜູ້ຈັດການ")}</p>
     </div>
-    {b.can_cancel?<button type="button" disabled={busy||cancelBusy||Boolean(approval)} onClick={()=>setConfirm(b)} className="min-h-11 rounded-lg border border-rose-300 bg-white px-3 font-semibold text-rose-800 disabled:opacity-40">{tr("ยกเลิกบิลที่ยังไม่รับเงิน","Cancel unpaid bill","ຍົກເລີກບິນທີ່ຍັງບໍ່ຮັບເງິນ")}</button>:null}
+    {b.can_pay_cash?<button type="button" disabled={busy||cancelBusy||Boolean(approval)||Boolean(confirm)} onClick={()=>setCashTarget(b)} className="min-h-11 rounded-lg border border-emerald-500 bg-white px-3 font-semibold text-emerald-900">{tr("รับเงินสดบิลเดิม","Pay existing bill in cash","ຮັບເງິນສົດບິນເດີມ")}</button>:null}
+    {b.can_cancel?<button type="button" disabled={busy||cancelBusy||Boolean(approval)||Boolean(cashTarget)} onClick={()=>setConfirm(b)} className="min-h-11 rounded-lg border border-rose-300 bg-white px-3 font-semibold text-rose-800 disabled:opacity-40">{tr("ยกเลิกบิลที่ยังไม่รับเงิน","Cancel unpaid bill","ຍົກເລີກບິນທີ່ຍັງບໍ່ຮັບເງິນ")}</button>:null}
     {link&&!selected?<a href={link} className="inline-flex min-h-11 items-center rounded-lg border border-blue-300 px-3 font-semibold text-blue-800">{tr("ตรวจสอบบิล","Inspect bill","ກວດສອບບິນ")}</a>:null}
    </article>;
   })}
+  {cashTarget&&data?.blockers.some(b=>b.order_id===cashTarget.order_id&&b.can_pay_cash)?<div role="alert" className="mt-3 rounded-lg border border-emerald-500 bg-white p-3"><strong>{cashTarget.order_no} · {formatSalesMoney(Number(cashTarget.total),cashTarget.currency_code)}</strong><p>{tr("ยืนยันเฉพาะเมื่อรับเงินสดตรงจำนวนนี้แล้ว ไม่รับเงินซ้ำและไม่ใช่เงินโอน","Confirm only after receiving this exact amount in cash. Do not collect twice or use for transfers.","ຢືນຢັນເມື່ອຮັບເງິນສົດຄົບຕາມຈຳນວນນີ້ ຢ່າຮັບຊ້ຳ")}</p><div className="mt-2 flex gap-2"><button type="button" onClick={()=>setCashTarget(null)} className="min-h-11 rounded-lg border px-3">{tr("กลับ","Back","ກັບ")}</button><button type="button" disabled={busy||cancelBusy} onClick={()=>void receiveExactCash()} className="min-h-11 rounded-lg bg-emerald-700 px-3 font-bold text-white">{tr("ยืนยันรับเงินจริง","Confirm cash received","ຢືນຢັນຮັບເງິນສົດ")}</button></div></div>:null}
   {notice?<p role="status" className="mt-2 rounded-lg bg-white p-3 text-sm font-semibold">{notice}</p>:null}
   {confirm&&data?.blockers.some(b=>b.order_id===confirm.order_id&&b.can_cancel)?<div role="alert" className="mt-3 rounded-lg border border-rose-300 bg-white p-3"><p>{tr("ยืนยันว่าร้านยังไม่ได้รับเงินจริงสำหรับบิลนี้ก่อนขอ PIN ผู้จัดการ","Confirm no funds were received before manager PIN approval.","ຢືນຢັນວ່າຮ້ານຍັງບໍ່ໄດ້ຮັບເງິນ ກ່ອນຂໍ PIN")}: <strong>{confirm.order_no}</strong></p><div className="mt-2 flex flex-wrap gap-2"><button type="button" onClick={()=>setConfirm(null)} className="min-h-11 rounded-lg border px-3">{tr("กลับ","Back","ກັບ")}</button><button type="button" disabled={busy||cancelBusy} onClick={()=>{setApproval(confirm);setConfirm(null);}} className="min-h-11 rounded-lg bg-rose-700 px-3 font-bold text-white">{tr("ยืนยันและขอ PIN","Confirm & request PIN","ຢືນຢັນ ແລະ ຂໍ PIN")}</button></div></div>:null}
   <PosManagerApprovalModal open={Boolean(approval)&&!cancelBusy} title={tr("ยืนยัน PIN เพื่อยกเลิกบิลค้าง","Manager PIN to cancel pending bill","ຢືນຢັນ PIN ເພື່ອຍົກເລີກບິນ")} action="cancel_bill" targetTable="orders" targetId={approval?.order_id??""} onClose={()=>setApproval(null)} onApproved={id=>void cancelApproved(id)} lang={lang==="en"?"en":"th"}/>
