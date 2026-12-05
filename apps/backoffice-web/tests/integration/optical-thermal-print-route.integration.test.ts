@@ -47,6 +47,16 @@ describe("Optical booking thermal print route",()=>{
    expect(m.enqueue.mock.lastCall?.[0].printer.id).toBe(runtime);
   }
  });
+ it.each(["NETWORK_ESC_POS","STAR_WEBPRNT"])("preserves configured %s work-order printer on Windows",async connection_type=>{
+  const network={...route(80),printer:{...route(80).printer,id:"network",connection_type,metadata:{}}};
+  m.routes.mockResolvedValue([network]);
+  const headers={origin:"https://pos.example","X-Optical-Print-Request":requestId,"X-Optical-Print-Runtime":"windows"};
+  const check=await GET(new Request(endpoint,{headers}),params);
+  expect((await check.json()).data).toMatchObject({configured:true});
+  const result=await POST(new Request(endpoint+"?payment_id="+payment,{method:"POST",headers}),params);
+  expect(result.status).toBe(200);
+  expect(m.enqueue.mock.lastCall?.[0].printer.id).toBe("network");
+ });
  it("does not send Android work-order receipts to a Windows-only profile",async()=>{
   const windows={...route(80),printer:{...route(80).printer,metadata:{target_runtime:"windows_native"}}};
   m.routes.mockResolvedValue([windows]);

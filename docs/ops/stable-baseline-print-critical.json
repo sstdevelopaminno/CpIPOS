@@ -359,7 +359,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-runtime-printer-binding.ts",
-      "blob": "8d55f158525f3d3521614eca9cfcc1868577913b"
+      "blob": "8dcf836f55d7fae8d934f39a432005758ae69ea7"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/optical-work-order-print-client.ts",

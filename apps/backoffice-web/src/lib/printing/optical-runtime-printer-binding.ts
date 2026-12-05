@@ -26,7 +26,10 @@ export function selectOpticalRuntimeRoutes<T extends { printer: { metadata?: unk
     const metadata = printer.metadata && typeof printer.metadata === "object"
       ? printer.metadata as Record<string, unknown> : {};
     const windows = metadata.target_runtime === "windows_native";
-    if (runtime === "windows") return windows;
-    return !windows;
+    // Network printers without a platform binding are shared transports.
+    // A Windows-bound profile still belongs exclusively to Windows.
+    if (windows) return runtime === "windows";
+    if (printer.connection_type === "NETWORK_ESC_POS" || printer.connection_type === "STAR_WEBPRNT") return true;
+    return runtime === "android";
   });
 }
