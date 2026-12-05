@@ -100,7 +100,33 @@ cancel_req="00000000-0000-0000-0000-0000000009e1"
 paid_req="00000000-0000-0000-0000-0000000009e2"
 register(){ local id="$1"; local statement="${rpc//$request/$id}"; statement="${statement/rw_checkout_cash_v1/rw_cash_register_intent_v1}"; "${PSQL[@]}" -c "$statement"; }
 cancel_sql(){ printf "select public.rw_cash_cancel_uncommitted_v1(%s,'%s','Fixture cash checked','not_received');" "$scope" "$1"; }
-register "$cancel_req"
+# Registration is itself a durable write and must serialize with session revocation.
+register_stmt="${rpc//$request/$cancel_req}"
+register_stmt="${register_stmt/rw_checkout_cash_v1/rw_cash_register_intent_v1}"
+PGAPPNAME=rw_register_revoke_first "${PSQL[@]}" -c "begin;update public.pos_sessions set revoked_at=clock_timestamp() where id='$session';select pg_sleep(2);commit;" >"$tmp/register-revoke-first" 2>&1 &
+first=$!
+wait_event rw_register_revoke_first "wait_event='PgSleep'"
+PGAPPNAME=rw_register_after_revoke "${PSQL[@]}" -c "$register_stmt" >"$tmp/register-after-revoke" 2>&1 &
+second=$!
+wait_event rw_register_after_revoke "wait_event_type='Lock' and cardinality(pg_blocking_pids(pid))>0"
+wait "$first";first=""
+if wait "$second";then cat "$tmp/register-after-revoke";exit 1;fi
+second=""
+grep -q 'RW_RECONCILE_SCOPE_DENIED' "$tmp/register-after-revoke"
+test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_cash_intents_v1 where request_id='$cancel_req'")" = 0
+"${PSQL[@]}" -c "update public.pos_sessions set revoked_at=null where id='$session'"
+PGAPPNAME=rw_register_first "${PSQL[@]}" -c "begin;$register_stmt select pg_sleep(2);commit;" >"$tmp/register-first" 2>&1 &
+first=$!
+wait_event rw_register_first "wait_event='PgSleep'"
+PGAPPNAME=rw_revoke_after_register "${PSQL[@]}" -c "update public.pos_sessions set revoked_at=clock_timestamp() where id='$session'" >"$tmp/revoke-after-register" 2>&1 &
+second=$!
+wait_event rw_revoke_after_register "wait_event_type='Lock' and cardinality(pg_blocking_pids(pid))>0"
+wait "$first";first=""
+wait "$second";second=""
+test "$("${PSQL[@]}" -Atc "select count(*) from public.rw_cash_intents_v1 where request_id='$cancel_req'")" = 1
+test "$("${PSQL[@]}" -Atc "select revoked_at is not null from public.pos_sessions where id='$session'")" = t
+"${PSQL[@]}" -c "update public.pos_sessions set revoked_at=null where id='$session'"
+echo 'RW DURABLE INTENT REGISTRATION VS SESSION REVOCATION BOTH ORDERINGS PASSED'
 PGAPPNAME=rw_cancel_first "${PSQL[@]}" -c "begin;$(cancel_sql "$cancel_req")select pg_sleep(2);commit;" >"$tmp/cancel-first" 2>&1 &
 first=$!
 wait_event rw_cancel_first "wait_event='PgSleep'"

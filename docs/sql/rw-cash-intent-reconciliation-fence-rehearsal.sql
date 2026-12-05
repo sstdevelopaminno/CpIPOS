@@ -48,8 +48,25 @@ returns jsonb language plpgsql volatile security invoker set search_path=pg_cata
 declare s public.pos_sessions%rowtype;i public.rw_cash_intents_v1%rowtype;h text;
 begin
  perform pg_advisory_xact_lock(hashtextextended('rw-checkout-lifecycle-v1:'||p_tenant::text,0));
- if not exists(select 1 from public.rw_checkout_release where tenant_id=p_tenant and branch_id=p_branch and checkout_enabled and payment_enabled and not document_enabled and not print_enabled) then raise exception 'RW_CHECKOUT_NOT_RELEASED';end if;
+ -- Serialize registration with the same tenant/session locks as checkout, ACK and cancellation.
+ perform 1 from public.rw_checkout_release where tenant_id=p_tenant and branch_id=p_branch and checkout_enabled and payment_enabled and not document_enabled and not print_enabled for share;
+ if not found then raise exception 'RW_CHECKOUT_NOT_RELEASED';end if;
+ perform 1 from public.tenants where id=p_tenant and is_active for update;
+ perform 1 from public.branches where id=p_branch and tenant_id=p_tenant and is_active for share;
+ perform 1 from public.tenant_subscription_contracts where tenant_id=p_tenant for share;
+ perform 1 from public.subscription_packages pkg where exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.package_id=pkg.id) order by pkg.id for share;
+ perform 1 from public.tenant_data_lifecycle where tenant_id=p_tenant for share;
+ perform 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.pos_sessions where id=p_session and tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
  s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
+ perform 1 from public.user_branch_roles where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ perform 1 from public.users_profiles where id=p_actor for share;
+ perform 1 from public.branch_devices where id=s.device_id and tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.pos_user_device_scopes where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
+ perform 1 from public.shifts where id=s.shift_id and tenant_id=p_tenant and branch_id=p_branch for share;
+ perform 1 from public.tenant_subscription_runtime where tenant_id=p_tenant for share;
+ s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
+ if s.expires_at<=clock_timestamp() or not exists(select 1 from public.tenant_subscription_runtime where tenant_id=p_tenant and expires_at>clock_timestamp()) or not exists(select 1 from public.tenant_subscription_contracts c where c.tenant_id=p_tenant and c.status='active' and (c.ended_at is null or c.ended_at>clock_timestamp())) then raise exception 'RW_RECONCILE_SCOPE_DENIED';end if;
  if p_request is null or p_policy is null or p_policy_revision is null or length(p_policy_revision) not between 1 and 64 or p_price_mode is null or p_price_mode not in ('retail','wholesale') or p_expected_minor is null or p_expected_minor not between 1 and 999999999999 or p_received_minor is null or p_received_minor not between p_expected_minor and 999999999999 or jsonb_typeof(p_lines) is distinct from 'array' then raise exception 'RW_INTENT_INVALID';end if;
  if jsonb_array_length(p_lines) not between 1 and 100 or octet_length(p_lines::text)>65536 then raise exception 'RW_INTENT_INVALID';end if;
  h:=encode(sha256(convert_to(jsonb_build_array(p_tenant,p_branch,p_actor,p_session,s.device_id,s.shift_id,p_request,p_lines,p_expected_minor,p_received_minor,p_price_mode,p_policy,p_policy_revision)::text,'UTF8')),'hex');
@@ -187,6 +204,8 @@ begin
  perform 1 from public.pos_user_device_scopes where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
  perform 1 from public.shifts where id=s.shift_id and tenant_id=p_tenant and branch_id=p_branch for share;
  perform 1 from public.tenant_subscription_runtime where tenant_id=p_tenant for share;
+ -- Re-evaluate all authorization after the lock waits.
+ s:=app.rw_cash_current_scope_v1(p_tenant,p_branch,p_actor,p_session);
  select * into i from public.rw_cash_intents_v1 where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request and actor_id=p_actor and device_id=s.device_id for update;
  if not found then raise exception 'RW_ACK_NOT_CONFIRMED';end if;
  -- Explicit operator acknowledgement of exact evidence, never just an HTTP success.

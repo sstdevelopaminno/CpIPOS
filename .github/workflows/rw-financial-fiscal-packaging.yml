@@ -32,3 +32,26 @@ jobs:
           printf '%s  %s\n' '84f55b0386e9432df4cadbfe5c6a45adb6af28a1f86884351ef61d8f475e6da0' "$a4" | sha256sum -c -
           # CLI provenance: 47514720151, job 145657632482. No apply or activation.
           echo "RW_REGISTERED_DORMANT_PAYLOADS_VERIFIED $(git rev-parse HEAD)"
+      - name: Generate A5 review-only filename via pinned CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOST PGHOSTADDR PGDATABASE PGSERVICE PGPASSWORD
+          root="$GITHUB_WORKSPACE"
+          work="$(mktemp -d "$RUNNER_TEMP/rw-recovery-packaging.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          cli=(npx --yes supabase@2.122.1)
+          "${cli[@]}" --version
+          "${cli[@]}" init
+          "${cli[@]}" migration new --help
+          test ! -e supabase/.temp/project-ref
+          "${cli[@]}" migration new rw_recovery_rpc_dormant
+          mapfile -t files < <(find supabase/migrations -maxdepth 1 -type f -name '*_rw_recovery_rpc_dormant.sql')
+          test "${#files[@]}" = 1
+          file="${files[0]}"
+          { echo 'begin;'; cat "$root/docs/sql/release/rw-recovery-rpc-dormant-draft.sql"; echo 'commit;'; } > "$file"
+          printf 'RW_A5_GENERATED=%s\n' "$file"
+          sha256sum "$file"
+          test ! -e supabase/.temp/project-ref
+          echo 'Review-only filename and bytes; no database or migration application.'
