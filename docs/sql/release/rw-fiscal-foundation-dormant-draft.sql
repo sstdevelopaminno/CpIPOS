@@ -1,8 +1,9 @@
 -- Review-only fiscal foundation: do not apply to Primary.
 -- Existing finance document VAT CHECK, Recycling exception and original invoice
 -- registry remain unchanged. No finance writer, numbering or issuance grants.
--- The invoice ID-only FK is NOT enough for activation: exact tenant/branch
--- invoice identity must be enforced in a separately reviewed writer.
+-- New-table-only trigger binds original invoice to exact quote, tenant,
+-- branch, order, issued status and net/VAT/total. Future writer still must
+-- verify fiscal approval, payment/refund identity and lock mutable source rows.
 -- Both tables are intentionally empty, including privileged inserts.
 create table public.rw_native_vat_evidence_candidate_v1(
  tenant_id uuid not null,branch_id uuid not null,request_id uuid not null,
@@ -43,3 +44,34 @@ create table public.rw_fiscal_issuance_candidate_v1(
 );
 alter table public.rw_fiscal_issuance_candidate_v1 enable row level security;
 revoke all on public.rw_fiscal_issuance_candidate_v1 from public,anon,authenticated,service_role;
+
+-- No shared-table DDL; security invoker, not an externally callable writer.
+create function app.rw_fiscal_original_identity_guard_v1()
+returns trigger language plpgsql security invoker set search_path=pg_catalog,public as $identity$
+declare q public.rw_checkout_quotes%rowtype; i public.pos_tax_invoices%rowtype;
+ invoice_key uuid; expected_net bigint; expected_vat bigint;
+begin
+ select * into q from public.rw_checkout_quotes
+ where tenant_id=new.tenant_id and branch_id=new.branch_id and request_id=new.request_id;
+ if not found then raise exception 'RW_FISCAL_QUOTE_SCOPE'; end if;
+ if tg_table_name='rw_native_vat_evidence_candidate_v1' then
+  invoice_key:=new.invoice_id; expected_net:=new.net_minor;expected_vat:=new.vat_minor;
+  if new.order_id is distinct from q.order_id or new.request_hash is distinct from q.request_hash or new.total_minor is distinct from q.payable_minor
+  then raise exception 'RW_FISCAL_ORDER_IDENTITY';end if;
+ elsif tg_table_name='rw_fiscal_issuance_candidate_v1' then
+  invoice_key:=new.original_invoice_id;expected_net:=new.original_net_minor;expected_vat:=new.original_vat_minor;
+ else raise exception 'RW_FISCAL_GUARD_TARGET';end if;
+ select * into i from public.pos_tax_invoices where id=invoice_key and tenant_id=new.tenant_id and branch_id=new.branch_id and order_id=q.order_id and status='issued';
+ if not found then raise exception 'RW_FISCAL_INVOICE_SCOPE';end if;
+ if expected_net is distinct from q.net_minor or expected_vat is distinct from q.vat_minor
+ or i.subtotal_before_vat*100 is distinct from q.net_minor::numeric
+ or i.vat_amount*100 is distinct from q.vat_minor::numeric
+ or i.total_amount*100 is distinct from q.payable_minor::numeric
+ then raise exception 'RW_FISCAL_INVOICE_AMOUNT';end if;
+ return new;
+end $identity$;
+revoke all on function app.rw_fiscal_original_identity_guard_v1() from public,anon,authenticated,service_role;
+create trigger rw_fiscal_evidence_identity before insert or update on public.rw_native_vat_evidence_candidate_v1
+ for each row execute function app.rw_fiscal_original_identity_guard_v1();
+create trigger rw_fiscal_issuance_identity before insert or update on public.rw_fiscal_issuance_candidate_v1
+ for each row execute function app.rw_fiscal_original_identity_guard_v1();
