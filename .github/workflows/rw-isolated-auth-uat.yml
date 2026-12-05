@@ -170,6 +170,19 @@ jobs:
           alter table public.rw_credit_note_review_fixture_v1 enable row level security;
           revoke all on public.tenants,public.branches,public.users_profiles,public.user_branch_roles,public.rw_credit_note_review_fixture_v1 from public,anon,authenticated,service_role;
           """ + approval_ddl + """
+          -- Minimal harness only: immutable synthetic evidence projection.
+          -- Full native job uses the exact physical attestation SQL instead.
+          create table app.rw_auth_uat_physical_projection(tenant_id uuid,branch_id uuid,request_id uuid,refund_id uuid,actor_id uuid,draft_hash text,amount_minor bigint,evidence_ref text,evidence_hash text,primary key(tenant_id,branch_id,request_id));
+          alter table app.rw_auth_uat_physical_projection enable row level security;
+          revoke all on app.rw_auth_uat_physical_projection from public,anon,authenticated,service_role;
+          create function app.rw_refund_require_physical_v1(t uuid,b uuid,req uuid,refund uuid,a uuid,dh text,amount bigint,reference text) returns text language plpgsql security invoker set search_path=pg_catalog as $project$
+          declare h text;
+          begin
+            select z.evidence_hash into h from app.rw_auth_uat_physical_projection z where z.tenant_id=t and z.branch_id=b and z.request_id=req and z.refund_id=refund and z.actor_id=a and z.draft_hash=dh and z.amount_minor=amount and z.evidence_ref=reference;
+            if not found then raise exception 'RW_REFUND_PHYSICAL_EVIDENCE_REQUIRED';end if;
+            return h;
+          end $project$;
+          revoke all on function app.rw_refund_require_physical_v1(uuid,uuid,uuid,uuid,uuid,text,bigint,text) from public,anon,authenticated,service_role;
           alter table public.rw_fiscal_approval_fixture_v1 enable row level security;
           revoke all on public.rw_fiscal_approval_fixture_v1 from public,anon,authenticated,service_role;
           create function app.rw_auth_uat_forbid_mutation() returns trigger language plpgsql set search_path=pg_catalog as $$ begin raise exception 'RW_APPROVAL_IMMUTABLE';end $$;
@@ -246,6 +259,8 @@ jobs:
           denied(dict(payload,p_branch=other_branch),"RW_FISCAL_APPROVER_FORBIDDEN")
           denied(dict(payload,p_request=self_req,p_draft=self_draft,p_invoice=self_invoice),"RW_FISCAL_APPROVAL_SCOPE_CONFLICT")
           assert sql("select count(*) from public.rw_fiscal_approval_fixture_v1;")=="0"
+          denied(payload,"RW_REFUND_PHYSICAL_EVIDENCE_REQUIRED")
+          sql(f"insert into app.rw_auth_uat_physical_projection values ('{tenant}','{branch}','{req}','{refund}','{actor}','{digest_hex}',3371,'SYNTHETIC-AUTH-APPROVAL','{digest_hex}');")
           approved = str(uuid.UUID(request(endpoint,token=token,data=payload)))
           assert sql(f"select count(*) from public.rw_fiscal_approval_fixture_v1 where id='{approved}' and tenant_id='{tenant}' and branch_id='{branch}' and accountant_id='{accountant}' and actor_id='{actor}' and auth_session_id='{sid}' and amount_minor=3371 and draft_hash='{digest_hex}' and refund_id='{refund}' and expires_at<=to_timestamp({int(claims['exp'])});")=="1"
           # Real live-session check for a persisted approval; no money or stock writes.
@@ -258,9 +273,10 @@ jobs:
           # synthetic harness, not the full native VAT refund implementation.
           # This deliberately preserves the existing full-writer CI separately.
           consumption_ddl = section("create table public.rw_fiscal_approval_consumption_fixture_v1(","alter table public.rw_fiscal_approval_consumption_fixture_v1 enable row level security;")
-          lookup = section(" select ap.id into approval_id from public.rw_fiscal_approval_fixture_v1 ap"," if not exists(select 1 from public.rw_cash_intents_v1 i join public.rw_cash_resolution_audit_v1 a using(tenant_id,branch_id,request_id)")
+          lookup = section(" select ap.id,ap.physical_evidence_hash into approval_id,physical_hash from public.rw_fiscal_approval_fixture_v1 ap"," if not exists(select 1 from public.rw_cash_intents_v1 i join public.rw_cash_resolution_audit_v1 a using(tenant_id,branch_id,request_id)")
           lookup = exact(lookup,"join public.rw_fiscal_auth_session_fixture_v1 auths","join auth.sessions auths")
           lookup = exact(lookup,"ap.amount_minor=q.payable_minor","ap.amount_minor=(d.snapshot->>'proposedRefundMinor')::bigint")
+          lookup = exact(lookup,"p_actor,p_hash,q.payable_minor,p_evidence","p_actor,p_hash,(d.snapshot->>'proposedRefundMinor')::bigint,p_evidence")
           lookup = exact(lookup,"auths.expires_at>clock_timestamp() and auths.revoked_at is null and auths.aal='aal2'","(auths.not_after is null or auths.not_after>clock_timestamp()) and auths.aal::text='aal2'")
           sql("""
           create table public.rw_vat_refund_fixture_v1(
@@ -280,7 +296,7 @@ jobs:
           create trigger rw_auth_uat_consumption_immutable before update or delete on public.rw_fiscal_approval_consumption_fixture_v1 for each row execute function app.rw_auth_uat_forbid_mutation();
           create function public.rw_auth_uat_consume_refund(p_tenant uuid,p_branch uuid,p_request uuid,p_draft uuid,p_invoice uuid,p_refund uuid,p_credit_note uuid,p_journal uuid,p_hash text,p_evidence text)
           returns jsonb language plpgsql security definer set search_path=pg_catalog,public,app set lock_timeout='3s' as $consume$
-          declare p_actor uuid:=auth.uid(); p_accountant uuid; approval_id uuid; d public.rw_credit_note_review_fixture_v1%rowtype; old public.rw_vat_refund_fixture_v1%rowtype; amount bigint;
+          declare p_actor uuid:=auth.uid(); p_accountant uuid; approval_id uuid; physical_hash text; d public.rw_credit_note_review_fixture_v1%rowtype; old public.rw_vat_refund_fixture_v1%rowtype; amount bigint;
           begin
             if current_database()<>'postgres' or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-real-auth-uat-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
             if p_actor is null or current_setting('role',true) is distinct from 'authenticated' then raise exception 'RW_AUTH_UAT_OWNER_REQUIRED';end if;
@@ -329,6 +345,7 @@ jobs:
           insert into public.rw_auth_uat_period values ('{tenant}','{branch}',false);
           """)
           pending = dict(payload,p_request=pending_req,p_draft=pending_draft,p_invoice=pending_invoice,p_refund=pending_refund,p_credit_note=pending_cn,p_journal=pending_journal)
+          sql(f"insert into app.rw_auth_uat_physical_projection values ('{tenant}','{branch}','{pending_req}','{pending_refund}','{actor}','{digest_hex}',3371,'SYNTHETIC-AUTH-APPROVAL','{digest_hex}');")
           pending_approval = str(uuid.UUID(request(endpoint,token=token,data=pending)))
           consume = "/rest/v1/rpc/rw_auth_uat_consume_refund"
           def reject_refund(params, message, user_token=owner_token):
@@ -573,6 +590,23 @@ jobs:
           # Preserve approval evidence independently of GoTrue session deletion.
           sql("alter table public.rw_fiscal_approval_fixture_v1 drop constraint rw_fiscal_approval_fixture_v1_auth_session_id_fkey;\n"+approval+";\n"+refund_body+";\n")
           sql("""
+          create function public.rw_auth_uat_physical_attest(p_tenant uuid,p_branch uuid,p_request uuid,p_refund uuid,p_hash text,p_amount bigint,p_evidence text,p_cash_hash text,p_stock_hash text,p_items jsonb)
+          returns text language plpgsql security definer set search_path=pg_catalog,public,app set lock_timeout='5s' as $physical$
+          declare principal uuid:=auth.uid();
+          begin
+            if current_database()<>'postgres' or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-real-auth-uat-disposable-v1' then raise exception 'RW_DISPOSABLE_FIXTURE_REQUIRED';end if;
+            if current_setting('role',true) is distinct from 'authenticated' or principal is null then raise exception 'RW_AUTH_UAT_OWNER_REQUIRED';end if;
+            perform pg_advisory_xact_lock(hashtextextended('rw-checkout-lifecycle-v1:'||p_tenant::text,0));
+            perform 1 from public.tenants where id=p_tenant and is_active for update;
+            if not found then raise exception 'RW_AUTH_UAT_OWNER_REQUIRED';end if;
+            perform 1 from public.user_branch_roles r join public.users_profiles u on u.id=r.user_id where r.tenant_id=p_tenant and r.branch_id=p_branch and r.user_id=principal and r.role::text='owner' and u.is_active for share of r,u;
+            if not found then raise exception 'RW_AUTH_UAT_OWNER_REQUIRED';end if;
+            perform 1 from auth.sessions z where z.id=(auth.jwt()->>'session_id')::uuid and z.user_id=principal and (z.not_after is null or z.not_after>clock_timestamp()) for share;
+            if not found then raise exception 'RW_AUTH_UAT_OWNER_SESSION';end if;
+            return app.rw_refund_attest_physical_core_v1(p_tenant,p_branch,principal,'00000000-0000-0000-0000-000000000992',p_request,p_refund,p_hash,p_amount,p_evidence,p_cash_hash,p_stock_hash,p_items);
+          end $physical$;
+          revoke all on function public.rw_auth_uat_physical_attest(uuid,uuid,uuid,uuid,text,bigint,text,text,text,jsonb) from public,anon,authenticated,service_role;
+          grant execute on function public.rw_auth_uat_physical_attest(uuid,uuid,uuid,uuid,text,bigint,text,text,text,jsonb) to authenticated;
           create function public.rw_auth_uat_full_refund(p_tenant uuid,p_branch uuid,p_request uuid,p_draft uuid,p_invoice uuid,p_refund uuid,p_credit_note uuid,p_journal uuid,p_hash text,p_evidence text)
           returns jsonb language plpgsql security definer set search_path=pg_catalog,public,app set lock_timeout='5s' as $wrapper$
           declare principal uuid:=auth.uid(); accountant uuid; result jsonb;
@@ -641,8 +675,19 @@ jobs:
           reject(payload,"RW_AUTH_UAT_OWNER_REQUIRED",token)
           reject(payload,"RW_FISCAL_INDEPENDENT_APPROVAL_REQUIRED")
           assert clean()
+          assert sql("select count(*) from app.rw_refund_physical_evidence_v1;")=="0"
+          missing=request(approve,token=token,data=payload,expected=(400,403))
+          assert missing.get("message")=="RW_REFUND_PHYSICAL_EVIDENCE_REQUIRED"
+          attest="/rest/v1/rpc/rw_auth_uat_physical_attest"
+          attestation=dict(p_tenant=tenant,p_branch=branch,p_request=req,p_refund=refund,p_hash=h,p_amount=3371,p_evidence="SYNTHETIC-CASH-RETURN",p_cash_hash="a"*64,p_stock_hash="b"*64,p_items=[{"ingredientId":"00000000-0000-0000-0000-000000000051","pieces":6,"condition":"resalable"}])
+          denied=request(attest,token=token,data=attestation,expected=(400,403))
+          assert denied.get("message")=="RW_AUTH_UAT_OWNER_REQUIRED"
+          physical=request(attest,token=owner_token,data=attestation)
+          assert re.fullmatch("[0-9a-f]{64}",physical)
+          assert request(attest,token=owner_token,data=attestation)==physical
           approved=str(uuid.UUID(request(approve,token=token,data=payload)))
-          assert sql(f"select count(*) from public.rw_fiscal_approval_fixture_v1 where id='{approved}' and actor_id='{actor}' and accountant_id='{accountant}' and auth_session_id='{sid}' and amount_minor=3371;")=="1"
+          assert sql(f"select count(*) from public.rw_fiscal_approval_fixture_v1 where id='{approved}' and actor_id='{actor}' and accountant_id='{accountant}' and auth_session_id='{sid}' and amount_minor=3371 and physical_evidence_hash='{physical}';")=="1"
+          print("RW REAL STORE OWNER PHYSICAL ATTESTATION AND ACCOUNTANT APPROVAL HASH BINDING PASSED (SYNTHETIC EVIDENCE)")
           def logout():
               return request("/auth/v1/logout?scope=local",token=token,expected=(200,204))
           scenario=os.environ["RW_AUTH_UAT_SCENARIO"]
