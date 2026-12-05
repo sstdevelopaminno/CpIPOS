@@ -1,0 +1,46 @@
+name: Optical unpaid recovery PostgreSQL
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'supabase/migrations/20261205084500_optical_cancel_unpaid_shift_bill_guard.sql'
+      - 'scripts/sql/optical-unpaid-recovery-synthetic.sql'
+      - '.github/workflows/optical-unpaid-recovery-postgres.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/20261205084500_optical_cancel_unpaid_shift_bill_guard.sql'
+      - 'scripts/sql/optical-unpaid-recovery-synthetic.sql'
+      - '.github/workflows/optical-unpaid-recovery-postgres.yml'
+permissions:
+  contents: read
+jobs:
+  optical-unpaid-recovery-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: optical_recovery_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d optical_recovery_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: optical_recovery_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run actual SQL guard and queued wrapper on disposable schema
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-unpaid-recovery-synthetic.sql

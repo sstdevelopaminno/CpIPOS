@@ -5,6 +5,8 @@ import {getOpticalShiftUiPolicy} from "@/lib/server/optical-shift-ui-policy";
 import {getTenantPosCurrencyCode} from "@/lib/server/custom-pos-currency";
 import {orderCurrencyFromMetadata} from "@/lib/pos-money";
 import {invalidatePosScopeRuntimeCaches} from "@/lib/pos-cache-invalidation";
+import {appendAuditLog} from "@/lib/audit-log";
+import type {BranchRole} from "@pos/shared-types";
 
 export async function GET(request?:Request){
   try{
@@ -117,6 +119,9 @@ export async function POST(request:Request){
   }
   const entry=Array.isArray(data)?data[0]:null;
   if(!entry||entry.id!==body.order_id||entry.status!=="cancelled")return reject("optical_recovery_outcome_unknown","Cancellation outcome is not verified. Refresh before retry.",503);
+  void appendAuditLog({tenantId,branchId,actorUserId:scope.session.user_id,actorRole:scope.session.role as BranchRole,
+   action:"pos_order_cancelled",targetTable:"orders",targetId:entry.id,
+   metadata:{source:"optical_unpaid_shift_recovery",shift_id:shift.id,restored_ingredient_count:entry.restored_ingredient_count??0,restored_quantity:entry.restored_quantity??0}});
   invalidatePosScopeRuntimeCaches({tenantId,branchId});
   const response=NextResponse.json({data:{id:entry.id,status:entry.status},error:null});
   response.headers.set("cache-control","private, no-store");
