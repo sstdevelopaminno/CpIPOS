@@ -10,7 +10,6 @@ on:
       - main
       - develop
       - hotfix/**
-      - rw/production-migration-packaging-20261205
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
