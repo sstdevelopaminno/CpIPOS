@@ -35,7 +35,44 @@ done
 "${PSQL[@]}" -f docs/sql/rw-supplier-invoice-ap-candidate.sql
 "${PSQL[@]}" -f docs/sql/rw-ap-review-candidate.sql
 "${PSQL[@]}" -f docs/sql/rw-ap-finance-posting-candidate.sql
+# Capture catalog and data fingerprints immediately before and after the
+# transactional AP installation/rehearsal. The runner is local/disposable only.
+ap_rollback_fingerprint() {
+  "${PSQL[@]}" -Atq <<'AP_ROLLBACK_SQL'
+select jsonb_build_array('relation',n.nspname,c.relname,c.relkind,c.relrowsecurity,c.relforcerowsecurity,c.relacl,c.relowner)::text
+from pg_class c join pg_namespace n on n.oid=c.relnamespace
+where n.nspname in ('public','app','rw_ap_test_private')
+order by n.nspname,c.relname;
+select jsonb_build_array('constraint',n.nspname,c.relname,k.conname,k.convalidated,pg_get_constraintdef(k.oid,true))::text
+from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace
+where n.nspname in ('public','app','rw_ap_test_private')
+order by n.nspname,c.relname,k.conname;
+select jsonb_build_array('trigger',n.nspname,c.relname,t.tgname,t.tgenabled,pg_get_triggerdef(t.oid,true))::text
+from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace
+where n.nspname in ('public','app','rw_ap_test_private') and not t.tgisinternal
+order by n.nspname,c.relname,t.tgname;
+select jsonb_build_array('routine',n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.proacl,p.proowner,pg_get_functiondef(p.oid))::text
+from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+where n.nspname in ('public','app','rw_ap_test_private') and p.prokind in ('f','p')
+order by n.nspname,p.proname,pg_get_function_identity_arguments(p.oid);
+select jsonb_build_array('schema',nspname,nspacl,nspowner)::text
+from pg_namespace where nspname in ('public','app','rw_ap_test_private') order by nspname;
+-- Hash the complete synthetic AP and ledger rows, not just their counts.
+select format('select jsonb_build_array(%L,count(*),md5(coalesce(string_agg(to_jsonb(x)::text,E''\\n'' order by to_jsonb(x)::text),'''')))::text from public.%I x;', name,name)
+from unnest(array['finance_accounting_documents','finance_accounting_journals','finance_accounting_journal_lines','rw_supplier_invoices','rw_input_vat_evidence_candidate','rw_ap_gl_mapping','rw_ap_finance_review','rw_ap_gl_links']) name
+order by name
+\gexec
+AP_ROLLBACK_SQL
+}
+ap_before="$(ap_rollback_fingerprint)"
 "${PSQL[@]}" -f docs/sql/tests/rw-supplier-invoice-ap-assertions.sql
+ap_after="$(ap_rollback_fingerprint)"
+if [[ "$ap_before" != "$ap_after" ]]; then
+  echo 'AP_ROLLBACK_FINGERPRINT_MISMATCH: catalog or synthetic ledger data changed' >&2
+  exit 1
+fi
+echo 'RW_AP_TRANSACTIONAL_INSTALL_ROLLBACK_FINGERPRINT_PASS'
+unset ap_before ap_after
 "${PSQL[@]}" -f docs/sql/tests/rw-advanced-warehouse-assertions.sql
 "${PSQL[@]}" -f docs/sql/rw-sales-ar-test-candidate.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-sales-ar-assertions.sql
