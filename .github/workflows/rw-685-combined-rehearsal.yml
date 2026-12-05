@@ -65,6 +65,11 @@ jobs:
             end if;
           end $$;
           drop table public.rw_input_vat_evidence_candidate;
+          -- Restore the exact observed Primary VAT restrictions in the synthetic baseline.
+          -- The candidate fixture has a broader supplier CHECK than production.
+          alter table public.rw_supplier_invoices add constraint rw_rehearsal_primary_zero_tax check(tax_minor=0);
+          alter table public.finance_accounting_documents drop constraint finance_accounting_documents_tax_minor_check;
+          alter table public.finance_accounting_documents add constraint finance_accounting_documents_tax_minor_check check(tax_minor=0 or (tax_minor>0 and tax_minor<=amount_minor and request_snapshot->>'source'='recycling' and request_snapshot->>'tax_state'='vat_recorded'));
           revoke insert,update,delete,truncate on public.rw_supplier_invoices,public.rw_supplier_invoice_receipts,public.rw_ap_payment_proposals from service_role;
           SQL
       - name: Rehearse exact A1–A5 and AP candidate installation in one rollback transaction
@@ -76,7 +81,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -At -F '|' -f docs/sql/release/rw-canonical-production-preflight.sql | tee /tmp/rw-preflight
           test "$(grep -c '|PASS|' /tmp/rw-preflight)" = 20
           dump_schema() {
-            docker exec "$CONTAINER_ID" pg_dump -U postgres -d rw_warehouse_test --schema-only --schema=public --schema=app | sed -E '/^\\\\(un)?restrict /d'
+            docker exec "$CONTAINER_ID" pg_dump -U postgres -d rw_warehouse_test --schema-only --schema=public --schema=app | python3 -c 'import sys; sys.stdout.writelines(l for l in sys.stdin if not l.startswith((chr(92)+"restrict ",chr(92)+"unrestrict ")))'
           }
           dump_schema >/tmp/rw-before.sql
           python3 - <<'PY'
