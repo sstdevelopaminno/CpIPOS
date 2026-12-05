@@ -106,10 +106,11 @@ export async function POST(req:Request) {
     let params:Record<string,unknown>;
     switch(action) {
       case "prepare_count": {
-        const keys=["action","requestId","warehouseId","sku","countedQuantity","reason"];
+        const keys=["action","requestId","warehouseId","sku","countedQuantity","reason","expectedQuantity","expectedMinor","ledgerCount"];
         if(Object.keys(body).length!==keys.length||keys.some(k=>!Object.hasOwn(body,k)))throw new WarehouseError("INVALID_COMMAND");
         const n=integer(body.countedQuantity,0);if(n>999999999)throw new WarehouseError("INVALID_QUANTITY");
-        fn="rw_warehouse_count_prepare_candidate";params={t:tenant,b:branch,a:actor,p_id:request,w:uuid(body.warehouseId),p_sku:clean(body.sku,40),p_count:n,p_reason:clean(body.reason,300)};break;
+        for(const k of ["expectedQuantity","expectedMinor","ledgerCount"]){const v=body[k];if(typeof v!=="string"||!/^(0|[1-9]\d{0,18})$/.test(v)||BigInt(v)>9223372036854775807n)throw new WarehouseError("INVALID_QUANTITY");}
+        fn="rw_warehouse_count_prepare_candidate";params={t:tenant,b:branch,a:actor,p_id:request,w:uuid(body.warehouseId),p_sku:clean(body.sku,40),p_count:n,p_reason:clean(body.reason,300),p_expected_qty:body.expectedQuantity,p_expected_minor:body.expectedMinor,p_expected_ledger:body.ledgerCount};break;
       }
       case "decide_count": {
         const keys=["action","requestId","decision"];
