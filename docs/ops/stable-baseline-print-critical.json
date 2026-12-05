@@ -399,7 +399,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/printer-mdm-auto-registry.ts",
-      "blob": "0b27c80aed74c77bbd515e5b107f3f82fcb44a64"
+      "blob": "7864c24312be5ed9f5bfb13921bef340622feac6"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/printer-routing-service.ts",
