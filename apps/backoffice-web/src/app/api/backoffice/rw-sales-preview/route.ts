@@ -7,6 +7,7 @@ import {rwSalesPreviewAllowed} from "@/lib/retail-wholesale/sales-preview-policy
 import {mapCatalogRule} from "@/lib/retail-wholesale/sales-preview";
 import {parseRwPriceConfig,mergeRwPriceConfig,rwUuid} from "@/lib/retail-wholesale/canonical-boundary";
 import {ok,fail} from "@/lib/http";
+import {optionalExecutiveSource,parseExecutiveSales,parseExecutiveAr,parseExecutiveAp,parseExecutiveWarehouse} from "@/lib/retail-wholesale/executive-dashboard";
 import {parseRwCreditSave,parseRwCreditFulfill,parseRwArPayment} from "@/lib/retail-wholesale/credit-receivable";
 import {parseRwQuotationCreate,parseRwQuotationConvert} from "@/lib/retail-wholesale/quotation";
 import {parseRwPromotionConfig,parseRwMemberSearch,parseRwMemberSearchResults} from "@/lib/retail-wholesale/promotion-persistence";
@@ -28,6 +29,21 @@ async function scope(){
 export async function GET(req:Request){try{
  const {a,db,t,b}=await scope();
  const url=new URL(req.url),view=url.searchParams.get("view")??"catalog";
+ if(view==="executive-dashboard"){
+  if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
+  const from=url.searchParams.get("from"),to=url.searchParams.get("to");
+  const valid=(s:string|null):s is string=>s!==null&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+  if([...url.searchParams.keys()].some(k=>!["view","from","to"].includes(k))||!valid(from)||!valid(to)||Date.parse(to)<Date.parse(from)||Date.parse(to)-Date.parse(from)>366*86400000)throw new BoundaryError("RW_PROFIT_DATE_INVALID",422);
+  const sources=await Promise.allSettled([
+   db.rpc("rw_executive_sales_candidate",{t,b,a:a.userId,p_from:from,p_to:to}),
+   db.rpc("rw_ar_aging_candidate",{t,b,a:a.userId}),
+   db.rpc("rw_ap_outstanding_candidate",{t,b,a:a.userId}),
+   db.rpc("rw_warehouse_dashboard_candidate",{t,b,a:a.userId,p_warehouse:null,p_page:0})
+  ]);
+  const value=(i:number):unknown=>{const s=sources[i];return s?.status==="fulfilled"&&!s.value.error?s.value.data:null;};
+  const sales=optionalExecutiveSource(value(0),v=>parseExecutiveSales(v,b,from,to)),ar=optionalExecutiveSource(value(1),parseExecutiveAr),ap=optionalExecutiveSource(value(2),parseExecutiveAp),warehouse=optionalExecutiveSource(value(3),parseExecutiveWarehouse);
+  return nc(ok({source:"rw_executive_candidate",branchId:b,from,to,checkoutEnabled:false,nativeSales:null,sales,ar,ap,warehouse}));
+ }
  if(view==="credit-profitability"){
   if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
   const from=url.searchParams.get("from"),to=url.searchParams.get("to");
