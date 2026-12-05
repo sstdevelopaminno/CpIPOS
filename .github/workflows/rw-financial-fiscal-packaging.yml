@@ -17,29 +17,18 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Generate review-only migration filenames via pinned Supabase CLI
+      - name: Verify registered exact CLI-generated dormant payloads
         shell: bash
         run: |
           set -euo pipefail
           unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOST PGHOSTADDR PGDATABASE PGSERVICE PGPASSWORD
-          root="$GITHUB_WORKSPACE"
-          work="$(mktemp -d "$RUNNER_TEMP/rw-fiscal-packaging.XXXXXX")"
-          trap 'rm -rf "$work"' EXIT
-          cd "$work"
-          cli=(npx --yes supabase@2.122.1)
-          "${cli[@]}" --version
-          "${cli[@]}" init
-          "${cli[@]}" migration new --help
-          test ! -e supabase/.temp/project-ref
-          for item in financial fiscal; do
-            name="rw_${item}_foundation_dormant"
-            "${cli[@]}" migration new "$name"
-            mapfile -t files < <(find supabase/migrations -maxdepth 1 -type f -name "*_${name}.sql")
-            test "${#files[@]}" = 1
-            file="${files[0]}"
-            { echo 'begin;'; cat "$root/docs/sql/release/rw-${item}-foundation-dormant-draft.sql"; echo 'commit;'; } > "$file"
-            printf 'RW_REVIEW_ONLY_GENERATED=%s\n' "$file"
-            sha256sum "$file"
-          done
-          test ! -e supabase/.temp/project-ref
-          echo "Generated files in runner temp only; no database, git push, deploy, or migration apply."
+          a3=supabase/migrations/20261205112954_rw_financial_foundation_dormant.sql
+          a4=supabase/migrations/20261205112955_rw_fiscal_foundation_dormant.sql
+          test "$(git ls-files 'supabase/migrations/*_rw_financial_foundation_dormant.sql' | wc -l)" = 1
+          test "$(git ls-files 'supabase/migrations/*_rw_fiscal_foundation_dormant.sql' | wc -l)" = 1
+          { echo 'begin;'; cat docs/sql/release/rw-financial-foundation-dormant-draft.sql; echo 'commit;'; } | cmp - "$a3"
+          { echo 'begin;'; cat docs/sql/release/rw-fiscal-foundation-dormant-draft.sql; echo 'commit;'; } | cmp - "$a4"
+          printf '%s  %s\n' '95c46400278a7511c12a71cfc637d6698dcb0466462ac7915bcc8421bccda6ba' "$a3" | sha256sum -c -
+          printf '%s  %s\n' '84f55b0386e9432df4cadbfe5c6a45adb6af28a1f86884351ef61d8f475e6da0' "$a4" | sha256sum -c -
+          # CLI provenance: 47514720151, job 145657632482. No apply or activation.
+          echo "RW_REGISTERED_DORMANT_PAYLOADS_VERIFIED $(git rev-parse HEAD)"
