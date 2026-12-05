@@ -140,15 +140,15 @@ declare result jsonb;today date:=(clock_timestamp() at time zone 'Asia/Bangkok')
 begin
  perform public.rw_procurement_lifecycle_scope_candidate(t,b,a,true);
  with invoices as (
- select i.id,i.invoice_no,i.supplier_id,i.due_date,i.net_minor,
+ select i.id,i.invoice_no,i.supplier_id,i.due_date,i.net_minor,i.tax_minor,i.net_minor+i.tax_minor as gross_minor,
  exists(select 1 from public.rw_ap_gl_links g where g.tenant_id=t and g.branch_id=b and g.event_kind='invoice' and g.source_id=i.id) posted,
  coalesce((select sum(p.amount_minor) from public.rw_ap_payment_proposals p where p.tenant_id=t and p.invoice_id=i.id),0) proposed,
  coalesce((select sum(p.amount_minor) from public.rw_ap_payment_proposals p join public.rw_ap_gl_links g on g.tenant_id=p.tenant_id and g.branch_id=b and g.event_kind='payment' and g.source_id=p.id and g.amount_minor=p.amount_minor where p.tenant_id=t and p.invoice_id=i.id),0) paid
  from public.rw_supplier_invoices i where i.tenant_id=t and i.branch_id=b
  ), totals as (
- select coalesce(sum(net_minor) filter(where not posted),0) pending,coalesce(sum(net_minor-paid) filter(where posted),0) outstanding,coalesce(sum(proposed-paid),0) unposted_payments,coalesce(sum(net_minor-paid) filter(where posted and due_date<today),0) overdue,count(*) n from invoices
+ select coalesce(sum(gross_minor) filter(where not posted),0) pending,coalesce(sum(gross_minor-paid) filter(where posted),0) outstanding,coalesce(sum(proposed-paid),0) unposted_payments,coalesce(sum(gross_minor-paid) filter(where posted and due_date<today),0) overdue,count(*) n from invoices
  )
- select jsonb_build_object('asOf',today,'pendingInvoiceMinor',pending,'postedOutstandingMinor',outstanding,'pendingPaymentMinor',unposted_payments,'postedOverdueMinor',overdue,'invoiceCount',n,'invoices',coalesce((select jsonb_agg(to_jsonb(x) order by x.due_date,x.id) from (select * from invoices order by due_date,id limit 100) x),'[]'),'checkoutEnabled',false) into result from totals;
+ select jsonb_build_object('asOf',today,'pendingInvoiceMinor',pending,'postedOutstandingMinor',outstanding,'pendingPaymentMinor',unposted_payments,'postedOverdueMinor',overdue,'invoiceCount',n,'aging',jsonb_build_object('current',coalesce((select sum(gross_minor-paid) from invoices where posted and due_date>=today),0),'1_30',coalesce((select sum(gross_minor-paid) from invoices where posted and today-due_date between 1 and 30),0),'31_60',coalesce((select sum(gross_minor-paid) from invoices where posted and today-due_date between 31 and 60),0),'61_90',coalesce((select sum(gross_minor-paid) from invoices where posted and today-due_date between 61 and 90),0),'91_plus',coalesce((select sum(gross_minor-paid) from invoices where posted and today-due_date>90),0)),'invoices',coalesce((select jsonb_agg(to_jsonb(x) order by x.due_date,x.id) from (select * from invoices order by due_date,id limit 100) x),'[]'),'checkoutEnabled',false) into result from totals;
  return result;
 end $f$;
 revoke all on function public.rw_procurement_lifecycle_scope_candidate(uuid,uuid,uuid,boolean),public.rw_supplier_terms_save_candidate(uuid,uuid,uuid,uuid,integer,integer),public.rw_requisition_create_candidate(uuid,uuid,uuid,uuid,uuid,uuid,integer,text,jsonb),public.rw_requisition_approve_candidate(uuid,uuid,uuid,uuid),public.rw_requisition_convert_candidate(uuid,uuid,uuid,uuid,uuid,text),public.rw_supplier_invoice_terms_guard_candidate(),public.rw_procurement_lifecycle_read_candidate(uuid,uuid,uuid),public.rw_ap_outstanding_candidate(uuid,uuid,uuid) from public,anon,authenticated,service_role;
