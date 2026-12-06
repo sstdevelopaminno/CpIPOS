@@ -898,7 +898,7 @@ async function exportCsv(){
   reportRunning.current=true;setReportBusy(true);
   try{
     const {batchNo}=await reportIdentity();
-    const url=URL.createObjectURL(new Blob([catalogCsv(reportRows,batchNo)],{type:"text/csv;charset=utf-8"}));
+    const url=URL.createObjectURL(new Blob([catalogCsv(reportRows,batchNo,th)],{type:"text/csv;charset=utf-8"}));
     const anchor=document.createElement("a");anchor.href=url;anchor.download=(batchNo??"rw-products-"+new Date().toISOString().slice(0,10))+".csv";document.body.appendChild(anchor);anchor.click();anchor.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
   }catch{setNotice(th?"ไม่สามารถออกเลขชุดเอกสารได้ กรุณาลองใหม่":"Unable to issue document batch. Retry.");}
   finally{reportRunning.current=false;setReportBusy(false);}
