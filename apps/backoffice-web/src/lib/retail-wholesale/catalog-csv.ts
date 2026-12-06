@@ -25,7 +25,7 @@ function parseRecords(raw:string):string[][]{
  const input=raw.replace(/^\uFEFF/,"");
  const records:string[][]=[];let row:string[]=[],value="",quoted=false,closed=false;
  const endCell=()=>{row.push(value);value="";closed=false;if(row.length>BATCH_HEADERS.length)throw new RwBulkCatalogError(records.length,"RW_CSV_FORMAT");};
- const endRow=()=>{endCell();if(row.some(v=>v.trim()!==""))records.push(row);row=[];if(records.length>MAX_RW_BULK_ROWS+1)throw new RwBulkCatalogError(0,"RW_CSV_ROW_LIMIT");};
+ const endRow=()=>{endCell();if(row.some(v=>v.trim()!==""))records.push(row);row=[];};
  for(let i=0;i<input.length;i++){
   const c=input[i];
   if(quoted){if(c==='"'){if(input[i+1]==='"'){value+='"';i++;}else{quoted=false;closed=true;}}else value+=c;continue;}
@@ -55,6 +55,7 @@ export function parseCatalogCsvDocument(raw:string):{rows:RwBulkRow[];batchNo:st
  }
  if(tracked&&!batchNo)throw new RwBulkCatalogError(0,"RW_BATCH_INVALID");
  const rows=records.filter(r=>r.slice(0,RW_CSV_HEADERS.length).some(v=>v.trim()!==""));
+ if(rows.length>MAX_RW_BULK_ROWS)throw new RwBulkCatalogError(0,"RW_CSV_ROW_LIMIT");
  if(!rows.length)throw new RwBulkCatalogError(0,"RW_CSV_EMPTY");
  const parsed=rows.map((r,i):RwBulkRow=>{
   const invalid=(code:string):never=>{throw new RwBulkCatalogError(i+1,code);};
