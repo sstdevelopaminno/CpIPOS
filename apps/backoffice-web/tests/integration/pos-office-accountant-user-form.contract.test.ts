@@ -11,7 +11,8 @@ describe("POS user form: Accountant office-wide behavior", () => {
     expect(ui).toContain('ทุกสาขาที่เปิดใช้งาน — กำหนดอัตโนมัติ');
     expect(ui).toContain('ทำงานออฟฟิศ • ไม่ผูกเครื่อง POS');
     expect(ui).toContain('form.role !== "accountant" ? <Field label={t.chooseDevice}>');
-    expect(ui).toContain('form.role === "accountant" ? "accountant" : form.permission_role.trim()');
+    expect(ui).toContain('form.role === "accountant" ? "accountant" : form.role==="warehouse_staff"?"warehouse_staff":form.permission_role.trim()');
+    expect(ui).toContain('form.role === "accountant" ? undefined : form.branch_id');
     expect(ui).toContain('if (form.role !== "accountant") await requestJson("/api/pos/users"');
   });
 
