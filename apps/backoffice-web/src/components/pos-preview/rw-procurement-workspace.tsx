@@ -3,6 +3,7 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import {bahtToPositiveMinor,parseProcurementCommand} from "@/lib/retail-wholesale/procurement-command";
 import {parseLivePurchasingCommand} from "@/lib/retail-wholesale/live-purchasing-command";
 import {openWarehouseDocument} from "@/lib/retail-wholesale/warehouse-document-print";
+import {RwReceiptHistory} from "@/components/pos-preview/rw-receipt-history";
 type Supplier={id:string;code:string;name:string};
 type Line={id:string;sku:string;quantity:number;net_minor:number;received_quantity:number|null};
 type Order={id:string;order_no:string;supplier_name:string;warehouse_id:string;status:string;net_minor:number;canApprove:boolean;lines:Line[]};
@@ -17,6 +18,7 @@ export function RwProcurementWorkspace({th,live=false,mode="all",onChanged}:{th:
  const [warehouseCode,setWarehouseCode]=useState(""),[warehouseName,setWarehouseName]=useState(""),[skuWarehouse,setSkuWarehouse]=useState(""),[sku,setSku]=useState("");
  const tr=(a:string,b:string)=>th?a:b;
  const [data,setData]=useState<Data|null>(null),[page,setPage]=useState(0),[busy,setBusy]=useState(false);
+ const [receiptRevision,setReceiptRevision]=useState(0);
  const [error,setError]=useState(""),[notice,setNotice]=useState("");
  const [code,setCode]=useState(""),[name,setName]=useState(""),[orderNo,setOrderNo]=useState(""),[supplier,setSupplier]=useState(""),[warehouse,setWarehouse]=useState("");
  const [lines,setLines]=useState<DraftLine[]>([blank()]);
@@ -43,7 +45,7 @@ export function RwProcurementWorkspace({th,live=false,mode="all",onChanged}:{th:
    const action=pending.current.action;pending.current=null;setRetry(false);
    if(action==="create_supplier"){setCode("");setName("");}
    if(action==="create_order"){setOrderNo("");setLines([blank()]);}
-   if(action==="receive_line"){setQuantities({});setEvidence({});}
+   if(action==="receive_line"){setQuantities({});setEvidence({});setReceiptRevision(v=>v+1);}
    if(action==="create_warehouse"){setWarehouseCode("");setWarehouseName("");}
    if(action==="register_sku")setSku("");
    setNotice(live?(th?"บันทึกข้อมูลจริงสำเร็จ":"Saved live record"):(th?"บันทึกสำเร็จ (UAT)":"Saved (UAT)"));
@@ -132,6 +134,7 @@ export function RwProcurementWorkspace({th,live=false,mode="all",onChanged}:{th:
        <button className={primary} type="submit">{tr("รับเข้าคลัง","Receive to warehouse")}</button>
       </form>}
      </div>)}
+     {live&&<RwReceiptHistory orderId={o.id} th={th} revision={receiptRevision}/>}
     </article>)}
     <div className="flex flex-wrap gap-2"><button type="button" className={field} disabled={page===0} onClick={()=>setPage(p=>p-1)}>{tr("ก่อนหน้า","Previous")}</button><button type="button" className={field} disabled={!data.hasNext||page!==data.page} onClick={()=>setPage(p=>p+1)}>{tr("ถัดไป","Next")}</button><button type="button" className={field} onClick={()=>void refresh(page).catch(e=>setError(e instanceof Error?e.message:"PROCUREMENT_UNAVAILABLE"))}>{tr("รีเฟรช","Refresh")}</button></div>
     <p className="text-xs text-slate-500">{tr("แสดง PO ทีละ 10 ฉบับ · รายชื่อผู้จำหน่าย/คลังไม่เกิน 100 และ SKU 500 รายการ","10 POs per page · limits: 100 suppliers/warehouses, 500 SKUs")}</p>
