@@ -235,7 +235,17 @@ export async function POST(req: Request) {
       requestKey:suppliedRequestKey,amount:body.payment_lines[0]?.amount,received:body.cash_received,
       invoke:async args=>{const result=await supabase.rpc("optical_complete_cash_tender_v1",args);return {data:result.data,error:result.error};}
     }):null;
-    if(atomicTender&&!atomicTender.ok)return fail(atomicTender.code,atomicTender.message,atomicTender.status);
+    if(atomicTender&&!atomicTender.ok){
+      const metadata={detail:atomicTender.diagnostic,request_group_id:suppliedRequestKey??null,reason:atomicTender.code};
+      const auditContext={tenantId:auth.tenantId!,branchId:auth.branchId!,actorUserId:auth.userId,actorRole:auth.branchRole??auth.platformRole,targetTable:"payments",targetId:body.order_id,metadata};
+      const [failureAudit,deadLetter]=await Promise.all([
+        appendAuditLog({...auditContext,action:"pos_payment_failed"}),
+        appendAuditLog({...auditContext,action:"pos_payment_dead_letter"})
+      ]);
+      if(!failureAudit.inserted||!deadLetter.inserted)
+        return fail("optical_tender_audit_unavailable","Payment outcome or audit not verified. Do not collect again. Review original bill.",503);
+      return fail(atomicTender.code,atomicTender.message,atomicTender.status);
+    }
     const txResult = atomicTender?.ok?{ok:true as const,data:atomicTender.data}:await executeCompletePosPaymentTransaction({ auth, input: { order_id: body.order_id, payment_lines: body.payment_lines }, requestGroupId });
     if (!txResult.ok) {
       const response = fail(txResult.code, txResult.message, txResult.status);

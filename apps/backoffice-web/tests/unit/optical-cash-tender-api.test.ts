@@ -19,7 +19,7 @@ describe("Optical cash tender API",()=>{
  it("fails closed on changed or unknown result without retry",async()=>{
   for(const result of [{data:[{...row,change_amount:999}],error:null},{data:null,error:{message:"unknown"}},{data:[],error:null}]){
    const invoke=vi.fn(async()=>result);
-   expect(await executeOpticalCashTenderCandidate({...input,invoke})).toMatchObject({ok:false,status:409});
+   expect(await executeOpticalCashTenderCandidate({...input,invoke})).toMatchObject({ok:false,status:409,diagnostic:expect.any(String)});
    expect(invoke).toHaveBeenCalledTimes(1);
   }
  });
