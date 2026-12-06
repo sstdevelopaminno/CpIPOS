@@ -23,6 +23,12 @@ begin;
 \ir ../release/rw-warehouse-staff-role-fence-candidate.sql
 \ir ../release/rw-inventory-count-writer-candidate.sql
 \ir ../release/rw-inventory-catalog-candidate.sql
+create schema auth;
+create schema app;
+create function auth.uid() returns uuid language sql stable as $uid$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $uid$;
+create function app.is_it_admin() returns boolean language sql stable as $admin$ select false $admin$;
+\ir ../release/rw-warehouse-staff-auth-boundary-candidate.sql
+grant usage on schema app,auth to authenticated;
 create function public.rw_inventory_fixture_guard() returns trigger language plpgsql as $guard$
 begin
  if new.movement_type='manual_adjustment' and not exists(select 1 from public.manager_pin_approvals a where a.id=new.approval_id and a.action='stock_adjustment' and a.target_table='stock_movements' and a.target_id=new.id and a.expires_at>now()) then raise exception 'RW_APPROVAL_REQUIRED';end if;
@@ -45,6 +51,19 @@ do $acl$begin
  begin insert into public.pos_sessions(user_id,role,status) values('00000000-0000-0000-0000-000000000033','staff','active');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVENTORY_ONLY' then raise;end if;end;
  begin insert into public.user_branch_roles(tenant_id,branch_id,user_id,role) values('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000033','manager');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_WAREHOUSE_SEPARATE_IDENTITY' then raise;end if;end;
 end $acl$;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000033',true);
+do $auth_boundary$
+begin
+ if app.has_branch_access('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011') or app.has_tenant_access('00000000-0000-0000-0000-000000000001') or app.has_role('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011',array['warehouse_staff'::public.branch_role]) then raise exception 'RW_WAREHOUSE_AUTH_SCOPE_LEAK';end if;
+end $auth_boundary$;
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000031',true);
+do $auth_owner$
+begin
+ if not app.has_branch_access('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011') or not app.has_tenant_access('00000000-0000-0000-0000-000000000001') or not app.has_role('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011',array['owner'::public.branch_role]) then raise exception 'RW_OWNER_AUTH_REGRESSION';end if;
+end $auth_owner$;
+reset role;
+select 'RW_WAREHOUSE_AUTH_SCOPE_DENIAL_OWNER_REGRESSION_PASS';
 set local role service_role;
 do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; other uuid:='00000000-0000-0000-0000-000000000012'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; a uuid:='00000000-0000-0000-0000-000000000033'; p uuid:='00000000-0000-0000-0000-000000000041'; req uuid:=gen_random_uuid(); h text:=repeat('a',64); fp text:=encode(sha256(convert_to('fixture-hash','UTF8')),'hex'); r jsonb; retry jsonb; n integer; v timestamptz; edit_req uuid:=gen_random_uuid();
