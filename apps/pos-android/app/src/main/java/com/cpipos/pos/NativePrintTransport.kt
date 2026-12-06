@@ -70,9 +70,9 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optBoolean("android_thermal_compatibility", true) &&
             job.metadata.optString("command", "").trim().lowercase() != "open_cash_drawer" &&
             job.payloadText.trim() != "OPEN_CASH_DRAWER"
-        val payload = buildPayload(job, compatibility)
-        val framed = compatibility && job.metadata.optString("payload_html", "").isNotBlank() &&
+        val framed = BuildConfig.VERSION_NAME == "1.0.31" && compatibility && job.metadata.optString("payload_html", "").isNotBlank() &&
             resolveHtmlPaperWidth(intOrNull(job.metadata, "paper_width_mm"),intOrNull(job.metadata, "html_paper_width_mm"),job.printer.paperWidthMm)==80
+        val payload = buildPayload(job, compatibility, framed)
         if (framed) try {
             // Reserve time for connect, pacing and ACK; reject oversized pilot jobs before I/O.
             require(ThermalCompatibility.rasterFrameEnds(payload).size <= 900)
@@ -91,7 +91,7 @@ internal class NativePrintTransport(context: Context) {
         }
     }
 
-    private fun buildPayload(job: NativePrintJob, compatibility: Boolean): ByteArray {
+    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean): ByteArray {
         val command = job.metadata.optString("command", "").trim().lowercase()
         if (command == "open_cash_drawer" || job.payloadText.trim() == "OPEN_CASH_DRAWER") {
             val pin = job.metadata.optInt("drawer_kick_pin", 0).coerceIn(0, 1)
@@ -120,7 +120,7 @@ internal class NativePrintTransport(context: Context) {
             val raster = htmlRasterizer.render(html, paperWidthMm, centered)
             if (compatibility && centered) {
                 return try {
-                    ThermalCompatibility.finishRaster(raster, cutSuffix(profile))
+                    ThermalCompatibility.finishRaster(raster, cutSuffix(profile), framedPilot)
                 } catch (error: IllegalArgumentException) {
                     throw NativePrintException("thermal_raster_invalid", false, "Raster framing or cutter profile invalid; no bytes sent", error)
                 }

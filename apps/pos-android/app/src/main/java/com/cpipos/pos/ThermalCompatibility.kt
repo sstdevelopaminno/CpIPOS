@@ -6,7 +6,8 @@ import java.io.OutputStream
 /** Bounded, opt-in 80mm Bluetooth compatibility; never interprets raster bytes as text. */
 internal object ThermalCompatibility {
     private const val WIDTH_BYTES = 72
-    private const val STRIP_ROWS = 8
+    private const val LEGACY_STRIP_ROWS = 32
+    private const val PILOT_STRIP_ROWS = 8
     private const val CHUNK_BYTES = 1024
     private const val MAX_ROWS = 16_000
 
@@ -23,7 +24,8 @@ internal object ThermalCompatibility {
 
     // Renderer contract: complete GS v 0 frames and exactly three trailing LF.
     // Split only at row boundaries and recalculate each header; retain every pixel.
-    fun finishRaster(raster: ByteArray, suffix: ByteArray): ByteArray {
+    fun finishRaster(raster: ByteArray, suffix: ByteArray, framedPilot: Boolean = false): ByteArray {
+        val stripRows = if (framedPilot) PILOT_STRIP_ROWS else LEGACY_STRIP_ROWS
         require(raster.size >= 11 && raster.takeLast(3) == listOf<Byte>(10, 10, 10))
         val end = raster.size - 3
         val out = ByteArrayOutputStream()
@@ -41,7 +43,7 @@ internal object ThermalCompatibility {
             require(totalRows <= MAX_ROWS && end - pos - 8 >= width*rows)
             var row = 0
             while (row < rows) {
-                val count = minOf(STRIP_ROWS, rows-row)
+                val count = minOf(stripRows, rows-row)
                 out.write(byteArrayOf(0x1D, 0x76, 0x30, 0, width.toByte(), 0, count.toByte(), 0))
                 out.write(raster, pos+8+row*width, count*width)
                 row += count
@@ -67,7 +69,7 @@ internal object ThermalCompatibility {
         while (pos+8 <= payload.size && u(pos)==0x1D && u(pos+1)==0x76 && u(pos+2)==0x30) {
             require(u(pos+3)==0 && u(pos+4)==WIDTH_BYTES && u(pos+5)==0 && u(pos+7)==0)
             val rows=u(pos+6)
-            require(rows in 1..STRIP_ROWS)
+            require(rows in 1..PILOT_STRIP_ROWS)
             totalRows+=rows
             require(totalRows<=MAX_ROWS)
             pos+=8+WIDTH_BYTES*rows
