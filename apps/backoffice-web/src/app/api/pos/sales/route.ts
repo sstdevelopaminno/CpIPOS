@@ -24,6 +24,9 @@ import { resolveNativeMobileSaleLines, type NativeSelectionInput } from "@/lib/s
 import { calculateTaxBreakdown, loadPosNotificationSettings, loadTaxSettings } from "@/lib/services/pos-settings-service";
 import { loadReceiptStoreProfile } from "@/lib/services/store-profile-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { requireOpticalRetailEntitlement } from "@/lib/server/optical-entitlement";
+import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
+import { opticalSellableStock } from "@/lib/optical/optical-checkout-guard";
 
 type PosCreateOrderPayload = {
   native_mobile?: boolean;
@@ -1001,7 +1004,14 @@ export async function GET(request: Request) {
         .map((row) => String(row.product_id ?? "").trim())
         .filter(Boolean)
     );
-    const allowNegativeStock = inventorySettingsError ? false : Boolean(inventorySettings?.allow_negative_stock ?? false);
+    const catalogRows = (productData ?? []) as unknown as PosProductQueryRow[];
+    const opticalMarked = catalogRows.filter(row => row.metadata?.business_mode === "optical_retail");
+    // Do not introduce another DB query on ordinary package catalog requests.
+    // Metadata selects candidates; server entitlement is the authorization.
+    const opticalLak = opticalMarked.length > 0 &&
+      await requireOpticalRetailEntitlement(auth.tenantId!) &&
+      await getTenantPosCurrencyCode(auth.tenantId!) === "LAK";
+    const allowNegativeStock = opticalLak ? false : (inventorySettingsError ? false : Boolean(inventorySettings?.allow_negative_stock ?? false));
     const sellableStockByProduct = new Map<string, number | null>();
     if (!recipeStockRowsError) {
       const capsByProduct = new Map<string, number[]>();
@@ -1020,7 +1030,33 @@ export async function GET(request: Request) {
       }
     }
 
-    const normalizedProducts = ((productData ?? []) as unknown as PosProductQueryRow[]).map((row) => {
+    if (opticalLak) {
+      if(recipeProductRowsError||recipeStockRowsError)
+        return fail("optical_stock_catalog_unavailable","Unable to verify Optical product stock mode.",503);
+      // The live Optical payment RPC rejects ANY legacy recipe, including
+      // pseudo-ingredients prefixed STOCK:; mirror that constraint here.
+      const legacyRecipeIds=new Set(((recipeProductRows??[]) as RecipeProductRow[]).map(row=>String(row.product_id)));
+      // Each requested product is fail-closed if missing a bin. Paginate by
+      // bounded ID chunks to avoid the default PostgREST row cap.
+      const ids = opticalMarked.map(row => String(row.id));
+      for (let offset=0; offset<ids.length; offset+=100) {
+        const chunk=ids.slice(offset,offset+100);
+        const {data:bins,error:binError}=await supabase.from("optical_stock_bins")
+          .select("product_id,currency_code,on_hand,reserved")
+          .eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).in("product_id",chunk);
+        if(binError)return fail("optical_stock_catalog_unavailable","Unable to verify Optical stock. Refresh before selling.",503);
+        for(const [id,available] of opticalSellableStock(bins??[],chunk))sellableStockByProduct.set(id,available);
+      }
+      // A non-Optical product or legacy recipe row is not valid stock for a LAK
+      // Optical checkout, even if recipe stock is available.
+      for(const row of catalogRows){
+        if(row.metadata?.business_mode!=="optical_retail"||row.metadata?.currency_code!=="LAK"||
+          row.stock_deduction_mode!=="unit_only"||legacyRecipeIds.has(String(row.id)))
+          sellableStockByProduct.set(String(row.id),0);
+      }
+    }
+
+    const normalizedProducts = catalogRows.map((row) => {
       const sku = String(row.sku ?? "").trim();
       return {
         id: String(row.id),
