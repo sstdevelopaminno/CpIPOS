@@ -72,9 +72,14 @@ export function RwInventoryMobileCount({branchId,th}:{branchId:string;th:boolean
    const data=body?.data;
    if(!res.ok){
     if(res.status===401)setSession(null);
-    // Definitive transaction rejection on the first attempt can be corrected.
-    // Once recovering an uncertain write, never discard its identity automatically.
-    if(!pending&&res.status===409&&body?.error?.code!=="RW_STOCK_REQUEST_CONFLICT"){sessionStorage.removeItem(storageKey);setPending(null);}
+    // The catalog writer locks the request and checks its ledger before
+    // testing the version. A stale-version rejection proves this exact edit
+    // did not commit. Keep uncertain stock deltas and request conflicts locked.
+    const staleEdit=!("delta" in command)&&res.status===409&&body?.error?.code==="RW_CATALOG_CONFLICT";
+    if(staleEdit||(!pending&&res.status===409&&body?.error?.code!=="RW_STOCK_REQUEST_CONFLICT")){
+     sessionStorage.removeItem(storageKey);setPending(null);
+     if(staleEdit){setProduct(null);setSku("");setQty("");setEditName("");setEditCategory("");}
+    }
     setError(describeError(body?.error?.code??""));return;
    }
    if(!data||data.productId!==command.productId||("delta" in command?(typeof data.movementId!=="string"||!Number.isSafeInteger(data.quantityAfter)||data.quantityAfter<0):(data.name!==command.name||data.category!==command.category||typeof data.version!=="string")))throw Error();
