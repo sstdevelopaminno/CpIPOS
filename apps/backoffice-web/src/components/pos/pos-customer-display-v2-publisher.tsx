@@ -19,6 +19,8 @@ import {
   type CoreDisplayPricing
 } from "@/lib/customer-display-v2";
 
+import {customerDisplayBrandingCookie,readCustomerDisplayBranding,resolveCustomerDisplayLogo} from "@/lib/customer-display-branding";
+
 const CART_KEY = "pos_sales_cart_v012";
 const SALES_SNAPSHOT_KEY = "pos_sales_snapshot_v001";
 const ACTIVE_ORDER_KEY = "pos_active_order_v001";
@@ -294,11 +296,13 @@ export function PosCustomerDisplayV2Publisher() {
       });
       const idle = phase === "idle";
       const storeName = String(snapshot?.store_profile?.display_name ?? snapshot?.store_profile?.name ?? "CpIPOS").trim() || "CpIPOS";
+      const brandingKey=customerDisplayBrandingCookie({tenantId:String(snapshot?.tenant_id??""),branchId:String(snapshot?.branch_id??""),id:device?.id,code:device?.code});
+      const branding=readCustomerDisplayBranding(document.cookie,brandingKey);
       const payload: CustomerDisplayV2Payload = {
         version: 2,
         phase,
         store_name: storeName,
-        store_logo_url: String(snapshot?.store_profile?.logo_url ?? "").trim() || null,
+        store_logo_url: resolveCustomerDisplayLogo(branding,snapshot?.store_profile?.logo_url),
         branch_name: String(snapshot?.branch_name ?? "").trim() || null,
         device_id: String(device?.id ?? "").trim() || null,
         device_code: String(device?.code ?? "").trim() || null,

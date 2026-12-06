@@ -60,8 +60,10 @@ function SystemBrand() {
 }
 
 function LogoOrSystem({ logoUrl, storeName }: { logoUrl?: string | null; storeName: string }) {
-  if (!String(logoUrl ?? "").trim()) return <SystemBrand />;
-  return <img src={String(logoUrl)} alt={storeName} className="cdv2-store-logo" />;
+  const source=String(logoUrl??"").trim();
+  const [failedSource,setFailedSource]=React.useState<string|null>(null);
+  if (!source||failedSource===source) return <SystemBrand />;
+  return <img key={source} src={source} alt={storeName} className="cdv2-store-logo" onError={()=>setFailedSource(source)} />;
 }
 
 export function PosCustomerDisplayV2Screen({

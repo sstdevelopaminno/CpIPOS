@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { buildCustomerDisplayV2Channel, CUSTOMER_DISPLAY_V2_ENABLED_KEY, isIntegratedWindowsWebPos } from "@/lib/customer-display-v2";
 import { customerDisplayOrientationCookie,customerDisplayOrientationCookieValue,readCustomerDisplayOrientation,parseCustomerDisplayOrientation,type CustomerDisplayOrientation,type DisplayPreferenceScope } from "@/lib/customer-display-orientation";
 import type { Language } from "@/lib/i18n";
+import {customerDisplayBrandingCookie,customerDisplayBrandingCookieValue,readCustomerDisplayBranding,parseCustomerDisplayBranding,type CustomerDisplayBranding} from "@/lib/customer-display-branding";
 
 type Terminal = DisplayPreferenceScope & { id: string | null; code: string | null; branchName: string | null };
 type DisplayStatus = { platform: "windows" | "android" | "browser"; available: boolean | null; active: boolean | null; count: number | null; allowed: boolean | null };
@@ -35,6 +36,18 @@ export function PosCustomerDisplayV2Setup({ lang,terminal }: { lang: Language;te
  const [previewPhase,setPreviewPhase]=useState("cart");
  const [dualPreview,setDualPreview]=useState(false);
  const preferenceKey=customerDisplayOrientationCookie(terminal);
+ const brandingKey=customerDisplayBrandingCookie(terminal);
+ const [branding,setBranding]=useState<CustomerDisplayBranding>("store");
+ const [brandingNotice,setBrandingNotice]=useState("");
+ useEffect(()=>{
+  setBranding(readCustomerDisplayBranding(document.cookie,brandingKey));setBrandingNotice("");
+ },[brandingKey]);
+ function saveBranding(){
+  if(!brandingKey)return;
+  document.cookie=customerDisplayBrandingCookieValue(brandingKey,branding,window.location.protocol==="https:");
+  if(readCustomerDisplayBranding(document.cookie,brandingKey)!==branding){setBrandingNotice(t("ไม่สามารถบันทึกการตั้งค่าโลโก้ได้","Unable to save display branding."));return;}
+  setBrandingNotice(t("บันทึกแล้ว · กลับไปหน้าขายเพื่อซิงก์โลโก้จอที่ 2","Saved · return to the cashier to sync the second-screen logo."));
+ }
  useEffect(()=>{
    const saved=readCustomerDisplayOrientation(document.cookie,preferenceKey);
    setOrientation(saved);setOrientationSaved(saved);setOrientationNotice("");
@@ -85,6 +98,18 @@ export function PosCustomerDisplayV2Setup({ lang,terminal }: { lang: Language;te
     <p className="text-sm text-slate-600">{status?.platform==="windows"?t("ตั้งค่า Windows Display เป็น Extend (Win + P) โปรแกรม Web POS ที่รองรับจะเปิดจอลูกค้าแยกอัตโนมัติ","Use Windows Extend (Win + P). Supported Web POS opens the secondary display automatically."):status?.platform==="android"?t("ใช้ Android POS Modern ที่รองรับจอแยก และตรวจนโยบาย MDM หากจอไม่เปิด","Use a dual-screen-capable Android POS Modern runtime and check MDM policy."):t("เบราว์เซอร์ทั่วไปไม่ยืนยันตำแหน่งจอจริง ให้เปิดหน้าจอแยกแล้วลากไปจอที่ 2 หรือใช้การจับคู่ด้านล่าง","A browser cannot verify physical monitor placement. Move a separate window to screen 2 or pair another device.")}</p>
     {!native&&<a className={btn+" inline-block"} href="/customer-display/v2" target="_blank" rel="noreferrer">{t("เปิดจอแยกสำหรับจับคู่","Open separate display for pairing")}</a>}
     <a className={btn+" inline-block"} href="/preview/pos/customer-display/v2-preview">{t("ดูตัวอย่างรูปแบบจอ","Preview layout")}</a>
+   </section>
+   <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5">
+    <h2 className="font-bold">{t("โลโก้จอที่ 2","Customer display logo")}</h2>
+    <label className="grid gap-1 text-sm font-semibold">{t("เลือกโลโก้ที่แสดงขณะรอขาย","Choose the idle logo")}
+     <select className={btn+" w-full sm:max-w-md"} value={branding} disabled={!brandingKey} onChange={e=>{setBranding(parseCustomerDisplayBranding(e.target.value));setBrandingNotice("");}}>
+      <option value="system">{t("โลโก้ระบบ CpiPOS","CpiPOS system logo")}</option>
+      <option value="store">{t("โลโก้ร้านค้า (ถ้าไม่มี ใช้โลโก้ระบบ)","Store logo (system fallback)")}</option>
+     </select>
+    </label>
+    <button type="button" disabled={!brandingKey} onClick={saveBranding} className="rounded-xl bg-blue-700 px-4 py-3 text-sm font-bold text-white disabled:opacity-50">{t("บันทึกโลโก้จอที่ 2","Save screen 2 logo")}</button>
+    <p className="text-xs text-slate-600">{t("เฉพาะเครื่องและสาขานี้ ไม่เปลี่ยนโลโก้ร้านบนใบเสร็จหรือหน้าขาย","Applies to this terminal and branch only. Receipt and cashier logos remain unchanged.")}</p>
+    {brandingNotice&&<p role="status" className="text-sm text-slate-700">{brandingNotice}</p>}
    </section>
    <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
     <h2 className="font-bold">{t("รูปแบบและการหมุนจอลูกค้า","Customer display orientation")}</h2>

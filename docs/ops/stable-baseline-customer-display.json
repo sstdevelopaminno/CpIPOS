@@ -38,15 +38,15 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-publisher.tsx",
-      "blob": "1bade821010f0d4dac769f376e03c97bb7805b34"
+      "blob": "fd837e35384c3ccbf74c7ff7f98038cd2e8447af"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-screen.tsx",
-      "blob": "08cd5fcb73c905438d239e4760c779c928a35dfb"
+      "blob": "1fd84b73c32580df6bc80bab42f42087cefbaff7"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-setup.tsx",
-      "blob": "2a8b1b61973e870e79af613b65c95264a9b71644"
+      "blob": "88fadf2833a9a46c5a02d94a735b4dfda0b43494"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/recycling-customer-display-publisher.tsx",
