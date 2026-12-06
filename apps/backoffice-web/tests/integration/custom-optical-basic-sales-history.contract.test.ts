@@ -49,3 +49,12 @@ describe("CUSTOM Optical basic sales history security", () => {
    expect(jobs).toContain("ບໍ່ພົບໃບສັ່ງງານຕາມຄຳຄົ້ນ");
   });
  });
+
+ it("opens pending bills only in an explicit popup and keeps paid actions gated",()=>{
+  expect(ui).toContain('data-testid="optical-open-pending-dialog"');
+  expect(ui).toContain('{pendingOpen?<div role="dialog"');
+  expect(ui).toContain('get("pending_bills")==="1"');
+  expect(ui).toContain('data-testid="optical-paid-manage"');
+  expect(ui).toContain('item.branchId===currentBranchId&&item.saleStatus==="paid"');
+  expect(ui).toContain("audited correction and refund are not enabled yet");
+ });

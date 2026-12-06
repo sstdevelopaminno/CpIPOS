@@ -32,6 +32,9 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
  const [info,setInfo]=useState<Info|null>(null),[error,setError]=useState("");
  const [notice,setNotice]=useState(""),[busy,setBusy]=useState(false);
  const [action,setAction]=useState<"date"|"cancel"|null>(null);
+ const actionLock=useRef(false);
+ const [actionUncertain,setActionUncertain]=useState(false);
+ const tr=(th:string,en:string,lo:string)=>lang==="lo"?lo:lang==="en"?en:th;
  const [due,setDue]=useState(""),[note,setNote]=useState(""),[managerPin,setManagerPin]=useState("");
  const [printer,setPrinter]=useState<PrinterInfo|null>(null),[printing,setPrinting]=useState(false);
  const printLock=useRef(false);
@@ -62,27 +65,32 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
  },[id]);
  const closeAction=()=>{if(!busy){setAction(null);setManagerPin("");setError("");}};
  const change=async()=>{
-   if(!info||!action||busy)return;
+   if(!info||!action||busy||actionLock.current||actionUncertain)return;
+   if(action==="cancel"&&(Number(info.order.paid_total)!==0||info.payments.length>0))return setError(workOrderActionError(lang,"OPTICAL_REFUND_REQUIRED_BEFORE_CANCELLATION"));
    if(managerPin.trim().length<4)return setError(txt("กรุณากรอก PIN ผู้จัดการหรือเจ้าของร้านให้ถูกต้อง"));
    if(action==="date"&&(!due||!/^\d{4}-\d{2}-\d{2}$/.test(due)||due<localToday()))
      return setError(txt("กรุณาระบุวันนัดรับให้ถูกต้อง ตั้งแต่วันนี้เป็นต้นไป"));
    // Always require and verify an owner/manager PIN on the server.
    // The database independently prevents cancelling paid orders without refund reconciliation.
-   if(action==="cancel"&&!window.confirm(txt("ยืนยันยกเลิกใบงาน โดยใช้ PIN ผู้จัดการหรือเจ้าของร้าน?")))return;
-   setBusy(true);setError("");
+   // The visible PIN dialog is the confirmation; native confirm can be suppressed in WebView.
+   actionLock.current=true;setBusy(true);setError("");
+   const controller=new AbortController(),timeout=window.setTimeout(()=>controller.abort(),15000);
+   let confirmedRejection=false;
    try{
     const response=await fetch("/api/pos/optical/work-orders/manage",{
-      method:"PATCH",credentials:"same-origin",headers:{"Content-Type":"application/json"},
+      method:"PATCH",credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:controller.signal,
       body:JSON.stringify({
         id,action:action==="date"?"update":"cancel",due_at:action==="date"?new Date(due+"T12:00:00+07:00").toISOString():null,
         note,manager_pin:managerPin,request_id:crypto.randomUUID()
       })
     });
-    const body=await response.json() as {error?:{message?:string}};
-    if(!response.ok)throw new Error(workOrderActionError(lang,body.error?.message??txt("ดำเนินการไม่สำเร็จ")));
+    const body=await response.json() as {data?:{result?:{id:string;action:string;status:string}};error?:{message?:string}};
+    if(!response.ok){confirmedRejection=response.status===409&&Boolean(body.error?.message?.includes("OPTICAL_"));throw new Error(workOrderActionError(lang,body.error?.message??txt("ดำเนินการไม่สำเร็จ")));}
+    const result=body.data?.result;
+    if(result?.id!==id||result.action!==(action==="date"?"update":"cancel")||(action==="cancel"&&result.status!=="cancelled"))throw Error("Unconfirmed work order response");
     setManagerPin("");onChanged();onClose();
-   }catch(e){setError(e instanceof Error?e.message:txt("บันทึกไม่สำเร็จ"));}
-   finally{setBusy(false);}
+   }catch(e){setManagerPin("");if(!confirmedRejection){setActionUncertain(true);setError(tr("ยังยืนยันผลไม่ได้ กรุณาปิดหน้าต่าง เปิดใบงานใหม่เพื่อตรวจสอบสถานะก่อนทำซ้ำ","Outcome not confirmed. Close and reopen this work order to check its status before retrying.","ຍັງຢືນຢັນຜົນບໍ່ໄດ້. ປິດແລ້ວເປີດໃບງານໃໝ່ເພື່ອກວດສອບ"));onChanged();}else setError(e instanceof Error?e.message:txt("บันทึกไม่สำเร็จ"));}
+   finally{window.clearTimeout(timeout);actionLock.current=false;setBusy(false);}
  };
  const print=async(asCopy=false)=>{
   if(printLock.current||printing)return;
@@ -111,6 +119,7 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
   finally{printLock.current=false;setPrinting(false);}
  };
  const total=info?.order.total_amount??0,paid=info?.order.paid_total??0;
+ const cancellationBlocked=Number(paid)!==0||Boolean(info?.payments.length);
  const summary=(heading:string,value:string,accent=false)=><div className="rounded-xl bg-slate-50 px-4 py-3">
   <span className="mb-1 block text-xs font-medium text-slate-500">{heading}</span>
   <strong className={accent?"text-lg font-bold text-emerald-700":"text-sm font-bold text-slate-800"}>{value}</strong>
@@ -187,16 +196,16 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
    {info?<footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-4 sm:px-6">
      {info.canManage&&!["collected","cancelled"].includes(info.order.status)?<>
        <button type="button" className="mr-auto rounded-lg border border-rose-200 bg-white px-4 py-2 text-sm font-medium text-rose-700"
-          onClick={()=>{setError("");setAction("cancel");}}>{txt("ยกเลิกใบงาน")}</button>
+          disabled={busy||actionUncertain} onClick={()=>{setError("");setManagerPin("");setAction("cancel");}}>{cancellationBlocked?tr("ตรวจสอบการคืนเงิน / ยกเลิก","Review refund / cancellation","ກວດສອບຄືນເງິນ / ຍົກເລີກ"):txt("ยกเลิกใบงาน")}</button>
        <button type="button" className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
-         onClick={()=>{setError("");setAction("date");}}>{txt("ใส่วันนัดรับ")}</button>
+         disabled={busy||actionUncertain} onClick={()=>{setError("");setManagerPin("");setAction("date");}}>{txt("ใส่วันนัดรับ")}</button>
      </>:null}
    </footer>:null}
    {action?<div className="absolute inset-0 z-[120] flex items-center justify-center rounded-2xl bg-slate-950/50 p-4" role="presentation">
      <div role="dialog" aria-modal="true" aria-label={action==="date"?txt("ใส่วันนัดรับ"):txt("ยกเลิกใบงาน")}
-       className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-xl">
+       className="max-h-full w-full max-w-md space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-xl">
        <header><h3 className="text-lg font-bold">{action==="date"?txt("ใส่วันนัดรับ"):txt("ยืนยันยกเลิกใบงาน")}</h3>
-         <p className="mt-1 text-xs text-slate-500">{txt("ใช้ PIN ผู้จัดการหรือเจ้าของร้าน เพื่อยืนยันการดำเนินการ")}</p></header>
+         <p className="mt-1 text-xs text-slate-500">{action==="cancel"&&cancellationBlocked?tr("ต้องดำเนินการคืนเงินผ่านระบบที่ตรวจสอบได้ก่อน ระบบคืนเงินใบงานยังไม่เปิดใช้งาน","Audited work-order refund is required; this refund workflow is not enabled yet.","ຕ້ອງຄືນເງິນຜ່ານລະບົບກວດສອບ; ຍັງບໍ່ເປີດໃຊ້"):txt("ใช้ PIN ผู้จัดการหรือเจ้าของร้าน เพื่อยืนยันการดำเนินการ")}</p></header>
        {action==="date"?<>
          <label className="grid gap-1 text-sm font-semibold">{txt("วันนัดรับแว่น *")}
            <input type="date" required min={localToday()} value={due} onChange={e=>setDue(e.target.value)}
@@ -209,15 +218,15 @@ export function PosOpticalWorkOrderDetailDialog({id,onClose,onChanged,lang}:{id:
         {paid>0?<p className="font-semibold">{txt("ใบงานนี้มีเงินรับแล้ว")} {money(paid)} {info?.order.currency_code} · {txt("ต้องคืนเงินจริงและบันทึกหลักฐานคืนเงินก่อน จึงจะยกเลิกได้")}</p>:
           <p>{txt("การยกเลิกจะคืนสต๊อกที่จองไว้ พร้อมบันทึกประวัติไว้ตรวจสอบ")}</p>}
        </div>}
-       <label className="grid gap-1 text-sm font-semibold">{txt("PIN ผู้จัดการหรือเจ้าของร้าน *")}
+       {!(action==="cancel"&&cancellationBlocked)&&!actionUncertain?<label className="grid gap-1 text-sm font-semibold">{txt("PIN ผู้จัดการหรือเจ้าของร้าน *")}
          <input type="password" inputMode="numeric" autoComplete="off" maxLength={32} value={managerPin}
-           onChange={e=>setManagerPin(e.target.value)} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2"/></label>
+           onChange={e=>setManagerPin(e.target.value)} disabled={busy} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2"/></label>:null}
        {error?<p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</p>:null}
        <div className="flex justify-end gap-2">
-         <button type="button" disabled={busy} onClick={closeAction} className="rounded-lg border border-slate-200 px-4 py-2 text-sm">{txt("ยกเลิก")}</button>
-         <button type="button" disabled={busy} onClick={()=>void change()}
+         <button type="button" disabled={busy} onClick={actionUncertain?onClose:closeAction} className="min-h-11 rounded-lg border border-slate-200 px-4 py-2 text-sm">{actionUncertain||action==="cancel"&&cancellationBlocked?txt("ปิด"):txt("ยกเลิก")}</button>
+         {!(action==="cancel"&&cancellationBlocked)&&!actionUncertain?<button type="button" disabled={busy||managerPin.trim().length<4} onClick={()=>void change()}
            className={action==="cancel"?"rounded-lg bg-rose-700 px-4 py-2 text-sm font-bold text-white":"rounded-lg bg-emerald-700 px-4 py-2 text-sm font-bold text-white"}>
-           {busy?txt("กำลังบันทึก..."):action==="date"?txt("บันทึกวันนัดรับ"):txt("ยืนยันยกเลิกใบงาน")}</button>
+           {busy?txt("กำลังบันทึก..."):action==="date"?txt("บันทึกวันนัดรับ"):txt("ยืนยันยกเลิกใบงาน")}</button>:null}
        </div>
      </div>
    </div>:null}
