@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'scripts/package-rw-689-migrations.sh'
+      - 'supabase/migrations/*_rw_catalog_batch_registry_v1.sql'
+      - 'supabase/migrations/*_rw_transfer_receipt_enum_v1.sql'
+      - 'supabase/migrations/*_rw_live_transfer_execution_v1.sql'
       - 'docs/sql/release/rw-catalog-batch-registry.sql'
       - 'docs/sql/rw-live-transfer-*-candidate.sql'
       - '.github/workflows/rw-689-migration-package.yml'
@@ -22,7 +25,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash scripts/package-rw-689-migrations.sh
+          # Generation is only needed before the three migration files are registered.
+          # Once tracked, verify exactly those files; never regenerate version IDs.
+          if ! compgen -G 'supabase/migrations/*_rw_catalog_batch_registry_v1.sql' >/dev/null; then
+            bash scripts/package-rw-689-migrations.sh
+          fi
           python3 - <<'PY'
           from pathlib import Path
           root=Path('supabase/migrations')
