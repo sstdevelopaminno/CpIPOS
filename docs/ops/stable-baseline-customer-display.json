@@ -74,7 +74,7 @@
     },
     {
       "path": "apps/backoffice-web/tests/integration/core-customer-display-events.integration.test.ts",
-      "blob": "0cd68a7cf458e91268ab2f493ef384d8bbcbfea1"
+      "blob": "b50874e587b7e0bfe4627c069acaff2aabbcf321"
     },
     {
       "path": "apps/backoffice-web/tests/unit/core-customer-display-checkout.test.ts",
