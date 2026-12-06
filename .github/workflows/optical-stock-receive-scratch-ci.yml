@@ -15,6 +15,8 @@ on:
       - 'scripts/sql/optical-paid-cash-reversal-scratch-assertions.sql'
       - 'scripts/sql/optical-paid-cash-reversal-scope-scratch-assertions.sql'
       - 'scripts/sql/optical-paid-cash-reversal-concurrency-scratch.sh'
+      - 'supabase/proposals/optical-shift-refund-reconciliation-v2.sql'
+      - 'scripts/sql/optical-shift-refund-reconciliation-scratch-assertions.sql'
       - 'scripts/sql/optical-cash-recovery-evidence-scratch-assertions.sql'
       - 'scripts/sql/optical-tender-original-ledger-fence-scratch-assertions.sql'
       - '.github/workflows/optical-stock-receive-scratch-ci.yml'
@@ -73,3 +75,5 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-paid-cash-reversal-scope-scratch-assertions.sql
       - name: Run concurrent sale and reversal assertions
         run: bash scripts/sql/optical-paid-cash-reversal-concurrency-scratch.sh
+      - name: Run refund-aware mixed-ledger shift assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-shift-refund-reconciliation-scratch-assertions.sql
