@@ -111,7 +111,7 @@ begin
  -- Match the existing production trigger: approval target MUST be the exact movement ID.
  -- Approval, balance update, movement and consumption are one atomic transaction.
  v_expires:=clock_timestamp()+interval '5 minutes';
- v_note:=jsonb_build_object('command',v_command,'result',v_result,'authorization',case when p_session_hash is not null then 'inventory_role_pin_session' else 'legacy_manager_approval' end)::text;
+ v_note:=case when p_session_hash is null then jsonb_build_object('command',v_command,'result',v_result)::text else jsonb_build_object('command',v_command,'result',v_result,'authorization','inventory_role_pin_session')::text end;
  if p_session_hash is not null and v_scope->>'role'='warehouse_staff' then
   perform set_config('rw.inventory_count_authorization_v1',jsonb_build_object('approvalId',v_approval_id,'movementId',v_movement_id,'tenantId',p_tenant,'branchId',p_branch,'actorId',p_actor,'note',v_note,'expiresAt',v_expires::text,'sessionHash',p_session_hash)::text,true);
  end if;
