@@ -33,3 +33,28 @@ describe("CUSTOM Optical basic sales history security", () => {
     expect(api).toContain('tenantId: scope.session.tenant_id');
   });
 });
+
+ describe("Optical localized workspace controls",()=>{
+  it("filters the loaded sales only and preserves recovery permissions",()=>{
+   expect(ui).toContain('statusFilter==="all"||item.saleStatus===statusFilter');
+   expect(ui).toContain("ກອງສະຖານະບິນ");
+   expect(ui).toContain("ຊຳລະແລ້ວ");
+   expect(ui).not.toContain('lang !== "en"');
+   expect(ui).toContain("history.records.length>=500");
+   expect(ui).toContain('item.branchId===currentBranchId&&item.saleStatus==="open"');
+  });
+  it("distinguishes work order errors from empty results",()=>{
+   const jobs=load("components/pos/pos-optical-work-orders-workspace.tsx");
+   expect(jobs).toContain("!loading&&!error&&!jobs.length");
+   expect(jobs).toContain("ບໍ່ພົບໃບສັ່ງງານຕາມຄຳຄົ້ນ");
+  });
+ });
+
+ it("opens pending bills only in an explicit popup and keeps paid actions gated",()=>{
+  expect(ui).toContain('data-testid="optical-open-pending-dialog"');
+  expect(ui).toContain('{pendingOpen?<div role="dialog"');
+  expect(ui).toContain('get("pending_bills")==="1"');
+  expect(ui).toContain('data-testid="optical-paid-manage"');
+  expect(ui).toContain('item.branchId===currentBranchId&&item.saleStatus==="paid"');
+  expect(ui).toContain("audited correction and refund are not enabled yet");
+ });

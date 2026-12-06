@@ -53,13 +53,13 @@ export function PosOpticalWorkOrdersWorkspace({lang}:{lang:Language}){
       :lo?"ເບິ່ງໃບງານໄດ້ເທົ່ານັ້ນ ການຮັບເງິນຍັງບໍ່ເປີດ":"This is a read-only work-order list. Issuing jobs, taking deposits and collecting payment remain separately gated."}</p>
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
       <div className="border-b border-slate-200 p-3">
-        <input value={search} onChange={e=>{setSearch(e.target.value);paging.setPage(1);}} aria-label={th?"ค้นหาใบสั่งงาน":"Search work orders"}
+        <input value={search} onChange={e=>{setSearch(e.target.value);paging.setPage(1);}} aria-label={th?"ค้นหาใบสั่งงาน":lo?"ຄົ້ນຫາໃບສັ່ງງານ":"Search work orders"}
           placeholder={th?"ค้นหาเลขใบงาน รหัสหรือชื่อลูกค้า":lo?"ຄົ້ນຫາໃບສັ່ງງານ":"Work order number or customer"}
-          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          className="min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
       </div>
       {error?<p role="alert" className="p-3 text-sm font-semibold text-red-700">{error}</p>:null}
       <OpticalListPager lang={lang} paging={paging}/>
-      <div className="min-w-0 overflow-x-auto" tabIndex={0} role="region" aria-label="Work orders table">
+      <div className="min-w-0 overflow-x-auto" tabIndex={0} role="region" aria-label={th?"ตารางใบสั่งงาน":lo?"ຕາຕະລາງໃບສັ່ງງານ":"Work orders table"} aria-busy={loading}>
         <table className="w-full min-w-[780px] text-left text-sm">
           <thead className="bg-emerald-50 text-emerald-950"><tr>
             <th className="p-3">{th?"เลขใบงาน":lo?txt("เลขใบงาน"):"Order"}</th>
@@ -84,7 +84,7 @@ export function PosOpticalWorkOrdersWorkspace({lang}:{lang:Language}){
               <td className="sticky right-0 bg-white p-3"><button type="button" className="min-h-11 rounded-lg border border-emerald-300 px-3 py-2 font-bold text-emerald-800"
                  onClick={e=>{e.stopPropagation();setSelectedOrderId(job.id);}}>{th?"รายละเอียด":lo?"ລາຍລະອຽດ":"Details"}</button></td>
             </tr>)}
-            {!loading&&!jobs.length?<tr><td colSpan={8} className="p-8 text-center text-slate-500">{th?"ยังไม่มีใบสั่งงานในสาขานี้":lo?"ຍັງບໍ່ມີໃບສັ່ງງານ":"No work orders for this branch"}</td></tr>:null}
+            {!loading&&!error&&!jobs.length?<tr><td colSpan={8} className="p-8 text-center text-slate-500">{search.trim()?(th?"ไม่พบใบสั่งงานตามคำค้น":lo?"ບໍ່ພົບໃບສັ່ງງານຕາມຄຳຄົ້ນ":"No matching work orders"):(th?"ยังไม่มีใบสั่งงานในสาขานี้":lo?"ຍັງບໍ່ມີໃບສັ່ງງານ":"No work orders for this branch")}</td></tr>:null}
             {loading?<tr><td colSpan={8} className="p-8 text-center text-slate-500">{txt("กำลังโหลด...")}</td></tr>:null}
           </tbody>
         </table>
