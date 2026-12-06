@@ -19,7 +19,7 @@ begin
  or exists(select 1 from jsonb_object_keys(p_fields) k where k not in ('unit','brand','model','color','frame_size','lens_name','lens_index','lens_sph','lens_cyl','lens_axis')) then
   raise exception 'OPTICAL_SPEC_INVALID';end if;
  foreach v_key in array array['unit','brand','model','color','frame_size','lens_name','lens_index'] loop
-  if jsonb_typeof(p_fields->v_key)<>'string' or char_length(p_fields->>v_key)>case v_key when 'unit' then 30 when 'color' then 80 when 'frame_size' then 60 when 'lens_index' then 40 else 120 end then
+  if jsonb_typeof(p_fields->v_key)<>'string' or char_length(p_fields->>v_key)>(case v_key when 'unit' then 30 when 'color' then 80 when 'frame_size' then 60 when 'lens_index' then 40 else 120 end) then
    raise exception 'OPTICAL_SPEC_INVALID';end if;
  end loop;
  foreach v_key in array array['lens_sph','lens_cyl','lens_axis'] loop
