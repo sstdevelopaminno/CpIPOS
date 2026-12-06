@@ -1,4 +1,5 @@
 "use client";
+import { verifyOpticalCheckoutStock } from "@/lib/optical/optical-checkout-preflight";
 import { coreWindowsReceiptFitCss } from "@/lib/printing/windows-thermal-profile";
 import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 
@@ -2286,6 +2287,8 @@ export function PosSalesModule({
   const lastAppliedStartupModeRef = useRef<PosStartupSalesMode | null>(null);
   const [startupRetailKind, setStartupRetailKind] = useState<"optical_retail" | "general_sale" | null>(null);
   const [opticalRetailActive, setOpticalRetailActive] = useState(false);
+  const opticalCheckoutContextRef=useRef({tenantId:posScope.tenantId,branchId:posScope.branchId,optical:opticalRetailActive});
+  useLayoutEffect(()=>{opticalCheckoutContextRef.current={tenantId:posScope.tenantId,branchId:posScope.branchId,optical:opticalRetailActive};},[posScope.tenantId,posScope.branchId,opticalRetailActive]);
   useEffect(() => {
     if (startupRetailKind !== "general_sale" || opticalRetailActive || quickMode !== "home") {
       setLastGroceryScannedProduct(null);
@@ -7211,6 +7214,22 @@ export function PosSalesModule({
     let payload: PendingSubmit | null = null;
     try {
       const latestTaxSettings = await refreshTaxSettings();
+      // Advisory only; atomic Optical payment RPC remains authoritative.
+      // Isolated rollout: never change non-Optical checkout or offline queues.
+      if(opticalRetailActive&&process.env.NEXT_PUBLIC_OPTICAL_LIVE_PREFLIGHT_ENABLED==="true"){
+        const scope={tenant_id:posScope.tenantId??"",branch_id:posScope.branchId??""};
+        const signature=buildCartSignature(cart);
+        const unavailable=await verifyOpticalCheckoutStock(scope,cart.map(item=>({product_id:item.product_id,quantity:item.quantity})));
+        if(unavailable){
+          pushSubmitMessage(lang==="lo"?"ສິນຄ້າບໍ່ພໍ ກະລຸນາກວດສອບສາງ":localSaleLabel("สต๊อกสินค้าไม่พอ กรุณาตรวจสอบก่อนรับเงิน","Insufficient stock. Verify the basket before collecting payment."));
+          return;
+        }
+        const currentScope=opticalCheckoutContextRef.current;
+        if(signature!==buildCartSignature(cartRef.current)||!currentScope.optical||currentScope.tenantId!==scope.tenant_id||currentScope.branchId!==scope.branch_id){
+          pushSubmitMessage(localSaleLabel("รายการเปลี่ยนแปลง กรุณาตรวจสอบอีกครั้ง","Basket changed. Review again."));
+          return;
+        }
+      }
     const effectiveTaxBreakdown = latestTaxSettings
       ? calculateClientTaxBreakdown(taxBaseTotal, latestTaxSettings)
       : taxBreakdown;

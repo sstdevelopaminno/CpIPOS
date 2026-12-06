@@ -17,6 +17,8 @@ import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-li
 import { executeCompletePosPaymentTransaction } from "@/lib/services/pos-sales-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { summarizePosTender } from "@/lib/pos-payment-tender";
+import { requireOpticalRetailEntitlement } from "@/lib/server/optical-entitlement";
+import { executeOpticalCashTenderCandidate } from "@/lib/optical/optical-cash-tender-api";
 
 type CompletePaymentPayload = {
   order_id: string;
@@ -220,8 +222,31 @@ export async function POST(req: Request) {
       }
     }
 
-    const requestGroupId = req.headers.get("x-idempotency-key")?.trim() || crypto.randomUUID();
-    const txResult = await executeCompletePosPaymentTransaction({ auth, input: { order_id: body.order_id, payment_lines: body.payment_lines }, requestGroupId });
+    const suppliedRequestKey=req.headers.get("x-idempotency-key")?.trim();
+    const requestGroupId = suppliedRequestKey || crypto.randomUUID();
+    // Pilot candidate only. Do not enable before SQL migration, writer-fence and recovery gates.
+    const opticalTenderPilot=process.env.OPTICAL_IMMUTABLE_CASH_TENDER_ENABLED==="true"
+      &&Boolean(auth.tenantId&&await requireOpticalRetailEntitlement(auth.tenantId));
+    if(opticalTenderPilot&&hasCash&&(body.payment_lines.length!==1||paymentMethod!=="cash"))
+      return fail("optical_tender_mixed_unsupported","Mixed tender requires audited recovery. Do not collect payment twice.",409);
+    const atomicOpticalCash=opticalTenderPilot&&hasCash;
+    const atomicTender=atomicOpticalCash?await executeOpticalCashTenderCandidate({
+      tenantId:auth.tenantId!,branchId:auth.branchId!,actorId:auth.userId,orderId:body.order_id,
+      requestKey:suppliedRequestKey,amount:body.payment_lines[0]?.amount,received:body.cash_received,
+      invoke:async args=>{const result=await supabase.rpc("optical_complete_cash_tender_v1",args);return {data:result.data,error:result.error};}
+    }):null;
+    if(atomicTender&&!atomicTender.ok){
+      const metadata={detail:atomicTender.diagnostic,request_group_id:suppliedRequestKey??null,reason:atomicTender.code};
+      const auditContext={tenantId:auth.tenantId!,branchId:auth.branchId!,actorUserId:auth.userId,actorRole:auth.branchRole??auth.platformRole,targetTable:"payments",targetId:body.order_id,metadata};
+      const [failureAudit,deadLetter]=await Promise.all([
+        appendAuditLog({...auditContext,action:"pos_payment_failed"}),
+        appendAuditLog({...auditContext,action:"pos_payment_dead_letter"})
+      ]);
+      if(!failureAudit.inserted||!deadLetter.inserted)
+        return fail("optical_tender_audit_unavailable","Payment outcome or audit not verified. Do not collect again. Review original bill.",503);
+      return fail(atomicTender.code,atomicTender.message,atomicTender.status);
+    }
+    const txResult = atomicTender?.ok?{ok:true as const,data:atomicTender.data}:await executeCompletePosPaymentTransaction({ auth, input: { order_id: body.order_id, payment_lines: body.payment_lines }, requestGroupId });
     if (!txResult.ok) {
       const response = fail(txResult.code, txResult.message, txResult.status);
       response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));
@@ -229,11 +254,20 @@ export async function POST(req: Request) {
     }
 
     const duplicatePaymentReplay = txResult.data.duplicate_request === true;
-    const receivedAmount = cashReceivedAmount;
+    let receivedAmount = atomicTender?.ok?atomicTender.received:cashReceivedAmount;
+    const persistedChangeAmount=atomicTender?.ok?atomicTender.change:changeAmount;
+    let receiptChangeAmount=persistedChangeAmount;
+    if(opticalTenderPilot&&duplicatePaymentReplay&&!atomicOpticalCash){
+      const persisted=await supabase.from("orders").select("cash_received,change_amount").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).eq("id",body.order_id).maybeSingle();
+      if(persisted.error||!persisted.data||persisted.data.cash_received===null||persisted.data.change_amount===null)return fail("optical_tender_reconciliation_required","Original tender not verified. Review the bill before retrying.",409);
+      receivedAmount=Number(persisted.data.cash_received);receiptChangeAmount=Number(persisted.data.change_amount);
+      if(!Number.isFinite(receivedAmount)||!Number.isFinite(receiptChangeAmount))return fail("optical_tender_reconciliation_required","Original tender not verified.",409);
+    }
     // Never trust a browser-supplied change amount or count transfer funds as cash.
+    if(!atomicOpticalCash&&!(opticalTenderPilot&&duplicatePaymentReplay)){
     const { error: orderSnapshotUpdateError } = await supabase
       .from("orders")
-      .update({ cash_received: receivedAmount, change_amount: changeAmount, payment_completed_at: new Date().toISOString(), payment_completed_by: auth.userId })
+      .update({ cash_received: receivedAmount, change_amount: receiptChangeAmount, payment_completed_at: new Date().toISOString(), payment_completed_by: auth.userId })
       .eq("tenant_id", auth.tenantId!)
       .eq("branch_id", auth.branchId!)
       .eq("id", body.order_id);
@@ -247,7 +281,8 @@ export async function POST(req: Request) {
       }
     }
 
-    if (hasBankTransfer && transferVerification) {
+    }
+    if (hasBankTransfer && transferVerification && !(opticalTenderPilot&&duplicatePaymentReplay)) {
       if (usedTransferOverride && overrideApproval) {
         await supabase.from("transfer_payment_verifications").update({ verification_status: "override_passed", override_approval_id: overrideApproval.id, override_by: overrideApproval.approved_by }).eq("tenant_id", auth.tenantId!).eq("branch_id", auth.branchId!).eq("id", transferVerification.id);
         void appendAuditLog({ tenantId: auth.tenantId!, branchId: auth.branchId!, actorUserId: auth.userId, actorRole: auth.branchRole ?? auth.platformRole, action: "transfer_payment_override_used", targetTable: "transfer_payment_verifications", targetId: transferVerification.id, overrideByUserId: overrideApproval.approved_by, metadata: { order_id: body.order_id, approval_id: overrideApproval.id } });
@@ -273,7 +308,7 @@ export async function POST(req: Request) {
         }
       }
     }
-    if (hasBankTransfer && usedQrOnlyTransfer) {
+    if (hasBankTransfer && usedQrOnlyTransfer && !(opticalTenderPilot&&duplicatePaymentReplay)) {
       void appendAuditLog({ tenantId: auth.tenantId!, branchId: auth.branchId!, actorUserId: auth.userId, actorRole: auth.branchRole ?? auth.platformRole, action: "transfer_payment_qr_only_settled", targetTable: "orders", targetId: body.order_id, metadata: { order_id: body.order_id, order_type: paymentOrder.order_type, external_order_code: paymentOrder.external_order_code } });
     }
 
@@ -356,7 +391,7 @@ export async function POST(req: Request) {
             const receiptJobs = await queueRoutedSalesReceipt({
               auth,
               runtimeDeviceCode: scope.session.device_code,
-              order: { id: orderRow.id, order_no: orderRow.order_no, total_amount: Number(orderRow.total_amount), discount_amount: Number(orderRow.discount_amount ?? 0), notes: orderRow.notes,paid_at_iso:orderRow.payment_completed_at, cash_received: receivedAmount, change_amount: changeAmount },
+              order: { id: orderRow.id, order_no: orderRow.order_no, total_amount: Number(orderRow.total_amount), discount_amount: Number(orderRow.discount_amount ?? 0), notes: orderRow.notes,paid_at_iso:orderRow.payment_completed_at, cash_received: receivedAmount, change_amount: receiptChangeAmount },
               items: (itemRows ?? []).map((row) => ({ product_name: String(row.name?.trim() || (row.products as { name?: string } | null)?.name || "Item"), quantity: Number(row.quantity), unit_price: Number(row.unit_price), line_total: Number(row.line_total), note: row.notes })),
               paymentMethod,
               sellerName: scope.user.full_name ?? null,
@@ -542,7 +577,7 @@ export async function POST(req: Request) {
       }
     }
 
-    const response = ok({ ...txResult.data, request_group_id: requestGroupId, cash_received: receivedAmount, change_amount: changeAmount, print_jobs_queued: printJobsQueued, print_warning: printWarning, print_jobs_deferred: true, table_cleanup_ok: tableCleanupOk, table_cleanup_warning: tableCleanupWarning });
+    const response = ok({ ...txResult.data, request_group_id: requestGroupId, cash_received: receivedAmount, change_amount: receiptChangeAmount, print_jobs_queued: printJobsQueued, print_warning: printWarning, print_jobs_deferred: true, table_cleanup_ok: tableCleanupOk, table_cleanup_warning: tableCleanupWarning });
     invalidatePosScopeRuntimeCaches({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     invalidatePosSalesListCacheForScope({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));

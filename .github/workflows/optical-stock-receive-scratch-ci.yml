@@ -11,6 +11,18 @@ on:
       - 'supabase/proposals/optical-linked-price-atomic-v1.sql'
       - 'supabase/proposals/optical-linked-specification-atomic-v1.sql'
       - 'scripts/sql/optical-linked-specification-scratch-assertions.sql'
+      - 'scripts/sql/optical-immutable-cash-tender-scratch-assertions.sql'
+      - 'supabase/proposals/optical-immutable-cash-tender-v1.sql'
+      - 'supabase/proposals/optical-tender-original-ledger-fence-v1.sql'
+      - 'supabase/proposals/optical-cash-recovery-evidence-v1.sql'
+      - 'supabase/proposals/optical-paid-cash-reversal-v1.sql'
+      - 'scripts/sql/optical-paid-cash-reversal-scratch-assertions.sql'
+      - 'scripts/sql/optical-paid-cash-reversal-scope-scratch-assertions.sql'
+      - 'scripts/sql/optical-paid-cash-reversal-concurrency-scratch.sh'
+      - 'supabase/proposals/optical-shift-refund-reconciliation-v2.sql'
+      - 'scripts/sql/optical-shift-refund-reconciliation-scratch-assertions.sql'
+      - 'scripts/sql/optical-cash-recovery-evidence-scratch-assertions.sql'
+      - 'scripts/sql/optical-tender-original-ledger-fence-scratch-assertions.sql'
       - '.github/workflows/optical-stock-receive-scratch-ci.yml'
   workflow_dispatch:
 
@@ -59,3 +71,55 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-linked-price-scratch-assertions.sql
       - name: Run linked specification actual-role assertions
         run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-linked-specification-scratch-assertions.sql
+  verify-optical-payment-recovery-rpc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: optical_scratch
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d optical_scratch"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      PGPASSWORD: postgres
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGDATABASE: optical_scratch
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure psql
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client
+          fi
+      - name: Synthetic tenant and Optical stage1 base schema (not connected to Supabase)
+        run: |
+          psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-scratch-bootstrap.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261015091500_optical_schema_only_qa_disabled.sql
+      - name: Run atomic receipt / issue and isolation assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-stock-receive-scratch-assertions.sql
+      - name: Run atomic Optical payment and unit-stock sale assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-stock-paid-sale-scratch-assertions.sql
+      - name: Run immutable cash tender assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-immutable-cash-tender-scratch-assertions.sql
+      - name: Run sealed original tender legacy-writer fence assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-tender-original-ledger-fence-scratch-assertions.sql
+      - name: Run scoped read-only recovery evidence assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-cash-recovery-evidence-scratch-assertions.sql
+      - name: Run full cash reversal and compensating stock assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-paid-cash-reversal-scratch-assertions.sql
+      - name: Run cross-tenant and sibling-branch reversal assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-paid-cash-reversal-scope-scratch-assertions.sql
+      - name: Run concurrent sale and reversal assertions
+        run: bash scripts/sql/optical-paid-cash-reversal-concurrency-scratch.sh
+      - name: Run refund-aware mixed-ledger shift assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-shift-refund-reconciliation-scratch-assertions.sql

@@ -43,7 +43,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
-      "blob": "2ddd44225212e4f19d17cd9e29af60aadf894f34"
+      "blob": "3cb63acad2a9517c343ec25ca8b0ef4f6f49dd7a"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/slip-verify/route.ts",
@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "a76a63240471065470e98c6313ab5b91bfb3e8b1"
+      "blob": "b008d5415c0bcb16caf49f5d90da986e040cf622"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
