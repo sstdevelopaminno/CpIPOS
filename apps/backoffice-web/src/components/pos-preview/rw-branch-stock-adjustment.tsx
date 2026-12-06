@@ -19,9 +19,10 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,mobile=fal
  const productId=selected?.id??"",name=selected?.name??"",stock=selected?.stock_on_hand_units??null,unitCost=selected?.rw_cost??null;
  const openingAllowed=stock===0&&unitCost===null,correctionAllowed=stock!==null&&unitCost!==null&&unitCost>0;
  const canAdjust=enabled&&!!selected&&(openingAllowed||correctionAllowed);
- const [open,setOpen]=useState(mobile&&enabled),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [kind,setKind]=useState<RwBranchStockKind>("count_adjustment"),[direction,setDirection]=useState<"add"|"subtract">("add");
  const [quantity,setQuantity]=useState(""),[cost,setCost]=useState("");
+ useEffect(()=>{if(mobile&&enabled)setOpen(true);},[mobile,enabled]);
  useEffect(()=>{if(!open)return;const el=dialog.current;if(el&&!el.open){el.showModal();searchRef.current?.focus();}return()=>{if(el?.open)el.close();};},[open]);
  function begin(){
   if(!enabled)return;
