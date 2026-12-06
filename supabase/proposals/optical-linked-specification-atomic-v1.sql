@@ -48,7 +48,7 @@ begin
  select r.role::text into v_role from public.user_branch_roles r where r.tenant_id=p_tenant_id and r.branch_id=p_branch_id and r.user_id=p_actor and r.role::text in ('owner','manager') limit 1;
  if v_role is null then raise exception 'OPTICAL_SPEC_FORBIDDEN';end if;
  v_meta:=coalesce(v_product.metadata,'{}'::jsonb)||jsonb_build_object(
- 'optical_brand',p_fields->>'brand','optical_model',p_fields->>'model','optical_color',p_fields->>'color',
+ 'optical_brand',p_fields->>'brand','optical_model',case when v_bin.kind='lens' then p_fields->>'lens_name' else p_fields->>'model' end,'optical_color',p_fields->>'color',
  'optical_frame_size',p_fields->>'frame_size','optical_lens_name',p_fields->>'lens_name','optical_lens_index',p_fields->>'lens_index',
  'optical_lens_sph',v_sph,'optical_lens_cyl',v_cyl,'optical_lens_axis',v_axis);
  v_now:=clock_timestamp();
