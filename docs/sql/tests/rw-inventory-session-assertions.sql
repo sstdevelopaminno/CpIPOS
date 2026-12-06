@@ -87,13 +87,13 @@ begin
  return new;
 end $guard$;
 create trigger rw_inventory_fixture_guard before insert on public.stock_movements for each row execute function public.rw_inventory_fixture_guard();
-insert into public.users_profiles(id,pin_hash) values('00000000-0000-0000-0000-000000000033','fixture-hash');
+insert into public.users_profiles(id,pin_hash) values('00000000-0000-0000-0000-000000000033','fixture-hash'),('00000000-0000-0000-0000-000000000034','fixture-hash');
 update public.users_profiles set pin_hash='fixture-hash' where id in ('00000000-0000-0000-0000-000000000031','00000000-0000-0000-0000-000000000032');
-insert into public.user_branch_roles(tenant_id,branch_id,user_id,role) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000033','warehouse_staff');
+insert into public.user_branch_roles(tenant_id,branch_id,user_id,role) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000033','warehouse_staff'),('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000034','warehouse_staff');
 insert into public.pos_user_profiles values
 ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000031','0001'),
 ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000032','0002'),
-('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000033','0003');
+('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000033','0003'),('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000034','0004');
 insert into public.pos_user_device_scopes select r.tenant_id,r.branch_id,r.user_id,'all_devices',null from public.user_branch_roles r;
 insert into public.tenant_data_lifecycle values('00000000-0000-0000-0000-000000000001','active','primary','primary','idle',false);
 insert into public.tenant_subscription_runtime values('00000000-0000-0000-0000-000000000001','active',false,now()+interval '1 day');
@@ -169,4 +169,16 @@ end $revocation$;
 reset role;
 select 'RW_INVENTORY_ROLE_SESSION_LOOKUP_COUNT_REPLAY_PASS';
 select 'RW_INVENTORY_PRODUCTION_APPROVAL_ROLE_GUARD_PASS';
+\if :{?multi_worker}
+-- Only this disposable CI database commits fixture rows so independent
+-- database connections can contend for the same stock row.
+update public.users_profiles set pin_hash='fixture-hash' where id='00000000-0000-0000-0000-000000000033';
+set local role service_role;
+do $multi$begin
+ if public.rw_inventory_session_issue_v1('00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000034',repeat('c',64),encode(sha256(convert_to('fixture-hash','UTF8')),'hex')) is null then raise exception 'RW_SECOND_WORKER_LOGIN';end if;
+end $multi$;
+reset role;
+commit;
+\else
 rollback;
+\endif
