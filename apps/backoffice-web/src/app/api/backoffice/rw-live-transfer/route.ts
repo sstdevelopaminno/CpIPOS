@@ -35,7 +35,7 @@ export async function GET(req:Request){
  db.from("rw_warehouses").select("id,code,name",{count:"exact"}).eq("tenant_id",common.p_tenant).eq("active",true).order("code").limit(100),
  db.from("rw_warehouse_transfers").select("id,warehouse_id,status,created_at,created_by,rw_warehouse_transfer_lines(sku,quantity,received)",{count:"exact"}).eq("tenant_id",common.p_tenant).eq("destination_branch_id",common.p_branch).order("created_at",{ascending:false}).order("id").limit(100)]);
  if(warehouses.error||transfers.error)return nc(fail("RW_TRANSFER_UNAVAILABLE","Transfer unavailable.",503));
- return nc(ok({warehouses:warehouses.data??[],transfers:(transfers.data??[]).map(({created_by,...row})=>({...row,canApprove:executionEnabled&&owner&&row.status==="draft"&&created_by!==common.p_actor,canDispatch:executionEnabled&&owner&&row.status==="approved"})),limited:(warehouses.count??0)>100||(transfers.count??0)>100,executionEnabled}));
+ return nc(ok({branchId:common.p_branch,warehouses:warehouses.data??[],transfers:(transfers.data??[]).map(({created_by,...row})=>({...row,canApprove:executionEnabled&&owner&&row.status==="draft"&&created_by!==common.p_actor,canDispatch:executionEnabled&&owner&&row.status==="approved"})),limited:(warehouses.count??0)>100||(transfers.count??0)>100,executionEnabled}));
  }catch(e){return error(e);}
 }
 export async function POST(req:Request){

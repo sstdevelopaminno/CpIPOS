@@ -19,6 +19,9 @@ import { IngredientUnitManagePopupButton, type IngredientUnitOption } from "@/co
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
 import { rwCatalogProductMatches } from "@/lib/retail-wholesale/catalog-access";
 import { fetchWithTimeout } from "@/lib/client-fetch";
+import { catalogCsv, catalogPrintHtml, RW_BATCH_PATTERN } from "@/lib/retail-wholesale/catalog-csv";
+import {issueCatalogBatch,lookupCatalogBatch,type CatalogBatchLookup} from "@/lib/retail-wholesale/catalog-batch-client";
+import Link from "next/link";
 
 type CategoryItem = {
   name: string;
@@ -95,6 +98,7 @@ type Props = {
   retailWholesale?: boolean;
   rwAtomicUat?: boolean;
   rwCatalogEnabled?: boolean;
+  rwBatchEnabled?: boolean;
   rwDataIncomplete?: boolean;
   rwBranchStockEnabled?: boolean;
   rwArchiveEnabled?: boolean;
@@ -180,6 +184,7 @@ export function StockProductsTable({
   retailWholesale = false,
   rwAtomicUat = false,
   rwCatalogEnabled = false,
+  rwBatchEnabled = false,
   rwDataIncomplete = false,
   rwBranchStockEnabled = false,
   rwArchiveEnabled = false,
@@ -216,6 +221,20 @@ export function StockProductsTable({
   const [notice, setNotice] = useState<string>("");
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [productSearchText, setProductSearchText] = useState("");
+  const batchQuery=rwBatchEnabled?productSearchText.trim().toUpperCase():"";
+  const [batchLookup,setBatchLookup]=useState<{branch:string;query:string;data:CatalogBatchLookup|null;error:string}|null>(null);
+  const activeBatch=RW_BATCH_PATTERN.test(batchQuery);
+  const batchResult=batchLookup?.branch===branchId&&batchLookup.query===batchQuery?batchLookup:null;
+  const [reportBusy,setReportBusy]=useState(false);
+  const reportRunning=useRef(false);
+  const reportRequest=useRef<{key:string;requestId:string;batchNo?:string;createdAt?:string}|null>(null);
+  useEffect(()=>{
+    if(!activeBatch)return;
+    const c=new AbortController();
+    void lookupCatalogBatch(branchId,batchQuery,c.signal).then(data=>{if(!c.signal.aborted)setBatchLookup({branch:branchId,query:batchQuery,data,error:""});}).catch(e=>{if(!c.signal.aborted)setBatchLookup({branch:branchId,query:batchQuery,data:null,error:e instanceof Error?e.message:"RW_BATCH_UNAVAILABLE"});});
+    return()=>c.abort();
+  },[activeBatch,batchQuery,branchId]);
+
   const [productCategoryFilter, setProductCategoryFilter] = useState("all");
   const [ingredientSearchText, setIngredientSearchText] = useState("");
   const [ingredientUnitFilter, setIngredientUnitFilter] = useState("all");
@@ -290,7 +309,11 @@ export function StockProductsTable({
   const filteredProducts = useMemo(() => {
     const keyword = productSearchText.trim().toLowerCase();
     return baseProductsByMode.filter((item) => {
-      if (retailWholesale) return rwCatalogProductMatches(item, productSearchText, productCategoryFilter);
+      if (retailWholesale) {
+        if(activeBatch&&batchResult?.data)return batchResult.data.productIds.includes(item.id);
+        if(activeBatch&&batchResult?.error!=="RW_BATCH_NOT_FOUND")return false;
+        return rwCatalogProductMatches(item, productSearchText, productCategoryFilter);
+      }
       if (productCategoryFilter !== "all") {
         const categoryName = String(item.category ?? "").trim();
         if (categoryName !== productCategoryFilter) return false;
@@ -298,7 +321,7 @@ export function StockProductsTable({
       if (!keyword) return true;
       return `${item.name} ${item.sku ?? ""} ${item.category ?? ""}`.toLowerCase().includes(keyword);
     });
-  }, [baseProductsByMode, productCategoryFilter, productSearchText, retailWholesale]);
+  }, [baseProductsByMode, productCategoryFilter, productSearchText, retailWholesale,activeBatch,batchResult]);
 
   const filteredIngredients = useMemo(() => {
     const keyword = ingredientSearchText.trim().toLowerCase();
@@ -859,6 +882,38 @@ export function StockProductsTable({
   </div>
 );
 
+const reportRows=(selectedFilteredProductIds.length?filteredProducts.filter(p=>selectedFilteredProductIds.includes(p.id)):filteredProducts).map(p=>canManageCatalog?p:{...p,rw_reference_cost:null,rw_cost:null});
+async function reportIdentity(){
+  if(!rwBatchEnabled)return {batchNo:undefined,issuedAt:new Date().toISOString()};
+  const key=JSON.stringify([branchId,reportRows.map(p=>p.id)]);
+  if(reportRequest.current?.key!==key)reportRequest.current={key,requestId:crypto.randomUUID()};
+  const pending=reportRequest.current;
+  if(pending.batchNo&&pending.createdAt)return {batchNo:pending.batchNo,issuedAt:pending.createdAt};
+  const result=await issueCatalogBatch(branchId,"report",reportRows.map(p=>p.id),pending.requestId);
+  pending.batchNo=result.batchNo;pending.createdAt=result.createdAt;
+  return {batchNo:result.batchNo,issuedAt:result.createdAt};
+}
+async function exportCsv(){
+  if(rwDataIncomplete||!reportRows.length||reportRunning.current||rwBatchEnabled&&reportRows.length>1000)return;
+  reportRunning.current=true;setReportBusy(true);
+  try{
+    const {batchNo}=await reportIdentity();
+    const url=URL.createObjectURL(new Blob([catalogCsv(reportRows,batchNo)],{type:"text/csv;charset=utf-8"}));
+    const anchor=document.createElement("a");anchor.href=url;anchor.download=(batchNo??"rw-products-"+new Date().toISOString().slice(0,10))+".csv";document.body.appendChild(anchor);anchor.click();anchor.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch{setNotice(th?"ไม่สามารถออกเลขชุดเอกสารได้ กรุณาลองใหม่":"Unable to issue document batch. Retry.");}
+  finally{reportRunning.current=false;setReportBusy(false);}
+}
+async function printCatalog(){
+  if(rwDataIncomplete||!reportRows.length||reportRunning.current||rwBatchEnabled&&reportRows.length>1000)return;
+  const win=window.open("","_blank","width=1120,height=800");
+  if(!win){setNotice(th?"โปรดอนุญาตหน้าต่างพิมพ์":"Allow print pop-ups");return;}
+  win.opener=null;reportRunning.current=true;setReportBusy(true);
+  try{
+    const {batchNo,issuedAt}=await reportIdentity();
+    win.document.open();win.document.write(catalogPrintHtml(reportRows,branchOptions.find(b=>b.id===branchId)?.name??branchId,th,new Date(issuedAt).toLocaleString(th?"th-TH":"en-GB",{timeZone:"Asia/Bangkok"}),batchNo));win.document.close();win.document.getElementById("rw-print")?.addEventListener("click",()=>win.print());win.focus();
+  }catch{win.close();setNotice(th?"ไม่สามารถออกเอกสารพร้อมเลขชุดได้":"Unable to issue print document.");}
+  finally{reportRunning.current=false;setReportBusy(false);}
+}
 const headerTools = (
   <div className="flex w-full flex-wrap items-center justify-between gap-2">
     {modeTabs}
@@ -872,13 +927,19 @@ const headerTools = (
 
       </>}
       {retailWholesale&&<RwBarcodePrint key={branchId+":barcode"} th={th} products={products} selectedIds={selectedProductIds}/> }
-      <button
+      {retailWholesale&&<>
+        <button type="button" disabled={rwDataIncomplete||!reportRows.length||reportBusy||(rwBatchEnabled&&reportRows.length>1000)} onClick={()=>void exportCsv()} className="min-h-8 rounded-lg border border-blue-300 bg-blue-50 px-3 text-xs font-bold text-blue-900 disabled:opacity-50">{th?"ดาวน์โหลด CSV":"Download CSV"} ({reportRows.length})</button>
+        <button type="button" disabled={rwDataIncomplete||!reportRows.length||reportBusy||(rwBatchEnabled&&reportRows.length>1000)} onClick={()=>void printCatalog()} className="min-h-8 rounded-lg border border-blue-300 bg-white px-3 text-xs font-bold text-blue-900 disabled:opacity-50">{th?"พิมพ์ตาราง A4":"Print A4 table"}</button>
+        {canManageCatalog&&<Link href={"/preview/pos/stock?branch_id="+encodeURIComponent(branchId)+"&view=bulk-add"} className="inline-flex min-h-8 items-center rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900">{th?"นำเข้า CSV":"Import CSV"}</Link>}
+      </>}
+      {!retailWholesale&&<button
         type="button"
         onClick={() => setFilterPopupOpen(true)}
         className="inline-flex min-h-8 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-50"
       >
         {th ? `ค้นหา/กรอง${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}` : `Search/Filter${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}`}
-      </button>
+      </button>}
+
       {(!retailWholesale || (canManageCatalog && rwCatalogEnabled)) && <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <CategoryManagePopupButton th={th} categories={categoryList} branchId={branchId} />
       </div>}
@@ -906,8 +967,11 @@ const headerTools = (
     <div className="min-w-0">
       {toolbarTarget ? createPortal(headerTools, toolbarTarget) : null}
       {rwAtomicUat&&<p role="status" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs">{th?"UAT: ปรับสต๊อกผ่าน PIN เท่านั้น การแก้ไขแค็ตตาล็อกเดิมถูกระงับ":"UAT: PIN stock adjustment only; legacy catalogue edits are blocked."}</p>}
+      {retailWholesale&&rwBatchEnabled&&activeBatch&&<p role="status" className="mb-2 rounded-lg border border-blue-200 bg-blue-50 p-2 text-xs text-blue-900">{!batchResult?(th?"กำลังค้นหาเลขชุด...":"Looking up batch..."):batchResult.data?(batchQuery+" · "+filteredProducts.length+"/"+batchResult.data.productIds.length+" "+(th?"รายการปัจจุบันที่โหลดได้":"current loaded products")):batchResult.error==="RW_BATCH_NOT_FOUND"?(th?"ไม่พบชุดเอกสารในสาขานี้ กำลังค้นหา SKU ตามปกติ":"No batch in this branch; normal SKU search"):(th?"ไม่สามารถตรวจสอบเลขชุดได้ กรุณาลองใหม่":"Batch lookup unavailable. Retry.")}</p>}
+      {retailWholesale&&rwBatchEnabled&&reportRows.length>1000&&<p className="mb-2 text-xs text-amber-800">{th?"เลือกหรือกรองไม่เกิน 1,000 รายการต่อชุดเอกสาร":"Select or filter at most 1,000 products per document batch."}</p>}
+      {retailWholesale&&!rwBatchEnabled&&canManageCatalog&&<p className="mb-2 text-xs text-slate-600">{th?"รายงาน CSV/A4 ยังไม่ผูกเลขชุดจนกว่าจะเปิดระบบทะเบียนชุด":"CSV/A4 reports are untracked until the batch registry is enabled."}</p>}
       {retailWholesale&&<section aria-label={th?"ค้นหาสินค้าในสาขา":"Search branch products"} className="mb-3 grid items-end gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-[minmax(0,1fr)_minmax(140px,220px)_auto]">
-        <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"ค้นหาชื่อสินค้า / SKU / บาร์โค้ด":"Search name / SKU / barcode"}<input type="search" value={productSearchText} onChange={e=>{setProductSearchText(e.target.value);setCurrentPage(1);}} placeholder={th?"พิมพ์หรือสแกนบาร์โค้ด...":"Type or scan barcode..."} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"/></label>
+        <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"ค้นหาชื่อสินค้า / SKU / บาร์โค้ด":"Search name / SKU / barcode"}<input type="search" value={productSearchText} onChange={e=>{setProductSearchText(e.target.value);setCurrentPage(1);}} placeholder={rwBatchEnabled?(th?"พิมพ์หรือสแกนบาร์โค้ดสินค้า / เลขชุด...":"Type or scan product / batch barcode..."):(th?"พิมพ์หรือสแกนบาร์โค้ด...":"Type or scan barcode...")} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"/></label>
         <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"หมวดหมู่":"Category"}<select value={productCategoryFilter} onChange={e=>{setProductCategoryFilter(e.target.value);setCurrentPage(1);}} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"><option value="all">{th?"ทุกหมวดหมู่":"All categories"}</option>{productCategoryOptions.map(n=><option key={n} value={n}>{n}</option>)}</select></label>
         <div className="flex flex-wrap items-center justify-between gap-2"><span aria-live="polite" className="text-xs font-semibold tabular-nums text-slate-600">{filteredProducts.length} / {products.length} {th?"รายการที่โหลด":"loaded products"}</span><button type="button" disabled={!productSearchText&&productCategoryFilter==="all"} onClick={()=>{setProductSearchText("");setProductCategoryFilter("all");setCurrentPage(1);}} className="min-h-11 rounded-lg border border-slate-300 px-3 text-xs font-bold text-slate-700 disabled:opacity-50">{th?"ล้าง":"Clear"}</button></div>
       </section>}
