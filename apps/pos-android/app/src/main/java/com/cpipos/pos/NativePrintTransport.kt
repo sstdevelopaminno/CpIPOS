@@ -73,7 +73,10 @@ internal class NativePrintTransport(context: Context) {
         val payload = buildPayload(job, compatibility)
         val framed = compatibility && job.metadata.optString("payload_html", "").isNotBlank() &&
             resolveHtmlPaperWidth(intOrNull(job.metadata, "paper_width_mm"),intOrNull(job.metadata, "html_paper_width_mm"),job.printer.paperWidthMm)==80
-        if (framed) try { ThermalCompatibility.rasterFrameEnds(payload) } catch (error: IllegalArgumentException) {
+        if (framed) try {
+            // Reserve time for connect, pacing and ACK; reject oversized pilot jobs before I/O.
+            require(ThermalCompatibility.rasterFrameEnds(payload).size <= 900)
+        } catch (error: IllegalArgumentException) {
             throw NativePrintException("thermal_raster_invalid", false, "Invalid framed raster; no bytes sent", error)
         }
         return when {
@@ -446,7 +449,7 @@ internal class NativePrintTransport(context: Context) {
 
         try {
             worker.start()
-            val timeoutMs = if (framed) 60_000L else if (compatibility) 30_000L else BLUETOOTH_IO_TIMEOUT_MS
+            val timeoutMs = if (compatibility) 30_000L else BLUETOOTH_IO_TIMEOUT_MS
             if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
                 runCatching { socket.close() }
                 throw NativePrintException(
