@@ -42,6 +42,7 @@ begin
  if v_unit<>v_bin.unit and (v_bin.on_hand<>0
  or exists(select 1 from public.order_items i where i.tenant_id=p_tenant_id and i.branch_id=p_branch_id and i.product_id=p_product_id)
  or exists(select 1 from public.optical_work_order_lines l where l.tenant_id=p_tenant_id and l.branch_id=p_branch_id and l.product_id=p_product_id)
+ or exists(select 1 from public.optical_stock_adjustments m where m.tenant_id=p_tenant_id and m.branch_id=p_branch_id and m.product_id=p_product_id)
  or exists(select 1 from public.optical_pos_sale_stock_ledger l where l.tenant_id=p_tenant_id and l.branch_id=p_branch_id and l.product_id=p_product_id))
  then raise exception 'OPTICAL_SPEC_UNIT_HISTORY';end if;
  select r.role::text into v_role from public.user_branch_roles r where r.tenant_id=p_tenant_id and r.branch_id=p_branch_id and r.user_id=p_actor and r.role::text in ('owner','manager') limit 1;
