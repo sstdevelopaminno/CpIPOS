@@ -1,0 +1,44 @@
+name: Stage verified Android 1.0.31 website installer
+on:
+  push:
+    branches: [distribution/android-1031-verified]
+    paths: ['.github/workflows/stage-android-1031-website-installer.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  stage:
+    if: github.repository == 'sstdevelopaminno/CpIPOS' && github.ref == 'refs/heads/distribution/android-1031-verified'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: distribution/android-1031-verified
+      - uses: actions/download-artifact@v4
+        with:
+          name: CpIPOS-Android-POS-1.0.31-code40-managed-updater-signed
+          run-id: 47629107934
+          repository: sstdevelopaminno/CpIPOS
+          github-token: ${{ github.token }}
+          path: /tmp/signed1031
+      - name: Verify original artifact and stage only public installer
+        run: |
+          set -euo pipefail
+          cd /tmp/signed1031
+          test "$(stat -c%s CpIPOS-Android-POS-1.0.31.apk)" = 6605705
+          echo '432afd1badb329cec329f2d5038f6f5d9fde33253de262cd4175099aba63148b  CpIPOS-Android-POS-1.0.31.apk' | sha256sum -c -
+          cmp CpIPOS-Android-POS-1.0.31.apk CpIPOS-Android-POS-Modern.apk
+          jq -e '.version_name=="1.0.31" and .version_code==40 and .package_name=="com.cpipos.pos" and .sha256=="432afd1badb329cec329f2d5038f6f5d9fde33253de262cd4175099aba63148b" and .signing_cert_sha256=="6be0a9aef346a5b47162c8928c5018a01d0e7d81b4eb177bf2fb89922dc2a27a"' CpIPOS-Android-POS-1.0.31.manifest.json
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p distribution/android
+          test ! -e distribution/android/CpIPOS-Android-POS-1.0.31.apk
+          cp /tmp/signed1031/CpIPOS-Android-POS-1.0.31.apk distribution/android/
+          cp /tmp/signed1031/CpIPOS-Android-POS-1.0.31.manifest.json distribution/android/
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f -- distribution/android/CpIPOS-Android-POS-1.0.31.apk distribution/android/CpIPOS-Android-POS-1.0.31.manifest.json
+          git diff --cached --stat
+          git commit -m 'distribution: preserve verified signed 1.0.31 QA installer'
+          git push origin HEAD:refs/heads/distribution/android-1031-verified
+          git rev-parse HEAD
