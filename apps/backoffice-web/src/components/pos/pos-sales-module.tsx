@@ -7213,6 +7213,7 @@ export function PosSalesModule({
     pushSubmitMessage(text.submitting);
     let payload: PendingSubmit | null = null;
     try {
+      const latestTaxSettings = await refreshTaxSettings();
       // Advisory only; atomic Optical payment RPC remains authoritative.
       // Isolated rollout: never change non-Optical checkout or offline queues.
       if(opticalRetailActive&&process.env.NEXT_PUBLIC_OPTICAL_LIVE_PREFLIGHT_ENABLED==="true"){
@@ -7229,7 +7230,6 @@ export function PosSalesModule({
           return;
         }
       }
-      const latestTaxSettings = await refreshTaxSettings();
     const effectiveTaxBreakdown = latestTaxSettings
       ? calculateClientTaxBreakdown(taxBaseTotal, latestTaxSettings)
       : taxBreakdown;
