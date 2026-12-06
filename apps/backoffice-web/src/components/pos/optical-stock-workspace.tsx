@@ -274,13 +274,14 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
       void _proposedQuantity;
       return catalog;
     });
-    const body=modal==="delete"?{id:selected?.id,branch_id:branchId}
+    const body=modal==="delete"?{id:selected?.id,branch_id:branchId,expected_product_at:selected?.updated_at,archive_if_referenced:true}
       :modal==="edit"?(linkedEdit?{id:selected?.id,edit_fields:"general",expected_product_at:selected?.updated_at,item:{name:draft.name,sku:draft.sku,note:draft.note},branch_id:branchId}:{id:selected?.id,item:draft,branch_id:branchId}):{items:catalogItems,branch_id:destination};
     try{
       const res=await fetch("/api/pos/optical/catalog",{method,credentials:"same-origin",
         headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store"});
-      const json=await res.json().catch(()=>null) as {error?:{message?:string}}|null;
+      const json=await res.json().catch(()=>null) as {data?:{deleted?:boolean;archived?:boolean};error?:{message?:string}}|null;
       if(!res.ok)throw new Error(json?.error?.message??"บันทึกไม่สำเร็จ");
+      if(modal==="delete"&&json?.data?.deleted!==true&&json?.data?.archived!==true)throw Error(tr("ยังยืนยันผลการลบไม่ได้ กรุณาโหลดข้อมูลใหม่","Deletion outcome not confirmed; refresh first.","ບໍ່ສາມາດຢືນຢັນຜົນ; ກວດຄືນກ່ອນ"));
       if(modal==="add" && draft.sku.trim()){
         setNewProductCreated(true);setBusy(false);
         openStockAdjustment(draft.sku,destination);
@@ -434,9 +435,9 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
                 onClick={()=>openStockAdjustment(row.sku??"")}>{T("+/- สต๊อก")}</button>
               <button type="button" className="min-h-11 rounded-lg border border-amber-300 px-2 py-2 text-xs text-amber-900"
                 onClick={()=>show("visibility",row)}>
-                {row.is_active?(lang==="en"?"Remove from sale (keep history)":lang==="lo"?"ເອົາອອກຈາກການຂາຍ (ເກັບປະຫວັດ)":"ลบออกจากหน้าขาย (เก็บประวัติ)"):T("เปิดขายอีกครั้ง")}</button>
-              {row.is_active&&!row.opticalBin&&!row.recipeAttached?<button type="button" className="min-h-11 rounded-lg border border-rose-200 px-2 py-2 text-xs text-rose-700"
-                onClick={()=>show("delete",row)}>{T("ลบ")}</button>:null}</div>
+                {T(row.is_active?"หยุดขาย":"เปิดขายอีกครั้ง")}</button>
+              {row.is_active?<button type="button" data-testid="optical-delete-product" className="min-h-11 rounded-lg border border-rose-300 px-2 py-2 text-xs font-semibold text-rose-700"
+                onClick={()=>show("delete",row)}>{tr("ลบสินค้า","Delete product","ລຶບສິນຄ້າ")}</button>:null}</div>
             </td>:null}
           </tr>)}</tbody>
         </table>
@@ -589,8 +590,8 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
           {modal==="visibility"?<p className="rounded-lg bg-amber-50 p-4 text-sm text-amber-900">{T(selected?.is_active?"หยุดจำหน่ายสินค้านี้ โดยคงประวัติสต๊อกและใบสั่งงานไว้?":"เปิดจำหน่ายสินค้านี้อีกครั้ง?")} <strong>{selected?.name}</strong></p>:null}
           {linkedEdit?<p className="mb-3 text-sm text-amber-900">{lang==="en"?"Stock-linked fields are protected. Edit general details here; stock changes require the audited stock workflow.":lang==="lo"?"ຂໍ້ມູນສາງຖືກປ້ອງກັນ. ແກ້ໄຂຂໍ້ມູນທົ່ວໄປໄດ້.":"สินค้าผูกสต๊อกแล้ว แก้ไขข้อมูลทั่วไปได้ ส่วนราคา ประเภท และรายละเอียดสต๊อกต้องผ่านขั้นตอนตรวจสอบแยก"}</p>:null}
           {modal==="delete"?<p className="rounded-lg bg-rose-50 p-4 text-sm text-rose-800">
-            {T("ต้องการลบสินค้า")} <strong>{selected?.name}</strong> {T("ใช่หรือไม่? ระบบใช้ Soft Delete และจะบล็อกสินค้าที่มีสต๊อก สูตร หรือใบสั่งงานผูกอยู่")}
-            <span className="mt-2 block font-semibold">{T("หากสินค้าเคยรับเข้า มีการจอง หรือมีใบสั่งงาน ให้ใช้ปุ่มหยุดขายแทน โดยจะเก็บยอดและประวัติทั้งหมดไว้")}</span>
+            {tr("ยืนยันลบสินค้า","Confirm product removal","ຢືນຢັນລຶບສິນຄ້າ")} <strong>{selected?.name}</strong>
+            <span className="mt-2 block font-semibold">{tr("สินค้าที่มีสต๊อกหรือประวัติอ้างอิง: ลบออกจากหน้าขาย (เก็บประวัติ) และเปิดขายอีกครั้งได้จากรายการหยุดขาย ยอดคงเหลือและยอดจองไม่ถูกลบ ส่วนสินค้าที่ไม่มีข้อมูลอ้างอิงใช้ Soft Delete","Referenced products are archived, not erased. Stock, reservations and history are retained; restore from inactive products. Unreferenced products use Soft Delete.","ສິນຄ້າທີ່ມີປະຫວັດຈະຖືກຢຸດຂາຍແລະເກັບປະຫວັດສາງ; ສາມາດເປີດຂາຍຄືນໄດ້.")}</span>
           </p>:null}
           {(modal==="add"||modal==="bulk")?<label className="mb-4 block text-sm font-bold">{T("เลือกสาขาที่ต้องการลงสินค้า")}
             <select value={targetBranchId} className={field+" mt-2"} onChange={e=>setTargetBranchId(e.target.value)}>

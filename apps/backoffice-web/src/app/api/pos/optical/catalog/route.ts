@@ -296,10 +296,11 @@ export async function PUT(request:Request){
 
 export async function DELETE(request:Request){
   try{
-    const body=await request.json().catch(()=>null) as {id?:string;branch_id?:string}|null;
+    const body=await request.json().catch(()=>null) as {id?:string;branch_id?:string;expected_product_at?:string|null;archive_if_referenced?:boolean}|null;
     const ctx=await context(request,body?.branch_id);
     const product=await findProduct(ctx,String(body?.id??""));
     if(!product)return response("optical_catalog_not_found","ไม่พบสินค้า Optical ในสาขานี้",404);
+    if(body?.archive_if_referenced===true&&body.expected_product_at!==product.updated_at)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
     // Deleting an inventory-linked SKU could break outstanding reservations,
     // receipts or legacy recipes: require a separate stock cutover instead.
     const refs=await Promise.all([
@@ -308,16 +309,33 @@ export async function DELETE(request:Request){
       ctx.db.from("recipes").select("product_id").eq("tenant_id",ctx.scope.session.tenant_id)
         .eq("branch_id",ctx.branchId).eq("product_id",product.id).limit(1),
       ctx.db.from("optical_work_order_lines").select("id").eq("tenant_id",ctx.scope.session.tenant_id)
+        .eq("branch_id",ctx.branchId).eq("product_id",product.id).limit(1),
+      ctx.db.from("order_items").select("id").eq("tenant_id",ctx.scope.session.tenant_id)
+        .eq("branch_id",ctx.branchId).eq("product_id",product.id).limit(1),
+      ctx.db.from("optical_stock_adjustments").select("id").eq("tenant_id",ctx.scope.session.tenant_id)
+        .eq("branch_id",ctx.branchId).eq("product_id",product.id).limit(1),
+      ctx.db.from("optical_pos_sale_stock_ledger").select("id").eq("tenant_id",ctx.scope.session.tenant_id)
         .eq("branch_id",ctx.branchId).eq("product_id",product.id).limit(1)
     ]);
     if(refs.some(r=>r.error))return response("optical_catalog_reference_check_failed","ตรวจสอบรายการอ้างอิงไม่สำเร็จ",503);
-    if(refs.some(r=>(r.data??[]).length>0))return response("optical_catalog_in_use",
-      "สินค้านี้ยังมีข้อมูลสต๊อก สูตร หรือใบสั่งงานอ้างอิง กรุณาติดต่อผู้จัดการเพื่อตรวจสอบก่อนลบ",409);
-    const {error}=await ctx.db.from("products").update({
-      is_active:false,deleted_at:new Date().toISOString(),
+    if(refs.some(r=>(r.data??[]).length>0)){
+      if(body?.archive_if_referenced!==true)return response("optical_catalog_in_use","สินค้านี้มีข้อมูลอ้างอิง ให้ใช้การเก็บประวัติแทน",409);
+      const now=new Date().toISOString();
+      const q=ctx.db.from("products").update({is_active:false,updated_at:now,metadata:{...product.metadata,optical_sale_archived_at:now,optical_sale_archived_by:ctx.scope.session.user_id}})
+        .eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id).eq("branch_id",ctx.branchId).is("deleted_at",null);
+      const {data,error}=await (product.updated_at?q.eq("updated_at",product.updated_at):q.is("updated_at",null)).select("id").maybeSingle();
+      if(error)return response("optical_catalog_visibility_failed","ไม่สามารถนำสินค้าออกจากหน้าขายได้",503);
+      if(!data)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
+      await audit(ctx,"optical_catalog_sale_archived",[product.id]);
+      return NextResponse.json({data:{deleted:false,archived:true},error:null});
+    }
+    const deleteQuery=ctx.db.from("products").update({
+      is_active:false,deleted_at:new Date().toISOString(),updated_at:new Date().toISOString(),
       deleted_by:ctx.scope.session.user_id,delete_reason:"optical_catalog_soft_delete"
     }).eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id)
       .eq("branch_id",ctx.branchId).is("deleted_at",null);
+    const {data:deleted,error}=await (product.updated_at?deleteQuery.eq("updated_at",product.updated_at):deleteQuery.is("updated_at",null)).select("id").maybeSingle();
+    if(!deleted&&!error)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
     if(error)return response("optical_catalog_delete_failed","ไม่สามารถลบสินค้าได้",500);
     await audit(ctx,"optical_catalog_soft_deleted",[product.id]);
     return NextResponse.json({data:{deleted:true},error:null});

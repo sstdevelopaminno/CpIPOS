@@ -20,6 +20,13 @@ describe("Optical scoped management actions",()=>{
    expect(ui).toContain('edit_fields:"general"');
    expect(ui).toContain('disabled={linkedEdit} value={draft.lens_axis}');
    expect(ui).toContain("ลบออกจากหน้าขาย (เก็บประวัติ)");
+   expect(ui).toContain('data-testid="optical-delete-product"');
+   expect(ui).not.toContain('row.is_active&&!row.opticalBin&&!row.recipeAttached?<button');
+   expect(ui).toContain("archive_if_referenced:true");
+   expect(api).toContain("deleted:false,archived:true");
+   expect(api).toContain('from("optical_stock_adjustments")');
+   expect(api).toContain('from("optical_pos_sale_stock_ledger")');
+   expect(api).toContain('deleteQuery.eq("updated_at",product.updated_at)');
  });
  it("keeps note correction separate from paid reversal and legacy payment mutations",()=>{
    const api=load("app/api/pos/optical/sales-history/notes/route.ts");
