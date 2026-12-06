@@ -1,0 +1,45 @@
+name: RW inventory-only session rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/sql/release/rw-inventory-*.sql'
+      - 'docs/sql/release/rw-warehouse-staff-*.sql'
+      - 'docs/sql/tests/rw-inventory-session-assertions.sql'
+      - '.github/workflows/rw-inventory-session-rehearsal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: rw_warehouse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_warehouse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-only
+      PGDATABASE: rw_warehouse_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Isolated role, session, barcode and atomic stock count regression
+        run: |
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = rw_warehouse_test
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/rw-inventory-session-assertions.sql
