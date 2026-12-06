@@ -5,8 +5,8 @@ export const RW_INVENTORY_SESSION_SECONDS=1800;
 export type RwInventoryRole="owner"|"manager"|"warehouse_staff";
 export const isInventoryRole=(r:unknown):r is RwInventoryRole=>r==="owner"||r==="manager"||r==="warehouse_staff";
 export const isInventoryBranch=(b:unknown):b is string=>typeof b==="string"&&uuid.test(b);
-export function inventorySessionEnabled(env:{VERCEL_ENV?:string;NEXT_PUBLIC_SUPABASE_URL?:string;RW_LIVE_READINESS_ENABLED?:string;RW_INVENTORY_SESSION_ENABLED?:string;RW_CATALOG_ENABLED?:string;RW_LIVE_BRANCH_STOCK_ENABLED?:string}){
- return rwLiveReadinessAllowed(env)&&env.RW_INVENTORY_SESSION_ENABLED==="true"&&env.RW_CATALOG_ENABLED==="true"&&env.RW_LIVE_BRANCH_STOCK_ENABLED==="true";
+export function inventorySessionEnabled(env:Record<string,string|undefined>){
+ return rwLiveReadinessAllowed({VERCEL_ENV:env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_READINESS_ENABLED:env.RW_LIVE_READINESS_ENABLED})&&env.RW_INVENTORY_SESSION_ENABLED==="true"&&env.RW_CATALOG_ENABLED==="true"&&env.RW_LIVE_BRANCH_STOCK_ENABLED==="true";
 }
 export function parseInventoryLogin(value:unknown){
  if(!value||typeof value!=="object"||Array.isArray(value))throw Error("RW_INVENTORY_INVALID");
