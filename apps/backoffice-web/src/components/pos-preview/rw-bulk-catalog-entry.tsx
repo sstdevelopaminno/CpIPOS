@@ -55,7 +55,7 @@ export function RwBulkCatalogEntry({th,branchId,branchName,branchOptions,canSele
    if(n){const found=await lookupCatalogBatch(branchId,n);if(found.kind!=="template"||found.importedAt)throw Error("RW_BATCH_CONFLICT");}
    if(win){win.document.open();win.document.write(catalogPrintHtml([],branchName,th,new Date().toLocaleString(th?"th-TH":"en-GB",{timeZone:"Asia/Bangkok"}),n,true));win.document.close();win.document.getElementById("rw-print")?.addEventListener("click",()=>win.print());win.focus();}
    else{
-    const url=URL.createObjectURL(new Blob([catalogTemplateCsv(n)],{type:"text/csv;charset=utf-8"}));
+    const url=URL.createObjectURL(new Blob([catalogTemplateCsv(n,th)],{type:"text/csv;charset=utf-8"}));
     const a=document.createElement("a");a.href=url;a.download=(n??"rw-product-template")+".csv";document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
    }
   }catch(e){win?.close();setError(message(e instanceof Error?e.message:"RW_BATCH_UNAVAILABLE"));}
