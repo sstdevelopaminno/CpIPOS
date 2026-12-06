@@ -2,6 +2,8 @@ import { buildCustomerDisplayV2Channel, type CustomerDisplayV2Payload } from "@/
 import { cookies } from "next/headers";
 import {customerDisplayBrandingCookie,parseCustomerDisplayBranding} from "@/lib/customer-display-branding";
 import {customerDisplaySourceMatches} from "@/lib/customer-display-sync";
+import {loadDisplayTenantProfile} from "@/lib/server/customer-display-tenant-brand";
+import {tenantDisplayIdentity,matchesDisplayTenantIdentity} from "@/lib/customer-display-tenant-brand";
 import { fail, ok } from "@/lib/http";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { PosGuardError, requirePermission, requirePosSession } from "@/lib/pos-session-guard";
@@ -134,9 +136,13 @@ export async function POST(req: Request) {
     const brandingKey=customerDisplayBrandingCookie({tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,id:deviceId,code:deviceCode});
     const branding=brandingKey?parseCustomerDisplayBranding((await cookies()).get(brandingKey)?.value):"store";
     const channel = buildCustomerDisplayV2Channel({ id: deviceId, code: deviceCode });
-    const stampedPayload: CustomerDisplayV2Payload = {
+    const profile=await loadDisplayTenantProfile(scope.session.tenant_id,true);
+    if(payload.phase!=="idle"&&!matchesDisplayTenantIdentity(payload,profile))
+      return fail("customer_display_identity_mismatch","Store identity changed. Refresh the cashier before displaying the bill.",409);
+    const stampedPayload: CustomerDisplayV2Payload & {display_branding_mode:"system"|"store"} = {
       ...payload,
-      store_logo_url: branding==="system"?null:payload.store_logo_url,
+      ...tenantDisplayIdentity(profile,branding),
+      display_branding_mode:branding,
       branch_name: scope.branch?.name ?? payload.branch_name,
       device_id: deviceId,
       device_code: deviceCode,

@@ -14,15 +14,15 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/customer-display/route.ts",
-      "blob": "fed92238afb9ced34d0d3aeada24c82e3491089b"
+      "blob": "0ddfa585c02c329f52dc29157ee3ebca1fc82f2b"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/customer-display/v2/native-state/route.ts",
-      "blob": "27f7d13ad534e94ffa929ff651de6b5f369ae684"
+      "blob": "a038ba9979ca8b2cbbdfba6877d63a1502c33ee9"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/customer-display/v2/publish/route.ts",
-      "blob": "0063b60279c021a2e915448bac7144cc9b4e4fe7"
+      "blob": "efa04e21e57e5d653edc3df7dccfecb7ecd592a6"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-live.tsx",
