@@ -609,7 +609,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
                 <input className={field+" mt-1"} type="number" step="0.25" disabled={linkedEdit} value={draft.lens_cyl}
                   onChange={e=>change("lens_cyl",e.target.value)}/></label>
               <label className="text-sm font-semibold">Axis
-                <input className={field+" mt-1"} type="number" min="0" max="180" value={draft.lens_axis}
+                <input className={field+" mt-1"} type="number" min="0" max="180" disabled={linkedEdit} value={draft.lens_axis}
                   onChange={e=>change("lens_axis",e.target.value)}/></label>
             </>:null}
             <label className="text-sm font-semibold">{T("SKU / บาร์โค้ด (กรอกหรือสแกน) *")}

@@ -23,8 +23,8 @@ export async function POST(request:Request){
   if(!await requireOpticalRetailEntitlement(tenantId)||!isCustomPosMenuVisible("main.sales_list",await getTenantPosMenuOverrides(tenantId),true)||!(await getOpticalShiftUiPolicy(tenantId)).enabled)
     return fail("optical_note_denied","Optical sales management is not enabled.",403);
   const {shift}=await requireActiveShift(scope);
-  const body=await request.json().catch(()=>null) as {order_id?:string;approval_id?:string;note?:unknown}|null;
-  if(!body||!uuid.test(body.order_id??"")||!uuid.test(body.approval_id??"")||typeof body.note!=="string"||body.note.length>500)
+  const body=await request.json().catch(()=>null) as {order_id?:string;approval_id?:string;note?:unknown;expected_note?:unknown}|null;
+  if(!body||!uuid.test(body.order_id??"")||!uuid.test(body.approval_id??"")||typeof body.note!=="string"||body.note.length>500||(body.expected_note!==null&&typeof body.expected_note!=="string"))
     return fail("optical_note_invalid","Invalid bill, approval or note.",422);
   const db=getSupabaseServiceClient(), now=new Date().toISOString(),note=body.note.trim()||null;
   const order=await db.from("orders").select("id,notes,metadata,updated_at")
@@ -32,6 +32,8 @@ export async function POST(request:Request){
     .eq("status","queued").eq("paid_total",0).is("payment_completed_at",null).maybeSingle();
   if(order.error)return fail("optical_note_lookup_failed","Unable to verify bill.",503);
   if(!order.data||!order.data.updated_at)return fail("optical_note_not_eligible","Only unpaid queued bills in the active shift can be edited.",409);
+  // The original note from the editor detects stale drafts before consuming PIN.
+  if((order.data.notes??null)!==body.expected_note)return fail("optical_note_changed","Another operator edited this note. Refresh before requesting a new PIN.",409);
   const approval=await db.from("manager_pin_approvals").select("id,approved_by")
     .eq("id",body.approval_id!).eq("tenant_id",tenantId).eq("branch_id",branchId).eq("requested_by",userId)
     .eq("action","sales_record_edit").eq("target_table","orders").eq("target_id",body.order_id!)

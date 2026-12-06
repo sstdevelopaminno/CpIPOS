@@ -14,6 +14,7 @@ describe("Optical scoped management actions",()=>{
    expect(narrow).not.toContain("optical_stock_bins");
    const ui=load("components/pos/optical-stock-workspace.tsx");
    expect(ui).toContain('edit_fields:"general"');
+   expect(ui).toContain('disabled={linkedEdit} value={draft.lens_axis}');
    expect(ui).toContain("ลบออกจากหน้าขาย (เก็บประวัติ)");
  });
  it("keeps note correction separate from paid reversal and legacy payment mutations",()=>{
@@ -25,5 +26,8 @@ describe("Optical scoped management actions",()=>{
    expect(ui).toContain('item.branchId===currentBranchId&&item.saleStatus==="open"');
    expect(ui).toContain("shiftBillRecoveryHref");
    expect(ui).toContain('action="sales_record_edit"');
+   expect(ui).toContain("expected_note:target.notes??null");
+   expect(api.indexOf("(order.data.notes??null)!==body.expected_note")).toBeGreaterThan(-1);
+   expect(api.indexOf("(order.data.notes??null)!==body.expected_note")).toBeLessThan(api.indexOf("const consumed="));
  });
 });

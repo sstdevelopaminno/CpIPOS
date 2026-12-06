@@ -71,7 +71,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
     const controller=new AbortController(),timeout=window.setTimeout(()=>controller.abort(),12000);
     try{
       const response=await fetch("/api/pos/optical/sales-history/notes",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:controller.signal,
-        body:JSON.stringify({order_id:target.id,approval_id:approvalId,note:note.trim()})});
+        body:JSON.stringify({order_id:target.id,approval_id:approvalId,expected_note:target.notes??null,note:note.trim()})});
       const body=await response.json() as {data?:{updated:boolean};error?:{message?:string}};
       if(!response.ok||body.data?.updated!==true)throw Error(body.error?.message??"Note edit not confirmed");
       setEditTarget(null);await refresh();
