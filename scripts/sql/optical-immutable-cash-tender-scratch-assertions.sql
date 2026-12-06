@@ -6,7 +6,14 @@ alter table public.payments add column method text not null default 'cash';
 \ir ../../supabase/proposals/optical-immutable-cash-tender-v1.sql
 select set_config('request.jwt.claim.role','service_role',false);
 update public.optical_stock_bins set reserved=0 where tenant_id='00000000-0000-4000-8000-000000000001';
-do $$
+-- Representative scratch-only grants: do not grant privileges in Production.
+grant select on public.user_branch_roles,public.users_profiles,public.branches,
+ public.tenant_subscription_contracts,public.subscription_packages,public.payments,
+ public.optical_pos_sale_stock_ledger to service_role;
+grant select on public.orders to service_role;
+grant update(cash_received,change_amount) on public.orders to service_role;
+set role service_role;
+do $
 declare
  t uuid:='00000000-0000-4000-8000-000000000001';
  b uuid:='00000000-0000-4000-8000-000000000011';
@@ -15,6 +22,7 @@ declare
  historical uuid:='00000000-0000-4000-8000-000000007001';
  v record; q integer; n integer;
 begin
+ if current_user<>'service_role' then raise exception 'incorrect execution role';end if;
  if has_function_privilege('anon','public.optical_complete_cash_tender_v1(uuid,uuid,uuid,uuid,text,numeric,numeric)','EXECUTE')
  or has_function_privilege('authenticated','public.optical_complete_cash_tender_v1(uuid,uuid,uuid,uuid,text,numeric,numeric)','EXECUTE')
  or has_table_privilege('service_role','public.optical_cash_tender_snapshots','UPDATE')
@@ -46,5 +54,6 @@ begin
  (select count(*) from public.optical_cash_tender_snapshots)<>1 or
  (select cash_received from public.orders where id=o)<>1500 or
  (select change_amount from public.orders where id=o)<>500 then raise exception 'tender invariant drift';end if;
-end $$;
+end $;
+reset role;
 select 'optical_immutable_cash_tender_scratch_passed' as result;
