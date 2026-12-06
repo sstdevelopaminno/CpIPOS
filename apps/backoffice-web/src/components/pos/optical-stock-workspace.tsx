@@ -246,7 +246,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
         Number(initialReceiveQuantity)>100000)) {
         setError(T("จำนวนรับเข้าเริ่มต้นต้องเป็นจำนวนเต็มบวก 1–100,000 ชิ้น"));return;
       }
-      const err=checkRows(items,currency);
+      const err=linkedEdit ? (!draft.name.trim()||!/^([^\s,;()]){1,90}$/.test(draft.sku.trim()) ? T("กรุณากรอกชื่อและ SKU / บาร์โค้ด") : "") : checkRows(items,currency);
       if(err){setError(opticalStockError(lang,err));return;}
     }
     setBusy(true);setError("");
@@ -258,7 +258,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
       return catalog;
     });
     const body=modal==="delete"?{id:selected?.id,branch_id:branchId}
-      :modal==="edit"?{id:selected?.id,item:draft,branch_id:branchId}:{items:catalogItems,branch_id:destination};
+      :modal==="edit"?(linkedEdit?{id:selected?.id,edit_fields:"general",item:{name:draft.name,sku:draft.sku,unit:draft.unit,note:draft.note},branch_id:branchId}:{id:selected?.id,item:draft,branch_id:branchId}):{items:catalogItems,branch_id:destination};
     try{
       const res=await fetch("/api/pos/optical/catalog",{method,credentials:"same-origin",
         headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store"});
@@ -415,7 +415,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
                 onClick={()=>openStockAdjustment(row.sku??"")}>{T("+/- สต๊อก")}</button>
               <button type="button" className="min-h-11 rounded-lg border border-amber-300 px-2 py-2 text-xs text-amber-900"
                 onClick={()=>show("visibility",row)}>
-                {T(row.is_active?"หยุดขาย":"เปิดขายอีกครั้ง")}</button>
+                {row.is_active?(lang==="en"?"Remove from sale (keep history)":lang==="lo"?"ເອົາອອກຈາກການຂາຍ (ເກັບປະຫວັດ)":"ลบออกจากหน้าขาย (เก็บประวัติ)"):T("เปิดขายอีกครั้ง")}</button>
               {row.is_active&&!row.opticalBin&&!row.recipeAttached?<button type="button" className="min-h-11 rounded-lg border border-rose-200 px-2 py-2 text-xs text-rose-700"
                 onClick={()=>show("delete",row)}>{T("ลบ")}</button>:null}</div>
             </td>:null}

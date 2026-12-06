@@ -1,9 +1,10 @@
 "use client";
 import {OpticalListPager,useOpticalListPage} from "@/components/pos/optical-list-pager";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OpticalPendingBillsPanel } from "@/components/pos/optical-pending-bills-panel";
-import { readShiftBillRecovery } from "@/lib/pos-shift-bill-recovery";
+import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
+import { readShiftBillRecovery, shiftBillRecoveryHref } from "@/lib/pos-shift-bill-recovery";
 import type { Language } from "@/lib/i18n";
 import { formatSalesMoney } from "@/lib/pos-money";
 import type { PosSalesBranchOption, PosSalesListRecord } from "@/lib/services/pos-sales-list-service";
@@ -11,18 +12,24 @@ import type { PosSalesBranchOption, PosSalesListRecord } from "@/lib/services/po
 type History = { records: PosSalesListRecord[]; branches: PosSalesBranchOption[] };
 type Envelope = { data?: History | null; error?: { message?: string } | null };
 
-export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranches }: {
-  lang: Language; initialRecords: PosSalesListRecord[]; initialBranches: PosSalesBranchOption[]
+export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranches, canManage, currentBranchId }: {
+  lang: Language; initialRecords: PosSalesListRecord[]; initialBranches: PosSalesBranchOption[]; canManage: boolean; currentBranchId: string
 }) {
   const [history, setHistory] = useState<History>({ records: initialRecords, branches: initialBranches });
   const [query, setQuery] = useState("");
   const [branch, setBranch] = useState("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [editTarget,setEditTarget]=useState<PosSalesListRecord|null>(null);
+  const [note,setNote]=useState("");
+  const [approvalOpen,setApprovalOpen]=useState(false);
+  const [saving,setSaving]=useState(false);
+  const saveLock=useRef(false);
   const [recovery, setRecovery] = useState<{ shiftId: string; orderId: string } | null>(null);
   const [verifiedPending,setVerifiedPending] = useState<{shift_id:string;count:number;blockers:Array<{order_id:string;can_cancel:boolean}>}|null>(null);
   const locale = lang === "lo" ? "lo-LA" : lang === "en" ? "en-US" : "th-TH";
   const th = lang !== "en";
+  const tr=(thai:string,en:string,lo:string)=>lang==="lo"?lo:lang==="en"?en:thai;
   const formatDate = useMemo(() => new Intl.DateTimeFormat(locale, {
     timeZone: "Asia/Bangkok", dateStyle: "short", timeStyle: "short"
   }), [locale]);
@@ -57,15 +64,29 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
     document.addEventListener("visibilitychange", listener);
     return () => document.removeEventListener("visibilitychange", listener);
   }, [refresh]);
+  async function saveNote(approvalId:string){
+    const target=editTarget;
+    if(!canManage||!target||target.branchId!==currentBranchId||target.saleStatus!=="open"||saveLock.current)return;
+    saveLock.current=true;setSaving(true);setApprovalOpen(false);setError("");
+    const controller=new AbortController(),timeout=window.setTimeout(()=>controller.abort(),12000);
+    try{
+      const response=await fetch("/api/pos/optical/sales-history/notes",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:controller.signal,
+        body:JSON.stringify({order_id:target.id,approval_id:approvalId,note:note.trim()})});
+      const body=await response.json() as {data?:{updated:boolean};error?:{message?:string}};
+      if(!response.ok||body.data?.updated!==true)throw Error(body.error?.message??"Note edit not confirmed");
+      setEditTarget(null);await refresh();
+    }catch(e){setEditTarget(null);setError(e instanceof Error?e.message:tr("ยังยืนยันผลไม่ได้ กรุณารีเฟรชก่อนทำซ้ำ","Outcome unknown; refresh before retry.","ກວດຜົນບໍ່ໄດ້ ກວດຄືນກ່ອນ")); }
+    finally{window.clearTimeout(timeout);saveLock.current=false;setSaving(false);}
+  }
   return <main className="h-full min-h-0 min-w-0 flex-1 self-stretch overflow-auto bg-slate-50 p-4">
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><h1 className="text-xl font-bold text-slate-950">{th ? "รายการขายร้านแว่นตา" : "Optical sales history"}</h1>
-          <p className="text-sm text-slate-500">{th ? "ประวัติรายการขายพื้นฐาน • อ่านอย่างเดียว ไม่สามารถแก้ไขหรือลบบิล" : "Basic bill history • read only"}</p></div>
+          <p className="text-sm text-slate-500">{canManage?tr("จัดการบิลค้างในสาขาปัจจุบัน • บิลชำระแล้วต้องแก้ผ่านกระบวนการคืนเงิน","Manage pending bills in the current branch. Paid bills require an audited correction.","ຈັດການບິນຄ້າງໃນສາຂານີ້; ບິນຈ່າຍແລ້ວຕ້ອງກວດກາຄືນ"):tr("ประวัติรายการขายพื้นฐาน • อ่านอย่างเดียว","Basic bill history • read only","ປະຫວັດການຂາຍ • ອ່ານຢ່າງດຽວ")}</p></div>
         <button type="button" onClick={() => void refresh()} disabled={busy}
           className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{busy ? "..." : th ? "รีเฟรช" : "Refresh"}</button>
       </div>
-      <OpticalPendingBillsPanel lang={lang} recovery={recovery} onVerified={setVerifiedPending} onChanged={()=>void refresh()}/>
+      <div id="optical-pending-actions"><OpticalPendingBillsPanel lang={lang} recovery={recovery} onVerified={setVerifiedPending} onChanged={()=>void refresh()}/></div>
       {recovery ? (
         <div role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
           <p className="font-bold">{th ? "จัดการบิลค้างก่อนปิดกะ" : "Resolve pending bill before shift close"}</p>
@@ -85,6 +106,8 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
           </a>
         </div>
       ) : null}
+      {editTarget&&canManage?<section className="mt-3 rounded-lg border border-blue-300 p-3" aria-label={tr("แก้ไขหมายเหตุ","Edit note","ແກ້ໄຂໝາຍເຫດ")}><strong>{editTarget.billNo}</strong><label className="block mt-2">{tr("แก้ไขหมายเหตุเท่านั้น","Edit note only","ແກ້ໄຂໝາຍເຫດເທົ່ານັ້ນ")}<textarea className="block w-full rounded border p-2" maxLength={500} value={note} disabled={saving||approvalOpen} onChange={e=>setNote(e.target.value)}/></label><div className="mt-2 flex gap-2"><button type="button" disabled={saving||approvalOpen} className="min-h-11 rounded border px-3" onClick={()=>setEditTarget(null)}>{tr("ยกเลิก","Cancel","ຍົກເລີກ")}</button><button type="button" disabled={saving||approvalOpen} className="min-h-11 rounded bg-blue-700 px-3 text-white" onClick={()=>setApprovalOpen(true)}>{tr("บันทึกด้วย PIN","Save with PIN","ບັນທຶກດ້ວຍ PIN")}</button></div></section>:null}
+      <PosManagerApprovalModal open={approvalOpen&&Boolean(editTarget)} action="sales_record_edit" targetTable="orders" targetId={editTarget?.id??""} title={tr("ยืนยัน PIN เพื่อแก้ไขหมายเหตุ","Manager PIN to edit note","ຢືນຢັນ PIN")} onClose={()=>setApprovalOpen(false)} onApproved={id=>void saveNote(id)} lang={lang==="en"?"en":"th"}/>
       {error ? <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       <div className="my-4 flex flex-wrap items-center gap-2">
         <input value={query} onChange={event => {setQuery(event.target.value);paging.setPage(1);}} placeholder={th ? "ค้นหาเลขบิล / ลูกค้า / พนักงาน" : "Search bills, customers, cashiers"}
@@ -103,10 +126,10 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
           <thead className="bg-slate-100 text-slate-700"><tr>
             <th className="p-3">{th ? "เลขบิล" : "Bill"}</th><th className="p-3">{th ? "วันที่" : "Date"}</th>
             <th className="p-3">{th ? "สาขา" : "Branch"}</th><th className="p-3">{th ? "ลูกค้า" : "Customer"}</th>
-            <th className="p-3">{th ? "สถานะ" : "Status"}</th><th className="p-3 text-right">{th ? "ยอดรวม" : "Total"}</th>
+            <th className="p-3">{th ? "สถานะ" : "Status"}</th><th className="p-3 text-right">{th ? "ยอดรวม" : "Total"}</th>{canManage?<th className="sticky right-0 bg-slate-100 p-3">{tr("จัดการ","Actions","ຈັດການ")}</th>:null}
           </tr></thead>
           <tbody className="divide-y divide-slate-100">
-            {rows.length === 0 ? <tr><td colSpan={6} className="p-8 text-center text-slate-500">{th ? "ยังไม่มีรายการขาย" : "No sales"}</td></tr> :
+            {rows.length === 0 ? <tr><td colSpan={canManage?7:6} className="p-8 text-center text-slate-500">{th ? "ยังไม่มีรายการขาย" : "No sales"}</td></tr> :
               paging.visible.map(item => <tr key={item.id}>
                 <td className="p-3 font-semibold">{item.billNo}</td>
                 <td className="p-3">{formatDate.format(new Date(item.openedAt))}</td>
@@ -114,6 +137,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
                 <td className="p-3">{item.customerName || "-"}</td>
                 <td className="p-3">{item.saleStatus === "paid" ? (th ? "ชำระแล้ว" : "Paid") : item.saleStatus === "void" ? (th ? "ยกเลิก" : "Void") : (th ? "เปิดบิล" : "Open")}</td>
                 <td className="p-3 text-right font-semibold">{formatSalesMoney(item.total, item.currencyCode, locale)}</td>
+                {canManage?<td className="sticky right-0 bg-white p-3">{item.branchId===currentBranchId&&item.saleStatus==="open"&&item.shiftId?<div className="flex flex-wrap gap-2"><button type="button" disabled={saving||approvalOpen} className="min-h-11 rounded border border-blue-300 px-3 text-blue-800" onClick={()=>{setEditTarget(item);setNote(item.notes??"");}}>{tr("แก้ไขหมายเหตุ","Edit note","ແກ້ໄຂໝາຍເຫດ")}</button>{shiftBillRecoveryHref(item.shiftId,item.id)?<a className="inline-flex min-h-11 items-center rounded border border-rose-300 px-3 text-rose-800" href={shiftBillRecoveryHref(item.shiftId,item.id)!}>{tr("ตรวจสอบ / ยกเลิกบิลค้าง","Review / cancel pending bill","ກວດກາ / ຍົກເລີກບິນຄ້າງ")}</a>:null}</div>:item.saleStatus==="paid"?<span className="text-xs text-slate-600">{tr("ต้องใช้การแก้ไข/คืนเงินที่ตรวจสอบได้","Audited correction required","ຕ້ອງກວດກາການຄືນເງິນ")}</span>:<span>—</span>}</td>:null}
               </tr>)}
           </tbody>
         </table>
