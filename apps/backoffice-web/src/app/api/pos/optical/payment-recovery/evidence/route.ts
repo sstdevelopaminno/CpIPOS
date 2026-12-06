@@ -23,7 +23,8 @@ export async function POST(request:Request){
   if(error)return fail("optical_evidence_unavailable","Cannot confirm evidence. Do not collect again.",503);
   if(data==="not_found")return fail("order_not_found","Bill not found in current branch.",404);
   if(typeof data!=="string"||!states.has(data))return fail("optical_evidence_unavailable","Unknown evidence. Do not collect again.",503);
-  await appendAuditLog({tenantId,branchId,actorUserId:actorId,actorRole:scope.session.role as BranchRole,action:"optical_cash_recovery_evidence_reviewed",targetTable:"orders",targetId:body!.order_id!,metadata:{evidence_state:data,physical_cash_confirmed:false}});
+  const audit=await appendAuditLog({tenantId,branchId,actorUserId:actorId,actorRole:scope.session.role as BranchRole,action:"optical_cash_recovery_evidence_reviewed",targetTable:"orders",targetId:body!.order_id!,metadata:{evidence_state:data,physical_cash_confirmed:false}});
+  if(!audit.inserted)return fail("optical_evidence_audit_failed","Review was not recorded. Do not collect again.",503);
   const response=ok({evidence_state:data,physical_cash_confirmed:false,can_auto_retry:false,can_auto_reverse:false});
   response.headers.set("Cache-Control","private, no-store");return response;
  }catch(e){if(e instanceof PosGuardError)return fail(e.code,e.message,e.status);return fail("optical_evidence_unavailable","Evidence not verified. Do not collect again.",503);}

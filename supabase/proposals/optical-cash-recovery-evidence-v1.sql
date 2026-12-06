@@ -25,7 +25,10 @@ begin
  select * into v_snapshot from public.optical_cash_tender_snapshots s where s.tenant_id=p_tenant_id and s.branch_id=p_branch_id and s.order_id=p_order_id;
  if not found then
   if v_order.status::text='queued' and v_count=0 and v_ledger=0
-   and coalesce((to_jsonb(v_order)->>'paid_total')::numeric,0)=0 and to_jsonb(v_order)->>'payment_completed_at' is null then
+   and coalesce((to_jsonb(v_order)->>'paid_total')::numeric,0)=0 and to_jsonb(v_order)->>'payment_completed_at' is null
+   and coalesce(v_order.cash_received,0)=0
+   and not exists(select 1 from public.transfer_payment_verifications p where p.order_id=p_order_id)
+   and not exists(select 1 from public.pos_payment_intents p where p.order_id=p_order_id) then
    return 'queued_no_database_payment_evidence';end if;
   return 'manual_reconciliation_required';
  end if;
