@@ -13,7 +13,7 @@ grant select on public.user_branch_roles,public.users_profiles,public.branches,
 grant select on public.orders to service_role;
 grant update(cash_received,change_amount) on public.orders to service_role;
 set role service_role;
-do $
+do $$
 declare
  t uuid:='00000000-0000-4000-8000-000000000001';
  b uuid:='00000000-0000-4000-8000-000000000011';
@@ -54,6 +54,6 @@ begin
  (select count(*) from public.optical_cash_tender_snapshots)<>1 or
  (select cash_received from public.orders where id=o)<>1500 or
  (select change_amount from public.orders where id=o)<>500 then raise exception 'tender invariant drift';end if;
-end $;
+end $$;
 reset role;
 select 'optical_immutable_cash_tender_scratch_passed' as result;
