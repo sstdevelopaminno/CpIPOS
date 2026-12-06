@@ -53,7 +53,7 @@ language sql security invoker set search_path=pg_catalog,public as $actor$
  and exists(select 1 from public.tenant_subscription_contracts c join public.subscription_packages sp on sp.id=c.package_id
  where c.tenant_id=t.id and c.status in ('active','trial') and (c.ended_at is null or c.ended_at>clock_timestamp())
  and lower(trim(sp.code))='custom' and c.currency='THB' and c.metadata->'sales_modes'->'retail_wholesale'='true'::jsonb
- and not exists(select 1 from unnest(array['takeaway','home','dine_in','buffet_table','delivery','optical_retail','recycling','general_sale']) k where c.metadata->'sales_modes'->k='true'::jsonb));
+ and not exists(select 1 from unnest(array['takeaway','home','dine_in','buffet_table','delivery','optical_retail','recycling']) k where c.metadata->'sales_modes'->k='true'::jsonb));
 $actor$;
 
 -- Rate limit before returning a credential to the trusted server. A denied
@@ -74,6 +74,7 @@ begin
  -- Bounded cleanup, performed only within the already locked branch.
  delete from public.rw_inventory_login_limits_v1 where (branch_id,key_hash) in
  (select branch_id,key_hash from public.rw_inventory_login_limits_v1 where branch_id=b and window_no<w-12 order by window_no limit 100);
+ if (select count(*) from public.pos_user_profiles p join public.branches br on br.tenant_id=p.tenant_id where br.id=b and p.employee_code=code)<>1 then return null;end if;
  select p.user_id into uid from public.pos_user_profiles p join public.branches br on br.tenant_id=p.tenant_id where br.id=b and p.employee_code=code;
  if not found then return null;end if;
  select * into v from public.rw_inventory_actor_v1(b,uid);
@@ -110,3 +111,24 @@ begin
 end $scope$;
 revoke all on function public.rw_inventory_actor_v1(uuid,uuid),public.rw_inventory_login_admit_v1(uuid,text),public.rw_inventory_session_issue_v1(uuid,uuid,text,text),public.rw_inventory_session_scope_v1(uuid,text) from public,anon,authenticated,service_role;
 grant execute on function public.rw_inventory_actor_v1(uuid,uuid),public.rw_inventory_login_admit_v1(uuid,text),public.rw_inventory_session_issue_v1(uuid,uuid,text,text),public.rw_inventory_session_scope_v1(uuid,text) to service_role;
+
+-- Exact lookup only, no price/cost disclosure or full catalogue downloads.
+create function public.rw_inventory_lookup_v1(b uuid,h text,sku text)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $lookup$
+declare scope jsonb; t uuid; p public.products%rowtype; i public.ingredients%rowtype; verified boolean:=false;
+begin
+ scope:=public.rw_inventory_session_scope_v1(b,h);
+ if scope is null or sku is null or length(sku) not between 1 and 128 then return null;end if;
+ t:=(scope->>'tenantId')::uuid;
+ if (select count(*) from public.products x where x.tenant_id=t and x.branch_id=b and x.sku=rw_inventory_lookup_v1.sku and x.is_active and x.deleted_at is null)<>1 then return jsonb_build_object('found',false);end if;
+ select * into p from public.products x where x.tenant_id=t and x.branch_id=b and x.sku=sku and x.is_active and x.deleted_at is null;
+ if p.stock_deduction_mode='recipe_deduction' and (select count(*) from public.recipes r where r.product_id=p.id)=1 then
+  select ing.* into i from public.recipes r join public.ingredients ing on ing.id=r.ingredient_id
+  where r.product_id=p.id and r.tenant_id=t and r.branch_id=b and ing.tenant_id=t and ing.branch_id=b and ing.base_unit='piece' and ing.name like 'STOCK:%' and r.quantity_per_item=1 and not r.applies_when_takeaway_only;
+  if found and (select count(*) from public.recipes r where r.ingredient_id=i.id)=1 and i.quantity_on_hand between 0 and 999999999 and i.quantity_on_hand=trunc(i.quantity_on_hand) then verified:=true;end if;
+ end if;
+ return jsonb_build_object('found',true,'productId',p.id,'sku',p.sku,'name',p.name,'quantity',case when verified then i.quantity_on_hand else null end,
+ 'canAdjust',verified and coalesce(i.avg_unit_cost>0,false) and scope->>'role' in ('owner','manager'));
+end $lookup$;
+revoke all on function public.rw_inventory_lookup_v1(uuid,text,text) from public,anon,authenticated,service_role;
+grant execute on function public.rw_inventory_lookup_v1(uuid,text,text) to service_role;
