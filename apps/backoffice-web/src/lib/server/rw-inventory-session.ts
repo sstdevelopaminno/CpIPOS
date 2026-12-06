@@ -11,5 +11,5 @@ export async function getInventorySession(branchId:unknown){
  const r=await db.rpc("rw_inventory_session_scope_v1",{b:branchId,h:tokenHash});
  if(r.error)return null;
  const scope=parseInventoryScope(r.data,branchId);
- return scope?{db,scope,tokenHash}:null;
+ return scope&&!(scope.role==="warehouse_staff"&&process.env.RW_WAREHOUSE_STAFF_ENABLED!=="true")?{db,scope,tokenHash}:null;
 }
