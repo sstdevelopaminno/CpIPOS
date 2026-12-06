@@ -1,4 +1,5 @@
 "use client";
+import { verifyOpticalCheckoutStock } from "@/lib/optical/optical-checkout-preflight";
 import { coreWindowsReceiptFitCss } from "@/lib/printing/windows-thermal-profile";
 import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 
@@ -7210,6 +7211,21 @@ export function PosSalesModule({
     pushSubmitMessage(text.submitting);
     let payload: PendingSubmit | null = null;
     try {
+      // Advisory only; atomic Optical payment RPC remains authoritative.
+      // Isolated rollout: never change non-Optical checkout or offline queues.
+      if(opticalRetailActive&&process.env.NEXT_PUBLIC_OPTICAL_LIVE_PREFLIGHT_ENABLED==="true"){
+        const scope={tenant_id:posScope.tenantId??"",branch_id:posScope.branchId??""};
+        const signature=buildCartSignature(cart);
+        const unavailable=await verifyOpticalCheckoutStock(scope,cart.map(item=>({product_id:item.product_id,quantity:item.quantity})));
+        if(unavailable){
+          pushSubmitMessage(lang==="lo"?"ສິນຄ້າບໍ່ພໍ ກະລຸນາກວດສອບສາງ":localSaleLabel("สต๊อกสินค้าไม่พอ กรุณาตรวจสอบก่อนรับเงิน","Insufficient stock. Verify the basket before collecting payment."));
+          return;
+        }
+        if(signature!==buildCartSignature(cart)){
+          pushSubmitMessage(localSaleLabel("รายการเปลี่ยนแปลง กรุณาตรวจสอบอีกครั้ง","Basket changed. Review again."));
+          return;
+        }
+      }
       const latestTaxSettings = await refreshTaxSettings();
     const effectiveTaxBreakdown = latestTaxSettings
       ? calculateClientTaxBreakdown(taxBaseTotal, latestTaxSettings)
