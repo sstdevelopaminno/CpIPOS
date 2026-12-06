@@ -216,6 +216,7 @@ export async function PATCH(request:Request){
       .eq("tenant_id",ctx.scope.session.tenant_id)
       .eq("branch_id",ctx.branchId).eq("product_id",product.id).maybeSingle();
     if(binError)return response("optical_catalog_inventory_check_failed","ตรวจสอบสต๊อกสินค้าไม่สำเร็จ",503);
+    if(bin&&(bin.kind!==item.kind||Number(bin.unit_price)!==item.price))return response("optical_catalog_inventory_linked","Use the atomic price or specification editor for this product.",409);
     if(bin)return response("optical_catalog_stock_linked","Use scoped general or atomic linked edits for this product.",409);
     const metadata=product.metadata && typeof product.metadata==="object"?product.metadata:{};
     const updateQuery=ctx.db.from("products").update({
