@@ -43,7 +43,11 @@ describe("RW staged branch stock policy",()=>{
   expect(bulk).toContain('title={blockedReason||undefined}');
   const table=read("components/pos-preview/stock-products-table.tsx");
   expect(table).not.toContain("ระบบยอดยกมาและปรับเพิ่ม/ตัดสต๊อกของสาขานี้ยังไม่ได้รับอนุมัติ");
-  expect(bulk).toContain('if(running.current||locked||!enabled||branchId!==sessionBranchId||nextBranchId!==branchId)return;');
+  expect(bulk).toContain('const saveLocked=busy||branchPending||!!saved||uncertain||!canManage||!enabled||branchId!==sessionBranchId||!!recoveryBatch&&!batchEnabled;');
+  expect(bulk).toContain('const locked=saveLocked||!!recoveryBatch;');
+  expect(bulk).toContain('if(running.current||saveLocked||!enabled||branchId!==sessionBranchId||nextBranchId!==branchId)return;');
+  expect(bulk).toContain('const n=recoveryBatch??await ensureBatch();issuedBatch=n;');
+  expect(bulk).toContain('if(recoveryBatch||!body?.error?.code||res.status>=500){unconfirmed();return;}');
   expect(page).not.toContain("bulkDisabledReason");
   expect(page).toContain('enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}');
  });
