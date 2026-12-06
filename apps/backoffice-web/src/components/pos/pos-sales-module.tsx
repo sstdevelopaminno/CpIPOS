@@ -2215,6 +2215,8 @@ export function PosSalesModule({
   const [sellerName, setSellerName] = useState(lang === "lo" ? "ບໍ່ຮູ້ຊື່ຜູ້ຂາຍ" : localSaleLabel("ไม่ทราบชื่อผู้ขาย", "Unknown Seller"));
   const [branchName, setBranchName] = useState(lang === "lo" ? "ບໍ່ຮູ້ສາຂາ" : localSaleLabel("ไม่ทราบสาขา", "Unknown Branch"));
   const [posScope, setPosScope] = useState<{ tenantId: string | null; branchId: string | null }>({ tenantId: null, branchId: null });
+  const opticalCheckoutContextRef=useRef({tenantId:posScope.tenantId,branchId:posScope.branchId,optical:opticalRetailActive});
+  useLayoutEffect(()=>{opticalCheckoutContextRef.current={tenantId:posScope.tenantId,branchId:posScope.branchId,optical:opticalRetailActive};},[posScope.tenantId,posScope.branchId,opticalRetailActive]);
   // A missing or stale policy preserves the original popup behavior (including offline use).
   const [itemDetailPopupPolicy, setItemDetailPopupPolicy] = useState<{ tenantId: string; branchId: string; enabled: boolean } | null>(null);
   const itemDetailPopupEnabled = itemDetailPopupPolicy?.tenantId === posScope.tenantId
@@ -7221,7 +7223,8 @@ export function PosSalesModule({
           pushSubmitMessage(lang==="lo"?"ສິນຄ້າບໍ່ພໍ ກະລຸນາກວດສອບສາງ":localSaleLabel("สต๊อกสินค้าไม่พอ กรุณาตรวจสอบก่อนรับเงิน","Insufficient stock. Verify the basket before collecting payment."));
           return;
         }
-        if(signature!==buildCartSignature(cart)){
+        const currentScope=opticalCheckoutContextRef.current;
+        if(signature!==buildCartSignature(cartRef.current)||!currentScope.optical||currentScope.tenantId!==scope.tenant_id||currentScope.branchId!==scope.branch_id){
           pushSubmitMessage(localSaleLabel("รายการเปลี่ยนแปลง กรุณาตรวจสอบอีกครั้ง","Basket changed. Review again."));
           return;
         }
