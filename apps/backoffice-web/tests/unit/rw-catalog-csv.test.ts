@@ -52,3 +52,46 @@ describe("RW CSV template product-row limit",()=>{
   expect(()=>parseCatalogCsvDocument(catalogTemplateCsv(n)+records+catalogCsv([row],n).split("\r\n")[1]+"\r\n")).toThrow("RW_CSV_ROW_LIMIT");
  });
 });
+
+describe("RW catalog language follows POS settings",()=>{
+ const n="RWB-000000000001";
+ it("exports Thai headers and values, and imports them without changing SKU or prices",()=>{
+  const csv=catalogCsv([row],n,true);
+  expect(csv).toContain("บาร์โค้ด / SKU,ชื่อสินค้า,หมวดหมู่,จำนวนสต๊อก,ราคาต้นทุน,ราคาขายหน้าร้าน,ราคาขายออนไลน์,ราคาพิเศษ,ราคาขายส่ง,แนะนำ,สถานะ,เลขชุดเอกสาร");
+  expect(csv).toContain('"แนะนำ","เปิดใช้งาน"');
+  expect(parseCatalogCsvDocument(csv)).toEqual(parseCatalogCsvDocument(catalogCsv([row],n)));
+  const no=catalogCsv([{...row,is_recommended:false}],undefined,true);
+  expect(no).toContain('"ไม่แนะนำ","เปิดใช้งาน"');
+  expect(parseCatalogCsv(no)[0].recommended).toBe(false);
+ });
+ it("supports human-readable English and legacy machine headers across language changes",()=>{
+  const csv=catalogCsv([row],undefined,false);
+  expect(csv).toContain("Barcode / SKU,Product name,Category,Stock quantity,Unit cost,Store price,Online price,Special price,Wholesale price,Recommended,Status");
+  expect(csv).toContain('"Yes","Active"');
+  expect(parseCatalogCsv(csv)).toEqual(parseCatalogCsv(catalogCsv([row])));
+  expect(catalogTemplateCsv(undefined,true).startsWith("\uFEFFบาร์โค้ด / SKU,ชื่อสินค้า")).toBe(true);
+  expect(catalogTemplateCsv(undefined,false).startsWith("\uFEFFBarcode / SKU,Product name")).toBe(true);
+ });
+ it("accepts a Thai template with a batch identity and 50 product rows",()=>{
+  const records=catalogCsv(Array.from({length:50},(_,i)=>({...row,sku:String(i+1)})),n,true).split("\r\n").slice(1).join("\r\n");
+  expect(parseCatalogCsvDocument(catalogTemplateCsv(n,true)+records)).toMatchObject({batchNo:n});
+  expect(parseCatalogCsvDocument(catalogTemplateCsv(n,true)+records).rows).toHaveLength(50);
+ });
+ it("keeps stock/cost and inactive product import fences in both languages",()=>{
+  for(const th of [true,false]){
+   expect(()=>parseCatalogCsv(catalogCsv([{...row,stock_on_hand_units:1}],undefined,th))).toThrow("RW_CSV_STOCK_COST_READONLY");
+   expect(()=>parseCatalogCsv(catalogCsv([{...row,rw_cost:1}],undefined,th))).toThrow("RW_CSV_STOCK_COST_READONLY");
+   expect(()=>parseCatalogCsv(catalogCsv([{...row,is_active:false}],undefined,th))).toThrow("RW_CSV_STATUS_READONLY");
+  }
+ });
+ it("prints translated column titles and cell values in both languages",()=>{
+  const thai=catalogPrintHtml([{...row,is_recommended:false}],"สาขาหลัก",true,"6/12/2569");
+  expect(thai).toContain("<th>ราคาขายหน้าร้าน</th>");
+  expect(thai).toContain("<td>ไม่แนะนำ</td><td>เปิดใช้งาน</td>");
+  expect(thai).not.toContain("<td>false</td>");
+  expect(thai).not.toContain("<td>active</td>");
+  const en=catalogPrintHtml([row],"Main branch",false,"6/12/2026");
+  expect(en).toContain("<th>Product name</th>");
+  expect(en).toContain("<td>Yes</td><td>Active</td>");
+ });
+});
