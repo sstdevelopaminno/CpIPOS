@@ -33,3 +33,19 @@ describe("CUSTOM Optical basic sales history security", () => {
     expect(api).toContain('tenantId: scope.session.tenant_id');
   });
 });
+
+ describe("Optical localized workspace controls",()=>{
+  it("filters the loaded sales only and preserves recovery permissions",()=>{
+   expect(ui).toContain('statusFilter==="all"||item.saleStatus===statusFilter');
+   expect(ui).toContain("ກອງສະຖານະບິນ");
+   expect(ui).toContain("ຊຳລະແລ້ວ");
+   expect(ui).not.toContain('lang !== "en"');
+   expect(ui).toContain("history.records.length>=500");
+   expect(ui).toContain('item.branchId===currentBranchId&&item.saleStatus==="open"');
+  });
+  it("distinguishes work order errors from empty results",()=>{
+   const jobs=load("components/pos/pos-optical-work-orders-workspace.tsx");
+   expect(jobs).toContain("!loading&&!error&&!jobs.length");
+   expect(jobs).toContain("ບໍ່ພົບໃບສັ່ງງານຕາມຄຳຄົ້ນ");
+  });
+ });
