@@ -32,7 +32,14 @@ describe("RW authenticated mobile count entry",()=>{
   expect(stock).toContain("unavailableReason={selectedBranchId!==scope.session.branch_id?");
   expect(stock).toContain("!mobileEnabled?");
   expect(stock).toContain("!rwBranchStockEnabled?");
-  expect(qr).toContain("สแกน QR จัดการสต๊อกผ่านมือถือ");
+  const dialog=read("components/pos-preview/rw-mobile-count-qr-dialog.tsx");
+  expect(dialog).toContain("สแกน QR จัดการสต๊อกผ่านมือถือ");
+  expect(dialog).toContain("aria-haspopup=\"dialog\"");
+  expect(dialog).toContain(".showModal()");
+  expect(dialog).toContain("onClose={()=>trigger.current?.focus()}");
+  expect(dialog).toContain("const ready=!unavailableReason&&!!qrImage&&!!url");
+  expect(stock).toContain("rw-stock-header-actions flex min-w-0 flex-wrap");
+  expect(qr).not.toContain("<details");
   expect(qr.indexOf("if(unavailableReason)return")).toBeLessThan(qr.indexOf("QRCode.toDataURL"));
   const unavailable=qr.slice(qr.indexOf("if(unavailableReason)return"),qr.indexOf("const standalone="));
   expect(unavailable).not.toContain("href=");
