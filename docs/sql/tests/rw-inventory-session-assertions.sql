@@ -25,6 +25,44 @@ begin;
 \ir ../release/rw-inventory-catalog-candidate.sql
 create schema auth;
 create schema app;
+create table public.pos_user_approval_permissions(tenant_id uuid,branch_id uuid,user_id uuid,action public.approval_action,is_enabled boolean);
+grant select on public.pos_user_approval_permissions to service_role;
+create or replace function app.enforce_approval_approver_role() returns trigger language plpgsql set search_path=pg_catalog,public,app as $
+begin
+  if exists (
+    select 1
+    from user_branch_roles ubr
+    where ubr.user_id = new.approved_by
+      and ubr.tenant_id = new.tenant_id
+      and ubr.branch_id = new.branch_id
+      and ubr.role in ('manager', 'owner')
+  ) then
+    return new;
+  end if;
+
+  if new.action = 'cancel_bill' and exists (
+    select 1
+    from user_branch_roles ubr
+    join pos_user_approval_permissions permission
+      on permission.tenant_id = ubr.tenant_id
+     and permission.branch_id = ubr.branch_id
+     and permission.user_id = ubr.user_id
+     and permission.action = 'cancel_bill'
+     and permission.is_enabled = true
+    where ubr.user_id = new.approved_by
+      and ubr.tenant_id = new.tenant_id
+      and ubr.branch_id = new.branch_id
+      and ubr.role = 'staff'
+  ) then
+    return new;
+  end if;
+
+  raise exception 'Approver is not authorized for this action in the same branch.';
+end;
+$;
+
+create trigger trg_manager_pin_approval_guard before insert or update on public.manager_pin_approvals for each row execute function app.enforce_approval_approver_role();
+\ir ../release/rw-inventory-approval-guard-candidate.sql
 create function auth.uid() returns uuid language sql stable as $uid$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $uid$;
 create function app.is_it_admin() returns boolean language sql stable as $admin$ select false $admin$;
 \ir ../release/rw-warehouse-staff-auth-boundary-candidate.sql
@@ -79,7 +117,19 @@ begin
  r:=public.rw_inventory_lookup_v1(b,h,'A');
  if r->>'quantity' is distinct from '10' or r->>'canAdjust' is distinct from 'true' or r ? 'cost' then raise exception 'RW_LOOKUP:%',r;end if;
  if public.rw_inventory_lookup_v1(b,h,'B')->>'canAdjust' is distinct from 'false' then raise exception 'RW_UNCOSTED_LOOKUP';end if;
+ -- Warehouse role is never a general approver, even if a session exists.
+ begin
+  insert into public.manager_pin_approvals(id,tenant_id,branch_id,requested_by,approved_by,action,target_table,target_id,note,expires_at)
+  values(gen_random_uuid(),t,b,a,a,'stock_adjustment','stock_movements',gen_random_uuid(),'forged',now()+interval '5 minutes');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'Approver is not authorized for this action in the same branch.' then raise;end if;end;
  r:=public.rw_inventory_count_adjust_v1(b,h,p,req,3);
+ if nullif(current_setting('rw.inventory_count_authorization_v1',true),'') is not null then raise exception 'RW_COUNT_PERMIT_NOT_CLEARED';end if;
+ if not exists(select 1 from public.manager_pin_approvals x where x.target_id=(r->>'movementId')::uuid and x.approved_by=a and x.requested_by=a and x.consumed_at is not null and x.note::jsonb->>'authorization'='inventory_role_pin_session') then raise exception 'RW_COUNT_AUTHORIZATION_NOT_CONSUMED';end if;
+ begin
+  update public.manager_pin_approvals set note='forged' where target_id=(r->>'movementId')::uuid;
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'Approver is not authorized for this action in the same branch.' then raise;end if;end;
  retry:=public.rw_inventory_count_adjust_v1(b,h,p,req,3);
  if r->>'quantityAfter' is distinct from '13' or retry->>'duplicateRequest' is distinct from 'true' or r->>'movementId' is distinct from retry->>'movementId' then raise exception 'RW_COUNT_REPLAY:%',r;end if;
  begin perform public.rw_inventory_count_adjust_v1(b,h,p,req,4);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_STOCK_REQUEST_CONFLICT' then raise;end if;end;
@@ -106,4 +156,5 @@ do $revocation$begin
 end $revocation$;
 reset role;
 select 'RW_INVENTORY_ROLE_SESSION_LOOKUP_COUNT_REPLAY_PASS';
+select 'RW_INVENTORY_PRODUCTION_APPROVAL_ROLE_GUARD_PASS';
 rollback;
