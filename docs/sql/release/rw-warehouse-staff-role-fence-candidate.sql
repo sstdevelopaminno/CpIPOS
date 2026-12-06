@@ -9,6 +9,7 @@ begin
   raise exception 'RW_WAREHOUSE_SEPARATE_IDENTITY';
  end if;
  if new.role::text='warehouse_staff' then
+  if current_setting('role',true) in ('anon','authenticated') then raise exception 'RW_INVENTORY_PROVISION_SERVICE_ONLY';end if;
   if exists(select 1 from public.user_branch_roles r where r.user_id=new.user_id and (r.role::text<>'warehouse_staff' or r.tenant_id<>new.tenant_id)) or
      exists(select 1 from public.pos_sessions s where s.user_id=new.user_id and s.status::text='active') then raise exception 'RW_WAREHOUSE_SEPARATE_IDENTITY';end if;
  else
@@ -34,6 +35,7 @@ begin
  if current_user<>'service_role' then return false;end if;
  if not exists(select 1 from pg_enum where enumtypid='public.branch_role'::regtype and enumlabel='warehouse_staff') or
  (select count(*) from pg_trigger where not tgisinternal and tgenabled='O' and ((tgrelid='public.user_branch_roles'::regclass and tgname='trg_rw_warehouse_staff_membership_fence') or (tgrelid='public.pos_sessions'::regclass and tgname='trg_rw_warehouse_staff_pos_session_fence')))<>2 then return false;end if;
+ if position('warehouse_staff' in pg_get_functiondef(to_regprocedure('app.has_branch_access(uuid,uuid)'))) = 0 or to_regprocedure('app.has_branch_access(uuid,uuid)') is null or position('warehouse_staff' in pg_get_functiondef(to_regprocedure('app.has_tenant_access(uuid)'))) = 0 or to_regprocedure('app.has_tenant_access(uuid)') is null or position('warehouse_staff' in pg_get_functiondef(to_regprocedure('app.has_role(uuid,uuid,public.branch_role[])'))) = 0 or to_regprocedure('app.has_role(uuid,uuid,public.branch_role[])') is null then return false;end if;
  perform public.rw_require_live_actor_v1(t,b,a,true);
  return exists(select 1 from public.rw_inventory_actor_v1(b,a) x where x.tenant_id=t and x.role_name='owner');
 end $ready$;
