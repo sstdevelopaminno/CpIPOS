@@ -13,6 +13,8 @@ on:
       - 'supabase/proposals/optical-cash-recovery-evidence-v1.sql'
       - 'supabase/proposals/optical-paid-cash-reversal-v1.sql'
       - 'scripts/sql/optical-paid-cash-reversal-scratch-assertions.sql'
+      - 'scripts/sql/optical-paid-cash-reversal-scope-scratch-assertions.sql'
+      - 'scripts/sql/optical-paid-cash-reversal-concurrency-scratch.sh'
       - 'scripts/sql/optical-cash-recovery-evidence-scratch-assertions.sql'
       - 'scripts/sql/optical-tender-original-ledger-fence-scratch-assertions.sql'
       - '.github/workflows/optical-stock-receive-scratch-ci.yml'
@@ -67,3 +69,7 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-cash-recovery-evidence-scratch-assertions.sql
       - name: Run full cash reversal and compensating stock assertions
         run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-paid-cash-reversal-scratch-assertions.sql
+      - name: Run cross-tenant and sibling-branch reversal assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-paid-cash-reversal-scope-scratch-assertions.sql
+      - name: Run concurrent sale and reversal assertions
+        run: bash scripts/sql/optical-paid-cash-reversal-concurrency-scratch.sh

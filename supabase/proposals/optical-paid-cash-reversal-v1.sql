@@ -102,7 +102,7 @@ begin
  -- Serialize with stock changes in deterministic product then bin order.
  perform 1 from public.products p where p.tenant_id=p_tenant_id and p.branch_id=p_branch_id
  and p.id in(select x.product_id from public.optical_pos_sale_stock_ledger x where x.tenant_id=p_tenant_id and x.branch_id=p_branch_id and x.order_id=p_order_id)
- order by p.id for update;
+ order by p.id for no key update;
  v_now:=clock_timestamp();
  if (s.opened_at at time zone 'Asia/Vientiane')::date<>(v_now at time zone 'Asia/Vientiane')::date then raise exception 'OPTICAL_REVERSAL_SHIFT_INVALID';end if;
  insert into public.optical_cash_reversals(tenant_id,branch_id,shift_id,order_id,request_key,actor_user_id,approval_id,amount,reason,evidence_ref,created_at)
