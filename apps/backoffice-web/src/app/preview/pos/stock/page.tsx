@@ -678,7 +678,7 @@ export default async function PosStockPage({
                 </div>
               </div>
             </details>
-            {mobileEnabled&&!warehouseView&&retailWholesale&&canManageCatalog&&rwBranchStockEnabled&&selectedBranchId===scope.session.branch_id&&!rwDataWarning&&<RwMobileCountQr branchId={selectedBranchId} branchName={selectedBranchName} th={th}/>}
+            {!warehouseView&&retailWholesale&&canManageCatalog&&<RwMobileCountQr branchId={selectedBranchId} branchName={selectedBranchName} th={th} unavailableReason={selectedBranchId!==scope.session.branch_id?(th?"เลือกสาขาที่เข้าสู่ระบบอยู่":"Select your signed-in branch"):rwDataWarning?(th?"ข้อมูลสินค้าไม่ครบ กรุณาลองใหม่":"Product data incomplete. Retry."):!mobileEnabled?(th?"ระบบจัดการสต๊อกผ่านมือถือยังไม่เปิดใช้งาน":"Mobile stock management is not enabled yet"):!rwBranchStockEnabled?(th?"สาขานี้ยังไม่ผ่านเงื่อนไขเปิดใช้การปรับสต๊อก":"Stock adjustment is unavailable for this branch"):undefined}/>}
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}</Link>}
             {!warehouseView ? retailWholesale ? <RwProductPopup th={th} branchId={selectedBranchId} categories={categoryList} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
               th={th}
