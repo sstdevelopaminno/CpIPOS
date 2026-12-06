@@ -121,7 +121,7 @@ begin
  if scope is null or sku is null or length(sku) not between 1 and 128 then return null;end if;
  t:=(scope->>'tenantId')::uuid;
  if (select count(*) from public.products x where x.tenant_id=t and x.branch_id=b and x.sku=rw_inventory_lookup_v1.sku and x.is_active and x.deleted_at is null)<>1 then return jsonb_build_object('found',false);end if;
- select * into p from public.products x where x.tenant_id=t and x.branch_id=b and x.sku=sku and x.is_active and x.deleted_at is null;
+ select * into p from public.products x where x.tenant_id=t and x.branch_id=b and x.sku=rw_inventory_lookup_v1.sku and x.is_active and x.deleted_at is null;
  if p.stock_deduction_mode='recipe_deduction' and (select count(*) from public.recipes r where r.product_id=p.id)=1 then
   select ing.* into i from public.recipes r join public.ingredients ing on ing.id=r.ingredient_id
   where r.product_id=p.id and r.tenant_id=t and r.branch_id=b and ing.tenant_id=t and ing.branch_id=b and ing.base_unit='piece' and ing.name like 'STOCK:%' and r.quantity_per_item=1 and not r.applies_when_takeaway_only;
