@@ -563,7 +563,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt",
-      "blob": "9ddf150a84abc214bab66a88db90b286368933f7"
+      "blob": "d76a1cc883981cd13f119d1d02a08f6f72b8776f"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosMdmAgent.kt",
@@ -571,11 +571,11 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosPrintAgent.kt",
-      "blob": "81370af9094daf45342d3a1ba6c3d59b299c9952"
+      "blob": "a12068b8fd3a265fffa86305fc5d8732977b9b5a"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",
-      "blob": "3cc0928fe3bbc5c060c8c29101fbb55db8a7cb1e"
+      "blob": "7108c5f4d48d82506bb09c55c52a8f55b67b00a8"
     },
     {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/LocalPrintBridge.cs",

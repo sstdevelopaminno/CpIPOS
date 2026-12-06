@@ -70,11 +70,19 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optBoolean("android_thermal_compatibility", true) &&
             job.metadata.optString("command", "").trim().lowercase() != "open_cash_drawer" &&
             job.payloadText.trim() != "OPEN_CASH_DRAWER"
-        val payload = buildPayload(job, compatibility)
+        val framed = BuildConfig.VERSION_NAME == "1.0.31" && compatibility && job.metadata.optString("payload_html", "").isNotBlank() &&
+            resolveHtmlPaperWidth(intOrNull(job.metadata, "paper_width_mm"),intOrNull(job.metadata, "html_paper_width_mm"),job.printer.paperWidthMm)==80
+        val payload = buildPayload(job, compatibility, framed)
+        if (framed) try {
+            // Reserve time for connect, pacing and ACK; reject oversized pilot jobs before I/O.
+            require(ThermalCompatibility.rasterFrameEnds(payload).size <= 900)
+        } catch (error: IllegalArgumentException) {
+            throw NativePrintException("thermal_raster_invalid", false, "Invalid framed raster; no bytes sent", error)
+        }
         return when {
             job.printer.connectionType == "NETWORK_ESC_POS" || mode == "lan" -> printLan(job.printer, payload)
             job.printer.connectionType == "LOCAL_BRIDGE" || mode == "usb" -> printUsb(job.printer, payload)
-            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility)
+            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed)
             else -> throw NativePrintException(
                 "unsupported_transport",
                 false,
@@ -83,7 +91,7 @@ internal class NativePrintTransport(context: Context) {
         }
     }
 
-    private fun buildPayload(job: NativePrintJob, compatibility: Boolean): ByteArray {
+    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean): ByteArray {
         val command = job.metadata.optString("command", "").trim().lowercase()
         if (command == "open_cash_drawer" || job.payloadText.trim() == "OPEN_CASH_DRAWER") {
             val pin = job.metadata.optInt("drawer_kick_pin", 0).coerceIn(0, 1)
@@ -112,7 +120,7 @@ internal class NativePrintTransport(context: Context) {
             val raster = htmlRasterizer.render(html, paperWidthMm, centered)
             if (compatibility && centered) {
                 return try {
-                    ThermalCompatibility.finishRaster(raster, cutSuffix(profile))
+                    ThermalCompatibility.finishRaster(raster, cutSuffix(profile), framedPilot)
                 } catch (error: IllegalArgumentException) {
                     throw NativePrintException("thermal_raster_invalid", false, "Raster framing or cutter profile invalid; no bytes sent", error)
                 }
@@ -379,7 +387,7 @@ internal class NativePrintTransport(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean): NativePrintResult {
+    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean): NativePrintResult {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -425,7 +433,8 @@ internal class NativePrintTransport(context: Context) {
                 socket.connect()
                 socket.outputStream.use { output ->
                     writeStarted.set(true)
-                    if (compatibility) ThermalCompatibility.writePaced(output, payload)
+                    if (framed) ThermalCompatibility.writeFramedRaster(output, payload)
+                    else if (compatibility) ThermalCompatibility.writePaced(output, payload)
                     else {
                         output.write(payload)
                         output.flush()
