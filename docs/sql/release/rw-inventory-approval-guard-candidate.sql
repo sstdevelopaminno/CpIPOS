@@ -1,6 +1,6 @@
 -- Candidate: retain original owner/manager and staff cancel-bill branches verbatim.
 -- The permit is transaction-local, exact-target and checked against a live inventory session.
-create or replace function app.enforce_approval_approver_role() returns trigger language plpgsql set search_path=pg_catalog,public,app,extensions as $
+create or replace function app.enforce_approval_approver_role() returns trigger language plpgsql set search_path=pg_catalog,public,app,extensions as $approval_guard$
 declare permit jsonb; scope jsonb;
 begin
   if exists (
@@ -56,4 +56,4 @@ begin
 
   raise exception 'Approver is not authorized for this action in the same branch.';
 end;
-$$;
+$approval_guard$;
