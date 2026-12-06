@@ -18,6 +18,7 @@ grant select on public.pos_user_profiles,public.pos_user_device_scopes,public.te
 grant select,insert on public.rw_warehouse_commands to service_role;
 \ir ../rw-live-branch-stock-adjustment-candidate.sql
 \ir ../release/rw-warehouse-staff-role-enum-candidate.sql
+alter type public.approval_action add value if not exists 'cancel_bill';
 begin;
 \ir ../release/rw-inventory-session-candidate.sql
 \ir ../release/rw-warehouse-staff-role-fence-candidate.sql
@@ -27,7 +28,7 @@ create schema auth;
 create schema app;
 create table public.pos_user_approval_permissions(tenant_id uuid,branch_id uuid,user_id uuid,action public.approval_action,is_enabled boolean);
 grant select on public.pos_user_approval_permissions to service_role;
-create or replace function app.enforce_approval_approver_role() returns trigger language plpgsql set search_path=pg_catalog,public,app as $
+create or replace function app.enforce_approval_approver_role() returns trigger language plpgsql set search_path=pg_catalog,public,app as $approval_guard$
 begin
   if exists (
     select 1
@@ -59,7 +60,7 @@ begin
 
   raise exception 'Approver is not authorized for this action in the same branch.';
 end;
-$;
+$approval_guard$;
 
 create trigger trg_manager_pin_approval_guard before insert or update on public.manager_pin_approvals for each row execute function app.enforce_approval_approver_role();
 \ir ../release/rw-inventory-approval-guard-candidate.sql
