@@ -277,7 +277,7 @@ export default async function PosStockPage({
       const manage=canManageCatalog&&selectedBranchId===auth.branchId&&(!requestedBranchId||requestedBranchId===selectedBranchId);
       // A branch change remounts the draft; never carry rows or new categories to another branch.
       const bulkBranchOptions=allBranches.filter(branch=>(membershipRows??[]).some(row=>row.branch_id===branch.id&&(row.role==="owner"||row.role==="manager")));
-      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
+      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} batchEnabled={manage&&rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
     }
     // The inactive warehouse workspace has no branch stock query or branch totals.
     let liveWarehouseGate:{stage:string;master_data_enabled:boolean;purchasing_enabled:boolean;goods_receipt_enabled:boolean;transfer_draft_enabled:boolean}|null=null;
@@ -702,6 +702,7 @@ export default async function PosStockPage({
             retailWholesale={retailWholesale}
             rwAtomicUat={rwAtomicUat}
             rwCatalogEnabled={rwCatalogEnabled}
+            rwBatchEnabled={rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"}
             rwDataIncomplete={!!rwDataWarning}
             rwBranchStockEnabled={rwBranchStockEnabled&&!rwDataWarning}
              rwReferenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"}
