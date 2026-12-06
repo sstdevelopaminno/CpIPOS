@@ -7,6 +7,8 @@ on:
       - 'supabase/migrations/20261019223000_optical_pos_paid_sale_atomic_deduction.sql'
       - 'scripts/sql/optical-stock-paid-sale-scratch-assertions.sql'
       - 'scripts/sql/optical-stock-receive-scratch-assertions.sql'
+      - 'scripts/sql/optical-immutable-cash-tender-scratch-assertions.sql'
+      - 'supabase/proposals/optical-immutable-cash-tender-v1.sql'
       - '.github/workflows/optical-stock-receive-scratch-ci.yml'
   workflow_dispatch:
 
@@ -51,3 +53,5 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-stock-receive-scratch-assertions.sql
       - name: Run atomic Optical payment and unit-stock sale assertions
         run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-stock-paid-sale-scratch-assertions.sql
+      - name: Run immutable cash tender assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-immutable-cash-tender-scratch-assertions.sql
