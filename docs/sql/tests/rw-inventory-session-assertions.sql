@@ -161,6 +161,49 @@ begin
  if public.rw_inventory_login_admit_v1(b,'0003') is not null then raise exception 'RW_THROTTLE_BYPASS';end if;
 end $test$;
 reset role;
+-- Entitlement regression: model an unexpired trial with stale expired
+-- lifecycle, then a correctly classified trial. Neither grants Warehouse.
+-- The existing active session must also lose access while the gate is closed.
+savepoint lifecycle_entitlement_fixture;
+update public.tenant_subscription_contracts set status='trial',ended_at=clock_timestamp()+interval '7 days'
+ where tenant_id='00000000-0000-0000-0000-000000000001';
+update public.tenant_data_lifecycle set lifecycle_status='expired',access_locked=false
+ where tenant_id='00000000-0000-0000-0000-000000000001';
+update public.tenant_subscription_runtime set lifecycle_status='expired',access_locked=false,expires_at=clock_timestamp()+interval '7 days'
+ where tenant_id='00000000-0000-0000-0000-000000000001';
+set local role service_role;
+do $stale_trial$
+declare b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000033';
+begin
+ if exists(select 1 from public.rw_inventory_actor_v1(b,a))
+ or public.rw_inventory_session_scope_v1(b,repeat('a',64)) is not null
+ or public.rw_inventory_lookup_v1(b,repeat('a',64),'A') is not null
+ or public.rw_inventory_session_issue_v1(b,a,repeat('d',64),encode(sha256(convert_to('fixture-hash','UTF8')),'hex')) is not null
+ then raise exception 'RW_STALE_TRIAL_ENTITLEMENT_BYPASS';end if;
+end $stale_trial$;
+reset role;
+update public.tenant_data_lifecycle set lifecycle_status='trial' where tenant_id='00000000-0000-0000-0000-000000000001';
+update public.tenant_subscription_runtime set lifecycle_status='trial' where tenant_id='00000000-0000-0000-0000-000000000001';
+set local role service_role;
+do $valid_trial$
+declare b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000033';
+begin
+ if exists(select 1 from public.rw_inventory_actor_v1(b,a))
+ or public.rw_inventory_session_scope_v1(b,repeat('a',64)) is not null
+ or public.rw_inventory_session_issue_v1(b,a,repeat('d',64),encode(sha256(convert_to('fixture-hash','UTF8')),'hex')) is not null
+ then raise exception 'RW_VALID_TRIAL_UNAPPROVED_ENTITLEMENT';end if;
+end $valid_trial$;
+reset role;
+rollback to savepoint lifecycle_entitlement_fixture;
+release savepoint lifecycle_entitlement_fixture;
+set local role service_role;
+do $restored_fixture$
+begin
+ if public.rw_inventory_session_scope_v1('00000000-0000-0000-0000-000000000011',repeat('a',64)) is null then
+ raise exception 'RW_ACTIVE_ENTITLEMENT_REGRESSION';end if;
+end $restored_fixture$;
+reset role;
+select 'RW_STALE_AND_VALID_TRIAL_ENTITLEMENT_DENIAL_PASS';
 update public.users_profiles set pin_hash='changed-fixture-hash' where id='00000000-0000-0000-0000-000000000033';
 set local role service_role;
 do $revocation$begin
