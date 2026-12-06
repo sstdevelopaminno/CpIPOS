@@ -107,12 +107,7 @@ do $batch$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';r uuid:=gen_random_uuid();n text;v jsonb;z jsonb;ids uuid[];x jsonb:='{"sku":"BATCH-0001","name":"Batch sample","category":"Batch Cat","storePrice":10,"onlinePrice":null,"specialPrice":null,"wholesalePrice":8,"recommended":false}';
 begin
  v:=public.rw_catalog_batch_issue_v1(t,b,a,r,'template','{}');n:=v->>'batchNo';
- if n !~ '^RWB-[0-9]{12}
-\ir rw-quotation-sales-order-assertions.sql
-rollback;
-select 'RW CATALOG AND BULK ATOMIC MAPPING PASSED';
-select 'RW MULTI-TIER PERSISTENCE / SCOPED REVISION / SQL QUOTE / STOCK INTEGRITY PASSED (DISPOSABLE)';
- or v is distinct from public.rw_catalog_batch_issue_v1(t,b,a,r,'template','{}') then raise exception 'RW_BATCH_ISSUE_REPLAY';end if;
+ if n !~ '^RWB-[0-9]{12}$' or v is distinct from public.rw_catalog_batch_issue_v1(t,b,a,r,'template','{}') then raise exception 'RW_BATCH_ISSUE_REPLAY';end if;
  begin perform public.rw_catalog_batch_import_v1(t,b,a,n,jsonb_build_array(x,x));raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_DUPLICATE_SKU' then raise;end if;end;
  if exists(select 1 from public.products where tenant_id=t and branch_id=b and sku='BATCH-0001') or jsonb_array_length(public.rw_catalog_batch_lookup_v1(t,b,a,n)->'productIds')<>0 then raise exception 'RW_BATCH_PARTIAL';end if;
  v:=public.rw_catalog_batch_import_v1(t,b,a,n,jsonb_build_array(x));
