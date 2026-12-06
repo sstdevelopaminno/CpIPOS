@@ -28,7 +28,7 @@ export default async function PosSalesListPage({searchParams}:{searchParams?:Pro
     return <RecyclingSalesListPageContent scope={posMenuScope} search={options}/>;
   }
   // A CUSTOM Optical contract can read its basic bill history without buying
-  // advanced_sales_reports. Never grant report exports or bill mutations here.
+  // advanced_sales_reports. Keep exports gated and use only dedicated scoped Optical actions.
   // Optical stores that explicitly purchased advanced reports keep the full
   // existing reporting page; the read-only alternative is for basic contracts.
   const basicOptical = await requireOpticalRetailEntitlement(posMenuScope.session.tenant_id) &&
@@ -45,7 +45,7 @@ export default async function PosSalesListPage({searchParams}:{searchParams?:Pro
       platformRole: "tenant_user"
     });
     return <PosOpticalBasicSalesHistory lang={lang} initialRecords={history.records}
-      initialBranches={history.branchOptions} />;
+      initialBranches={history.branchOptions} canManage={branchRole==="owner"||branchRole==="manager"} currentBranchId={posMenuScope.session.branch_id} />;
   }
   const scope = await requirePosPagePermission("sales:list:view");
   const lang = await getCurrentLanguage();
