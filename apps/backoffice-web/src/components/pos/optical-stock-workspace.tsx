@@ -70,8 +70,8 @@ function checkRows(rows:Draft[],currency:SalesCurrencyCode){
   }
   return "";
 }
-export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,canManage,lang,showInactive}:{
-  rows:OpticalRow[];branch:string;branchId:string;branches:{id:string;name:string}[];currency:SalesCurrencyCode;canManage:boolean;lang:Language;showInactive:boolean
+export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranches,currency,canManage,lang,showInactive}:{
+  rows:OpticalRow[];branch:string;branchId:string;branches:{id:string;name:string}[];manageBranches:{id:string;name:string}[];currency:SalesCurrencyCode;canManage:boolean;lang:Language;showInactive:boolean
 }){
   const T=(thai:string)=>opticalStockText(lang,thai);
   const [search,setSearch]=useState(""),[filter,setFilter]=useState("all"),[stock,setStock]=useState("all");
@@ -258,7 +258,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
       return catalog;
     });
     const body=modal==="delete"?{id:selected?.id,branch_id:branchId}
-      :modal==="edit"?(linkedEdit?{id:selected?.id,edit_fields:"general",item:{name:draft.name,sku:draft.sku,unit:draft.unit,note:draft.note},branch_id:branchId}:{id:selected?.id,item:draft,branch_id:branchId}):{items:catalogItems,branch_id:destination};
+      :modal==="edit"?(linkedEdit?{id:selected?.id,edit_fields:"general",item:{name:draft.name,sku:draft.sku,note:draft.note},branch_id:branchId}:{id:selected?.id,item:draft,branch_id:branchId}):{items:catalogItems,branch_id:destination};
     try{
       const res=await fetch("/api/pos/optical/catalog",{method,credentials:"same-origin",
         headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store"});
@@ -570,7 +570,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
           </p>:null}
           {(modal==="add"||modal==="bulk")?<label className="mb-4 block text-sm font-bold">{T("เลือกสาขาที่ต้องการลงสินค้า")}
             <select value={targetBranchId} className={field+" mt-2"} onChange={e=>setTargetBranchId(e.target.value)}>
-              {branches.map(option=><option key={option.id} value={option.id}>{option.name}</option>)}
+              {manageBranches.map(option=><option key={option.id} value={option.id}>{option.name}</option>)}
             </select></label>:null}
           {(modal==="add"||modal==="edit")?<div className="grid gap-3 sm:grid-cols-2">
             <label className="sm:col-span-2 text-sm font-semibold">{T("ชื่อสินค้า *")}
@@ -620,7 +620,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
                 step={currency==="LAK"?"1":"0.01"} onChange={e=>change("price",e.target.value)}/>
             </label>
             <label className="text-sm font-semibold">{T("หน่วย")}
-              <input className={field+" mt-1"} value={draft.unit} maxLength={30} onChange={e=>change("unit",e.target.value)}/>
+              <input className={field+" mt-1"} disabled={linkedEdit} value={draft.unit} maxLength={30} onChange={e=>change("unit",e.target.value)}/>
             </label>
             {modal==="add"?<label className="sm:col-span-2 text-sm font-semibold">
               {T("จำนวนรับเข้าเริ่มต้น (จะเปิดหน้าต่างยืนยันสต๊อกแยก)")}

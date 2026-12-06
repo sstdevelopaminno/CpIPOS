@@ -8,7 +8,7 @@ import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 import { requireOpticalRetailEntitlement } from "@/lib/server/optical-entitlement";
 import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
 import { collectPagedShiftRows } from "@/lib/pos-shift-query-pagination";
-import {getOpticalBranchScope,verifyOpticalBranch} from "@/lib/server/optical-stock-branch-scope";
+import {getOpticalBranchScope,getOpticalManageBranchScope,verifyOpticalBranch} from "@/lib/server/optical-stock-branch-scope";
 
 /**
  * Optical-specific catalog writes only. Stock quantities / inventory movements
@@ -76,6 +76,7 @@ async function context(request:Request,requestedBranchId?:string|null) {
   if(role!=="owner"&&role!=="manager") {
     throw new PosGuardError("optical_catalog_role_forbidden","Only an owner or manager can change Optical products.",403);
   }
+  verifyOpticalBranch(branchId,await getOpticalManageBranchScope(scope,branches));
   const currency=await getTenantPosCurrencyCode(scope.session.tenant_id);
   return {scope,branchId,currency,db:getSupabaseServiceClient()};
 }
@@ -166,15 +167,15 @@ export async function PATCH(request:Request){
     // from a disabled or stale client form.
     if(body.edit_fields==="general"){
       const input=body.item;
-      if(Object.keys(input).some(k=>!["name","sku","unit","note"].includes(k)))
+      if(Object.keys(input).some(k=>!["name","sku","note"].includes(k)))
         return response("optical_catalog_invalid","Only general details can be edited here.",422);
-      const name=safe(input.name,180),sku=safe(input.sku,90),unit=safe(input.unit,30)||"ชิ้น",note=safe(input.note,500);
+      const name=safe(input.name,180),sku=safe(input.sku,90),note=safe(input.note,500);
       if(!name||!sku||!/^([^\s,;()]){1,90}$/.test(sku))
         return response("optical_catalog_required","ชื่อสินค้า และ SKU / บาร์โค้ด จำเป็นต้องกรอก",422);
       if(await skuTaken(ctx,[sku],product.id))
         return response("optical_catalog_sku_duplicate","SKU / บาร์โค้ด ซ้ำภายในสาขา",409);
       const metadata=product.metadata&&typeof product.metadata==="object"?product.metadata:{};
-      const query=ctx.db.from("products").update({name,sku,sell_unit:unit,
+      const query=ctx.db.from("products").update({name,sku,
         metadata:{...metadata,optical_note:note},updated_at:new Date().toISOString()})
         .eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id)
         .eq("branch_id",ctx.branchId).is("deleted_at",null);

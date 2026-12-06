@@ -10,7 +10,7 @@ import {getCurrentLanguage} from "@/lib/i18n";
 import { PosBackButton } from "@/components/pos-preview/pos-back-button";
 import { OpticalStockWorkspace } from "@/components/pos/optical-stock-workspace";
 import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
-import {getOpticalBranchScope,verifyOpticalBranch} from "@/lib/server/optical-stock-branch-scope";
+import {getOpticalBranchScope,getOpticalManageBranchScope,verifyOpticalBranch} from "@/lib/server/optical-stock-branch-scope";
 
 export const dynamic="force-dynamic";
 
@@ -117,9 +117,10 @@ export default async function CustomModeStockPage({searchParams}:{searchParams?:
       // Do not display quantity or price under a different store currency.
       return {...row,opticalBin:bin?.currency_code===currency?bin:null};
     });
+    const manageBranches=await getOpticalManageBranchScope(scope,branches);
     return <OpticalStockWorkspace rows={enriched}
       branch={branch?.name??"สาขาที่ได้รับสิทธิ์"} branchId={branchId} branches={branches} currency={currency}
-      canManage={["owner","manager"].includes(String(scope.session.role??"").toLowerCase())} lang={lang}
+      canManage={manageBranches.some(b=>b.id===branchId)} manageBranches={manageBranches} lang={lang}
       showInactive={showInactive}/>;
   }
   const low=mapped.filter(x=>x.available===1).length;

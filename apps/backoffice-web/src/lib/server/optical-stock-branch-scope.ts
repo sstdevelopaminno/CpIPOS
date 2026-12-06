@@ -37,3 +37,15 @@ export function verifyOpticalBranch(branchId:string,options:OpticalBranch[]){
    throw new PosGuardError("optical_branch_forbidden","คุณไม่ได้รับสิทธิ์สาขานี้",403);
  return branchId;
 }
+
+/** Read membership does not grant manager authority in another branch. */
+export async function getOpticalManageBranchScope(scope:PosSessionScope,branches:OpticalBranch[]):Promise<OpticalBranch[]>{
+  const role=String(scope.session.role??"").toLowerCase();
+  if(role!=="owner"&&role!=="manager")return [];
+  const {data,error}=await getSupabaseServiceClient().from("user_branch_roles").select("branch_id")
+    .eq("tenant_id",scope.session.tenant_id).eq("user_id",scope.session.user_id).in("role",["owner","manager"]);
+  if(error)throw new PosGuardError("optical_branch_lookup_failed","ไม่สามารถตรวจสอบสิทธิ์จัดการสาขาได้",503);
+  const allowed=new Set((data??[]).map(row=>String(row.branch_id)));
+  allowed.add(scope.session.branch_id);
+  return branches.filter(row=>allowed.has(row.id));
+}

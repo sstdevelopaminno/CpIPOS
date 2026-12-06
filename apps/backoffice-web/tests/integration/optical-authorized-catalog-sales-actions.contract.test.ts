@@ -5,10 +5,12 @@ describe("Optical scoped management actions",()=>{
  it("uses a narrow general edit without rewriting linked stock fields",()=>{
    const api=load("app/api/pos/optical/catalog/route.ts");
    const narrow=api.split('if(body.edit_fields==="general")')[1].split("const item=parseItem")[0];
-   expect(narrow).toContain('["name","sku","unit","note"]');
+   expect(narrow).toContain('["name","sku","note"]');
    expect(narrow).toContain('eq("branch_id",ctx.branchId)');
    expect(narrow).toContain('eq("updated_at",product.updated_at)');
    expect(narrow).not.toContain("price:");
+   expect(narrow).not.toContain("sell_unit");
+   expect(api).toContain("getOpticalManageBranchScope(scope,branches)");
    expect(narrow).not.toContain("optical_stock_bins");
    const ui=load("components/pos/optical-stock-workspace.tsx");
    expect(ui).toContain('edit_fields:"general"');
