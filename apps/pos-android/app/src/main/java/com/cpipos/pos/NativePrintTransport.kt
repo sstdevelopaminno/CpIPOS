@@ -70,19 +70,23 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optBoolean("android_thermal_compatibility", true) &&
             job.metadata.optString("command", "").trim().lowercase() != "open_cash_drawer" &&
             job.payloadText.trim() != "OPEN_CASH_DRAWER"
-        val framed = BuildConfig.VERSION_NAME == "1.0.31" && compatibility && job.metadata.optString("payload_html", "").isNotBlank() &&
+        val framed = (BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32") && compatibility && job.metadata.optString("payload_html", "").isNotBlank() &&
             resolveHtmlPaperWidth(intOrNull(job.metadata, "paper_width_mm"),intOrNull(job.metadata, "html_paper_width_mm"),job.printer.paperWidthMm)==80
-        val payload = buildPayload(job, compatibility, framed)
+        // Only this supervised QA build and the named 80mm Bluetooth profile get the new finishing sequence.
+        val finishingPilot = framed && ThermalCompatibility.useSeparateFinishing(
+            BuildConfig.VERSION_NAME, job.printer.metadata.optString("bluetooth_name", "").trim()
+        )
+        val payload = buildPayload(job, compatibility, framed, finishingPilot)
         if (framed) try {
             // Reserve time for connect, pacing and ACK; reject oversized pilot jobs before I/O.
-            require(ThermalCompatibility.rasterFrameEnds(payload).size <= 900)
+            require(ThermalCompatibility.rasterFrameEnds(payload, finishingPilot).size <= 900)
         } catch (error: IllegalArgumentException) {
             throw NativePrintException("thermal_raster_invalid", false, "Invalid framed raster; no bytes sent", error)
         }
         return when {
             job.printer.connectionType == "NETWORK_ESC_POS" || mode == "lan" -> printLan(job.printer, payload)
             job.printer.connectionType == "LOCAL_BRIDGE" || mode == "usb" -> printUsb(job.printer, payload)
-            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed)
+            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot)
             else -> throw NativePrintException(
                 "unsupported_transport",
                 false,
@@ -91,7 +95,7 @@ internal class NativePrintTransport(context: Context) {
         }
     }
 
-    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean): ByteArray {
+    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean, finishingPilot: Boolean): ByteArray {
         val command = job.metadata.optString("command", "").trim().lowercase()
         if (command == "open_cash_drawer" || job.payloadText.trim() == "OPEN_CASH_DRAWER") {
             val pin = job.metadata.optInt("drawer_kick_pin", 0).coerceIn(0, 1)
@@ -120,7 +124,15 @@ internal class NativePrintTransport(context: Context) {
             val raster = htmlRasterizer.render(html, paperWidthMm, centered)
             if (compatibility && centered) {
                 return try {
-                    ThermalCompatibility.finishRaster(raster, cutSuffix(profile), framedPilot)
+                    ThermalCompatibility.finishRaster(
+                        raster,
+                        if (finishingPilot) ThermalCompatibility.separateFinishingSuffix(
+                            profile.optBoolean("auto_cut", false),
+                            profile.optString("cut_mode", "full"),
+                            profile.optString("cut_command_variant", "legacy")
+                        ) else cutSuffix(profile),
+                        framedPilot
+                    )
                 } catch (error: IllegalArgumentException) {
                     throw NativePrintException("thermal_raster_invalid", false, "Raster framing or cutter profile invalid; no bytes sent", error)
                 }
@@ -387,7 +399,7 @@ internal class NativePrintTransport(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean): NativePrintResult {
+    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean): NativePrintResult {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -433,7 +445,8 @@ internal class NativePrintTransport(context: Context) {
                 socket.connect()
                 socket.outputStream.use { output ->
                     writeStarted.set(true)
-                    if (framed) ThermalCompatibility.writeFramedRaster(output, payload)
+                    if (finishingPilot) ThermalCompatibility.writeSeparateFinishingRaster(output, payload)
+                    else if (framed) ThermalCompatibility.writeFramedRaster(output, payload)
                     else if (compatibility) ThermalCompatibility.writePaced(output, payload)
                     else {
                         output.write(payload)

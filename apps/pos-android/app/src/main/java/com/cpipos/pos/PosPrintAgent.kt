@@ -162,7 +162,7 @@ class PosPrintAgent(
         sendHeartbeatIfDue(key)
 
         // This supervised pilot processes one job per lease to reserve time for raster, transport and ACK.
-        val framedPilot = BuildConfig.VERSION_NAME == "1.0.31"
+        val framedPilot = BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32"
         val claim = postJson(
             url = "${BuildConfig.CPIPOS_API_BASE_URL}/api/print-agent/v1/jobs/claim",
             body = JSONObject()
