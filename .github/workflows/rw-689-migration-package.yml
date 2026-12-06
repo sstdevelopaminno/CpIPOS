@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/package-rw-689-migrations.sh'
+      - 'docs/sql/tests/run-rw-689-migration-rehearsal.sh'
       - 'supabase/migrations/*_rw_catalog_batch_registry_v1.sql'
       - 'supabase/migrations/*_rw_transfer_receipt_enum_v1.sql'
       - 'supabase/migrations/*_rw_live_transfer_execution_v1.sql'
@@ -49,3 +50,33 @@ jobs:
           print('RW_689_EXACT_MIGRATION_PACKAGING_PASS')
           for p in [paths[0],e,paths[1]]: print(p)
           PY
+
+  install-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: rw_warehouse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_warehouse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: rw_warehouse_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Apply registered files and verify existing data and inactive gates
+        run: bash docs/sql/tests/run-rw-689-migration-rehearsal.sh
