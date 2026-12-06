@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'docs/sql/release/rw-inventory-*.sql'
+      - 'scripts/package-rw-690-migrations.sh'
       - 'docs/sql/release/rw-warehouse-staff-*.sql'
       - 'docs/sql/tests/rw-inventory-session-assertions.sql'
       - '.github/workflows/rw-inventory-session-rehearsal.yml'
@@ -42,4 +43,10 @@ jobs:
         run: |
           test "$PGHOST" = 127.0.0.1
           test "$PGDATABASE" = rw_warehouse_test
-          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/rw-inventory-session-assertions.sql
+          bash scripts/package-rw-690-migrations.sh
+          enum=(supabase/migrations/*_rw_warehouse_staff_role_v1.sql)
+          bundle=(supabase/migrations/*_rw_inventory_session_and_stock_v1.sql)
+          test "${#enum[@]}" = 1
+          test "${#bundle[@]}" = 1
+          psql -X -v ON_ERROR_STOP=1 -v enum_file="${enum[0]}" -v bundle_file="${bundle[0]}" -f docs/sql/tests/rw-inventory-session-assertions.sql
+          echo RW_690_EXACT_GENERATED_MIGRATION_REHEARSAL_PASS
