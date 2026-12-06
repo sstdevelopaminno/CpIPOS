@@ -571,7 +571,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosPrintAgent.kt",
-      "blob": "81370af9094daf45342d3a1ba6c3d59b299c9952"
+      "blob": "a12068b8fd3a265fffa86305fc5d8732977b9b5a"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",

@@ -59,3 +59,5 @@ describe("Android Modern print stability release and native print contract", () 
     expect(mdmWorkflow).toContain('ANDROID_RUNTIME_VERSION_CODE: "32"');
   });
 });
+
+it("bounds the supervised 1.0.31 pilot to one leased print job",()=>{expect(printAgent).toContain('val framedPilot = BuildConfig.VERSION_NAME == "1.0.31"');expect(printAgent).toContain('.put("limit", if (framedPilot) 1 else 3)');expect(printAgent).toContain('.put("lease_seconds", if (framedPilot) 90 else 60)');const pilot=src(".github/workflows/build-android-tablet-1031-framed-thermal-qa.yml");expect(pilot).toContain('ANDROID_RUNTIME_VERSION_CODE: "40"');expect(pilot).toContain('android-runtime-modern-1.0.31-framed-thermal-qa1');expect(pilot).toContain('--prerelease');expect(pilot).toContain("APK certificate mismatch");});
