@@ -19,7 +19,7 @@ type Kind="frame"|"lens"|"accessory";
 type Draft={name:string;sku:string;kind:Kind;price:string;unit:string;note:string;
   brand:string;model:string;color:string;frame_size:string;lens_name:string;
   lens_index:string;lens_sph:string;lens_cyl:string;lens_axis:string;initial_quantity?:string};
-type Modal=null|"price"|"add"|"bulk"|"edit"|"delete"|"visibility"|"sku"|"media"|"best"|"adjust"|"scan"|"summary";
+type Modal=null|"spec"|"price"|"add"|"bulk"|"edit"|"delete"|"visibility"|"sku"|"media"|"best"|"adjust"|"scan"|"summary";
 const types:Record<Kind,string>={frame:"กรอบแว่น",lens:"เลนส์",accessory:"อุปกรณ์เสริม"};
 const blank=():Draft=>({name:"",sku:"",kind:"frame",price:"",unit:"ชิ้น",note:"",
   brand:"",model:"",color:"",frame_size:"",lens_name:"",lens_index:"",lens_sph:"",lens_cyl:"",lens_axis:"",initial_quantity:""});
@@ -145,8 +145,8 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
     if(m==="scan")setScanSku("");
     if(m==="add"){setDraft({...blank(),kind:tab});setInitialReceiveQuantity("");setNewProductCreated(false);}
     if(m==="add"||m==="bulk")setTargetBranchId(branchId);
-    if((m==="edit"||m==="price")&&r)setDraft(forEdit(r));
-    if(m==="price")setPriceReason("");
+    if((m==="edit"||m==="price"||m==="spec")&&r){const d=forEdit(r);if(m==="spec"&&d.kind!=="lens"){d.lens_name="";d.lens_index="";d.lens_sph="";d.lens_cyl="";d.lens_axis="";}setDraft(d);}
+    if(m==="price"||m==="spec")setPriceReason("");
     if(m==="bulk"){
       setNewProductCreated(false);setPendingBulkReceipts([]);setBulkReceiptTotal(0);
       setBulk([blank(),blank(),blank()].map(row=>({...row,kind:tab})));
@@ -241,11 +241,11 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
   async function savePrice(){
     if(!canManage||!atomicPriceEnabled||busy||!selected?.opticalBin||!selected.updated_at||!selected.opticalBin.updated_at)return;
     const price=Number(draft.price),reason=priceReason.trim();
-    if(!draft.price.trim()||!Number.isSafeInteger(price)||price<0||price>999999999||reason.length<3||reason.length>300){setError(tr("กรอกราคา LAK จำนวนเต็มและเหตุผล 3–300 ตัวอักษร","Enter a whole LAK price and a 3–300 character reason","ປ້ອນລາຄາກີບເປັນຈຳນວນເຕັມ ແລະ ເຫດຜົນ"));return;}
+    if((modal==="price"&&(!draft.price.trim()||!Number.isSafeInteger(price)||price<0||price>999999999))||reason.length<3||reason.length>300){setError(tr("กรอกราคา LAK จำนวนเต็มและเหตุผล 3–300 ตัวอักษร","Enter a whole LAK price and a 3–300 character reason","ປ້ອນລາຄາກີບເປັນຈຳນວນເຕັມ ແລະ ເຫດຜົນ"));return;}
     setBusy(true);setError("");
     const c=new AbortController(),timeout=window.setTimeout(()=>c.abort(),12000);
     try{
-      const res=await fetch("/api/pos/optical/catalog",{method:"PATCH",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},signal:c.signal,body:JSON.stringify({id:selected.id,branch_id:branchId,edit_fields:"price",item:{price},expected_product_at:selected.updated_at,expected_bin_at:selected.opticalBin.updated_at,reason})});
+      const res=await fetch("/api/pos/optical/catalog",{method:"PATCH",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},signal:c.signal,body:JSON.stringify({id:selected.id,branch_id:branchId,edit_fields:modal==="spec"?"specification":"price",item:modal==="spec"?{unit:draft.unit,brand:draft.brand,model:draft.model,color:draft.color,frame_size:draft.frame_size,lens_name:draft.lens_name,lens_index:draft.lens_index,lens_sph:draft.lens_sph,lens_cyl:draft.lens_cyl,lens_axis:draft.lens_axis}:{price},expected_product_at:selected.updated_at,expected_bin_at:selected.opticalBin.updated_at,reason})});
       const body=await res.json() as {data?:{updated:boolean};error?:{message?:string}};
       if(!res.ok||body.data?.updated!==true)throw Error(body.error?.message??"Price change not confirmed");
       window.location.assign("/preview/pos/stock/custom?branch_id="+encodeURIComponent(branchId)+(showInactive?"&show_inactive=1":""));
@@ -253,7 +253,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
   }
   async function save(){
     if(!canManage||!modal||busy)return;
-    if(modal==="price"){await savePrice();return;}
+    if(modal==="price"||modal==="spec"){await savePrice();return;}
     if(modal==="visibility"){if(selected)await changeSaleVisibility(selected,selected.is_active?"archive":"restore");return;}
     if(modal==="sku"||modal==="media"||modal==="best"||modal==="adjust"||modal==="scan"||modal==="summary")return;
     const items=modal==="bulk"?bulk:[draft];
@@ -429,6 +429,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
               <button type="button" className="min-h-11 rounded-lg border border-blue-200 px-3 py-2 text-xs text-blue-700 disabled:opacity-40"
                 onClick={()=>show("edit",row)}>{T("แก้ไข")}</button>
               {atomicPriceEnabled&&row.is_active&&row.opticalBin&&row.updated_at&&row.opticalBin.updated_at?<button type="button" className="min-h-11 rounded-lg border border-blue-300 px-2 text-xs text-blue-800" onClick={()=>show("price",row)}>{tr("แก้ราคาขาย","Edit sale price","ແກ້ລາຄາຂາຍ")}</button>:null}
+              {atomicPriceEnabled&&row.is_active&&row.opticalBin&&row.updated_at&&row.opticalBin.updated_at?<button type="button" className="min-h-11 rounded border border-blue-300 px-2 text-xs" onClick={()=>show("spec",row)}>{tr("แก้รายละเอียด/หน่วย","Edit specifications / unit","ແກ້ລາຍລະອຽດ")}</button>:null}
               <button type="button" disabled={!row.is_active} className="min-h-11 rounded-lg border border-emerald-300 px-2 py-2 text-xs text-emerald-800 disabled:opacity-40"
                 onClick={()=>openStockAdjustment(row.sku??"")}>{T("+/- สต๊อก")}</button>
               <button type="button" className="min-h-11 rounded-lg border border-amber-300 px-2 py-2 text-xs text-amber-900"
@@ -459,11 +460,15 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
         className={"flex max-h-[92dvh] min-h-0 w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl "+(modal==="bulk"||modal==="media"?"max-w-6xl":"max-w-xl")}>
         <header className="flex justify-between gap-3 border-b border-slate-200 p-5">
           <div><h2 id="optical-modal-title" className="text-lg font-extrabold">
-            {modal==="price"?tr("แก้ราคาขาย","Edit sale price","ແກ້ລາຄາຂາຍ"):T(modal==="add"?"เพิ่มสินค้า":modal==="edit"?"แก้ไขสินค้า":modal==="bulk"?"สร้างสินค้าหลายรายการ":modal==="sku"?"SKU / บาร์โค้ด":modal==="media"?"จัดการรูปสินค้า":modal==="best"?"สินค้าขายดี 30 วันย้อนหลัง":modal==="scan"?"สแกนบาร์โค้ดเพื่อเพิ่ม/ลดสต๊อก":modal==="summary"?"สรุปจำนวนสินค้าในสต๊อก":modal==="adjust"?"รับเข้า / เบิกออกสต๊อก Optical":modal==="visibility"?(selected?.is_active?"หยุดขาย":"เปิดขายอีกครั้ง"):"ยืนยันการลบสินค้า")}
+            {modal==="spec"?tr("แก้รายละเอียด/หน่วย","Edit specifications / unit","ແກ້ລາຍລະອຽດ"):modal==="price"?tr("แก้ราคาขาย","Edit sale price","ແກ້ລາຄາຂາຍ"):T(modal==="add"?"เพิ่มสินค้า":modal==="edit"?"แก้ไขสินค้า":modal==="bulk"?"สร้างสินค้าหลายรายการ":modal==="sku"?"SKU / บาร์โค้ด":modal==="media"?"จัดการรูปสินค้า":modal==="best"?"สินค้าขายดี 30 วันย้อนหลัง":modal==="scan"?"สแกนบาร์โค้ดเพื่อเพิ่ม/ลดสต๊อก":modal==="summary"?"สรุปจำนวนสินค้าในสต๊อก":modal==="adjust"?"รับเข้า / เบิกออกสต๊อก Optical":modal==="visibility"?(selected?.is_active?"หยุดขาย":"เปิดขายอีกครั้ง"):"ยืนยันการลบสินค้า")}
           </h2>{modal!=="delete"&&modal!=="sku"&&modal!=="media"&&modal!=="best"&&modal!=="adjust"&&modal!=="scan"&&modal!=="summary"?<p className="mt-1 text-xs text-slate-500">{T("กรอกหรือสแกนบาร์โค้ดได้ · การสร้าง/แก้สินค้าไม่ใช่การรับสต๊อก · ต้องบันทึกจำนวนรับเข้าแยกด้วยรายการตรวจสอบ")}</p>:null}</div>
           <button aria-label={T("ปิด")} disabled={busy} className="px-2 text-xl" onClick={close}>×</button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
+          {modal==="spec"?<div className="space-y-3"><strong>{selected?.name}</strong><p className="text-sm text-slate-600">{tr("แก้ข้อมูลให้ตรงกับสินค้าจริง ไม่เปลี่ยนประเภทหรือจำนวน หน่วยเปลี่ยนได้เฉพาะ SKU ไม่มีสต๊อกและประวัติ","Correct product details only. Unit changes require zero stock and no transaction history.","ແກ້ລາຍລະອຽດສິນຄ້າ; ບໍ່ປ່ຽນຈຳນວນ")}</p><label className="block">{tr("หน่วย","Unit","ຫົວໜ່ວຍ")}<input className={field} maxLength={30} value={draft.unit} onChange={e=>change("unit",e.target.value)}/></label>
+            {([{key:"brand",label:"Brand / ຍີ່ຫໍ້"},{key:"model",label:"Model / ລຸ້ນ"},{key:"color",label:"Color / ສີ"},{key:"frame_size",label:"Frame size"}] as const).map(f=><label key={f.key} className="block">{f.label}<input className={field} maxLength={120} value={draft[f.key]} onChange={e=>change(f.key,e.target.value)}/></label>)}
+            {draft.kind==="lens"?<>{(["lens_name","lens_index","lens_sph","lens_cyl","lens_axis"] as const).map(k=><label className="block" key={k}>{k.replace("lens_","").toUpperCase()}<input className={field} value={draft[k]} onChange={e=>change(k,e.target.value)}/></label>)}</>:null}
+            <label className="block">{tr("เหตุผล","Reason","ເຫດຜົນ")}<textarea className={field} maxLength={300} value={priceReason} onChange={e=>setPriceReason(e.target.value)}/></label></div>:null}
           {modal==="price"?<div className="space-y-3"><strong>{selected?.name}</strong><p className="text-sm text-slate-600">{tr("เปลี่ยนราคาขายสำหรับรายการใหม่เท่านั้น ไม่แก้ไขบิลเก่า หากมีจองหรือบิลค้างระบบจะปฏิเสธ","New sales only. Existing bills stay unchanged. Reservations or pending bills block editing.","ລາຄາໃໝ່ສຳລັບການຂາຍໃໝ່; ບິນເກົ່າບໍ່ປ່ຽນ")}</p><label className="block">{tr("ราคาใหม่ (LAK)","New price (LAK)","ລາຄາໃໝ່ (LAK)")}<input className={field} type="number" min={0} step={1} value={draft.price} onChange={e=>change("price",e.target.value)}/></label><label className="block">{tr("เหตุผล","Reason","ເຫດຜົນ")}<textarea className={field} maxLength={300} value={priceReason} onChange={e=>setPriceReason(e.target.value)}/></label></div>:null}
           {modal==="scan"?<div className="space-y-4">
             <p className="text-sm text-slate-600">{T("ใช้เครื่องยิงบาร์โค้ดหรือพิมพ์ SKU แล้วกด Enter จากนั้นยืนยันการรับเข้า/เบิกออกในขั้นตอนถัดไป")}</p>

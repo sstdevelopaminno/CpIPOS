@@ -32,7 +32,7 @@ describe("Optical stock receive / issue audited workflow (staged only)",()=>{
   expect(sql).toContain("alter table public.optical_stock_adjustments enable row level security");
  });
  it("barcode scanner opens a popup; adjustments require user confirmation",()=>{
-  expect(ui).toContain('type Modal=null|"price"|"add"|"bulk"|"edit"|"delete"|"visibility"|"sku"|"media"|"best"|"adjust"|"scan"|"summary"');
+  expect(ui).toContain('type Modal=null|"spec"|"price"|"add"|"bulk"|"edit"|"delete"|"visibility"|"sku"|"media"|"best"|"adjust"|"scan"|"summary"');
   expect(ui).toContain("handleBarcodeScan()");
   expect(ui).toContain('onClick={()=>openStockAdjustment(row.sku??"")}');
   expect(ui).toContain("saveStockAdjustment()");

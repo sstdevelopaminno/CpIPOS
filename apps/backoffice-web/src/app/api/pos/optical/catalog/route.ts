@@ -163,6 +163,32 @@ export async function PATCH(request:Request){
     const product=await findProduct(ctx,String(body?.id??""));
     if(!product)return response("optical_catalog_not_found","ไม่พบสินค้า Optical ในสาขานี้",404);
     if(!body?.item)return response("optical_catalog_invalid","ข้อมูลสินค้าไม่ครบ",422);
+    if(body.edit_fields==="specification"){
+      if(process.env.OPTICAL_ATOMIC_PRICE_EDIT_ENABLED!=="true"||ctx.currency!=="LAK")
+        return response("optical_spec_not_released","Atomic specification editing is not enabled.",403);
+      const keys=["unit","brand","model","color","frame_size","lens_name","lens_index","lens_sph","lens_cyl","lens_axis"];
+      const reason=typeof body.reason==="string"?body.reason.trim():"";
+      const version=(v:unknown)=>typeof v==="string"&&v.length<=64&&Number.isFinite(Date.parse(v));
+      if(Object.keys(body.item).some(k=>!keys.includes(k))||keys.some(k=>!Object.prototype.hasOwnProperty.call(body.item,k))||
+        !version(body.expected_product_at)||!version(body.expected_bin_at)||reason.length<3||reason.length>300)
+        return response("optical_spec_invalid","Invalid specification, reason or stock versions.",422);
+      const item=parseItem({...body.item,name:product.name,sku:product.sku,kind:product.metadata?.optical_kind,price:product.price},ctx.currency);
+      const {unit,brand,model,color,frame_size,lens_name,lens_index,lens_sph,lens_cyl,lens_axis}=item;
+      const {data,error}=await ctx.db.rpc("optical_edit_linked_specification_v1",{
+        p_tenant_id:ctx.scope.session.tenant_id,p_branch_id:ctx.branchId,p_actor:ctx.scope.session.user_id,p_product_id:product.id,
+        p_expected_product_at:body.expected_product_at!,p_expected_bin_at:body.expected_bin_at!,
+        p_fields:{unit,brand,model,color,frame_size,lens_name,lens_index,lens_sph,lens_cyl,lens_axis},p_reason:reason});
+      if(error){
+        const msg=error.message??"";
+        if(msg.includes("FORBIDDEN"))return response("optical_spec_forbidden","Store owner or manager permission required.",403);
+        if(msg.includes("OPTICAL_SPEC_UNIT_HISTORY"))return response("optical_spec_unit_history","Cannot change unit for stock or a SKU with transaction history.",409);
+        if(msg.includes("CONFLICT"))return response("optical_spec_conflict","Stock or bill changed. Refresh first.",409);
+        if(msg.includes("OPTICAL_SPEC_INVALID"))return response("optical_spec_invalid","Invalid specification.",422);
+        return response("optical_spec_unavailable","Specification change not confirmed. Refresh before retrying.",503);
+      }
+      if(data!==true)return response("optical_spec_unavailable","Specification change not confirmed.",503);
+      return NextResponse.json({data:{updated:true},error:null});
+    }
     if(body.edit_fields==="price"){
       if(process.env.OPTICAL_ATOMIC_PRICE_EDIT_ENABLED!=="true"||ctx.currency!=="LAK")
         return response("optical_price_not_released","Atomic price editing is not enabled.",403);
