@@ -1,0 +1,10 @@
+{
+  "channel": "modern",
+  "version_name": "1.0.32",
+  "version_code": 41,
+  "package_name": "com.cpipos.pos",
+  "asset_name": "CpIPOS-Android-POS-1.0.32.apk",
+  "sha256": "dc1471141fb050622d580792026486e976db283e1fc42992b10f71ec9c98b0b2",
+  "signing_cert_sha256": "6be0a9aef346a5b47162c8928c5018a01d0e7d81b4eb177bf2fb89922dc2a27a",
+  "min_sdk": 26
+}
