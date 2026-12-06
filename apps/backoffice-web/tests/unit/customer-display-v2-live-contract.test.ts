@@ -72,7 +72,7 @@ describe("Customer Display V2 live integration contract", () => {
 
   it("publishes V2 state through a sales-authorized server-scoped endpoint without a new database contract", () => {
     expect(publisher).toContain('fetch("/api/pos/customer-display/v2/publish"');
-    expect(publisher).toContain("JSON.stringify({ payload })");
+    expect(publisher).toContain("JSON.stringify({ payload, source_scope:");
     expect(publisher).toContain("version: 2");
     expect(publisher).toContain("store_profile?.display_name");
     expect(publisher).toContain("store_profile?.logo_url");

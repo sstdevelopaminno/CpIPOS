@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { PosCustomerDisplayV2Screen, type CustomerDisplayV2ScreenState } from "@/components/pos/pos-customer-display-v2-screen";
 import { isCustomerDisplayPayloadFresh, subscribeCustomerDisplayUpdates, RECYCLING_DISPLAY_LEASE_MS, CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS, expireCustomerDisplayPaidState, type CustomerDisplayV2Payload } from "@/lib/customer-display-v2";
 import type { Language } from "@/lib/i18n";
+import {acceptCustomerDisplaySnapshot} from "@/lib/customer-display-sync";
 
 const DEVICE_TOKEN_KEY = "pos_customer_display_v2_device_token_v001";
 const DEVICE_CHANNEL_KEY = "pos_customer_display_v2_channel_v001";
@@ -125,6 +126,7 @@ export function PosCustomerDisplayV2Live({ lang }: { lang: Language }) {
     if (!deviceToken) return;
     let disposed = false;
     let inFlight = false;
+    let refreshRequested = false;
     let pending = false;
     let activeController: AbortController | null = null;
     let lastConfirmedAt = 0;
@@ -144,11 +146,12 @@ export function PosCustomerDisplayV2Live({ lang }: { lang: Language }) {
       const controller = new AbortController();
       activeController = controller;
       const timeout = window.setTimeout(() => controller.abort(), 4_000);
+      const forceRefresh=refreshRequested;refreshRequested=false;
       try {
         const response = await fetch(`/api/pos/customer-display?channel=${encodeURIComponent(channel)}`, {
           cache: "no-store",
           signal: controller.signal,
-          headers: { "x-customer-display-token": deviceToken }
+          headers: { "x-customer-display-token": deviceToken, ...(forceRefresh?{"x-customer-display-refresh":"1"}:{}) }
         });
         if (disposed) return;
         if (response.status === 401 || response.status === 403) {
@@ -167,7 +170,7 @@ export function PosCustomerDisplayV2Live({ lang }: { lang: Language }) {
         const next = body.data?.data?.payload as CustomerDisplayV2Payload | undefined;
         if (!next || next.version !== 2 || !isCustomerDisplayPayloadFresh(next)) { if (!disposed) setPayload(null); return; }
         const visible = expireCustomerDisplayPaidState(next);
-        if (!disposed) setPayload(previous => previous?.updated_at === visible.updated_at && previous.phase === visible.phase && previous.device_id === visible.device_id && previous.device_code === visible.device_code ? previous : visible);
+        if (!disposed) setPayload(previous => acceptCustomerDisplaySnapshot(previous,visible));
       } catch {
         onFailure();
       } finally {
@@ -179,7 +182,7 @@ export function PosCustomerDisplayV2Live({ lang }: { lang: Language }) {
     };
 
     const wake = () => { if (inFlight) pending = true; else void sync(); };
-    const unsubscribe = subscribeCustomerDisplayUpdates(updatedChannel => { if (updatedChannel === channel) wake(); });
+    const unsubscribe = subscribeCustomerDisplayUpdates(updatedChannel => { if (updatedChannel === channel) {refreshRequested=true;wake();} });
     window.addEventListener('online', wake);
     window.addEventListener('focus', wake);
     void sync();

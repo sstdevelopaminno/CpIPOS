@@ -163,6 +163,7 @@ export async function GET(req: Request) {
     const { value: data, source: cacheSource } = await readThroughRuntimeCache<DisplayStateRow | null>({
       key: cacheKey,
       ttlMs: 500,
+      forceRefresh: req.headers.get("x-customer-display-refresh")==="1",
       staleIfErrorMs: 5000,
       loader: async () => {
         const { data: row, error } = await supabase
@@ -188,6 +189,7 @@ export async function GET(req: Request) {
       scope: scope.source,
       data
     });
+    response.headers.set("Cache-Control","private, no-store");
     response.headers.set("x-pos-customer-display-cache", cacheSource);
     response.headers.set("x-pos-customer-display-ms", String(Date.now() - startedAt));
     return response;

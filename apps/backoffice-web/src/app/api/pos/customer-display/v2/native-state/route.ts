@@ -1,5 +1,6 @@
 ﻿import { buildCustomerDisplayV2Channel } from "@/lib/customer-display-v2";
 import { cookies } from "next/headers";
+import {customerDisplayBrandingCookie,parseCustomerDisplayBranding} from "@/lib/customer-display-branding";
 import { customerDisplayOrientationCookie,parseCustomerDisplayOrientation } from "@/lib/customer-display-orientation";
 import { fail, ok } from "@/lib/http";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
@@ -27,7 +28,7 @@ function isSchemaMissingError(message: string) {
   );
 }
 
-export async function GET() {
+export async function GET(req?: Request) {
   const startedAt = Date.now();
   try {
     const scope = await requirePosSession();
@@ -55,6 +56,7 @@ export async function GET() {
     const { value: data, source } = await readThroughRuntimeCache<DisplayStateRow | null>({
       key: cacheKey,
       ttlMs: 500,
+      forceRefresh: req?.headers.get("x-customer-display-refresh")==="1",
       staleIfErrorMs: 5_000,
       loaderTimeoutMs: NATIVE_STATE_TIMEOUT_MS,
       timeoutCode: "customer_display_v2_native_query_timeout",
@@ -79,12 +81,15 @@ export async function GET() {
 
     const key=customerDisplayOrientationCookie({tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,id:deviceId,code:deviceCode});
     const orientation=key?parseCustomerDisplayOrientation((await cookies()).get(key)?.value):"auto";
+    const brandingKey=customerDisplayBrandingCookie({tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,id:deviceId,code:deviceCode});
+    const branding=brandingKey?parseCustomerDisplayBranding((await cookies()).get(brandingKey)?.value):"store";
+    const displayData=data&&branding==="system"?{...data,payload:{...data.payload,store_logo_url:null}}:data;
     const response = ok({
       orientation,
       channel,
       device_id: deviceId,
       device_code: deviceCode,
-      data
+      data:displayData
     });
     response.headers.set("Cache-Control","private, no-store");
     response.headers.set("x-pos-customer-display-cache", source);

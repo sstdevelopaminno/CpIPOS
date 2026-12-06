@@ -6,6 +6,7 @@ import { isCustomerDisplayPayloadFresh, subscribeCustomerDisplayUpdates, RECYCLI
 import { CustomerDisplayOrientationFrame } from "@/components/pos/customer-display-orientation-frame";
 import { parseCustomerDisplayOrientation,type CustomerDisplayOrientation } from "@/lib/customer-display-orientation";
 import type { Language } from "@/lib/i18n";
+import {acceptCustomerDisplaySnapshot} from "@/lib/customer-display-sync";
 import { shouldDisableNativeCustomerDisplayForDiagnostics, type NativeDisplayDiagnostics } from "@/lib/android-pos/native-device-policy";
 
 type NativeStateResponse = {
@@ -104,6 +105,7 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
 
     let disposed = false;
     let inFlight = false;
+    let refreshRequested = false;
     let timerId: number | null = null;
     let transientBackoffMs = HEALTHY_POLL_MS;
     let channel: string | undefined;
@@ -141,10 +143,12 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
       const controller = new AbortController();
       activeController = controller;
       const timeoutId = window.setTimeout(() => controller.abort(), NATIVE_STATE_CLIENT_TIMEOUT_MS);
+      const forceRefresh=refreshRequested;refreshRequested=false;
       try {
         const response = await fetch("/api/pos/customer-display/v2/native-state", {
           cache: "no-store",
           credentials: "same-origin",
+          headers: forceRefresh?{"x-customer-display-refresh":"1"}:undefined,
           signal: controller.signal
         });
 
@@ -181,7 +185,7 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
           return;
         }
         const visible = expireCustomerDisplayPaidState(next);
-        if (!disposed) setPayload(previous => previous?.updated_at === visible.updated_at && previous.phase === visible.phase && previous.device_id === visible.device_id && previous.device_code === visible.device_code ? previous : visible);
+        if (!disposed) setPayload(previous => acceptCustomerDisplaySnapshot(previous,visible));
       } catch {
         clearOnFailure();
         transientBackoffMs = Math.min(MAX_TRANSIENT_BACKOFF_MS, Math.max(2_000, transientBackoffMs * 2));
@@ -204,7 +208,7 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
     };
 
     const unsubscribe = subscribeCustomerDisplayUpdates(updatedChannel => {
-      if (channel && updatedChannel === channel) resumeImmediately();
+      if (channel && updatedChannel === channel) {refreshRequested=true;resumeImmediately();}
     });
     schedule(0);
     document.addEventListener("visibilitychange", resumeImmediately);
