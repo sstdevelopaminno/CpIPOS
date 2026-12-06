@@ -22,6 +22,7 @@ export async function POST(req:Request){
   if(admitted.error)return unavailable();
   const a=admitted.data;
   if(!a||!isInventoryBranch(a.tenantId)||!isInventoryBranch(a.userId)||!isInventoryRole(a.role)||typeof a.pinHash!=="string"||!/^\$2[aby]\$(?:10|11|12)\$[./A-Za-z0-9]{53}$/.test(a.pinHash))return denied();
+  if(a.role==="warehouse_staff"&&process.env.RW_WAREHOUSE_STAFF_ENABLED!=="true")return denied();
   if(!await bcrypt.compare(input.pin,a.pinHash))return denied();
   if(await getCustomPosStockUiMode(a.tenantId,{strictWrite:true})!=="retail_wholesale")return denied();
   const token=randomBytes(32).toString("base64url");
