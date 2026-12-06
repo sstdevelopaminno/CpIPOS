@@ -14,23 +14,23 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/customer-display/route.ts",
-      "blob": "da3507fd2b64dce3ab51a4e8455116a547d10698"
+      "blob": "fed92238afb9ced34d0d3aeada24c82e3491089b"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/customer-display/v2/native-state/route.ts",
-      "blob": "9bfd005a7a797549feb65707ac789b105c3c904f"
+      "blob": "27f7d13ad534e94ffa929ff651de6b5f369ae684"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/customer-display/v2/publish/route.ts",
-      "blob": "493b86a913a1c9e0a7d873de390f35d0c811c5f7"
+      "blob": "0063b60279c021a2e915448bac7144cc9b4e4fe7"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-live.tsx",
-      "blob": "0e448a9efe9c180746ab6c09b7d632c5637c1fd9"
+      "blob": "e13db5240bbfe82819968270d3360b70b5ef27ab"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-native.tsx",
-      "blob": "2d18e4ae0be56b3ecac72fb12aadc8bc56c13ff6"
+      "blob": "ae518de8600aac10b70fa74e3282715ef4d25423"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-payment-observer.tsx",
@@ -38,7 +38,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-publisher.tsx",
-      "blob": "fd837e35384c3ccbf74c7ff7f98038cd2e8447af"
+      "blob": "fcf384bac477b282049dc944229a7de0c7a881ec"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-screen.tsx",
@@ -106,7 +106,7 @@
     },
     {
       "path": "apps/backoffice-web/tests/unit/customer-display-v2-live-contract.test.ts",
-      "blob": "7aa2bd544822c25d6e37bd3065ec228c8d629dfd"
+      "blob": "0d3ab647aac18b838404859d6e9836d9964a644d"
     },
     {
       "path": "apps/backoffice-web/tests/unit/customer-display-v2-visual-preview-contract.test.ts",

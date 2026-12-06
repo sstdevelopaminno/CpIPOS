@@ -1,4 +1,7 @@
 import { buildCustomerDisplayV2Channel, type CustomerDisplayV2Payload } from "@/lib/customer-display-v2";
+import { cookies } from "next/headers";
+import {customerDisplayBrandingCookie,parseCustomerDisplayBranding} from "@/lib/customer-display-branding";
+import {customerDisplaySourceMatches} from "@/lib/customer-display-sync";
 import { fail, ok } from "@/lib/http";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { PosGuardError, requirePermission, requirePosSession } from "@/lib/pos-session-guard";
@@ -106,7 +109,7 @@ export async function POST(req: Request) {
       "customer_facing_display"
     );
 
-    const body = (await req.json().catch(() => null)) as { payload?: unknown; recycling_scope?: { tenant_id?: string; branch_id?: string; device_code?: string|null } } | null;
+    const body = (await req.json().catch(() => null)) as { payload?: unknown; source_scope?: unknown; recycling_scope?: { tenant_id?: string; branch_id?: string; device_code?: string|null } } | null;
     const payload = normalizePayload(body?.payload);
     if (!payload) {
       const response = fail("invalid_customer_display_v2_payload", "A valid Customer Display V2 payload is required.", 422);
@@ -126,9 +129,14 @@ export async function POST(req: Request) {
       body.recycling_scope.branch_id !== scope.session.branch_id || body.recycling_scope.device_code !== deviceCode))
       return fail("customer_display_scope_mismatch", "POS scope changed. Reload the cashier.", 409);
 
+    if (body?.source_scope!==undefined && !customerDisplaySourceMatches(body.source_scope,{tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,id:deviceId,code:deviceCode}))
+      return fail("customer_display_scope_mismatch","POS scope changed. Reload the cashier.",409);
+    const brandingKey=customerDisplayBrandingCookie({tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,id:deviceId,code:deviceCode});
+    const branding=brandingKey?parseCustomerDisplayBranding((await cookies()).get(brandingKey)?.value):"store";
     const channel = buildCustomerDisplayV2Channel({ id: deviceId, code: deviceCode });
     const stampedPayload: CustomerDisplayV2Payload = {
       ...payload,
+      store_logo_url: branding==="system"?null:payload.store_logo_url,
       branch_name: scope.branch?.name ?? payload.branch_name,
       device_id: deviceId,
       device_code: deviceCode,
