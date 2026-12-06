@@ -1,6 +1,8 @@
 ﻿import { buildCustomerDisplayV2Channel } from "@/lib/customer-display-v2";
 import { cookies } from "next/headers";
 import {customerDisplayBrandingCookie,parseCustomerDisplayBranding} from "@/lib/customer-display-branding";
+import {loadDisplayTenantProfile} from "@/lib/server/customer-display-tenant-brand";
+import {verifiedDisplayPayload} from "@/lib/customer-display-tenant-brand";
 import { customerDisplayOrientationCookie,parseCustomerDisplayOrientation } from "@/lib/customer-display-orientation";
 import { fail, ok } from "@/lib/http";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
@@ -83,7 +85,7 @@ export async function GET(req?: Request) {
     const orientation=key?parseCustomerDisplayOrientation((await cookies()).get(key)?.value):"auto";
     const brandingKey=customerDisplayBrandingCookie({tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,id:deviceId,code:deviceCode});
     const branding=brandingKey?parseCustomerDisplayBranding((await cookies()).get(brandingKey)?.value):"store";
-    const displayData=data&&branding==="system"?{...data,payload:{...data.payload,store_logo_url:null}}:data;
+    const displayData=data?.payload.version===2?{...data,payload:verifiedDisplayPayload(data.payload,await loadDisplayTenantProfile(scope.session.tenant_id),branding)}:data;
     const response = ok({
       orientation,
       channel,

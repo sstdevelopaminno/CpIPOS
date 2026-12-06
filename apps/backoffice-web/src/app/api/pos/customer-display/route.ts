@@ -8,6 +8,8 @@ import {
   getCustomerDisplayPolicy
 } from "@/lib/services/customer-display-policy-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import {loadDisplayTenantProfile} from "@/lib/server/customer-display-tenant-brand";
+import {verifiedDisplayPayload} from "@/lib/customer-display-tenant-brand";
 
 type DisplayStateRow = {
   channel: string;
@@ -184,10 +186,11 @@ export async function GET(req: Request) {
       }
     });
 
+    const displayData=data?.payload.version===2?{...data,payload:verifiedDisplayPayload(data.payload,await loadDisplayTenantProfile(scope.tenantId),data.payload.display_branding_mode==="system"||(data.payload.display_branding_mode===undefined&&!data.payload.store_logo_url)?"system":"store")}:data;
     const response = ok({
       channel: scope.channel,
       scope: scope.source,
-      data
+      data:displayData
     });
     response.headers.set("Cache-Control","private, no-store");
     response.headers.set("x-pos-customer-display-cache", cacheSource);
@@ -263,6 +266,7 @@ export async function POST(req: Request) {
       return response;
     }
 
+    if(payload.version===2)return fail("customer_display_v2_publish_required","Use the device-scoped V2 publish endpoint.",422);
     const dedupeKey = `${auth.tenantId}:${auth.branchId}:${channel}`;
     const signature = displayPayloadSignature(payload);
     const rememberedWrite = displayWriteFingerprints.get(dedupeKey);
