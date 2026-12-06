@@ -98,6 +98,36 @@ begin
  if not exists(select 1 from public.products where id=p and metadata @> '{"rw_price_tiers_v1":[],"rw_wholesale_price":null,"rw_wholesale_min_pieces":null,"rw_pack_pieces":null,"rw_carton_pieces":null}') then raise exception 'RW_TIER_CLEAR';end if;
 end $tier_test$;
 reset role;
+\ir ../release/rw-catalog-batch-registry.sql
+do $begin
+ if has_table_privilege('authenticated','public.rw_catalog_batches_v1','SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('anon','public.rw_catalog_batches_v1','SELECT,INSERT,UPDATE,DELETE') or has_function_privilege('authenticated','public.rw_catalog_batch_import_v1(uuid,uuid,uuid,text,jsonb)','EXECUTE') or has_function_privilege('anon','public.rw_catalog_batch_lookup_v1(uuid,uuid,uuid,text)','EXECUTE') then raise exception 'RW_BATCH_ACL';end if;
+end$;
+set local role service_role;
+do $batch$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';r uuid:=gen_random_uuid();n text;v jsonb;z jsonb;ids uuid[];x jsonb:='{"sku":"BATCH-0001","name":"Batch sample","category":"Batch Cat","storePrice":10,"onlinePrice":null,"specialPrice":null,"wholesalePrice":8,"recommended":false}';
+begin
+ v:=public.rw_catalog_batch_issue_v1(t,b,a,r,'template','{}');n:=v->>'batchNo';
+ if n !~ '^RWB-[0-9]{12}
+\ir rw-quotation-sales-order-assertions.sql
+rollback;
+select 'RW CATALOG AND BULK ATOMIC MAPPING PASSED';
+select 'RW MULTI-TIER PERSISTENCE / SCOPED REVISION / SQL QUOTE / STOCK INTEGRITY PASSED (DISPOSABLE)';
+ or v is distinct from public.rw_catalog_batch_issue_v1(t,b,a,r,'template','{}') then raise exception 'RW_BATCH_ISSUE_REPLAY';end if;
+ begin perform public.rw_catalog_batch_import_v1(t,b,a,n,jsonb_build_array(x,x));raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_DUPLICATE_SKU' then raise;end if;end;
+ if exists(select 1 from public.products where tenant_id=t and branch_id=b and sku='BATCH-0001') or jsonb_array_length(public.rw_catalog_batch_lookup_v1(t,b,a,n)->'productIds')<>0 then raise exception 'RW_BATCH_PARTIAL';end if;
+ v:=public.rw_catalog_batch_import_v1(t,b,a,n,jsonb_build_array(x));
+ if v is distinct from public.rw_catalog_batch_import_v1(t,b,a,n,jsonb_build_array(x)) then raise exception 'RW_BATCH_IMPORT_REPLAY';end if;
+ z:=public.rw_catalog_batch_lookup_v1(t,b,a,n);
+ if z->'productIds' is distinct from jsonb_build_array(v->'products'->0->>'id') or z->>'importedAt' is null then raise exception 'RW_BATCH_LOOKUP';end if;
+ begin perform public.rw_catalog_batch_import_v1(t,b,a,n,jsonb_build_array(x||'{"storePrice":20}'));raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_BATCH_CONFLICT' then raise;end if;end;
+ begin perform public.rw_catalog_batch_lookup_v1('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012',a,n);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ ids:=array[(v->'products'->0->>'id')::uuid];
+ z:=public.rw_catalog_batch_issue_v1(t,b,a,gen_random_uuid(),'report',ids);
+ if z->>'batchNo'=n or public.rw_catalog_batch_lookup_v1(t,b,a,z->>'batchNo')->'productIds' is distinct from to_jsonb(ids) then raise exception 'RW_BATCH_REPORT';end if;
+ begin perform public.rw_catalog_batch_import_v1(t,b,a,z->>'batchNo',jsonb_build_array(x));raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_BATCH_SCOPE' then raise;end if;end;
+ raise notice 'RW_BATCH_ATOMIC_IMPORT_REPORT_REPLAY_SCOPE_PASS';
+end $batch$;
+reset role;
 \ir rw-promotion-persistence-assertions.sql
 \ir rw-quotation-sales-order-assertions.sql
 rollback;
