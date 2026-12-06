@@ -861,7 +861,7 @@ export function StockProductsTable({
   </div>
 );
 
-const reportRows=selectedFilteredProductIds.length?filteredProducts.filter(p=>selectedFilteredProductIds.includes(p.id)):filteredProducts;
+const reportRows=(selectedFilteredProductIds.length?filteredProducts.filter(p=>selectedFilteredProductIds.includes(p.id)):filteredProducts).map(p=>canManageCatalog?p:{...p,rw_reference_cost:null,rw_cost:null});
 function exportCsv(){
   if(rwDataIncomplete||!reportRows.length)return;
   const url=URL.createObjectURL(new Blob([catalogCsv(reportRows)],{type:"text/csv;charset=utf-8"}));
