@@ -275,7 +275,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
       return catalog;
     });
     const body=modal==="delete"?{id:selected?.id,branch_id:branchId}
-      :modal==="edit"?(linkedEdit?{id:selected?.id,edit_fields:"general",item:{name:draft.name,sku:draft.sku,note:draft.note},branch_id:branchId}:{id:selected?.id,item:draft,branch_id:branchId}):{items:catalogItems,branch_id:destination};
+      :modal==="edit"?(linkedEdit?{id:selected?.id,edit_fields:"general",expected_product_at:selected?.updated_at,item:{name:draft.name,sku:draft.sku,note:draft.note},branch_id:branchId}:{id:selected?.id,item:draft,branch_id:branchId}):{items:catalogItems,branch_id:destination};
     try{
       const res=await fetch("/api/pos/optical/catalog",{method,credentials:"same-origin",
         headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store"});

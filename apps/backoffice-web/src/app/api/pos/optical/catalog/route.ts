@@ -187,6 +187,7 @@ export async function PATCH(request:Request){
     // Explicit general-field edit: never reconstruct authoritative bin fields
     // from a disabled or stale client form.
     if(body.edit_fields==="general"){
+      if(body.expected_product_at!==product.updated_at)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
       const input=body.item;
       if(Object.keys(input).some(k=>!["name","sku","note"].includes(k)))
         return response("optical_catalog_invalid","Only general details can be edited here.",422);
@@ -215,24 +216,9 @@ export async function PATCH(request:Request){
       .eq("tenant_id",ctx.scope.session.tenant_id)
       .eq("branch_id",ctx.branchId).eq("product_id",product.id).maybeSingle();
     if(binError)return response("optical_catalog_inventory_check_failed","ตรวจสอบสต๊อกสินค้าไม่สำเร็จ",503);
-    if(bin && (bin.kind!==item.kind || Number(bin.unit_price)!==item.price)) {
-      return response("optical_catalog_inventory_linked",
-        "สินค้านี้เชื่อมสต๊อก Optical แล้ว การเปลี่ยนราคา/ประเภทต้องผ่านระบบปรับสต๊อกที่ตรวจสอบได้",409);
-    }
+    if(bin)return response("optical_catalog_stock_linked","Use scoped general or atomic linked edits for this product.",409);
     const metadata=product.metadata && typeof product.metadata==="object"?product.metadata:{};
-    // Optical stock bins are authoritative. Never silently rewrite a linked
-    // brand, model, color, size or prescription from a legacy product mutation.
-    if(bin && (String(bin.brand??"")!==item.brand ||
-      (bin.kind==="frame" && (String(bin.model??"")!==item.model ||
-        String(bin.color??"")!==item.color || String(bin.frame_size??"")!==item.frame_size)) ||
-      (bin.kind==="lens" && (String(bin.model??"")!==item.lens_name ||
-        String(bin.lens_index??"")!==item.lens_index ||
-        (bin.lens_sph??null)!==item.lens_sph ||
-        (bin.lens_cyl??null)!==item.lens_cyl)))) {
-      return response("optical_catalog_stock_linked",
-        "สินค้าที่เชื่อมสต๊อก Optical แล้วต้องแก้ข้อมูลรุ่น/ค่าสายตาผ่านการตรวจสอบสต๊อก",409);
-    }
-    const {error}=await ctx.db.from("products").update({
+    const updateQuery=ctx.db.from("products").update({
       name:item.name,sku:item.sku,category:item.category,price:item.price,sell_unit:item.unit,
       metadata:{...metadata,business_mode:"optical_retail",optical_kind:item.kind,
         optical_note:item.note,optical_brand:item.brand,optical_model:item.model,
@@ -243,8 +229,10 @@ export async function PATCH(request:Request){
       updated_at:new Date().toISOString()
     }).eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id)
       .eq("branch_id",ctx.branchId).is("deleted_at",null);
+    const {data:updated,error}=await (product.updated_at?updateQuery.eq("updated_at",product.updated_at):updateQuery.is("updated_at",null)).select("id").maybeSingle();
     if(error)return response(error.code==="23505"?"optical_catalog_sku_duplicate":"optical_catalog_update_failed",
       error.code==="23505"?"SKU / บาร์โค้ด ซ้ำภายในสาขา":"แก้ไขสินค้าไม่สำเร็จ",error.code==="23505"?409:500);
+    if(!updated)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
     await audit(ctx,"optical_catalog_updated",[product.id]);
     return NextResponse.json({data:{updated:true},error:null});
   }catch(error){return catchError(error);}
@@ -261,7 +249,7 @@ export async function PUT(request:Request){
     if(!product)return response("optical_catalog_not_found","ไม่พบสินค้า Optical ในสาขานี้",404);
     const archived=body.action==="archive";
     const metadata=product.metadata && typeof product.metadata==="object"?product.metadata:{};
-    const {error}=await ctx.db.from("products").update({
+    const archiveQuery=ctx.db.from("products").update({
       is_active:!archived,
       metadata:{
         ...metadata,
@@ -271,6 +259,8 @@ export async function PUT(request:Request){
       updated_at:new Date().toISOString()
     }).eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id)
       .eq("branch_id",ctx.branchId).is("deleted_at",null);
+    const {data:changed,error}=await (product.updated_at?archiveQuery.eq("updated_at",product.updated_at):archiveQuery.is("updated_at",null)).select("id").maybeSingle();
+    if(!changed&&!error)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
     if(error)return response("optical_catalog_visibility_failed","เปลี่ยนสถานะการจำหน่ายไม่สำเร็จ",503);
     await audit(ctx,archived?"optical_catalog_sale_archived":"optical_catalog_sale_restored",[product.id]);
     return NextResponse.json({data:{archived},error:null});

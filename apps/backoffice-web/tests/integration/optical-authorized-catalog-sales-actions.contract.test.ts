@@ -11,6 +11,10 @@ describe("Optical scoped management actions",()=>{
    expect(narrow).not.toContain("price:");
    expect(narrow).not.toContain("sell_unit");
    expect(api).toContain("getOpticalManageBranchScope(scope,branches)");
+   expect(api).toContain("if(bin)return response(\"optical_catalog_stock_linked\"");
+   expect(api).toContain('updateQuery.eq("updated_at",product.updated_at)');
+   expect(api).toContain('archiveQuery.eq("updated_at",product.updated_at)');
+   expect(api).toContain("body.expected_product_at!==product.updated_at");
    expect(narrow).not.toContain("optical_stock_bins");
    const ui=load("components/pos/optical-stock-workspace.tsx");
    expect(ui).toContain('edit_fields:"general"');
