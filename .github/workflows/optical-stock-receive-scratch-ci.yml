@@ -10,6 +10,8 @@ on:
       - 'scripts/sql/optical-immutable-cash-tender-scratch-assertions.sql'
       - 'supabase/proposals/optical-immutable-cash-tender-v1.sql'
       - 'supabase/proposals/optical-tender-original-ledger-fence-v1.sql'
+      - 'supabase/proposals/optical-cash-recovery-evidence-v1.sql'
+      - 'scripts/sql/optical-cash-recovery-evidence-scratch-assertions.sql'
       - 'scripts/sql/optical-tender-original-ledger-fence-scratch-assertions.sql'
       - '.github/workflows/optical-stock-receive-scratch-ci.yml'
   workflow_dispatch:
@@ -59,3 +61,5 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-immutable-cash-tender-scratch-assertions.sql
       - name: Run sealed original tender legacy-writer fence assertions
         run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-tender-original-ledger-fence-scratch-assertions.sql
+      - name: Run scoped read-only recovery evidence assertions
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/optical-cash-recovery-evidence-scratch-assertions.sql
