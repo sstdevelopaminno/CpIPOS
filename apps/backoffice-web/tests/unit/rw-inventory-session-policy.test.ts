@@ -31,6 +31,12 @@ describe("RW dedicated inventory role and login",()=>{
   expect(api).toContain("rw_inventory_count_adjust_v1");expect(api).not.toContain("getPosApiAuthContext");
   expect(ui).toContain("sessionStorage.setItem(storageKey,JSON.stringify(command))");expect(ui).toContain("JSON.stringify(command)");
  });
+ it("releases only a ledger-proven stale catalogue edit after uncertain retry",()=>{
+  const ui=read("components/pos-preview/rw-inventory-mobile-count.tsx");
+  expect(ui).toContain('const staleEdit=!("delta" in command)&&res.status===409&&body?.error?.code==="RW_CATALOG_CONFLICT"');
+  expect(ui).toContain('if(staleEdit||(!pending&&res.status===409&&body?.error?.code!=="RW_STOCK_REQUEST_CONFLICT"))');
+  expect(ui).toContain('if(staleEdit){setProduct(null);setSku("");setQty("");setEditName("");setEditCategory("");}');
+ });
  it("gates warehouse role provisioning and disallows account conversion",()=>{
   const api=read("app/api/pos/users/route.ts"),ui=read("components/pos/pos-users-module.tsx");
   expect(api).toContain("rw_warehouse_staff_provision_ready_v1");
