@@ -161,11 +161,13 @@ class PosPrintAgent(
         val key = getOrBootstrapKey() ?: return 0
         sendHeartbeatIfDue(key)
 
+        // This supervised pilot processes one job per lease to reserve time for raster, transport and ACK.
+        val framedPilot = BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32"
         val claim = postJson(
             url = "${BuildConfig.CPIPOS_API_BASE_URL}/api/print-agent/v1/jobs/claim",
             body = JSONObject()
-                .put("limit", 3)
-                .put("lease_seconds", 60)
+                .put("limit", if (framedPilot) 1 else 3)
+                .put("lease_seconds", if (framedPilot) 90 else 60)
                 .put("app_version", BuildConfig.VERSION_NAME),
             agentKey = key
         )
