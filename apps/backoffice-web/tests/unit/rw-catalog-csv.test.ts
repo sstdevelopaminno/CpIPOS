@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {catalogCsv,catalogTemplateCsv,parseCatalogCsv,catalogPrintHtml} from "@/lib/retail-wholesale/catalog-csv";
+import {catalogCsv,catalogTemplateCsv,parseCatalogCsv,catalogPrintHtml,parseCatalogCsvDocument} from "@/lib/retail-wholesale/catalog-csv";
 const row={id:"p1",sku:"003394128480304",name:'สินค้า, "ชุดใหม่"',category:"สายชาร์จ",price:199,is_active:true,stock_on_hand_units:0,rw_cost:null,rw_online_price:185,special_price:150,rw_wholesale_price:100,is_recommended:true};
 describe("RW catalog CSV and print",()=>{
  it("round trips Thai, commas, double quotes and leading zero SKU",()=>{
@@ -22,5 +22,23 @@ describe("RW catalog CSV and print",()=>{
   expect(parseCatalogCsv(catalogCsv([{...row,sku:null}]))[0].skuMode).toBe("auto");
   const html=catalogPrintHtml([{...row,name:"<script>alert(1)</script>"}],"<branch>",true,"2026-12-06");
   expect(html).toContain("size:A4 landscape");expect(html).toContain("&lt;script&gt;");expect(html).not.toContain("<script>");expect(html).toContain("&lt;branch&gt;");
+ });
+});
+
+describe("RW tracked CSV and Code128",()=>{
+ const n="RWB-000000000001";
+ it("preserves a persistent number in report CSV",()=>{
+  expect(parseCatalogCsvDocument(catalogCsv([row],n))).toMatchObject({batchNo:n,rows:[{sku:row.sku}]});
+ });
+ it("allows filled template rows with the same batch and rejects mixed numbers",()=>{
+  const template=catalogTemplateCsv(n);
+  const header=template.split("\r\n")[0];
+  const filled=header+"\r\n"+catalogCsv([row],n).split("\r\n")[1]+"\r\n";
+  expect(parseCatalogCsvDocument(filled).batchNo).toBe(n);
+  expect(()=>parseCatalogCsvDocument(filled+catalogCsv([row],"RWB-000000000002").split("\r\n")[1])).toThrow("RW_BATCH_INVALID");
+ });
+ it("emits actual Code128 SVG and document identity in the A4 form",()=>{
+  const html=catalogPrintHtml([],"Branch",true,"2026-12-06",n,true);
+  expect(html).toContain(n);expect(html).toContain("<svg");expect(html).toContain("shape-rendering");expect(html).toContain("size:A4 landscape");
  });
 });
