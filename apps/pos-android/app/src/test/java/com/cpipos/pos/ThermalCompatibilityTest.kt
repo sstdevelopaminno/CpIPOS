@@ -20,7 +20,7 @@ class ThermalCompatibilityTest {
         assertArrayEquals(byteArrayOf(0x1B,0x40,0x1B,0x61,0),result.copyOfRange(0,5))
         var pos=5
         val decoded=ByteArrayOutputStream()
-        for(rows in listOf(32,32,1)) {
+        for(rows in List(8){8}+listOf(1)) {
             assertArrayEquals(byteArrayOf(0x1D,0x76,0x30,0,72,0,rows.toByte(),0),result.copyOfRange(pos,pos+8))
             decoded.write(result,pos+8,72*rows)
             pos+=8+72*rows
@@ -30,6 +30,28 @@ class ThermalCompatibilityTest {
     }
     @Test(expected=IllegalArgumentException::class) fun truncatedRasterFailsBeforeSending() {
         ThermalCompatibility.finishRaster(byteArrayOf(0x1D,0x76,0x30,0,72,0,1,0,10,10,10),byteArrayOf())
+    }
+    @Test fun framedWritesPreservePixelsAndWaitBeforeSingleCut() {
+        val original=byteArrayOf(0x1D,0x76,0x30,0,72,0,17,0)+ByteArray(72*17){it.toByte()}+byteArrayOf(10,10,10)
+        val payload=ThermalCompatibility.finishRaster(original,ThermalCompatibility.cutSuffix(true,"full","legacy",2))
+        val chunks=mutableListOf<ByteArray>()
+        val events=mutableListOf<String>()
+        val output=object:java.io.OutputStream(){
+            override fun write(value:Int){throw AssertionError("Unexpected single byte write")}
+            override fun write(bytes:ByteArray,offset:Int,length:Int){chunks.add(bytes.copyOfRange(offset,offset+length));events.add("write:"+length)}
+        }
+        ThermalCompatibility.writeFramedRaster(output,payload){events.add("pause:"+it)}
+        assertArrayEquals(payload,chunks.fold(byteArrayOf()){acc,bytes->acc+bytes})
+        assertEquals(listOf(5,584,584,80,8),chunks.map{it.size})
+        assertTrue(events.indexOf("pause:300")<events.lastIndexOf("write:8"))
+        assertEquals("pause:500",events.last())
+    }
+    @Test fun malformedSuffixNeverWrites() {
+        val original=byteArrayOf(0x1D,0x76,0x30,0,72,0,1,0)+ByteArray(72)+byteArrayOf(10,10,10)
+        val payload=ThermalCompatibility.finishRaster(original,byteArrayOf())+byteArrayOf(99)
+        val output=ByteArrayOutputStream()
+        try { ThermalCompatibility.writeFramedRaster(output,payload){};fail("Expected validation failure") }
+        catch(expected:IllegalArgumentException){assertEquals(0,output.size())}
     }
     @Test fun pacingPreservesByteSequenceAndFlushes() {
         val original=ByteArray(86107){it.toByte()}

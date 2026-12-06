@@ -6,7 +6,7 @@ import java.io.OutputStream
 /** Bounded, opt-in 80mm Bluetooth compatibility; never interprets raster bytes as text. */
 internal object ThermalCompatibility {
     private const val WIDTH_BYTES = 72
-    private const val STRIP_ROWS = 32
+    private const val STRIP_ROWS = 8
     private const val CHUNK_BYTES = 1024
     private const val MAX_ROWS = 16_000
 
@@ -52,6 +52,54 @@ internal object ThermalCompatibility {
         out.write(byteArrayOf(10,10,10))
         out.write(suffix)
         return out.toByteArray()
+    }
+
+    // Preflight the complete framed output before opening a transport.
+    // Each raster command is <= 584 bytes (8 rows * 72 bytes + header).
+    // Keep the cutter suffix separate from raster writes; never resend on failure.
+    fun rasterFrameEnds(payload: ByteArray): List<Int> {
+        val prefix = byteArrayOf(0x1B,0x40,0x1B,0x61,0)
+        require(payload.size >= 16 && payload.copyOfRange(0,5).contentEquals(prefix))
+        fun u(i: Int) = payload[i].toInt() and 255
+        var pos = 5
+        var totalRows = 0
+        val ends = mutableListOf<Int>()
+        while (pos+8 <= payload.size && u(pos)==0x1D && u(pos+1)==0x76 && u(pos+2)==0x30) {
+            require(u(pos+3)==0 && u(pos+4)==WIDTH_BYTES && u(pos+5)==0 && u(pos+7)==0)
+            val rows=u(pos+6)
+            require(rows in 1..STRIP_ROWS)
+            totalRows+=rows
+            require(totalRows<=MAX_ROWS)
+            pos+=8+WIDTH_BYTES*rows
+            require(pos<=payload.size)
+            ends.add(pos)
+        }
+        require(ends.isNotEmpty() && payload.size-pos in 3..15)
+        val suffix=payload.copyOfRange(pos,payload.size)
+        val allowed=(0..8).flatMap { feed ->
+            listOf(byteArrayOf(),cutSuffix(true,"full","feed",feed),cutSuffix(true,"partial","feed",feed),
+                cutSuffix(true,"full","legacy",feed),cutSuffix(true,"partial","legacy",feed))
+        }
+        require(allowed.any { suffix.contentEquals(byteArrayOf(10,10,10)+it) })
+        return ends
+    }
+
+    fun writeFramedRaster(output: OutputStream, payload: ByteArray, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        val ends=rasterFrameEnds(payload)
+        output.write(payload,0,5)
+        output.flush()
+        pause(60L)
+        var start=5
+        for (end in ends) {
+            output.write(payload,start,end-start)
+            output.flush()
+            start=end
+            pause(20L)
+        }
+        pause(300L)
+        output.write(payload,start,payload.size-start)
+        output.flush()
+        pause(500L)
     }
 
     // Give small Bluetooth printer buffers time to consume the ordered stream.
