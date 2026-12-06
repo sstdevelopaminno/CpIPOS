@@ -40,6 +40,8 @@ declare
  v_next_qty numeric;
  v_next_cost numeric;
  v_scope jsonb;
+ v_note text;
+ v_expires timestamptz;
 begin
  if current_user<>'service_role' then raise exception 'RW_FORBIDDEN';end if;
  if p_session_hash is null then
@@ -108,14 +110,21 @@ begin
   'value_after',v_next_qty*v_next_cost,'duplicate_request',false);
  -- Match the existing production trigger: approval target MUST be the exact movement ID.
  -- Approval, balance update, movement and consumption are one atomic transaction.
+ v_expires:=clock_timestamp()+interval '5 minutes';
+ v_note:=jsonb_build_object('command',v_command,'result',v_result,'authorization',case when p_session_hash is not null then 'inventory_role_pin_session' else 'legacy_manager_approval' end)::text;
+ if p_session_hash is not null and v_scope->>'role'='warehouse_staff' then
+  perform set_config('rw.inventory_count_authorization_v1',jsonb_build_object('approvalId',v_approval_id,'movementId',v_movement_id,'tenantId',p_tenant,'branchId',p_branch,'actorId',p_actor,'note',v_note,'expiresAt',v_expires::text,'sessionHash',p_session_hash)::text,true);
+ end if;
  insert into public.manager_pin_approvals(id,tenant_id,branch_id,action,requested_by,approved_by,target_table,target_id,note,expires_at)
- values(v_approval_id,p_tenant,p_branch,'stock_adjustment',p_actor,p_approver,'stock_movements',v_movement_id,
-  jsonb_build_object('command',v_command,'result',v_result)::text,clock_timestamp()+interval '5 minutes');
+ values(v_approval_id,p_tenant,p_branch,'stock_adjustment',p_actor,p_approver,'stock_movements',v_movement_id,v_note,v_expires);
  update public.ingredients set quantity_on_hand=v_next_qty,avg_unit_cost=v_next_cost
   where id=v_ingredient.id and tenant_id=p_tenant and branch_id=p_branch;
  insert into public.stock_movements(id,tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,ref_table,ref_id,approval_id,created_by,request_id)
  values(v_movement_id,p_tenant,p_branch,v_ingredient.id,'manual_adjustment',p_delta,btrim(p_reason),'products',p_product,v_approval_id,p_actor,v_request);
  update public.manager_pin_approvals set consumed_at=clock_timestamp() where id=v_approval_id;
+ if p_session_hash is not null and v_scope->>'role'='warehouse_staff' then
+  perform set_config('rw.inventory_count_authorization_v1','',true);
+ end if;
  insert into public.rw_warehouse_commands(tenant_id,request_id,actor_id,payload,result) values(p_tenant,p_request,p_actor,v_command,v_result);
  return v_result;
 end $rw$;
