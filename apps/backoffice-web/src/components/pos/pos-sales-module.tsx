@@ -2215,8 +2215,6 @@ export function PosSalesModule({
   const [sellerName, setSellerName] = useState(lang === "lo" ? "ບໍ່ຮູ້ຊື່ຜູ້ຂາຍ" : localSaleLabel("ไม่ทราบชื่อผู้ขาย", "Unknown Seller"));
   const [branchName, setBranchName] = useState(lang === "lo" ? "ບໍ່ຮູ້ສາຂາ" : localSaleLabel("ไม่ทราบสาขา", "Unknown Branch"));
   const [posScope, setPosScope] = useState<{ tenantId: string | null; branchId: string | null }>({ tenantId: null, branchId: null });
-  const opticalCheckoutContextRef=useRef({tenantId:posScope.tenantId,branchId:posScope.branchId,optical:opticalRetailActive});
-  useLayoutEffect(()=>{opticalCheckoutContextRef.current={tenantId:posScope.tenantId,branchId:posScope.branchId,optical:opticalRetailActive};},[posScope.tenantId,posScope.branchId,opticalRetailActive]);
   // A missing or stale policy preserves the original popup behavior (including offline use).
   const [itemDetailPopupPolicy, setItemDetailPopupPolicy] = useState<{ tenantId: string; branchId: string; enabled: boolean } | null>(null);
   const itemDetailPopupEnabled = itemDetailPopupPolicy?.tenantId === posScope.tenantId
@@ -2289,6 +2287,8 @@ export function PosSalesModule({
   const lastAppliedStartupModeRef = useRef<PosStartupSalesMode | null>(null);
   const [startupRetailKind, setStartupRetailKind] = useState<"optical_retail" | "general_sale" | null>(null);
   const [opticalRetailActive, setOpticalRetailActive] = useState(false);
+  const opticalCheckoutContextRef=useRef({tenantId:posScope.tenantId,branchId:posScope.branchId,optical:opticalRetailActive});
+  useLayoutEffect(()=>{opticalCheckoutContextRef.current={tenantId:posScope.tenantId,branchId:posScope.branchId,optical:opticalRetailActive};},[posScope.tenantId,posScope.branchId,opticalRetailActive]);
   useEffect(() => {
     if (startupRetailKind !== "general_sale" || opticalRetailActive || quickMode !== "home") {
       setLastGroceryScannedProduct(null);
