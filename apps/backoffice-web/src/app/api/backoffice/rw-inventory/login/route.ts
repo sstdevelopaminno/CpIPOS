@@ -1,7 +1,6 @@
 import bcrypt from "bcryptjs";
 import {createHash,randomBytes} from "node:crypto";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
-import {getCustomPosStockUiMode} from "@/lib/server/custom-stock-ui-policy";
 import {ok,fail} from "@/lib/http";
 import {inventorySessionEnabled,parseInventoryLogin,isInventoryBranch,isInventoryRole,RW_INVENTORY_COOKIE,RW_INVENTORY_SESSION_SECONDS} from "@/lib/retail-wholesale/inventory-session-policy";
 export const dynamic="force-dynamic";
@@ -24,7 +23,6 @@ export async function POST(req:Request){
   if(!a||!isInventoryBranch(a.tenantId)||!isInventoryBranch(a.userId)||!isInventoryRole(a.role)||typeof a.pinHash!=="string"||!/^\$2[aby]\$(?:10|11|12)\$[./A-Za-z0-9]{53}$/.test(a.pinHash))return denied();
   if(a.role==="warehouse_staff"&&process.env.RW_WAREHOUSE_STAFF_ENABLED!=="true")return denied();
   if(!await bcrypt.compare(input.pin,a.pinHash))return denied();
-  if(await getCustomPosStockUiMode(a.tenantId,{strictWrite:true})!=="retail_wholesale")return denied();
   const token=randomBytes(32).toString("base64url");
   const result=await db.rpc("rw_inventory_session_issue_v1",{b:input.branchId,a:a.userId,h:hash(token),observed_fingerprint:hash(a.pinHash)});
   if(result.error)return unavailable();
