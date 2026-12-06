@@ -68,9 +68,10 @@ export function RwBulkCatalogEntry({th,branchId,branchName,branchOptions,canSele
   try{
    const doc=parseCatalogCsvDocument(await file.text());
    const parsed=doc.rows;
-   if(doc.batchNo){if(!batchEnabled)throw Error("RW_BATCH_UNAVAILABLE");const found=await lookupCatalogBatch(branchId,doc.batchNo);if(found.kind!=="template"||found.importedAt)throw Error("RW_BATCH_CONFLICT");}
+   const selected=doc.batchNo??(batchEnabled?batchNo.trim().toUpperCase():"");
+   if(selected){if(!batchEnabled)throw Error("RW_BATCH_UNAVAILABLE");if(!RW_BATCH_PATTERN.test(selected))throw Error("RW_BATCH_INVALID");const found=await lookupCatalogBatch(branchId,selected);if(found.kind!=="template"||found.importedAt)throw Error("RW_BATCH_CONFLICT");}
    let index=0;parseRwBulkCatalog({branchId,rows:parsed},()=>("VALIDATION-"+String(++index)));
-   setBatchNo(doc.batchNo??"");templateRequest.current=null;
+   setBatchNo(selected);templateRequest.current=null;
    setRows(parsed.map(r=>({...r,key:next.current++})));setLocalCategories(mergeCategoryNames(parsed.map(r=>r.category),th?"th":"en"));setNewCategory("");
   }catch(e){const x=e instanceof RwBulkCatalogError?e:null;setErrorRow(x?.row??0);setError(message(x?.code??(e instanceof Error?e.message:"RW_CSV_FORMAT")));}
   finally{running.current=false;setBusy(false);}
@@ -78,6 +79,7 @@ export function RwBulkCatalogEntry({th,branchId,branchName,branchOptions,canSele
  async function save(){
   if(running.current||locked||!enabled||branchId!==sessionBranchId||nextBranchId!==branchId)return;
   setError("");setErrorRow(0);
+  if(batchEnabled&&batchNo.trim()&&!RW_BATCH_PATTERN.test(batchNo.trim().toUpperCase())){setError(message("RW_BATCH_INVALID"));return;}
   const payload={branchId,rows:rows.map(({key:_key,...r})=>r)};
   let index=0;
   // Dry-run validation uses unique placeholder identifiers only; server issues real SKUs.
@@ -106,7 +108,7 @@ export function RwBulkCatalogEntry({th,branchId,branchName,branchOptions,canSele
  <main className="space-y-3 p-3 sm:p-4">
  <section aria-label={t("นำเข้าสินค้าจาก CSV","Import products from CSV")} className="rounded-xl border border-blue-200 bg-blue-50 p-3">
  <div className="flex flex-wrap items-center gap-2">
- <button type="button" onClick={()=>void downloadTemplate()} disabled={busy||branchPending} className="min-h-10 rounded-lg border border-blue-300 bg-white px-3 text-sm font-bold text-blue-900">{t("ดาวน์โหลด CSV ต้นแบบ","Download CSV template")}</button>
+ <button type="button" onClick={()=>void downloadTemplate()} disabled={busy||branchPending||batchEnabled&&(locked||nextBranchId!==branchId)} className="min-h-10 rounded-lg border border-blue-300 bg-white px-3 text-sm font-bold text-blue-900">{t("ดาวน์โหลด CSV ต้นแบบ","Download CSV template")}</button>
  {batchEnabled&&<><button type="button" disabled={locked||nextBranchId!==branchId} onClick={()=>void downloadTemplate(true)} className="min-h-10 rounded-lg border border-blue-300 bg-white px-3 text-sm font-bold text-blue-900">{t("พิมพ์แบบฟอร์ม A4 พร้อมเลขชุด","Print A4 batch form")}</button>
  <label className="grid gap-1 text-xs font-bold">{t("เลขชุด / สแกนบาร์โค้ดเอกสาร","Batch / scan document barcode")}<input value={batchNo} disabled={locked} maxLength={16} onChange={e=>{setBatchNo(e.target.value.toUpperCase());templateRequest.current=null;}} placeholder="RWB-000000000001" className={input}/></label></>}
  <label className="grid gap-1 text-xs font-bold text-slate-700">{t("อัปโหลดไฟล์ CSV","Upload CSV")}<input type="file" accept=".csv,text/csv" disabled={locked||nextBranchId!==branchId} onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)void loadCsv(file);}} className="max-w-full rounded border bg-white p-2 text-xs disabled:opacity-50"/></label>
