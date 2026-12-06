@@ -127,7 +127,7 @@ begin
   where r.product_id=p.id and r.tenant_id=t and r.branch_id=b and ing.tenant_id=t and ing.branch_id=b and ing.base_unit='piece' and ing.name like 'STOCK:%' and r.quantity_per_item=1 and not r.applies_when_takeaway_only;
   if found and (select count(*) from public.recipes r where r.ingredient_id=i.id)=1 and i.quantity_on_hand between 0 and 999999999 and i.quantity_on_hand=trunc(i.quantity_on_hand) then verified:=true;end if;
  end if;
- return jsonb_build_object('found',true,'productId',p.id,'sku',p.sku,'name',p.name,'quantity',case when verified then i.quantity_on_hand else null end,
+ return jsonb_build_object('found',true,'productId',p.id,'sku',p.sku,'name',p.name,'category',p.category,'version',p.updated_at,'quantity',case when verified then i.quantity_on_hand else null end,
  'canAdjust',verified and coalesce(i.avg_unit_cost>0,false) and scope->>'role' in ('owner','manager','warehouse_staff'));
 end $lookup$;
 revoke all on function public.rw_inventory_lookup_v1(uuid,text,text) from public,anon,authenticated,service_role;
