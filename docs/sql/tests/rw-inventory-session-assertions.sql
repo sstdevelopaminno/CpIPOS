@@ -28,7 +28,9 @@ create schema app;
 create function auth.uid() returns uuid language sql stable as $uid$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $uid$;
 create function app.is_it_admin() returns boolean language sql stable as $admin$ select false $admin$;
 \ir ../release/rw-warehouse-staff-auth-boundary-candidate.sql
-grant usage on schema app,auth to authenticated;
+grant usage on schema app,auth to authenticated,service_role;
+revoke execute on function app.has_branch_access(uuid,uuid),app.has_tenant_access(uuid),app.has_role(uuid,uuid,public.branch_role[]) from public,anon,service_role;
+grant execute on function app.has_branch_access(uuid,uuid),app.has_tenant_access(uuid),app.has_role(uuid,uuid,public.branch_role[]) to authenticated;
 create function public.rw_inventory_fixture_guard() returns trigger language plpgsql as $guard$
 begin
  if new.movement_type='manual_adjustment' and not exists(select 1 from public.manager_pin_approvals a where a.id=new.approval_id and a.action='stock_adjustment' and a.target_table='stock_movements' and a.target_id=new.id and a.expires_at>now()) then raise exception 'RW_APPROVAL_REQUIRED';end if;
