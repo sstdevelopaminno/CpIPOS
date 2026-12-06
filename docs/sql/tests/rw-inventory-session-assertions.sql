@@ -1,0 +1,78 @@
+\set ON_ERROR_STOP on
+-- Disposable fixture; all business transactions roll back.
+\ir rw-warehouse-fixture.sql
+\ir ../rw-live-branch-release-candidate.sql
+alter table public.users_profiles add column pin_hash text,add column archived_at timestamptz,add column platform_role text not null default 'tenant_user';
+alter table public.products add column name text not null default 'Fixture product';
+alter table public.rw_live_branch_release add column catalog_enabled boolean not null default false;
+create table public.pos_sessions(id uuid primary key default gen_random_uuid(),user_id uuid not null,role text not null,status text not null);
+create table public.pos_user_profiles(tenant_id uuid not null,user_id uuid not null,employee_code text not null,primary key(tenant_id,user_id),unique(tenant_id,employee_code));
+create table public.pos_user_device_scopes(tenant_id uuid not null,branch_id uuid not null,user_id uuid not null,scope_mode text not null,device_id uuid,primary key(tenant_id,branch_id,user_id));
+create table public.tenant_data_lifecycle(tenant_id uuid primary key,lifecycle_status text,data_home text,desired_data_home text,migration_status text,access_locked boolean);
+create table public.tenant_subscription_runtime(tenant_id uuid primary key,lifecycle_status text,access_locked boolean,expires_at timestamptz);
+create table public.rw_warehouse_commands(tenant_id uuid not null,request_id uuid not null,actor_id uuid not null,payload jsonb not null,result jsonb not null,primary key(tenant_id,request_id));
+grant select on public.pos_user_profiles,public.pos_user_device_scopes,public.tenant_data_lifecycle,public.tenant_subscription_runtime to service_role;
+grant select,insert on public.rw_warehouse_commands to service_role;
+\ir ../rw-live-branch-stock-adjustment-candidate.sql
+\ir ../release/rw-warehouse-staff-role-enum-candidate.sql
+begin;
+\ir ../release/rw-inventory-session-candidate.sql
+\ir ../release/rw-warehouse-staff-role-fence-candidate.sql
+\ir ../release/rw-inventory-count-writer-candidate.sql
+create function public.rw_inventory_fixture_guard() returns trigger language plpgsql as $guard$
+begin
+ if new.movement_type='manual_adjustment' and not exists(select 1 from public.manager_pin_approvals a where a.id=new.approval_id and a.action='stock_adjustment' and a.target_table='stock_movements' and a.target_id=new.id and a.expires_at>now()) then raise exception 'RW_APPROVAL_REQUIRED';end if;
+ return new;
+end $guard$;
+create trigger rw_inventory_fixture_guard before insert on public.stock_movements for each row execute function public.rw_inventory_fixture_guard();
+insert into public.users_profiles(id,pin_hash) values('00000000-0000-0000-0000-000000000033','fixture-hash');
+update public.users_profiles set pin_hash='fixture-hash' where id in ('00000000-0000-0000-0000-000000000031','00000000-0000-0000-0000-000000000032');
+insert into public.user_branch_roles(tenant_id,branch_id,user_id,role) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000033','warehouse_staff');
+insert into public.pos_user_profiles values
+('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000031','0001'),
+('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000032','0002'),
+('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000033','0003');
+insert into public.pos_user_device_scopes select r.tenant_id,r.branch_id,r.user_id,'all_devices',null from public.user_branch_roles r;
+insert into public.tenant_data_lifecycle values('00000000-0000-0000-0000-000000000001','active','primary','primary','idle',false);
+insert into public.tenant_subscription_runtime values('00000000-0000-0000-0000-000000000001','active',false,now()+interval '1 day');
+insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref,catalog_enabled,branch_stock_adjustment_enabled) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','readiness','00000000-0000-0000-0000-000000000031','synthetic inventory role',true,true);
+do $acl$begin
+ if has_table_privilege('authenticated','public.rw_inventory_sessions_v1','SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('anon','public.rw_inventory_login_limits_v1','SELECT,INSERT,UPDATE,DELETE') or has_function_privilege('authenticated','public.rw_inventory_count_adjust_v1(uuid,text,uuid,uuid,integer)','EXECUTE') or has_function_privilege('anon','public.rw_inventory_login_admit_v1(uuid,text)','EXECUTE') or has_column_privilege('service_role','public.rw_live_branch_release','branch_stock_adjustment_enabled','UPDATE') then raise exception 'RW_INVENTORY_ACL';end if;
+ begin insert into public.pos_sessions(user_id,role,status) values('00000000-0000-0000-0000-000000000033','staff','active');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVENTORY_ONLY' then raise;end if;end;
+ begin insert into public.user_branch_roles(tenant_id,branch_id,user_id,role) values('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000033','manager');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_WAREHOUSE_SEPARATE_IDENTITY' then raise;end if;end;
+end $acl$;
+set local role service_role;
+do $test$
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; other uuid:='00000000-0000-0000-0000-000000000012'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; a uuid:='00000000-0000-0000-0000-000000000033'; p uuid:='00000000-0000-0000-0000-000000000041'; req uuid:=gen_random_uuid(); h text:=repeat('a',64); fp text:=encode(sha256(convert_to('fixture-hash','UTF8')),'hex'); r jsonb; retry jsonb; n integer;
+begin
+ if not public.rw_warehouse_staff_provision_ready_v1(t,b,owner_id) then raise exception 'RW_OWNER_PROVISION';end if;
+ if public.rw_inventory_login_admit_v1(other,'0003') is not null or public.rw_inventory_login_admit_v1(b,'0002') is not null then raise exception 'RW_LOGIN_SCOPE';end if;
+ r:=public.rw_inventory_login_admit_v1(b,'0003');if r->>'role' is distinct from 'warehouse_staff' then raise exception 'RW_LOGIN_ROLE';end if;
+ if public.rw_inventory_session_issue_v1(b,a,h,repeat('b',64)) is not null then raise exception 'RW_FINGERPRINT';end if;
+ if public.rw_inventory_session_issue_v1(b,a,h,fp) is null then raise exception 'RW_SESSION_ISSUE';end if;
+ if public.rw_inventory_session_scope_v1(other,h) is not null then raise exception 'RW_SESSION_SCOPE';end if;
+ r:=public.rw_inventory_lookup_v1(b,h,'A');
+ if r->>'quantity' is distinct from '10' or r->>'canAdjust' is distinct from 'true' or r ? 'cost' then raise exception 'RW_LOOKUP:%',r;end if;
+ if public.rw_inventory_lookup_v1(b,h,'B')->>'canAdjust' is distinct from 'false' then raise exception 'RW_UNCOSTED_LOOKUP';end if;
+ r:=public.rw_inventory_count_adjust_v1(b,h,p,req,3);
+ retry:=public.rw_inventory_count_adjust_v1(b,h,p,req,3);
+ if r->>'quantityAfter' is distinct from '13' or retry->>'duplicateRequest' is distinct from 'true' or r->>'movementId' is distinct from retry->>'movementId' then raise exception 'RW_COUNT_REPLAY:%',r;end if;
+ begin perform public.rw_inventory_count_adjust_v1(b,h,p,req,4);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_STOCK_REQUEST_CONFLICT' then raise;end if;end;
+ begin perform public.rw_inventory_count_adjust_v1(b,h,p,gen_random_uuid(),-14);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INSUFFICIENT_STOCK' then raise;end if;end;
+ begin perform public.rw_live_branch_stock_adjust_v1(t,b,p,a,gen_random_uuid(),owner_id,'count_adjustment',1,null,'count','fixture');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ r:=public.rw_inventory_count_adjust_v1(b,h,p,gen_random_uuid(),-2);
+ if r->>'quantityAfter' is distinct from '11' then raise exception 'RW_COUNT_SUBTRACT';end if;
+ r:=public.rw_live_branch_stock_adjust_v1(t,b,p,owner_id,gen_random_uuid(),owner_id,'count_adjustment',1,null,'legacy count','fixture');
+ if r->>'quantity_after' is distinct from '12' then raise exception 'RW_LEGACY_REGRESSION';end if;
+ for n in 1..4 loop if public.rw_inventory_login_admit_v1(b,'0003') is null then raise exception 'RW_THROTTLE_EARLY';end if;end loop;
+ if public.rw_inventory_login_admit_v1(b,'0003') is not null then raise exception 'RW_THROTTLE_BYPASS';end if;
+end $test$;
+reset role;
+update public.users_profiles set pin_hash='changed-fixture-hash' where id='00000000-0000-0000-0000-000000000033';
+set local role service_role;
+do $revocation$begin
+ if public.rw_inventory_session_scope_v1('00000000-0000-0000-0000-000000000011',repeat('a',64)) is not null then raise exception 'RW_PIN_REVOCATION';end if;
+end $revocation$;
+reset role;
+select 'RW_INVENTORY_ROLE_SESSION_LOOKUP_COUNT_REPLAY_PASS';
+rollback;
