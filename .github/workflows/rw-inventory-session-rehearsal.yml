@@ -1,0 +1,63 @@
+name: RW inventory-only session rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/sql/release/rw-inventory-*.sql'
+      - 'scripts/package-rw-690-migrations.sh'
+      - 'supabase/migrations/*_rw_warehouse_staff_role_v1.sql'
+      - 'supabase/migrations/*_rw_inventory_session_and_stock_v1.sql'
+      - 'docs/sql/release/rw-warehouse-staff-*.sql'
+      - 'docs/sql/tests/rw-inventory-session-assertions.sql'
+      - '.github/workflows/rw-inventory-session-rehearsal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: rw_warehouse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_warehouse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-only
+      PGDATABASE: rw_warehouse_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Isolated role, session, barcode and atomic stock count regression
+        run: |
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = rw_warehouse_test
+          printf '%s\n' '65a1efdaff98537d330e1337ca1ebeb7f8d6dc85f260e7fa6bcf77ae5c642d70  supabase/migrations/20261206100211_rw_warehouse_staff_role_v1.sql' '4f152ac04ecbef543f4e1f38ee64ae63f987c9a027e807cc969c12de659d2e19  supabase/migrations/20261206100213_rw_inventory_session_and_stock_v1.sql' | sha256sum -c -
+          cmp "supabase/migrations/20261206100211_rw_warehouse_staff_role_v1.sql" docs/sql/release/rw-warehouse-staff-role-enum-candidate.sql
+          {
+            printf '%s\n' 'begin;' "set local lock_timeout='3s';"
+            for file in rw-inventory-session-candidate.sql rw-warehouse-staff-auth-boundary-candidate.sql rw-warehouse-staff-role-fence-candidate.sql rw-inventory-approval-guard-candidate.sql rw-inventory-count-writer-candidate.sql rw-inventory-catalog-candidate.sql; do
+              cat "docs/sql/release/$file"; printf '\n'
+            done
+            printf '%s\n' 'commit;'
+          } | cmp "supabase/migrations/20261206100213_rw_inventory_session_and_stock_v1.sql" -
+          echo RW_690_REGISTERED_MIGRATION_HASH_AND_SOURCE_PASS
+          enum=(supabase/migrations/*_rw_warehouse_staff_role_v1.sql)
+          bundle=(supabase/migrations/*_rw_inventory_session_and_stock_v1.sql)
+          test "${#enum[@]}" = 1
+          test "${#bundle[@]}" = 1
+          psql -X -v ON_ERROR_STOP=1 -v enum_file="${enum[0]}" -v bundle_file="${bundle[0]}" -f docs/sql/tests/rw-inventory-session-assertions.sql
+          echo RW_690_EXACT_REGISTERED_MIGRATION_REHEARSAL_PASS
