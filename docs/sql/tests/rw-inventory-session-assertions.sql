@@ -17,13 +17,7 @@ create table public.rw_warehouse_commands(tenant_id uuid not null,request_id uui
 grant select on public.pos_user_profiles,public.pos_user_device_scopes,public.tenant_data_lifecycle,public.tenant_subscription_runtime to service_role;
 grant select,insert on public.rw_warehouse_commands to service_role;
 \ir ../rw-live-branch-stock-adjustment-candidate.sql
-\ir ../release/rw-warehouse-staff-role-enum-candidate.sql
 alter type public.approval_action add value if not exists 'cancel_bill';
-begin;
-\ir ../release/rw-inventory-session-candidate.sql
-\ir ../release/rw-warehouse-staff-role-fence-candidate.sql
-\ir ../release/rw-inventory-count-writer-candidate.sql
-\ir ../release/rw-inventory-catalog-candidate.sql
 create schema auth;
 create schema app;
 create table public.pos_user_approval_permissions(tenant_id uuid,branch_id uuid,user_id uuid,action public.approval_action,is_enabled boolean);
@@ -63,10 +57,27 @@ end;
 $approval_guard$;
 
 create trigger trg_manager_pin_approval_guard before insert or update on public.manager_pin_approvals for each row execute function app.enforce_approval_approver_role();
-\ir ../release/rw-inventory-approval-guard-candidate.sql
 create function auth.uid() returns uuid language sql stable as $uid$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $uid$;
 create function app.is_it_admin() returns boolean language sql stable as $admin$ select false $admin$;
+-- Package install must occur before the test transaction starts. The enum
+-- commits separately, as required by PostgreSQL.
+\if :{?enum_file}
+\i :enum_file
+\i :bundle_file
+\else
+\ir ../release/rw-warehouse-staff-role-enum-candidate.sql
+\ir ../release/rw-inventory-session-candidate.sql
 \ir ../release/rw-warehouse-staff-auth-boundary-candidate.sql
+\ir ../release/rw-warehouse-staff-role-fence-candidate.sql
+\ir ../release/rw-inventory-approval-guard-candidate.sql
+\ir ../release/rw-inventory-count-writer-candidate.sql
+\ir ../release/rw-inventory-catalog-candidate.sql
+\endif
+do $inactive$begin
+ if exists(select 1 from public.rw_inventory_sessions_v1) or exists(select 1 from public.rw_inventory_login_limits_v1) or exists(select 1 from public.user_branch_roles where role::text='warehouse_staff') then raise exception 'RW690_UNEXPECTED_ACTIVATION';end if;
+end $inactive$;
+select 'RW690_INACTIVE_INSTALL_PASS';
+begin;
 grant usage on schema app,auth to authenticated,service_role;
 revoke execute on function app.has_branch_access(uuid,uuid),app.has_tenant_access(uuid),app.has_role(uuid,uuid,public.branch_role[]) from public,anon,service_role;
 grant execute on function app.has_branch_access(uuid,uuid),app.has_tenant_access(uuid),app.has_role(uuid,uuid,public.branch_role[]) to authenticated;
