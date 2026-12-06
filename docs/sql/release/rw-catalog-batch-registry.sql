@@ -26,21 +26,21 @@ grant select,insert on public.rw_catalog_batches_v1 to service_role;
 grant update(product_ids,import_rows,import_result,imported_at) on public.rw_catalog_batches_v1 to service_role;
 grant usage,select on sequence public.rw_catalog_batches_v1_id_seq to service_role;
 
-create function app.rw_catalog_batch_scope_v1(t uuid,b uuid,a uuid)
+create function public.rw_catalog_batch_scope_v1(t uuid,b uuid,a uuid)
 returns void language plpgsql security invoker set search_path=pg_catalog,public as $scope$
 begin
  if current_user<>'service_role' or t is null or b is null or a is null then raise exception 'RW_FORBIDDEN';end if;
  perform public.rw_require_live_actor_v1(t,b,a,false);
  if not exists(select 1 from public.rw_live_branch_release where tenant_id=t and branch_id=b and stage='readiness' and catalog_enabled) then raise exception 'RW_CATALOG_NOT_ENABLED';end if;
 end $scope$;
-revoke all on function app.rw_catalog_batch_scope_v1(uuid,uuid,uuid) from public,anon,authenticated,service_role;
-grant execute on function app.rw_catalog_batch_scope_v1(uuid,uuid,uuid) to service_role;
+revoke all on function public.rw_catalog_batch_scope_v1(uuid,uuid,uuid) from public,anon,authenticated,service_role;
+grant execute on function public.rw_catalog_batch_scope_v1(uuid,uuid,uuid) to service_role;
 
 create function public.rw_catalog_batch_issue_v1(t uuid,b uuid,a uuid,r uuid,k text,ids uuid[])
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $issue$
 declare v public.rw_catalog_batches_v1%rowtype;
 begin
- perform app.rw_catalog_batch_scope_v1(t,b,a);
+ perform public.rw_catalog_batch_scope_v1(t,b,a);
  if r is null or k is null or k not in ('template','report') or ids is null or array_position(ids,null) is not null or cardinality(ids)>1000
  or (k='template' and cardinality(ids)<>0) or (k='report' and cardinality(ids)=0)
  or cardinality(ids)<>(select count(distinct x) from unnest(ids) x) then raise exception 'RW_BATCH_INVALID';end if;
@@ -60,7 +60,7 @@ create function public.rw_catalog_batch_import_v1(t uuid,b uuid,a uuid,n text,ro
 returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $import$
 declare v public.rw_catalog_batches_v1%rowtype; result jsonb; ids uuid[];
 begin
- perform app.rw_catalog_batch_scope_v1(t,b,a);
+ perform public.rw_catalog_batch_scope_v1(t,b,a);
  if n is null or n !~ '^RWB-[0-9]{12}$' or rows is null or jsonb_typeof(rows)<>'array' or jsonb_array_length(rows) not between 1 and 50 then raise exception 'RW_BATCH_INVALID';end if;
  select * into v from public.rw_catalog_batches_v1 where tenant_id=t and branch_id=b and batch_no=n for update;
  if not found or v.kind<>'template' then raise exception 'RW_BATCH_SCOPE';end if;
@@ -78,10 +78,10 @@ begin
 end $import$;
 
 create function public.rw_catalog_batch_lookup_v1(t uuid,b uuid,a uuid,n text)
-returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public as $lookup$
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $lookup$
 declare v public.rw_catalog_batches_v1%rowtype;
 begin
- perform app.rw_catalog_batch_scope_v1(t,b,a);
+ perform public.rw_catalog_batch_scope_v1(t,b,a);
  if n is null or n !~ '^RWB-[0-9]{12}$' then raise exception 'RW_BATCH_INVALID';end if;
  select * into v from public.rw_catalog_batches_v1 where tenant_id=t and branch_id=b and batch_no=n;
  if not found then raise exception 'RW_BATCH_NOT_FOUND';end if;
