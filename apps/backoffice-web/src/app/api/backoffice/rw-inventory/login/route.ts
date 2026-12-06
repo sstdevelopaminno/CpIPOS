@@ -28,7 +28,7 @@ export async function POST(req:Request){
   if(result.error)return unavailable();
   const issued=result.data;
   if(!issued||issued.branchId!==input.branchId||typeof issued.expiresAt!=="string"||!Number.isFinite(Date.parse(issued.expiresAt))||Date.parse(issued.expiresAt)<=Date.now())return denied();
-  const r=nc(ok({branchId:input.branchId,expiresAt:issued.expiresAt}));
+  const r=nc(ok({branchId:input.branchId,userId:a.userId,expiresAt:issued.expiresAt}));
   // A distinct cookie; never set any POS/shift/auth handoff cookie.
   r.headers.append("Set-Cookie",RW_INVENTORY_COOKIE+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+RW_INVENTORY_SESSION_SECONDS);
   return r;
