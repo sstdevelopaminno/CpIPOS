@@ -7,9 +7,31 @@ function parseBatch(v:unknown):CatalogBatch{
  if(typeof r.batchNo!=="string"||!RW_BATCH_PATTERN.test(r.batchNo)||(r.kind!=="template"&&r.kind!=="report")||typeof r.createdAt!=="string"||!Number.isFinite(Date.parse(r.createdAt)))throw Error("RW_BATCH_UNAVAILABLE");
  return {batchNo:r.batchNo,kind:r.kind,createdAt:r.createdAt};
 }
+export const RW_BATCH_TIMEOUT_MS=12000;
+// Bound the whole operation, including body consumption. Even an uncooperative
+// transport cannot keep the UI busy after the deadline; abort the real fetch too.
+export async function fetchCatalogJson(path:string,options:RequestInit={}){
+ const c=new AbortController(),external=options.signal;
+ if(external?.aborted)throw new DOMException("Aborted","AbortError");
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ let cancel=()=>{};
+ const deadline=new Promise<never>((_,reject)=>{
+  cancel=()=>{reject(new DOMException("Aborted","AbortError"));c.abort();};
+  timer=setTimeout(()=>{reject(Error("RW_BATCH_TIMEOUT"));c.abort();},RW_BATCH_TIMEOUT_MS);
+ });
+ external?.addEventListener("abort",cancel,{once:true});
+ try{
+  return await Promise.race([deadline,(async()=>{
+   const res=await fetch(path,{cache:"no-store",...options,signal:c.signal});
+   const body=await res.json().catch(()=>null);
+   return {res,body};
+  })()]);
+ }finally{
+  clearTimeout(timer);external?.removeEventListener("abort",cancel);
+ }
+}
 async function request(path:string,options:RequestInit){
- const res=await fetch(path,{cache:"no-store",...options});
- const body=await res.json().catch(()=>null);
+ const {res,body}=await fetchCatalogJson(path,options);
  if(!res.ok||!body?.data||body.error)throw Error(typeof body?.error?.code==="string"?body.error.code:"RW_BATCH_UNAVAILABLE");
  return body.data;
 }
