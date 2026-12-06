@@ -3,7 +3,10 @@
 \ir rw-warehouse-fixture.sql
 \ir ../rw-live-branch-release-candidate.sql
 alter table public.users_profiles add column pin_hash text,add column archived_at timestamptz,add column platform_role text not null default 'tenant_user';
-alter table public.products add column name text not null default 'Fixture product';
+alter table public.products add column name text not null default 'Fixture product',add column category text not null default 'General',add column updated_at timestamptz not null default now(),add column price numeric not null default 123,add column metadata jsonb not null default '{"rw_wholesale_price":99}';
+create table public.product_categories(tenant_id uuid,branch_id uuid,name text,primary key(tenant_id,branch_id,name));
+insert into public.product_categories values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','General');
+grant select on public.product_categories to service_role;
 alter table public.rw_live_branch_release add column catalog_enabled boolean not null default false;
 create table public.pos_sessions(id uuid primary key default gen_random_uuid(),user_id uuid not null,role text not null,status text not null);
 create table public.pos_user_profiles(tenant_id uuid not null,user_id uuid not null,employee_code text not null,primary key(tenant_id,user_id),unique(tenant_id,employee_code));
@@ -19,6 +22,7 @@ begin;
 \ir ../release/rw-inventory-session-candidate.sql
 \ir ../release/rw-warehouse-staff-role-fence-candidate.sql
 \ir ../release/rw-inventory-count-writer-candidate.sql
+\ir ../release/rw-inventory-catalog-candidate.sql
 create function public.rw_inventory_fixture_guard() returns trigger language plpgsql as $guard$
 begin
  if new.movement_type='manual_adjustment' and not exists(select 1 from public.manager_pin_approvals a where a.id=new.approval_id and a.action='stock_adjustment' and a.target_table='stock_movements' and a.target_id=new.id and a.expires_at>now()) then raise exception 'RW_APPROVAL_REQUIRED';end if;
@@ -43,7 +47,7 @@ do $acl$begin
 end $acl$;
 set local role service_role;
 do $test$
-declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; other uuid:='00000000-0000-0000-0000-000000000012'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; a uuid:='00000000-0000-0000-0000-000000000033'; p uuid:='00000000-0000-0000-0000-000000000041'; req uuid:=gen_random_uuid(); h text:=repeat('a',64); fp text:=encode(sha256(convert_to('fixture-hash','UTF8')),'hex'); r jsonb; retry jsonb; n integer;
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; other uuid:='00000000-0000-0000-0000-000000000012'; owner_id uuid:='00000000-0000-0000-0000-000000000031'; a uuid:='00000000-0000-0000-0000-000000000033'; p uuid:='00000000-0000-0000-0000-000000000041'; req uuid:=gen_random_uuid(); h text:=repeat('a',64); fp text:=encode(sha256(convert_to('fixture-hash','UTF8')),'hex'); r jsonb; retry jsonb; n integer; v timestamptz; edit_req uuid:=gen_random_uuid();
 begin
  if not public.rw_warehouse_staff_provision_ready_v1(t,b,owner_id) then raise exception 'RW_OWNER_PROVISION';end if;
  if public.rw_inventory_login_admit_v1(other,'0003') is not null or public.rw_inventory_login_admit_v1(b,'0002') is not null then raise exception 'RW_LOGIN_SCOPE';end if;
@@ -64,6 +68,12 @@ begin
  if r->>'quantityAfter' is distinct from '11' then raise exception 'RW_COUNT_SUBTRACT';end if;
  r:=public.rw_live_branch_stock_adjust_v1(t,b,p,owner_id,gen_random_uuid(),owner_id,'count_adjustment',1,null,'legacy count','fixture');
  if r->>'quantity_after' is distinct from '12' then raise exception 'RW_LEGACY_REGRESSION';end if;
+ select updated_at into v from public.products where id=p;
+ r:=public.rw_inventory_catalog_edit_v1(b,h,p,v,'Renamed product','General',edit_req);
+ retry:=public.rw_inventory_catalog_edit_v1(b,h,p,v,'Renamed product','General',edit_req);
+ if r->>'name' is distinct from 'Renamed product' or retry->>'duplicateRequest' is distinct from 'true' or (select price from public.products where id=p)<>123 or (select metadata->>'rw_wholesale_price' from public.products where id=p)<>'99' then raise exception 'RW_CATALOG_EDIT_REGRESSION';end if;
+ begin perform public.rw_inventory_catalog_edit_v1(b,h,p,v,'Stale edit','General',gen_random_uuid());raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CATALOG_CONFLICT' then raise;end if;end;
+ begin perform public.rw_inventory_catalog_edit_v1(other,h,p,v,'Wrong branch','General',gen_random_uuid());raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_FORBIDDEN' then raise;end if;end;
  for n in 1..4 loop if public.rw_inventory_login_admit_v1(b,'0003') is null then raise exception 'RW_THROTTLE_EARLY';end if;end loop;
  if public.rw_inventory_login_admit_v1(b,'0003') is not null then raise exception 'RW_THROTTLE_BYPASS';end if;
 end $test$;
