@@ -1,3 +1,24 @@
+-- Lock authorization rows without granting UPDATE on the read-only release table.
+-- Service-role callers only; the definer does not return data or write rows.
+create function public.rw_inventory_lock_scope_v1(t uuid,b uuid,a uuid,h text)
+returns void language plpgsql security definer set search_path=pg_catalog,public as $lock$
+begin
+  perform 1 from public.rw_inventory_sessions_v1 where token_hash=h and tenant_id=t and branch_id=b and user_id=a for share;
+  if not found then raise exception 'RW_FORBIDDEN';end if;
+  perform 1 from public.tenants where id=t for share;
+  perform 1 from public.branches where id=b and tenant_id=t for share;
+  perform 1 from public.user_branch_roles where tenant_id=t and branch_id=b and user_id=a for share;
+  perform 1 from public.users_profiles where id=a for share;
+  perform 1 from public.pos_user_profiles where tenant_id=t and user_id=a for share;
+  perform 1 from public.pos_user_device_scopes where tenant_id=t and branch_id=b and user_id=a for share;
+  perform 1 from public.tenant_data_lifecycle where tenant_id=t for share;
+  perform 1 from public.tenant_subscription_runtime where tenant_id=t for share;
+  perform 1 from public.rw_live_branch_release where tenant_id=t and branch_id=b for share;
+  perform 1 from public.tenant_subscription_contracts where tenant_id=t and status in ('active','trial') for share;
+end $lock$;
+revoke all on function public.rw_inventory_lock_scope_v1(uuid,uuid,uuid,text) from public,anon,authenticated,service_role;
+grant execute on function public.rw_inventory_lock_scope_v1(uuid,uuid,uuid,text) to service_role;
+
 -- Candidate: install only after review of live canonical source and session/role candidates.
 -- Preserve the original owner/manager writer signature and transaction body.
 -- Both entry points execute one canonical core. The inventory branch allows
@@ -27,18 +48,7 @@ begin
  else
   -- Serialize revocation against this transaction. No caller may supply
   -- an owner identity for a warehouse employee or a manufactured PIN approval.
-  perform 1 from public.rw_inventory_sessions_v1 where token_hash=p_session_hash and tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
-  if not found then raise exception 'RW_FORBIDDEN';end if;
-  perform 1 from public.tenants where id=p_tenant for share;
-  perform 1 from public.branches where id=p_branch and tenant_id=p_tenant for share;
-  perform 1 from public.user_branch_roles where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
-  perform 1 from public.users_profiles where id=p_actor for share;
-  perform 1 from public.pos_user_profiles where tenant_id=p_tenant and user_id=p_actor for share;
-  perform 1 from public.pos_user_device_scopes where tenant_id=p_tenant and branch_id=p_branch and user_id=p_actor for share;
-  perform 1 from public.tenant_data_lifecycle where tenant_id=p_tenant for share;
-  perform 1 from public.tenant_subscription_runtime where tenant_id=p_tenant for share;
-  perform 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch for share;
-  perform 1 from public.tenant_subscription_contracts where tenant_id=p_tenant and status in ('active','trial') for share;
+  perform public.rw_inventory_lock_scope_v1(p_tenant,p_branch,p_actor,p_session_hash);
   v_scope:=public.rw_inventory_session_scope_v1(p_branch,p_session_hash);
   if v_scope is null or v_scope->>'tenantId'<>p_tenant::text or v_scope->>'userId'<>p_actor::text or p_approver is distinct from p_actor or p_kind is distinct from 'count_adjustment' or p_opening_unit_cost is not null or p_reason is distinct from ('INVENTORY_PIN_SESSION_COUNT:'||(v_scope->>'role')) or p_evidence is distinct from ('inventory-request:'||p_request::text) then raise exception 'RW_FORBIDDEN';end if;
  end if;
