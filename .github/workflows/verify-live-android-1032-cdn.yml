@@ -1,0 +1,29 @@
+name: Verify live company CDN Android 1.0.32
+on:
+  push:
+    branches: [distribution/android-1032-verified]
+    paths: ['.github/workflows/verify-live-android-1032-cdn.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [cuttingpointinnovation.vercel.app, cuttingpointinnovation.com, www.cuttingpointinnovation.com]
+    steps:
+      - name: Verify actual public download response and APK bytes
+        env:
+          HOST: ${{ matrix.host }}
+        run: |
+          set -euo pipefail
+          apk=CpIPOS-Android-POS-1.0.32.apk
+          base="https://$HOST"
+          curl --fail --location --silent --show-error --max-time 40 --proto '=https' --proto-redir '=https' -o "$apk" -w 'APK HTTP %{http_code} bytes %{size_download} final URL %{url_effective}\n' "$base/downloads/apk/$apk"
+          test "$(stat -c%s "$apk")" = 6606575
+          echo 'dc1471141fb050622d580792026486e976db283e1fc42992b10f71ec9c98b0b2  CpIPOS-Android-POS-1.0.32.apk' | sha256sum -c -
+          curl --fail --location --silent --show-error --max-time 40 --proto '=https' --proto-redir '=https' -o /tmp/downloads.html -w 'Page HTTP %{http_code} final URL %{url_effective}\n' "$base/downloads"
+          grep -qF '/downloads/apk/CpIPOS-Android-POS-1.0.32.apk' /tmp/downloads.html
+          echo "LIVE APK AND DOWNLOAD PAGE PASS: $HOST"
