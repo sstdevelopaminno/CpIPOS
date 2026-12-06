@@ -25,6 +25,19 @@ describe("RW authenticated mobile count entry",()=>{
   expect(stock).toContain("if(mobileCount&&!mobileCountScopeAllowed");
   expect(stock).toContain("rwBranchStockEnabled&&!rwDataWarning&&canManageCatalog&&selectedBranchId===scope.session.branch_id");
  });
+ it("keeps the mobile stock entry visible to catalog managers without issuing a QR while unavailable",()=>{
+  const stock=read("app/preview/pos/stock/page.tsx");
+  const qr=read("components/pos-preview/rw-mobile-count-qr.tsx");
+  expect(stock).toContain("!warehouseView&&retailWholesale&&canManageCatalog&&<RwMobileCountQr");
+  expect(stock).toContain("unavailableReason={selectedBranchId!==scope.session.branch_id?");
+  expect(stock).toContain("!mobileEnabled?");
+  expect(stock).toContain("!rwBranchStockEnabled?");
+  expect(qr).toContain("สแกน QR จัดการสต๊อกผ่านมือถือ");
+  expect(qr.indexOf("if(unavailableReason)return")).toBeLessThan(qr.indexOf("QRCode.toDataURL"));
+  const unavailable=qr.slice(qr.indexOf("if(unavailableReason)return"),qr.indexOf("const standalone="));
+  expect(unavailable).not.toContain("href=");
+  expect(unavailable).not.toContain("<Image");
+ });
  it("reuses existing authorized atomic stock writer and exact replay instead of a new public write API",()=>{
   const component=read("components/pos-preview/rw-branch-stock-adjustment.tsx");
   expect(component).toContain('fetchCatalogJson("/api/backoffice/rw-live-branch-stock/session"');
