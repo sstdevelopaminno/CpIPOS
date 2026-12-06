@@ -9,10 +9,11 @@ import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { enforceQuota, FeatureGateError } from "@/lib/feature-gate";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { PosGuardError, type PosPermission } from "@/lib/pos-session-guard";
-import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { getSupabaseServiceClient, getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
+import {inventorySessionEnabled} from "@/lib/retail-wholesale/inventory-session-policy";
 import { planOfficeAccountantBranches } from "@/lib/accountant-branch-provisioning";
 
-type BranchRole = "owner" | "manager" | "staff" | "accountant" | "kitchen";
+type BranchRole = "owner" | "manager" | "staff" | "accountant" | "kitchen" | "warehouse_staff";
 type ScopeMode = "all_devices" | "single_device";
 
 type UserScopeRow = {
@@ -106,7 +107,7 @@ function isMissingRpcError(error: { code?: string | null; message?: string | nul
 }
 
 function normalizeRole(value: string): BranchRole {
-  if (value === "owner" || value === "manager" || value === "accountant" || value === "kitchen") return value;
+  if (value === "owner" || value === "manager" || value === "accountant" || value === "kitchen" || value === "warehouse_staff") return value;
   return "staff";
 }
 
@@ -181,6 +182,14 @@ async function getPosUsersAuthContext(requiredPermission: PosPermission): Promis
     await requirePosApiFeature(auth, "user_management");
     return auth;
   }
+}
+
+async function warehouseStaffAvailable(auth:AuthContext):Promise<boolean>{
+ if(auth.branchRole!=="owner"||!auth.tenantId||!auth.branchId||!auth.userId||process.env.RW_WAREHOUSE_STAFF_ENABLED!=="true"||!inventorySessionEnabled(process.env))return false;
+ try{
+  const r=await getPrimarySupabaseServiceClient().rpc("rw_warehouse_staff_provision_ready_v1",{t:auth.tenantId,b:auth.branchId,a:auth.userId});
+  return !r.error&&r.data===true;
+ }catch{return false;}
 }
 
 function resolveSessionBranchId(auth: AuthContext, requestedBranchId?: string | null) {
@@ -417,7 +426,7 @@ export async function GET(request: Request) {
       items,
       branches: branches.map((branch) => ({ id: branch.id, code: branch.code ?? "", name: branch.name ?? branch.code ?? branch.id })),
       devices: (devicesResult.data ?? []).map((device) => ({ id: String((device as { id?: string }).id ?? ""), branch_id: String((device as { branch_id?: string }).branch_id ?? ""), device_code: String((device as { device_code?: string }).device_code ?? ""), device_name: String((device as { device_name?: string }).device_name ?? ""), status: String((device as { status?: string }).status ?? "active") })),
-      metadata: { role: auth.branchRole, user_id: auth.userId, tenant_id: auth.tenantId, branch_id: auth.branchId, can_add: canActorAdd(auth.branchRole), can_delete: canActorDelete(auth.branchRole) }
+      metadata: { role: auth.branchRole, user_id: auth.userId, tenant_id: auth.tenantId, branch_id: auth.branchId, can_add: canActorAdd(auth.branchRole), can_delete: canActorDelete(auth.branchRole), can_manage_warehouse_staff: await warehouseStaffAvailable(auth) }
     });
   } catch (error) {
     const featureError = featureGateFail(error);
@@ -455,12 +464,15 @@ export async function PATCH(request: Request) {
     if (!canActorEditTarget({ actorRole: auth.branchRole, actorUserId: auth.userId, targetUserId: userId, targetRole })) return fail("forbidden_target_role", "This user cannot be edited by the current role.", 403);
 
     const supabase = getSupabaseServiceClient();
+    if(targetRole==="warehouse_staff"&&!(action==="set_active"&&(body as {is_active?:boolean}).is_active===false)&&!await warehouseStaffAvailable(auth))return fail("RW_WAREHOUSE_STAFF_DISABLED","Warehouse staff management is not enabled.",403);
+    if(targetRole==="warehouse_staff"&&action==="set_device_scope"&&((body as {scope_mode?:string;device_id?:string|null}).scope_mode!=="all_devices"||(body as {device_id?:string|null}).device_id))return fail("RW_INVENTORY_ONLY","Warehouse staff cannot be bound to a POS terminal.",422);
     if (action === "update_profile") {
       const payload = body as Extract<PatchPayload, { action: "update_profile" }>;
       const fullName = String(payload.full_name ?? "").trim();
       const email = String(payload.email ?? "").trim().toLowerCase();
       const requestedRole = normalizeRole(String(payload.role ?? targetRole));
       const nextRole = normalizeManagerRoleChange(auth.branchRole, requestedRole, targetRole);
+      if((targetRole==="warehouse_staff")!==(requestedRole==="warehouse_staff"))return fail("RW_WAREHOUSE_SEPARATE_IDENTITY","Create a separate warehouse staff account; role conversion is not allowed.",409);
       const currentSettings = await loadProfileSettings(auth.tenantId!, [userId]);
       const { data: profileForCode, error: profileForCodeError } = await supabase.from("users_profiles").select("email").eq("id", userId).maybeSingle<{ email: string | null }>();
       if (profileForCodeError) return fail("user_profile_lookup_failed", profileForCodeError.message, 500);
@@ -471,7 +483,7 @@ export async function PATCH(request: Request) {
       const employeeCodeChanged = employeeCode !== currentEmployeeCode;
       const positionTitle = String(payload.position_title ?? "").trim();
       const permissionRole = nextRole === "accountant"
-        ? "accountant" : normalizePermissionRole(payload.permission_role, nextRole);
+        ? "accountant" : nextRole==="warehouse_staff"?"warehouse_staff":normalizePermissionRole(payload.permission_role, nextRole);
       if ((targetRole === "accountant") !== (nextRole === "accountant")) {
         return fail("accountant_separate_user_required",
           "Create a separate office Accountant user instead of converting a POS staff role.", 409);
@@ -526,7 +538,7 @@ export async function PATCH(request: Request) {
       if (!/^\d{4,12}$/.test(pin) || (targetRole === "accountant" && !/^\d{4,8}$/.test(pin))) return fail("invalid_pin", "Invalid PIN length; office Accountants require 4-8 digits.", 422);
       if (targetRole === "staff") return fail("staff_pin_requires_owner_grant", "Staff PIN must be configured by the owner together with cancel-bill approval.", 403);
       const ownerActorSettingOwnerPin = auth.branchRole === "owner" && targetRole === "owner";
-      const approval = ownerActorSettingOwnerPin ? { approved: true } : await requireApprovalPin({ pin: payload.approval_pin, tenantId: auth.tenantId!, branchId });
+      const approval = ownerActorSettingOwnerPin ? { approved: true } : targetRole==="warehouse_staff"?await requireOwnerApprovalPin({ pin: payload.approval_pin, tenantId: auth.tenantId!, branchId }):await requireApprovalPin({ pin: payload.approval_pin, tenantId: auth.tenantId!, branchId });
       if (!approval.approved) return fail("approval_pin_required", "PIN approval is required to update user PIN.", 403);
       const pinHash = await bcrypt.hash(pin, 10);
       const { data: updatedProfile, error } = await supabase.from("users_profiles").update({ pin_hash: pinHash }).eq("id", userId).select("id").maybeSingle<{ id: string }>();
@@ -598,6 +610,8 @@ export async function POST(request: Request) {
     const requestedRole = normalizeRole(String(body.role ?? "staff"));
     if (requestedRole === "owner") return fail("owner_role_it_only", "Only IT Admin can create Owner accounts.", 403);
     const role = requestedRole;
+    const warehouse=role==="warehouse_staff";
+    if(warehouse&&!await warehouseStaffAvailable(auth))return fail("RW_WAREHOUSE_STAFF_DISABLED","Warehouse staff management is not enabled.",403);
     const pin = String(body.pin ?? "").trim();
     const scopeMode = body.scope_mode === "single_device" ? "single_device" : "all_devices";
     const deviceId = String(body.device_id ?? "").trim() || null;
@@ -606,9 +620,10 @@ export async function POST(request: Request) {
     if (!isValidEmployeeCode(rawEmployeeCodeInput)) return fail("invalid_employee_code", "Employee code must contain numbers only.", 422);
     const employeeCodeInput = normalizeEmployeeCode(rawEmployeeCodeInput);
     const positionTitle = String(body.position_title ?? "").trim();
-    const permissionRole = role === "accountant" ? "accountant" : normalizePermissionRole(body.permission_role, role);
+    const permissionRole = role === "accountant" ? "accountant" : warehouse?"warehouse_staff":normalizePermissionRole(body.permission_role, role);
     const canApproveCancelBill = role === "staff" && Boolean(body.can_approve_cancel_bill);
 
+    if(warehouse&&(!/^\d{4,12}$/.test(pin)||scopeMode!=="all_devices"||deviceId||body.can_approve_cancel_bill))return fail("RW_INVENTORY_ONLY","Warehouse staff requires a separate PIN and no POS device or cancellation authority.",422);
     if (!fullName || !branchId) return fail("invalid_profile", "Full name and branch are required.", 422);
     if (requestedEmail && !requestedEmail.includes("@")) return fail("invalid_email", "A valid email is required.", 422);
     if (pin && !/^\d{4,12}$/.test(pin)) return fail("invalid_pin", "PIN must be 4-12 digits.", 422);
@@ -620,7 +635,7 @@ export async function POST(request: Request) {
     if (canApproveCancelBill && !/^\d{4,12}$/.test(pin)) return fail("staff_pin_required", "A 4-12 digit staff PIN is required when enabling cancel-bill approval.", 422);
     if (canApproveCancelBill && auth.branchRole !== "owner") return fail("owner_approval_required", "Only the owner can grant staff cancel-bill PIN authority.", 403);
 
-    const needsOwnerApproval = canApproveCancelBill;
+    const needsOwnerApproval = canApproveCancelBill||warehouse;
     const needsApproval = Boolean(employeeCodeInput || pin);
     const approval = needsOwnerApproval ? await requireOwnerApprovalPin({ pin: body.approval_pin, tenantId: auth.tenantId!, branchId }) : needsApproval ? await requireApprovalPin({ pin: body.approval_pin, tenantId: auth.tenantId!, branchId }) : { approved: true };
     if ((needsApproval || needsOwnerApproval) && !approval.approved) return fail(needsOwnerApproval ? "owner_pin_required" : "approval_pin_required", needsOwnerApproval ? "Owner PIN approval is required to grant staff cancel-bill authority." : "PIN approval is required to create user code or PIN.", 403);
@@ -629,6 +644,8 @@ export async function POST(request: Request) {
     const email = requestedEmail || `${employeeCodeInput || crypto.randomUUID()}@pos.local`.toLowerCase();
     const { data: existingProfile, error: existingError } = await supabase.from("users_profiles").select("id").eq("email", email).maybeSingle<{ id: string }>();
     if (existingError) return fail("user_lookup_failed", existingError.message, 500);
+    if(warehouse&&existingProfile?.id)return fail("RW_WAREHOUSE_SEPARATE_IDENTITY","Create a separate new warehouse staff identity.",409);
+    if(existingProfile?.id){const inventoryRole=await supabase.from("user_branch_roles").select("id").eq("user_id",existingProfile.id).eq("role","warehouse_staff").limit(1);if(inventoryRole.error&&inventoryRole.error.code!=="22P02")return fail("user_role_lookup_failed","Unable to verify role isolation.",503);if(inventoryRole.data?.length)return fail("RW_WAREHOUSE_SEPARATE_IDENTITY","Warehouse staff identity cannot be reused for POS.",409);}
     // New membership is quota-consuming even when a profile already exists
     // elsewhere. Check before creating Supabase Auth/users_profiles records.
     const existingMembership = existingProfile?.id
