@@ -42,3 +42,13 @@ describe("RW tracked CSV and Code128",()=>{
   expect(html).toContain(n);expect(html).toContain("<svg");expect(html).toContain("shape-rendering");expect(html).toContain("size:A4 landscape");
  });
 });
+
+describe("RW CSV template product-row limit",()=>{
+ const n="RWB-000000000001";
+ it("accepts 50 products beneath the generated identity-only row",()=>{
+  const records=catalogCsv(Array.from({length:50},(_,i)=>({...row,sku:String(i+1),name:"Product "+i})),n).split("\r\n").slice(1).join("\r\n");
+  const doc=parseCatalogCsvDocument(catalogTemplateCsv(n)+records);
+  expect(doc.batchNo).toBe(n);expect(doc.rows).toHaveLength(50);
+  expect(()=>parseCatalogCsvDocument(catalogTemplateCsv(n)+records+catalogCsv([row],n).split("\r\n")[1]+"\r\n")).toThrow("RW_CSV_ROW_LIMIT");
+ });
+});
