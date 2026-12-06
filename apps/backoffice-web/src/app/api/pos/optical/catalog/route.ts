@@ -158,11 +158,32 @@ export async function POST(request:Request){
 }
 export async function PATCH(request:Request){
   try{
-    const body=await request.json().catch(()=>null) as {id?:string;item?:ProductInput;branch_id?:string;edit_fields?:string}|null;
+    const body=await request.json().catch(()=>null) as {id?:string;item?:ProductInput;branch_id?:string;edit_fields?:string;expected_product_at?:string;expected_bin_at?:string;reason?:string}|null;
     const ctx=await context(request,body?.branch_id);
     const product=await findProduct(ctx,String(body?.id??""));
     if(!product)return response("optical_catalog_not_found","ไม่พบสินค้า Optical ในสาขานี้",404);
     if(!body?.item)return response("optical_catalog_invalid","ข้อมูลสินค้าไม่ครบ",422);
+    if(body.edit_fields==="price"){
+      if(process.env.OPTICAL_ATOMIC_PRICE_EDIT_ENABLED!=="true"||ctx.currency!=="LAK")
+        return response("optical_price_not_released","Atomic price editing is not enabled.",403);
+      const price=body.item.price,reason=typeof body.reason==="string"?body.reason.trim():"";
+      const version=(v:unknown)=>typeof v==="string"&&v.length<=64&&Number.isFinite(Date.parse(v));
+      if(Object.keys(body.item).some(k=>k!=="price")||typeof price!=="number"||!Number.isSafeInteger(price)||price<0||price>999999999||
+        !version(body.expected_product_at)||!version(body.expected_bin_at)||reason.length<3||reason.length>300)
+        return response("optical_price_invalid","Enter an integer LAK price, reason and current stock versions.",422);
+      const {data,error}=await ctx.db.rpc("optical_edit_linked_price_v1",{
+        p_tenant_id:ctx.scope.session.tenant_id,p_branch_id:ctx.branchId,p_actor:ctx.scope.session.user_id,
+        p_product_id:product.id,p_expected_product_at:body.expected_product_at!,p_expected_bin_at:body.expected_bin_at!,
+        p_price:price,p_reason:reason});
+      if(error){
+        const msg=error.message??"";
+        if(msg.includes("OPTICAL_PRICE_FORBIDDEN"))return response("optical_price_forbidden","Store owner or manager permission required.",403);
+        if(msg.includes("OPTICAL_PRICE_CONFLICT"))return response("optical_price_conflict","Stock or bill changed. Refresh and reconcile reservations before editing.",409);
+        return response("optical_price_unavailable","Price change not confirmed. Refresh before retrying.",503);
+      }
+      if(data!==true)return response("optical_price_unavailable","Price change not confirmed. Refresh before retrying.",503);
+      return NextResponse.json({data:{updated:true},error:null});
+    }
     // Explicit general-field edit: never reconstruct authoritative bin fields
     // from a disabled or stale client form.
     if(body.edit_fields==="general"){
