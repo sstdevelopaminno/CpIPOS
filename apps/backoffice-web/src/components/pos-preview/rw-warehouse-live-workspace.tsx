@@ -2,9 +2,10 @@
 import {useEffect,useState} from "react";
 import {RwProcurementWorkspace} from "@/components/pos-preview/rw-procurement-workspace";
 import {RwLiveTransferDraft} from "@/components/pos-preview/rw-live-transfer-draft";
+import {RwWarehouseDocumentHistory} from "@/components/pos-preview/rw-warehouse-document-history";
 import {parseWarehouseInventory,warehouseUnitMinor,type Inventory} from "@/lib/retail-wholesale/live-warehouse-inventory";
 import {formatWarehouseMinor} from "@/lib/retail-wholesale/live-warehouse-summary";
-type Tab="overview"|"master"|"purchase"|"receive"|"transfer";
+type Tab="overview"|"master"|"purchase"|"receive"|"transfer"|"history";
 export function RwWarehouseLiveWorkspace({th,canRead,master,purchasing,receipt,transfer}:{th:boolean;canRead:boolean;master:boolean;purchasing:boolean;receipt:boolean;transfer:boolean}){
  const t=(a:string,b:string)=>th?a:b;
  const [tab,setTab]=useState<Tab>("overview"),[data,setData]=useState<Inventory|null>(null),[failed,setFailed]=useState(false),[page,setPage]=useState(0),[search,setSearch]=useState(""),[query,setQuery]=useState(""),[version,setVersion]=useState(0);
@@ -16,7 +17,7 @@ export function RwWarehouseLiveWorkspace({th,canRead,master,purchasing,receipt,t
  void fetch("/api/backoffice/rw-live-warehouse/inventory?"+new URLSearchParams({page:String(page),q:query}),{cache:"no-store",signal:c.signal}).then(async r=>{const j=await r.json();const parsed=parseWarehouseInventory(j.data);if(!r.ok||!parsed||parsed.page!==page)throw Error();if(!c.signal.aborted){setData(parsed);setFailed(false);}}).catch(()=>{if(!c.signal.aborted){setData(null);setFailed(true);}}).finally(()=>window.clearTimeout(deadline));
  return()=>{window.clearTimeout(deadline);c.abort();};
  },[canRead,tab,page,query,version]);
- const items:{key:Tab;label:string;enabled:boolean}[]=[{key:"overview",label:t("ภาพรวมคลัง","Overview"),enabled:true},{key:"master",label:t("จัดการคลัง / SKU","Warehouses / SKU"),enabled:master},{key:"purchase",label:t("จัดซื้อ","Purchasing"),enabled:purchasing},{key:"receive",label:t("รับสินค้า","Goods receipt"),enabled:receipt},{key:"transfer",label:t("โอนเข้าสาขา / ตรวจรับ","Transfer to branch / receipt"),enabled:transfer}];
+ const items:{key:Tab;label:string;enabled:boolean}[]=[{key:"overview",label:t("ภาพรวมคลัง","Overview"),enabled:true},{key:"master",label:t("จัดการคลัง / SKU","Warehouses / SKU"),enabled:master},{key:"purchase",label:t("จัดซื้อ","Purchasing"),enabled:purchasing},{key:"receive",label:t("รับสินค้า","Goods receipt"),enabled:receipt},{key:"transfer",label:t("โอนเข้าสาขา / ตรวจรับ","Transfer to branch / receipt"),enabled:transfer},{key:"history",label:t("ประวัติเอกสาร","Document history"),enabled:purchasing||transfer}];
  const field="min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900";
  const label=(v:string|null|undefined)=>v==null?"—":BigInt(v).toLocaleString(th?"th-TH":"en-US");
  const money=(v:string|null|undefined)=>v==null?"—":"฿"+formatWarehouseMinor(v);
@@ -45,5 +46,6 @@ export function RwWarehouseLiveWorkspace({th,canRead,master,purchasing,receipt,t
  <p className="text-xs text-slate-600">{t("ยอดคลังกลางแยกจากสต๊อกสาขา · ต้นทุนเฉลี่ยแสดงจากมูลค่าคงเหลือ · ไม่ใช่รายงานบัญชี GL","Central warehouse is separate from branch stock · displayed average cost is derived from carrying value · not a GL report")}</p></div>
  {visited.procurement&&(master||purchasing||receipt)&&<div hidden={tab!=="master"&&tab!=="purchase"&&tab!=="receive"}><RwProcurementWorkspace th={th} live mode={tab==="master"?"master":tab==="receive"?"receive":"purchase"} onChanged={changed}/></div>}
  {visited.transfer&&transfer&&<div hidden={tab!=="transfer"}><RwLiveTransferDraft th={th} onChanged={changed}/></div>}
+ {tab==="history"&&(purchasing||transfer)&&<RwWarehouseDocumentHistory th={th} purchasing={purchasing} transfer={transfer} revision={version}/>}
  </section>;
 }
