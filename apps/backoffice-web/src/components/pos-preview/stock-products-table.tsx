@@ -19,6 +19,8 @@ import { IngredientUnitManagePopupButton, type IngredientUnitOption } from "@/co
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
 import { rwCatalogProductMatches } from "@/lib/retail-wholesale/catalog-access";
 import { fetchWithTimeout } from "@/lib/client-fetch";
+import { catalogCsv, catalogPrintHtml } from "@/lib/retail-wholesale/catalog-csv";
+import Link from "next/link";
 
 type CategoryItem = {
   name: string;
@@ -859,6 +861,18 @@ export function StockProductsTable({
   </div>
 );
 
+const reportRows=selectedFilteredProductIds.length?filteredProducts.filter(p=>selectedFilteredProductIds.includes(p.id)):filteredProducts;
+function exportCsv(){
+  if(rwDataIncomplete||!reportRows.length)return;
+  const url=URL.createObjectURL(new Blob([catalogCsv(reportRows)],{type:"text/csv;charset=utf-8"}));
+  const anchor=document.createElement("a");anchor.href=url;anchor.download="rw-products-"+new Date().toISOString().slice(0,10)+".csv";document.body.appendChild(anchor);anchor.click();anchor.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function printCatalog(){
+  if(rwDataIncomplete||!reportRows.length)return;
+  const win=window.open("","_blank","width=1120,height=800");
+  if(!win){setNotice(th?"โปรดอนุญาตหน้าต่างพิมพ์":"Allow print pop-ups");return;}
+  win.opener=null;win.document.open();win.document.write(catalogPrintHtml(reportRows,branchOptions.find(b=>b.id===branchId)?.name??branchId,th,new Date().toLocaleString(th?"th-TH":"en-GB",{timeZone:"Asia/Bangkok"})));win.document.close();win.document.getElementById("rw-print")?.addEventListener("click",()=>win.print());win.focus();
+}
 const headerTools = (
   <div className="flex w-full flex-wrap items-center justify-between gap-2">
     {modeTabs}
@@ -872,13 +886,19 @@ const headerTools = (
 
       </>}
       {retailWholesale&&<RwBarcodePrint key={branchId+":barcode"} th={th} products={products} selectedIds={selectedProductIds}/> }
-      <button
+      {retailWholesale&&<>
+        <button type="button" disabled={rwDataIncomplete||!reportRows.length} onClick={exportCsv} className="min-h-8 rounded-lg border border-blue-300 bg-blue-50 px-3 text-xs font-bold text-blue-900 disabled:opacity-50">{th?"ดาวน์โหลด CSV":"Download CSV"} ({reportRows.length})</button>
+        <button type="button" disabled={rwDataIncomplete||!reportRows.length} onClick={printCatalog} className="min-h-8 rounded-lg border border-blue-300 bg-white px-3 text-xs font-bold text-blue-900 disabled:opacity-50">{th?"พิมพ์ตาราง A4":"Print A4 table"}</button>
+        {canManageCatalog&&<Link href={"/preview/pos/stock?branch_id="+encodeURIComponent(branchId)+"&view=bulk-add"} className="inline-flex min-h-8 items-center rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900">{th?"นำเข้า CSV":"Import CSV"}</Link>}
+      </>}
+      {!retailWholesale&&<button
         type="button"
         onClick={() => setFilterPopupOpen(true)}
         className="inline-flex min-h-8 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-50"
       >
         {th ? `ค้นหา/กรอง${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}` : `Search/Filter${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}`}
-      </button>
+      </button>}
+
       {(!retailWholesale || (canManageCatalog && rwCatalogEnabled)) && <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <CategoryManagePopupButton th={th} categories={categoryList} branchId={branchId} />
       </div>}
