@@ -128,7 +128,7 @@ begin
   if found and (select count(*) from public.recipes r where r.ingredient_id=i.id)=1 and i.quantity_on_hand between 0 and 999999999 and i.quantity_on_hand=trunc(i.quantity_on_hand) then verified:=true;end if;
  end if;
  return jsonb_build_object('found',true,'productId',p.id,'sku',p.sku,'name',p.name,'quantity',case when verified then i.quantity_on_hand else null end,
- 'canAdjust',verified and coalesce(i.avg_unit_cost>0,false) and scope->>'role' in ('owner','manager'));
+ 'canAdjust',verified and coalesce(i.avg_unit_cost>0,false) and scope->>'role' in ('owner','manager','warehouse_staff'));
 end $lookup$;
 revoke all on function public.rw_inventory_lookup_v1(uuid,text,text) from public,anon,authenticated,service_role;
 grant execute on function public.rw_inventory_lookup_v1(uuid,text,text) to service_role;
