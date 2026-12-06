@@ -4,11 +4,11 @@ import {PosGuardError} from "@/lib/pos-session-guard";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 import {rwLiveReadinessAllowed} from "@/lib/retail-wholesale/live-readiness-policy";
 import {ok,fail} from "@/lib/http";
+import {verifyReceiptHistoryRow,type ReceiptHistoryRow} from "@/lib/retail-wholesale/receipt-history";
 export const dynamic="force-dynamic";
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const nc=(r:Response)=>{r.headers.set("Cache-Control","private,no-store,max-age=0");return r;};
 const unavailable=()=>nc(fail("RW_RECEIPT_HISTORY_UNAVAILABLE","Receipt history not verified.",503));
-const equalInteger=(value:unknown,expected:unknown)=>Number.isSafeInteger(value)&&Number.isSafeInteger(expected)&&value===expected;
 export async function GET(req:Request){
  try{
   const a=await getPosApiAuthContext({requiredPermissions:["inventory:view"]});
@@ -38,12 +38,13 @@ export async function GET(req:Request){
   const commands=entries.length?await db.from("rw_warehouse_commands").select("request_id,actor_id,payload,result").eq("tenant_id",t).in("request_id",entries.map(e=>e.request_id)):{data:[],error:null};
   if(commands.error)return unavailable();
   const cmd=new Map((commands.data??[]).map(c=>[String(c.request_id),c]));
-  const rows=[];
+  const rows:ReceiptHistoryRow[]=[];
   for(const e of entries){
-   const c=cmd.get(String(e.request_id)),payload=c?.payload,result=c?.result,sku=lineMap.get(String(e.purchase_line_id));
-   // Show only event/command pairs that prove a posted receipt for this exact PO/branch.
-   if(!c||!payload||!result||!sku||String(c.actor_id)!==String(e.actor_id)||payload.operation!=="rw_live_goods_receipt"||payload.branch_id!==b||payload.order_id!==id||payload.purchase_line_id!==e.purchase_line_id||!equalInteger(payload.quantity,e.quantity)||!equalInteger(result.receipt_cost_minor,e.cost_minor)||result.purchase_line_id!==e.purchase_line_id||!equalInteger(e.response?.receipt_cost_minor,e.cost_minor)||!equalInteger(e.response?.received_quantity,result.received_quantity)||result.gl_posted!==false||typeof payload.evidence_ref!=="string"||!Number.isSafeInteger(e.quantity)||e.quantity<=0||!Number.isSafeInteger(e.cost_minor)||e.cost_minor<0)return unavailable();
-   rows.push({requestId:String(e.request_id),lineId:String(e.purchase_line_id),actorId:String(e.actor_id),sku,quantity:e.quantity,costMinor:e.cost_minor,evidenceRef:payload.evidence_ref,createdAt:String(e.created_at)});
+   const lineId=String(e.purchase_line_id),sku=lineMap.get(lineId);
+   if(!sku)return unavailable();
+   const verified=verifyReceiptHistoryRow({branchId:b,orderId:id,lineId,sku},e,cmd.get(String(e.request_id)));
+   if(!verified)return unavailable();
+   rows.push(verified);
   }
   return nc(ok({...base,rows,hasNext:events.count>offset+20}));
  }catch(e){if(e instanceof PosGuardError)return nc(fail(e.code,"Access denied.",e.status));return nc(featureGateFail(e)??fail("RW_RECEIPT_HISTORY_UNAVAILABLE","Receipt history unavailable.",503));}
