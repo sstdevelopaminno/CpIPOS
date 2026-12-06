@@ -10,20 +10,20 @@ import {getCurrentLanguage} from "@/lib/i18n";
 import { PosBackButton } from "@/components/pos-preview/pos-back-button";
 import { OpticalStockWorkspace } from "@/components/pos/optical-stock-workspace";
 import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
-import {getOpticalBranchScope,verifyOpticalBranch} from "@/lib/server/optical-stock-branch-scope";
+import {getOpticalBranchScope,getOpticalManageBranchScope,verifyOpticalBranch} from "@/lib/server/optical-stock-branch-scope";
 
 export const dynamic="force-dynamic";
 
 type CatalogRow={
   id:string;sku:string|null;name:string;category:string|null;price:number;is_active:boolean;
   sell_unit:string|null;stock_deduction_mode:string|null;
-  metadata:Record<string,unknown>|null
+  metadata:Record<string,unknown>|null;updated_at:string|null
 };
 type RecipeRow={product_id:string;ingredient_id:string;quantity_per_item:number};
 type IngredientRow={id:string;quantity_on_hand:number};
 type OpticalBin={product_id:string;kind:string;brand:string|null;model:string|null;color:string|null;
   frame_size:string|null;lens_type:string|null;lens_index:string|null;lens_sph:number|null;
-  lens_cyl:number|null;on_hand:number;reserved:number;unit_price:number;currency_code:string};
+  lens_cyl:number|null;on_hand:number;reserved:number;unit_price:number;currency_code:string;updated_at:string|null};
 type RenderRow=CatalogRow&{available:number|null;recipeAttached:boolean;
   opticalBin?:OpticalBin|null};
 
@@ -49,12 +49,12 @@ export default async function CustomModeStockPage({searchParams}:{searchParams?:
   const [{data:products,error:productError},{data:branch,error:branchError},currency]=await Promise.all([
     optical ? collectPagedShiftRows<CatalogRow>((from,to)=>{
       const query=db.from("products")
-        .select("id,sku,name,category,price,sell_unit,stock_deduction_mode,metadata,is_active")
+        .select("id,sku,name,category,price,sell_unit,stock_deduction_mode,metadata,is_active,updated_at")
         .eq("tenant_id",tenantId).eq("branch_id",branchId).is("deleted_at",null)
         .order("name",{ascending:true}).order("id",{ascending:true});
       return showInactive?query.range(from,to):query.eq("is_active",true).range(from,to);
     })
-    : db.from("products").select("id,sku,name,category,price,sell_unit,stock_deduction_mode,metadata,is_active")
+    : db.from("products").select("id,sku,name,category,price,sell_unit,stock_deduction_mode,metadata,is_active,updated_at")
       .eq("tenant_id",tenantId).eq("branch_id",branchId).is("deleted_at",null)
       .eq("is_active",true).order("name",{ascending:true}).limit(250),
     db.from("branches").select("name").eq("tenant_id",tenantId).eq("id",branchId).maybeSingle(),
@@ -104,7 +104,7 @@ export default async function CustomModeStockPage({searchParams}:{searchParams?:
   if(optical) {
     const binRows=ids.length?await collectShiftRowsForIds<OpticalBin>(ids,(batch,from,to)=>
       db.from("optical_stock_bins").select(
-        "product_id,kind,brand,model,color,frame_size,lens_type,lens_index,lens_sph,lens_cyl,on_hand,reserved,unit_price,currency_code"
+        "product_id,kind,brand,model,color,frame_size,lens_type,lens_index,lens_sph,lens_cyl,on_hand,reserved,unit_price,currency_code,updated_at"
       ).eq("tenant_id",tenantId).eq("branch_id",branchId).in("product_id",batch)
       .order("product_id",{ascending:true}).range(from,to))
       :{data:[] as OpticalBin[],error:null};
@@ -117,10 +117,11 @@ export default async function CustomModeStockPage({searchParams}:{searchParams?:
       // Do not display quantity or price under a different store currency.
       return {...row,opticalBin:bin?.currency_code===currency?bin:null};
     });
+    const manageBranches=await getOpticalManageBranchScope(scope,branches);
     return <OpticalStockWorkspace rows={enriched}
       branch={branch?.name??"สาขาที่ได้รับสิทธิ์"} branchId={branchId} branches={branches} currency={currency}
-      canManage={["owner","manager"].includes(String(scope.session.role??"").toLowerCase())} lang={lang}
-      showInactive={showInactive}/>;
+      canManage={manageBranches.some(b=>b.id===branchId)} manageBranches={manageBranches} lang={lang}
+      showInactive={showInactive} atomicPriceEnabled={currency==="LAK"&&process.env.OPTICAL_ATOMIC_PRICE_EDIT_ENABLED==="true"}/>;
   }
   const low=mapped.filter(x=>x.available===1).length;
   const out=mapped.filter(x=>x.available===0).length;
