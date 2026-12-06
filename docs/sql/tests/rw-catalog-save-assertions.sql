@@ -99,9 +99,9 @@ begin
 end $tier_test$;
 reset role;
 \ir ../release/rw-catalog-batch-registry.sql
-do $begin
+do $batch_acl$begin
  if has_table_privilege('authenticated','public.rw_catalog_batches_v1','SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('anon','public.rw_catalog_batches_v1','SELECT,INSERT,UPDATE,DELETE') or has_function_privilege('authenticated','public.rw_catalog_batch_import_v1(uuid,uuid,uuid,text,jsonb)','EXECUTE') or has_function_privilege('anon','public.rw_catalog_batch_lookup_v1(uuid,uuid,uuid,text)','EXECUTE') then raise exception 'RW_BATCH_ACL';end if;
-end$;
+end$batch_acl$;
 set local role service_role;
 do $batch$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';r uuid:=gen_random_uuid();n text;v jsonb;z jsonb;ids uuid[];x jsonb:='{"sku":"BATCH-0001","name":"Batch sample","category":"Batch Cat","storePrice":10,"onlinePrice":null,"specialPrice":null,"wholesalePrice":8,"recommended":false}';
