@@ -1,0 +1,44 @@
+name: RW 689 migration package verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/package-rw-689-migrations.sh'
+      - 'docs/sql/release/rw-catalog-batch-registry.sql'
+      - 'docs/sql/rw-live-transfer-*-candidate.sql'
+      - '.github/workflows/rw-689-migration-package.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Generate exact migration payloads offline from database
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/package-rw-689-migrations.sh
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path('supabase/migrations')
+          specs={
+           'rw_catalog_batch_registry_v1':['docs/sql/release/rw-catalog-batch-registry.sql'],
+           'rw_live_transfer_execution_v1':['docs/sql/rw-live-transfer-movement-guard-candidate.sql','docs/sql/rw-live-transfer-execution-candidate.sql']
+          }
+          paths=[]
+          for name,sources in specs.items():
+              p,=root.glob('*_'+name+'.sql')
+              expected=b"begin;\nset local lock_timeout='3s';\n"+b''.join(Path(s).read_bytes() for s in sources)+b"\ncommit;\n"
+              assert p.read_bytes()==expected, name
+              paths.append(p)
+          e,=root.glob('*_rw_transfer_receipt_enum_v1.sql')
+          assert e.read_bytes()==Path('docs/sql/rw-live-transfer-enum-candidate.sql').read_bytes()
+          assert paths[0].name < e.name < paths[1].name
+          print('RW_689_EXACT_MIGRATION_PACKAGING_PASS')
+          for p in [paths[0],e,paths[1]]: print(p)
+          PY
