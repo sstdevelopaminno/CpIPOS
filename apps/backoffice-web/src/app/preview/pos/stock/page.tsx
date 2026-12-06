@@ -639,7 +639,7 @@ export default async function PosStockPage({
   return (
     <section className={retailWholesale ? "rw-stock-layout flex h-full min-h-0 w-full flex-col overflow-y-auto bg-white" : "pos-section-card w-full self-start overflow-hidden rounded-2xl border border-slate-300 bg-white"}>
       <div className="border-b border-slate-200 bg-[linear-gradient(130deg,#f8fbff_0%,#f2f7ff_34%,#fff7ed_100%)] px-4 py-3 lg:px-6 lg:py-4">
-        <div className="grid gap-3 lg:grid-cols-[minmax(260px,1fr)_minmax(360px,520px)_auto] lg:items-start">
+        <div className={retailWholesale?"grid min-w-0 grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,420px)] md:items-start":"grid gap-3 lg:grid-cols-[minmax(260px,1fr)_minmax(360px,520px)_auto] lg:items-start"}>
           <div>
             <PosBackButton lang={lang} href="/preview/pos/more" label={lang === "th" ? "กลับเมนูเพิ่มเติม" : "Back to More"} className="mb-3" />
             <h2 className="mt-1 text-xl font-extrabold text-slate-900 lg:text-2xl">
@@ -661,7 +661,7 @@ export default async function PosStockPage({
             {branchScopeWarning ? <p className="mt-1 text-xs font-semibold text-amber-700">{branchScopeWarning}</p> : null}
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className={retailWholesale?"rw-stock-header-actions flex min-w-0 flex-wrap items-center justify-start gap-2 md:col-span-2 md:justify-end":"flex flex-wrap items-center justify-end gap-2"}>
             <details className="group relative">
               <summary className="inline-flex min-h-10 cursor-pointer list-none items-center rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 shadow-sm transition hover:bg-slate-50">
                 <span className="group-open:hidden">{th ? "แสดงสรุป" : "Show Summary"}</span>
