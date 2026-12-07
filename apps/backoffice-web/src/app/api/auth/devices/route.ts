@@ -6,12 +6,16 @@ import { mapDeviceStatus, type DeviceCandidate, type DeviceSessionOccupancy } fr
 import { hasFlowStage, readPreEntryFlowState } from "@/lib/server/pre-entry-state";
 import { resolveStoreLoginMode } from "@/lib/server/store-login-mode";
 import {evaluatePosEntryAccess} from "@/lib/server/pos-entry-access-service";
+import { blocksTerminalOccupancy } from "@/lib/server/pos-device-session-rules";
+import { readOpticalTerminalOccupancyContext } from "@/lib/server/optical-terminal-occupancy";
 
 type SessionRow = {
   id: string;
   device_id: string | null;
   device_code: string | null;
   user_id: string;
+  role: string;
+  shift_id: string | null;
   users_profiles: { full_name: string | null } | Array<{ full_name: string | null }> | null;
 };
 
@@ -114,7 +118,7 @@ export async function GET() {
           deviceIds.length > 0
             ? supabase
                 .from("pos_sessions")
-                .select("id,device_id,device_code,user_id,users_profiles(full_name)")
+                .select("id,device_id,device_code,user_id,role,shift_id,users_profiles(full_name)")
                 .eq("tenant_id", flow.tenantId)
                 .eq("branch_id", flow.branchId)
                 .eq("status", "active")
@@ -124,7 +128,7 @@ export async function GET() {
           deviceCodes.length > 0
             ? supabase
                 .from("pos_sessions")
-                .select("id,device_id,device_code,user_id,users_profiles(full_name)")
+                .select("id,device_id,device_code,user_id,role,shift_id,users_profiles(full_name)")
                 .eq("tenant_id", flow.tenantId)
                 .eq("branch_id", flow.branchId)
                 .eq("status", "active")
@@ -159,15 +163,22 @@ export async function GET() {
       activeSessionRows.set(row.id, row);
     }
 
-    const occupancies = Array.from(activeSessionRows.values()).map((row) => {
+    const sessionRows = Array.from(activeSessionRows.values());
+    const opticalContext = await withAuthTimeout(
+      readOpticalTerminalOccupancyContext(flow.tenantId, flow.branchId, sessionRows),
+      "optical_terminal_occupancy_timeout", 5000
+    );
+    const occupancies = sessionRows.map((row) => {
       const profile = Array.isArray(row.users_profiles) ? row.users_profiles[0] : row.users_profiles;
       return {
         session_id: row.id,
         device_id: row.device_id,
         device_code: row.device_code,
         user_id: row.user_id,
-        user_name: profile?.full_name ?? null
-      } satisfies DeviceSessionOccupancy;
+        user_name: profile?.full_name ?? null,
+        role: row.role,
+        shift_id: row.shift_id
+      } satisfies DeviceSessionOccupancy & { role: string; shift_id: string | null };
     });
 
     const [storeMode,entryAccess,paymentReview]=await Promise.all([
@@ -187,9 +198,10 @@ export async function GET() {
       loadOpenSubscriptionPaymentReview(supabase, flow.tenantId).catch(() => null)
     ]);
     const devicesWithStatus = devices.map((device) => {
+      const blocking = occupancies.filter(item => blocksTerminalOccupancy(item, device.device_code, opticalContext));
       const occupancy =
-        occupancies.find((item) => item.device_id && item.device_id === device.id) ??
-        occupancies.find((item) => item.device_code && item.device_code === device.device_code) ??
+        blocking.find((item) => item.device_id && item.device_id === device.id) ??
+        blocking.find((item) => item.device_code && item.device_code === device.device_code) ??
         null;
       const publicStatus = mapDeviceStatus(device, occupancy);
       const counterName = typeof device.metadata?.counter_name === "string" ? device.metadata.counter_name : null;
