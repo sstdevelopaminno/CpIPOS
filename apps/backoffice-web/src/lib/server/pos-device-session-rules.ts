@@ -87,3 +87,12 @@ export function blocksTerminalOccupancy(
       opticalContext.openDeviceCodes.has(deviceCode.trim().toUpperCase())) return true;
   return !isUnboundPrivilegedSession(session);
 }
+
+/** Never let a same-user row hide a different employee's blocking session.
+ * Both chooser and select use this rule; override permissions are checked separately.
+ */
+export function pickBlockingTerminalSession<T extends { user_id: string }>(
+  rows: T[], employeeUserId: string
+): T | null {
+  return rows.find(row => row.user_id !== employeeUserId) ?? rows[0] ?? null;
+}
