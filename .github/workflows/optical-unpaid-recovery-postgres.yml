@@ -10,6 +10,11 @@ on:
       - 'supabase/migrations/20261205092000_optical_existing_order_cash_recovery.sql'
       - 'scripts/sql/optical-existing-cash-synthetic.sql'
       - 'scripts/sql/optical-close-concurrency.sh'
+      - 'scripts/sql/optical-terminal-occupancy-concurrency.sh'
+      - 'apps/backoffice-web/src/app/api/pos/shifts/open/route.ts'
+      - 'apps/backoffice-web/src/app/api/auth/devices/**'
+      - 'apps/backoffice-web/src/lib/server/optical-terminal-occupancy.ts'
+      - 'apps/backoffice-web/src/lib/server/pos-device-session-rules.ts'
       - '.github/workflows/optical-unpaid-recovery-postgres.yml'
   push:
     branches: [main]
@@ -21,6 +26,11 @@ on:
       - 'supabase/migrations/20261205092000_optical_existing_order_cash_recovery.sql'
       - 'scripts/sql/optical-existing-cash-synthetic.sql'
       - 'scripts/sql/optical-close-concurrency.sh'
+      - 'scripts/sql/optical-terminal-occupancy-concurrency.sh'
+      - 'apps/backoffice-web/src/app/api/pos/shifts/open/route.ts'
+      - 'apps/backoffice-web/src/app/api/auth/devices/**'
+      - 'apps/backoffice-web/src/lib/server/optical-terminal-occupancy.ts'
+      - 'apps/backoffice-web/src/lib/server/pos-device-session-rules.ts'
       - '.github/workflows/optical-unpaid-recovery-postgres.yml'
 permissions:
   contents: read
@@ -63,3 +73,7 @@ jobs:
           export PGDATABASE=optical_mixed_ledger_test
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql/optical-existing-cash-synthetic.sql
           bash scripts/sql/optical-close-concurrency.sh
+      - name: Concurrent cashier entry and shift opening using isolated index fixture
+        run: |
+          createdb optical_terminal_occupancy_test
+          PGDATABASE=optical_terminal_occupancy_test bash scripts/sql/optical-terminal-occupancy-concurrency.sh
