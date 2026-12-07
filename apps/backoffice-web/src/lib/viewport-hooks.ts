@@ -45,9 +45,7 @@ export function useIsLandscape(): boolean {
   return width >= height;
 }
 
-export function useIsPosSupportedViewport() {
-  const size = useViewportSize();
-  return useMemo(() => {
+export function resolvePosViewport(size: ViewportSize) {
     const hasSize = size.width > 0 && size.height > 0;
     const isLandscape = hasSize && size.width >= size.height;
     const isNarrow = hasSize && size.width < 768;
@@ -60,5 +58,9 @@ export function useIsPosSupportedViewport() {
       isPortraitTabletOrPhone,
       supported: hasSize ? isLandscape && !isNarrow : true
     };
-  }, [size]);
+}
+
+export function useIsPosSupportedViewport() {
+  const size = useViewportSize();
+  return useMemo(() => resolvePosViewport(size), [size]);
 }
