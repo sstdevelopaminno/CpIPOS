@@ -10,7 +10,7 @@ jobs:
   resolve-and-audit:
     if: github.head_ref == 'security/dependency-remediation-20261208' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -29,11 +29,37 @@ jobs:
           corepack pnpm --filter backoffice-web add --save-exact next@16.4.6 --lockfile-only --ignore-scripts
           corepack pnpm --filter backoffice-web add -D --save-exact eslint-config-next@16.4.6 @opennextjs/cloudflare@1.20.2 --lockfile-only --ignore-scripts
           corepack pnpm -w add -D --save-exact playwright@1.55.1 --lockfile-only --ignore-scripts
+          corepack pnpm --filter backoffice-web add -D --save-exact vitest@4.1.12 postcss@8.5.23 --lockfile-only --ignore-scripts
+          # Scope overrides to vulnerable resolved versions; avoid forced major upgrades.
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = 'pnpm-workspace.yaml';
+          const old = fs.readFileSync(path, 'utf8');
+          if (/^overrides:/m.test(old)) throw Error('Existing overrides need review');
+          const overrides = {
+            'source-map-js@1.2.1': '1.2.2',
+            '@babel/core@7.29.0': '7.29.6',
+            'proxy-addr@2.0.7': '2.0.8',
+            'cross-spawn@7.0.6': '7.1.1',
+            'body-parser@2.2.2': '2.4.0',
+            'brace-expansion@1.1.14': '1.1.21',
+            'brace-expansion@2.1.1': '2.1.7',
+            'brace-expansion@5.0.6': '5.0.12',
+            'form-data@4.0.5': '4.0.6',
+            'js-yaml@4.1.1': '4.3.2',
+            'nanoid@3.3.12': '3.3.18',
+            'undici@7.24.8': '7.30.1',
+            'ws@8.20.1': '8.23.0'
+          };
+          fs.writeFileSync(path, old.trimEnd() + '\n\noverrides:\n' + Object.entries(overrides).map(([k,v]) => '  '+JSON.stringify(k)+': '+JSON.stringify(v)).join('\n')+'\n');
+          NODE
+          corepack pnpm install --lockfile-only --ignore-scripts
           git diff --check
           git diff --stat
           mkdir -p "$RUNNER_TEMP/dependency-candidate"
           git diff --binary > "$RUNNER_TEMP/dependency-candidate/dependency-candidate.patch"
           cp pnpm-lock.yaml "$RUNNER_TEMP/dependency-candidate/pnpm-lock.yaml"
+          cp pnpm-workspace.yaml "$RUNNER_TEMP/dependency-candidate/pnpm-workspace.yaml"
           cp package.json "$RUNNER_TEMP/dependency-candidate/root-package.json"
           cp apps/backoffice-web/package.json "$RUNNER_TEMP/dependency-candidate/backoffice-package.json"
           git rev-parse HEAD > "$RUNNER_TEMP/dependency-candidate/source-head.txt"
@@ -53,6 +79,14 @@ jobs:
           node -e 'for(const p of process.argv.slice(1)){const j=JSON.parse(require("fs").readFileSync(p,"utf8"));if(j.error || !j.metadata || !j.metadata.vulnerabilities) throw Error("Audit not verified: "+p); console.log(p, JSON.stringify(j.metadata.vulnerabilities))}' "$dir/audit-full.json" "$dir/audit-production.json"
       - name: Frozen candidate lock verification
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Candidate typecheck and regression (isolated runner)
+        run: |
+          corepack pnpm run typecheck
+          corepack pnpm run lint
+          corepack pnpm run test
+          node --test scripts/tests/*.test.mjs
+      - name: Candidate backoffice build (no deployment)
+        run: corepack pnpm --filter backoffice-web build
       - name: Upload candidate for review (no push or deployment)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
