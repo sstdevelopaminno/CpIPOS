@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blocksTerminalOccupancy, resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
+import { blocksTerminalOccupancy, pickBlockingTerminalSession, resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
 
 describe("resolveDeviceSessionAccess", () => {
   it("allows a free device without revoking anything", () => {
@@ -66,5 +66,20 @@ describe("Optical terminal occupancy", () => {
   });
   it("preserves non-Optical and unavailable-policy behavior", () => {
     expect(blocksTerminalOccupancy(idleOwner, "POS-001", null)).toBe(true);
+  });
+});
+
+describe("mixed terminal sessions", () => {
+  it("does not allow own session to hide any different blocking cashier", () => {
+    const own = {user_id:"staff", id:"own"};
+    const foreign = {user_id:"other", id:"other"};
+    expect(pickBlockingTerminalSession([own, foreign], "staff")).toBe(foreign);
+    expect(pickBlockingTerminalSession([foreign, own], "staff")).toBe(foreign);
+    expect(resolveDeviceSessionAccess({
+      activeSessionUserId:pickBlockingTerminalSession([own,foreign],"staff")?.user_id,
+      employeeUserId:"staff",employeePermissions:["pos.sales.access"]
+    })).toMatchObject({ok:false,code:"device_in_use"});
+    expect(pickBlockingTerminalSession([own],"staff")).toBe(own);
+    expect(pickBlockingTerminalSession([],"staff")).toBeNull();
   });
 });
