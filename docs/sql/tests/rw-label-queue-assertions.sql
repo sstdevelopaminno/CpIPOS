@@ -14,6 +14,9 @@ begin
  insert into rw_label_candidate.capabilities values(b,a,'rw_label_sheet_v1',true,now());
  if has_function_privilege('anon','public.rw_label_registry_rehearsal(uuid,uuid,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_label_enqueue_rehearsal(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') then raise exception 'public wrapper ACL leak';end if;
  if (select count(*) from public.rw_label_registry_rehearsal(t,br,'POS-1') where ready)<>1 or exists(select 1 from public.rw_label_registry_rehearsal(other,br,'POS-1')) then raise exception 'registry isolation';end if;
+ if has_function_privilege('authenticated','public.rw_label_register_draft_rehearsal(uuid,uuid,text,uuid,uuid,text,text,numeric,numeric,integer,text)','EXECUTE') then raise exception 'draft ACL leak';end if;
+ perform public.rw_label_register_draft_rehearsal(t,br,'POS-1',pr,a,'windows_native','windows_spool_custom_v1',50,30,203,'gap');
+ if (select count(*) from rw_label_candidate.bindings where not enabled)<>1 or (select count(*) from public.rw_label_registry_rehearsal(t,br,'POS-1'))<>1 then raise exception 'draft exposed as active';end if;
  payload:=jsonb_build_object('protocol','rw_label_sheet_v1','printerId',pr,'agentId',a,'mediaId',m,'runtime','windows_native','transport','windows_spool_custom_v1','mediaKind','gap','paperWidthMm',104,'paperHeightMm',30,'dpi',203,'pageNumber',1,'pageCount',2,'labelCount',2,'html','<html>synthetic</html>');
  sheets:=jsonb_build_array(payload,payload||'{"pageNumber":2,"labelCount":1}'::jsonb);
  begin perform rw_label_candidate.enqueue(other,br,'POS-1',actor,req,b,sheets);raise exception 'EXPECTED_DENY';

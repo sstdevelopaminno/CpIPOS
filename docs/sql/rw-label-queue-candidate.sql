@@ -122,25 +122,25 @@ grant execute on all functions in schema rw_label_candidate to service_role;
 -- PostgREST-compatible service-only wrappers for local integration; private tables stay unexposed.
 create function public.rw_label_registry_rehearsal(p_tenant uuid,p_branch uuid,p_device text)
 returns table(binding_id uuid,printer_id uuid,agent_id uuid,media_id uuid,runtime text,transport text,paper_width numeric,paper_height numeric,dpi integer,media_kind text,ready boolean,last_seen_at timestamptz)
-language sql security definer set search_path=pg_catalog,rw_label_candidate as $
+language sql security definer set search_path=pg_catalog,rw_label_candidate as $body$
  select b.id,b.printer_id,b.agent_id,b.media_id,b.runtime,b.transport,b.paper_width,b.paper_height,b.dpi,b.media_kind,
  coalesce(c.active and c.protocol='rw_label_sheet_v1' and c.last_seen_at between now()-interval '45 seconds' and now(),false),c.last_seen_at
  from rw_label_candidate.bindings b left join rw_label_candidate.capabilities c on c.binding_id=b.id and c.agent_id=b.agent_id
  where b.tenant_id=p_tenant and b.branch_id=p_branch and b.device_code=p_device and b.enabled
  order by b.id limit 100
-$;
+$body$;
 create function public.rw_label_enqueue_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_actor uuid,p_request uuid,p_binding uuid,p_sheets jsonb)
-returns uuid language sql security definer set search_path=pg_catalog,rw_label_candidate as $
+returns uuid language sql security definer set search_path=pg_catalog,rw_label_candidate as $body$
  select rw_label_candidate.enqueue(p_tenant,p_branch,p_device,p_actor,p_request,p_binding,p_sheets)
-$;
+$body$;
 create function public.rw_label_claim_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_protocol text)
-returns table(id uuid,claim_token uuid,payload jsonb) language sql security definer set search_path=pg_catalog,rw_label_candidate as $
+returns table(id uuid,claim_token uuid,payload jsonb) language sql security definer set search_path=pg_catalog,rw_label_candidate as $body$
  select * from rw_label_candidate.claim(p_tenant,p_branch,p_device,p_agent,p_protocol)
-$;
+$body$;
 create function public.rw_label_finish_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_id uuid,p_token uuid,p_ack boolean)
-returns boolean language sql security definer set search_path=pg_catalog,rw_label_candidate as $
+returns boolean language sql security definer set search_path=pg_catalog,rw_label_candidate as $body$
  select rw_label_candidate.finish(p_tenant,p_branch,p_device,p_agent,p_id,p_token,p_ack)
-$;
+$body$;
 revoke all on function public.rw_label_registry_rehearsal(uuid,uuid,text),
  public.rw_label_enqueue_rehearsal(uuid,uuid,text,uuid,uuid,uuid,jsonb),
  public.rw_label_claim_rehearsal(uuid,uuid,text,uuid,text),
@@ -149,4 +149,22 @@ grant execute on function public.rw_label_registry_rehearsal(uuid,uuid,text),
  public.rw_label_enqueue_rehearsal(uuid,uuid,text,uuid,uuid,uuid,jsonb),
  public.rw_label_claim_rehearsal(uuid,uuid,text,uuid,text),
  public.rw_label_finish_rehearsal(uuid,uuid,text,uuid,uuid,uuid,boolean) to service_role;
+-- A settings operator may register a draft only. Capability enrollment and
+-- enablement require separate trusted physical verification, never this RPC.
+create function public.rw_label_register_draft_rehearsal(
+ p_tenant uuid,p_branch uuid,p_device text,p_printer uuid,p_agent uuid,
+ p_runtime text,p_transport text,p_width numeric,p_height numeric,p_dpi integer,p_kind text
+) returns uuid language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+declare result_id uuid;
+begin
+ if p_tenant is null or p_branch is null or p_device is null or p_printer is null or p_agent is null
+ or p_width is null or p_height is null or p_width<>round(p_width,1) or p_height<>round(p_height,1)
+ then raise exception 'RW_LABEL_MEDIA_INVALID';end if;
+ insert into rw_label_candidate.bindings(id,tenant_id,branch_id,device_code,printer_id,agent_id,media_id,enabled,runtime,transport,paper_width,paper_height,dpi,media_kind)
+ values(gen_random_uuid(),p_tenant,p_branch,p_device,p_printer,p_agent,gen_random_uuid(),false,p_runtime,p_transport,p_width,p_height,p_dpi,p_kind)
+ returning id into result_id;
+ return result_id;
+end $body$;
+revoke all on function public.rw_label_register_draft_rehearsal(uuid,uuid,text,uuid,uuid,text,text,numeric,numeric,integer,text) from public,anon,authenticated;
+grant execute on function public.rw_label_register_draft_rehearsal(uuid,uuid,text,uuid,uuid,text,text,numeric,numeric,integer,text) to service_role;
 commit;
