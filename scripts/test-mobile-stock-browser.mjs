@@ -8,10 +8,10 @@ import { chromium, webkit, devices } from "playwright";
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"../apps/backoffice-web");
 const requireApp=createRequire(resolve(root,"package.json"));
 const requireVitest=createRequire(requireApp.resolve("vitest/package.json"));
-const {createServer}=await import(pathToFileURL(requireVitest.resolve("vite")).href);
+const {createServer}=await import(pathToFileURL(resolve(dirname(requireVitest.resolve("vite/package.json")),"dist/node/index.js")).href);
 const fixture=resolve(root,"tests/browser");
 const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"></head><body><div id="root"></div><script type="module" src="/tests/browser/mobile-stock-fixture.tsx"></script></body></html>';
-const server=await createServer({root,configFile:false,esbuild:{jsx:"automatic"},resolve:{alias:[
+const server=await createServer({root,configFile:false,optimizeDeps:{noDiscovery:true,include:["react","react-dom","react/jsx-runtime","react-dom/client"]},esbuild:{jsx:"automatic"},resolve:{alias:[
  {find:"next/navigation",replacement:resolve(fixture,"mobile-stock-navigation-stub.ts")},
  {find:"@/components/printing/browser-print-agent",replacement:resolve(fixture,"mobile-stock-shell-stub.tsx")},
  {find:"@/components/pos-preview/pos-shell-sidebar",replacement:resolve(fixture,"mobile-stock-shell-stub.tsx")},
