@@ -96,3 +96,18 @@ export function pickBlockingTerminalSession<T extends { user_id: string }>(
 ): T | null {
   return rows.find(row => row.user_id !== employeeUserId) ?? rows[0] ?? null;
 }
+
+/** Missing assignment means branch-wide access by existing policy. A configured
+ * single-device assignment must match a real device; deletion must not broaden it.
+ * Query failures are rejected by the caller before invoking this policy.
+ */
+export function permitsAssignedDevice(
+  assignment: { scope_mode: string; device_id: string | null } | null,
+  selectedDeviceId: string
+): boolean {
+  if (!selectedDeviceId) return false;
+  if (!assignment) return true;
+  if (assignment.scope_mode === "all_devices") return true;
+  return assignment.scope_mode === "single_device" &&
+    assignment.device_id !== null && assignment.device_id === selectedDeviceId;
+}
