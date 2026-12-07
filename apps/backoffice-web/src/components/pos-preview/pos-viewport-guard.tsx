@@ -1,5 +1,7 @@
 "use client";
 
+import { usePathname, useSearchParams } from "next/navigation";
+import { isMobileStockWorkspace } from "@/lib/retail-wholesale/mobile-workspace-viewport";
 import { useIsPosSupportedViewport } from "@/lib/viewport-hooks";
 
 type Props = {
@@ -8,7 +10,9 @@ type Props = {
 
 export function PosViewportGuard({ lang }: Props) {
   const viewport = useIsPosSupportedViewport();
-  if (!viewport.hasSize || viewport.supported) return null;
+  const pathname = usePathname();
+  const search = useSearchParams();
+  if (isMobileStockWorkspace(pathname, search) || !viewport.hasSize || viewport.supported) return null;
 
   const isThai = lang === "th";
   const title = isThai ? "กรุณาหมุนหน้าจอเป็นแนวนอน" : "Please rotate your device to landscape mode";
