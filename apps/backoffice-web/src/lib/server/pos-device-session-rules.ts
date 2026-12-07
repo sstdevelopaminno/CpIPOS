@@ -57,3 +57,33 @@ export function resolveDeviceSessionAccess(input: DeviceSessionAccessInput): Dev
     message: "เครื่องนี้ยังมีผู้ใช้งานค้างอยู่ พนักงานขายต้องเลือกเครื่องอื่น หรือให้ผู้จัดการ/เจ้าของร้านเข้าแทน"
   };
 }
+
+export type TerminalOccupancySession = {
+  role: string;
+  shift_id: string | null;
+};
+
+export type OpticalTerminalOccupancyContext = {
+  openDeviceCodes: ReadonlySet<string>;
+  hasUnscopedOpenShift: boolean;
+};
+
+export function isUnboundPrivilegedSession(session: TerminalOccupancySession) {
+  return (session.role === "owner" || session.role === "manager") && session.shift_id === null;
+}
+
+/**
+ * Optical-only: an unbound owner/manager session is additive, not an exclusive
+ * cashier reservation, when the authoritative shift lookup confirms the
+ * terminal has no open shift. Never revoke it or ignore a frontline session.
+ * An unscoped open shift conservatively blocks this exception for the branch.
+ */
+export function blocksTerminalOccupancy(
+  session: TerminalOccupancySession,
+  deviceCode: string,
+  opticalContext: OpticalTerminalOccupancyContext | null
+) {
+  if (!opticalContext || opticalContext.hasUnscopedOpenShift ||
+      opticalContext.openDeviceCodes.has(deviceCode.trim().toUpperCase())) return true;
+  return !isUnboundPrivilegedSession(session);
+}
