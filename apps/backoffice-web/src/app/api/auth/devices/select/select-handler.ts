@@ -5,7 +5,7 @@ import { getRequestMeta, writeAuditLog, writeLoginAttempt } from "@/lib/server/a
 import { AuthTimeoutError, withAuthTimeout } from "@/lib/server/auth-timeout";
 import {evaluatePosEntryAccess,PosFeatureLookupUnavailable} from "@/lib/server/pos-entry-access-service";
 import { consumeLoginContext } from "@/lib/server/login-context";
-import { blocksTerminalOccupancy, pickBlockingTerminalSession, resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
+import { blocksTerminalOccupancy, pickBlockingTerminalSession, permitsAssignedDevice, resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
 import { readOpticalTerminalOccupancyContext } from "@/lib/server/optical-terminal-occupancy";
 import { createPosSession, createSessionHandoffToken, resolvePosRedirectTarget, resolveSessionCookieConfig } from "@/lib/server/pos-session";
 import { hasPermission, resolveEmployeeByUserId } from "@/lib/server/pre-entry-auth";
@@ -21,6 +21,7 @@ type DeviceRow = {
   device_code: string;
   device_name: string;
   status: "active" | "inactive" | "maintenance";
+  metadata: Record<string, unknown> | null;
 };
 
 type ActiveSessionRow = {
@@ -37,13 +38,6 @@ type UserDeviceScopeRow = {
 };
 
 
-
-function isMissingRelationError(error: { code?: string | null; message?: string | null } | null | undefined, relationName: string) {
-  if (!error) return false;
-  const code = String(error.code ?? "");
-  const message = String(error.message ?? "").toLowerCase();
-  return code === "42P01" || message.includes("does not exist") || message.includes(relationName.toLowerCase());
-}
 
 function jsonError(status: number, code: string, message: string) {
   return NextResponse.json({ data: null, error: { code, message } }, { status });
@@ -106,7 +100,7 @@ export async function POST(request: Request) {
         evaluatePosEntryAccess(supabase, flow.tenantId, flow.branchId),
         supabase
           .from("branch_devices")
-          .select("id,device_code,device_name,status")
+          .select("id,device_code,device_name,status,metadata")
           .eq("tenant_id", flow.tenantId)
           .eq("branch_id", flow.branchId)
           .eq("device_code", selectedDeviceCode)
@@ -148,7 +142,7 @@ export async function POST(request: Request) {
       return timedJsonError(404, "device_not_found", "ไม่พบเครื่องแคชเชียร์ที่เลือก");
     }
 
-    if (device.status === "inactive") {
+    if (device.metadata?.it_cashier_archived_at || device.status === "inactive") {
       return timedJsonError(403, "device_disabled", "เครื่องที่เลือกถูกปิดใช้งาน");
     }
 
@@ -168,13 +162,13 @@ export async function POST(request: Request) {
       DEVICE_SELECT_AUTH_TIMEOUT_MS
     );
 
-    if (deviceScopeQuery.error && !isMissingRelationError(deviceScopeQuery.error, "pos_user_device_scopes")) {
-      return timedJsonError(500, "device_select_failed", "ไม่สามารถตรวจสอบขอบเขตอุปกรณ์ของผู้ใช้งานได้");
+    // The production scope table is registered. Missing-table, timeout, and
+    // permission failures must not silently turn into all-device authorization.
+    if (deviceScopeQuery.error) {
+      return timedJsonError(503, "device_select_failed", "ไม่สามารถตรวจสอบขอบเขตอุปกรณ์ของผู้ใช้งานได้");
     }
 
-    const scopeMode = deviceScopeQuery.data?.scope_mode ?? "all_devices";
-    const scopedDeviceId = deviceScopeQuery.data?.device_id ?? null;
-    if (scopeMode === "single_device" && scopedDeviceId && scopedDeviceId !== device.id) {
+    if (!permitsAssignedDevice(deviceScopeQuery.data, device.id)) {
       return timedJsonError(403, "device_scope_denied", "ผู้ใช้งานนี้ไม่ได้รับสิทธิ์ใช้เครื่องที่เลือก");
     }
 
