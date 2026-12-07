@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
+import { blocksTerminalOccupancy, resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
 
 describe("resolveDeviceSessionAccess", () => {
   it("allows a free device without revoking anything", () => {
@@ -40,5 +40,31 @@ describe("resolveDeviceSessionAccess", () => {
         employeePermissions: ["pos.sales.access", "pos.device.override_in_use"]
       })
     ).toEqual({ ok: true, shouldRevokeExistingSession: false, overrideApplied: true });
+  });
+});
+
+describe("Optical terminal occupancy", () => {
+  const noOpenShift = { openDeviceCodes: new Set<string>(), hasUnscopedOpenShift: false };
+  const idleOwner = { role: "owner", shift_id: null };
+  it("allows a frontline cashier to enter without revoking an unbound owner or manager when the register has no open shift", () => {
+    expect(blocksTerminalOccupancy(idleOwner, "POS-001", noOpenShift)).toBe(false);
+    expect(blocksTerminalOccupancy({role:"manager",shift_id:null}, "POS-001", noOpenShift)).toBe(false);
+    expect(resolveDeviceSessionAccess({activeSessionUserId:null,employeeUserId:"staff",employeePermissions:["pos.sales.access"]})).toEqual(
+      {ok:true,shouldRevokeExistingSession:false,overrideApplied:false}
+    );
+  });
+  it("preserves every frontline session and every shift-bound privileged session", () => {
+    for (const role of ["staff","cashier","accountant","unknown"]) {
+      expect(blocksTerminalOccupancy({role,shift_id:null}, "POS-001", noOpenShift)).toBe(true);
+    }
+    expect(blocksTerminalOccupancy({role:"owner",shift_id:"shift-1"}, "POS-001", noOpenShift)).toBe(true);
+  });
+  it("preserves occupancy with an open shift on the same or unscoped device", () => {
+    expect(blocksTerminalOccupancy(idleOwner, "pos-001", {openDeviceCodes:new Set(["POS-001"]),hasUnscopedOpenShift:false})).toBe(true);
+    expect(blocksTerminalOccupancy(idleOwner, "POS-001", {openDeviceCodes:new Set(),hasUnscopedOpenShift:true})).toBe(true);
+    expect(blocksTerminalOccupancy(idleOwner, "POS-001", {openDeviceCodes:new Set(["POS-002"]),hasUnscopedOpenShift:false})).toBe(false);
+  });
+  it("preserves non-Optical and unavailable-policy behavior", () => {
+    expect(blocksTerminalOccupancy(idleOwner, "POS-001", null)).toBe(true);
   });
 });
