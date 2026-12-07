@@ -1,0 +1,108 @@
+# Temporary candidate only. Remove after verified artifact handoff.
+name: Cloudflare adapter security compatibility candidate
+on:
+  pull_request:
+    branches: [main]
+    types: [synchronize]
+permissions:
+  contents: read
+concurrency:
+  group: cf-adapter-candidate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  resolve-verify:
+    if: github.head_ref == 'security/dependency-remediation-20261208' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Resolve upstream compatibility fix, preserve Next.js security version
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack pnpm --filter backoffice-web add -D --save-exact @opennextjs/cloudflare@1.20.17 wrangler@4.164.0 --lockfile-only --ignore-scripts
+          git diff --check
+          git diff --stat
+          dir="$RUNNER_TEMP/cf-adapter-candidate"
+          mkdir -p "$dir"
+          git rev-parse HEAD > "$dir/source-head.txt"
+          git rev-parse 'HEAD^{tree}' > "$dir/source-tree.txt"
+          cp apps/backoffice-web/package.json "$dir/backoffice-package.json"
+          cp pnpm-lock.yaml "$dir/pnpm-lock.yaml"
+          git diff --binary > "$dir/candidate.patch"
+          sha256sum "$dir/backoffice-package.json" "$dir/pnpm-lock.yaml"
+      - name: Audit candidate without suppressing findings
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cf-adapter-candidate"
+          set +e
+          corepack pnpm audit --json > "$dir/audit-full.json"
+          full=$?
+          corepack pnpm audit --prod --json > "$dir/audit-production.json"
+          prod=$?
+          set -e
+          printf 'full=%s\nproduction=%s\n' "$full" "$prod" > "$dir/audit-exit-codes.txt"
+          node -e 'const fs=require("fs");const a=JSON.parse(fs.readFileSync(process.argv[1]));const b=JSON.parse(fs.readFileSync(process.argv[2]));const f=a.metadata?.vulnerabilities,p=b.metadata?.vulnerabilities;if(a.error||b.error||!f||!p)throw Error("Audit unavailable");console.log(JSON.stringify({full:f,production:p}));if(f.critical!==0||f.high!==0||Object.values(p).some(n=>n!==0))throw Error("Security gate failed")' "$dir/audit-full.json" "$dir/audit-production.json"
+      - name: Install exact candidate and verify versions
+        run: |
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm --filter backoffice-web exec next --version
+          corepack pnpm --filter backoffice-web exec wrangler --version
+      - name: Core and CUSTOM regression
+        run: |
+          corepack pnpm run typecheck
+          corepack pnpm run lint
+          corepack pnpm run test
+          node --test scripts/tests/*.test.mjs
+      - name: Verify Edge auth bridge and Cloudflare build
+        run: |
+          node --test scripts/tests/cloudflare-standby-proxy.test.mjs
+          node scripts/cloudflare-standby-build.mjs
+          git diff --exit-code -- apps/backoffice-web/src
+      - name: Wrangler dry run (never deploy)
+        run: corepack pnpm --filter backoffice-web exec wrangler deploy --config wrangler.standby.toml --dry-run
+      - name: Real local worker login and protected route smoke (no credentials)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test scripts/tests/dr-cloudflare-local-smoke.test.mjs
+          corepack pnpm --filter backoffice-web exec wrangler dev --config wrangler.standby.toml --local --ip 127.0.0.1 --port 8787 --inspector-port 9278 > /tmp/pos-cf-local.log 2>&1 &
+          WORKER_PID=$!
+          trap 'kill "$WORKER_PID" 2>/dev/null || true' EXIT
+          if ! node scripts/dr/cloudflare-local-smoke.mjs; then
+            tail -n 80 /tmp/pos-cf-local.log
+            exit 1
+          fi
+      - name: Export verified candidate bytes (only after all gates pass)
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, hashlib, base64
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])/'cf-adapter-candidate'
+          for name in ('backoffice-package.json','pnpm-lock.yaml'):
+              data=(root/name).read_bytes()
+              actual=pathlib.Path('apps/backoffice-web/package.json' if name=='backoffice-package.json' else name).read_bytes()
+              assert actual==data
+              print('VERIFIED_FILE',name,len(data),hashlib.sha256(data).hexdigest(),hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest())
+              b64=base64.b64encode(data).decode()
+              for i in range(0,len(b64),2048):
+                  print('VERIFIED_CHUNK',name,i//2048,b64[i:i+2048])
+              print('VERIFIED_END',name)
+          print('VERIFIED_HEAD', (root/'source-head.txt').read_text().strip())
+          print('VERIFIED_TREE', (root/'source-tree.txt').read_text().strip())
+          PY
+      - name: Upload audit and exact dependency candidate
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cf-adapter-candidate
+          path: ${{ runner.temp }}/cf-adapter-candidate/
+          if-no-files-found: error
+          retention-days: 3
