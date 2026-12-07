@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.Text.RegularExpressions;
@@ -16,6 +17,7 @@ internal sealed class OfflineLabelRenderer : IDisposable
     private readonly DedicatedLabelExecution.Binding _binding;
     private readonly Form _host;
     private readonly WebView2 _view;
+    private bool _initializationFailed;
 
     internal OfflineLabelRenderer(DedicatedLabelExecution.Binding binding)
     {
@@ -32,14 +34,27 @@ internal sealed class OfflineLabelRenderer : IDisposable
 
     internal async Task<CoreWebView2> RenderAsync(string html, CancellationToken token)
     {
+        if (_initializationFailed) throw new InvalidOperationException("label_initialization_failed_do_not_reuse");
         ValidateTemplate(html, _binding.WidthMm, _binding.HeightMm);
         token.ThrowIfCancellationRequested();
         if (_view.CoreWebView2 == null)
         {
             var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "CpIPOS", "LabelLocalQA", "OfflineRenderer");
-            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: profile);
-            await _view.EnsureCoreWebView2Async(env);
+            try
+            {
+                await InitializeWithinAsync(
+                    () => CoreWebView2Environment.CreateAsync(userDataFolder: profile),
+                    env => _view.EnsureCoreWebView2Async(env),
+                    TimeSpan.FromSeconds(20), token);
+            }
+            catch
+            {
+                _initializationFailed = true;
+                throw;
+            }
+            // Only the successful bounded initialization path reaches settings,
+            // navigation and printing. A late native completion cannot resume it.
             var core = _view.CoreWebView2;
             core.Settings.IsScriptEnabled = false;
             core.Settings.AreHostObjectsAllowed = false;
@@ -73,6 +88,44 @@ internal sealed class OfflineLabelRenderer : IDisposable
             return browser;
         }
         finally { browser.NavigationCompleted -= handler; }
+    }
+
+    // Both asynchronous initialization stages share one deadline on the STA.
+    // This bounds awaits, not synchronous native calls or physical cancellation.
+    internal static async Task InitializeWithinAsync<T>(Func<Task<T>> createEnvironment,
+        Func<T, Task> ensureBrowser, TimeSpan deadline, CancellationToken token)
+    {
+        if (deadline <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(deadline));
+        var clock = Stopwatch.StartNew();
+        token.ThrowIfCancellationRequested();
+        var environment = createEnvironment();
+        await WaitInitializationAsync(environment, deadline - clock.Elapsed, token);
+        token.ThrowIfCancellationRequested();
+        if (clock.Elapsed >= deadline)
+            throw new InvalidOperationException("label_initialization_timeout_do_not_reprint");
+        var browser = ensureBrowser(await environment);
+        await WaitInitializationAsync(browser, deadline - clock.Elapsed, token);
+        token.ThrowIfCancellationRequested();
+        if (clock.Elapsed >= deadline)
+            throw new InvalidOperationException("label_initialization_timeout_do_not_reprint");
+    }
+
+    private static async Task WaitInitializationAsync(Task operation, TimeSpan remaining, CancellationToken token)
+    {
+        try
+        {
+            if (remaining <= TimeSpan.Zero) throw new TimeoutException();
+            await operation.WaitAsync(remaining, token);
+        }
+        catch (Exception error) when (error is TimeoutException or OperationCanceledException)
+        {
+            // Observe eventual faults without awaiting or interacting with the
+            // environment/browser again. The owning host disposes the renderer.
+            _ = operation.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw new InvalidOperationException("label_initialization_unknown_do_not_reprint", error);
+        }
     }
 
     // Strict structural gate, not a general-purpose sanitizer. The only allowed

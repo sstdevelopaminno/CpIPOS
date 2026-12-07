@@ -14,6 +14,7 @@ internal static class Program
             EndpointTest();
             ExecutionTest().GetAwaiter().GetResult();
             SpoolDeadlineTest().GetAwaiter().GetResult();
+            InitializationDeadlineTest().GetAwaiter().GetResult();
             return 0;
         }
         if (args.Length != 0 || Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_QA") != "1")
@@ -186,6 +187,78 @@ internal static class Program
         cancel.Cancel();
         await MustFailAsync(() => LabelCustomMediaSpool.AwaitSpoolAsync(lateFault.Task, TimeSpan.FromSeconds(1), cancel.Token));
         lateFault.SetException(new IOException("synthetic late driver error"));
+    }
+
+    private static async Task InitializationDeadlineTest()
+    {
+        int ensureCalls = 0;
+        await OfflineLabelRenderer.InitializeWithinAsync(
+            () => Task.FromResult(1), env => { ensureCalls++; return Task.CompletedTask; },
+            TimeSpan.FromSeconds(1), CancellationToken.None);
+        if (ensureCalls != 1) throw new Exception("Initialization success path failed.");
+        var stalledEnv = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ensureCalls = 0;
+        await MustFailAsync(() => OfflineLabelRenderer.InitializeWithinAsync(
+            () => stalledEnv.Task, env => { ensureCalls++; return Task.CompletedTask; },
+            TimeSpan.FromMilliseconds(30), CancellationToken.None)).WaitAsync(TimeSpan.FromSeconds(5));
+        stalledEnv.SetResult(1);
+        if (ensureCalls != 0) throw new Exception("Late environment started browser initialization.");
+
+        var binding = new DedicatedLabelExecution.Binding(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            "Synthetic QA printer", 50, 30, 203, "gap");
+        var job = Guid.NewGuid(); var claim = Guid.NewGuid();
+        var payload = JsonSerializer.SerializeToElement(new {
+            protocol = "rw_label_sheet_v1", runtime = "windows_native", transport = "windows_spool_custom_v1",
+            agentId = binding.AgentId, printerId = binding.PrinterId, mediaId = binding.MediaId, mediaKind = binding.MediaKind,
+            paperWidthMm = binding.WidthMm, paperHeightMm = binding.HeightMm, dpi = binding.Dpi,
+            pageNumber = 1, pageCount = 1, labelCount = 1, html = "synthetic sheet"
+        });
+        var stalledBrowser = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string directory = Path.Combine(Path.GetTempPath(), "cpipos-label-init-" + Guid.NewGuid().ToString("N"));
+        var acks = new List<bool>();
+        int spoolCalls = 0;
+        try
+        {
+            using (var journal = new LabelStationJournal(directory))
+            {
+                journal.BeginClaim(); journal.RecordAttempt(job);
+                var executor = new DedicatedLabelExecution();
+                async Task Submit(string html, CancellationToken ct)
+                {
+                    await OfflineLabelRenderer.InitializeWithinAsync(() => Task.FromResult(1),
+                        _ => stalledBrowser.Task, TimeSpan.FromMilliseconds(30), ct);
+                    spoolCalls++;
+                }
+                Task Finish(Guid id, Guid token, bool accepted, CancellationToken ct)
+                {
+                    if (id != job || token != claim) throw new Exception("ACK identity changed.");
+                    acks.Add(accepted);
+                    if (accepted) journal.CompleteConfirmedClaim();
+                    return Task.CompletedTask;
+                }
+                await MustFailAsync(() => executor.ExecuteCoreAsync(job, claim, payload, binding,
+                    Submit, Finish, CancellationToken.None)).WaitAsync(TimeSpan.FromSeconds(5));
+                stalledBrowser.SetResult(true);
+                await MustFailAsync(() => executor.ExecuteCoreAsync(Guid.NewGuid(), claim, payload, binding,
+                    Submit, Finish, CancellationToken.None));
+                if (spoolCalls != 0 || !acks.SequenceEqual(new[]{false}) || journal.RecoverableJob() != job)
+                    throw new Exception("Late initialization bypassed quarantine.");
+                MustFail(journal.BeginClaim);
+            }
+            using var restart = new LabelStationJournal(directory);
+            MustFail(restart.BeginClaim);
+            if (restart.RecoverableJob() != job) throw new Exception("Initialization fence lost on restart.");
+        }
+        finally { Directory.Delete(directory, true); }
+        // A cancelled in-flight wait must not start the next stage.
+        var cancelledEnv = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancel = new CancellationTokenSource();
+        var attempt = OfflineLabelRenderer.InitializeWithinAsync(() => cancelledEnv.Task,
+            _ => { ensureCalls++; return Task.CompletedTask; }, TimeSpan.FromSeconds(5), cancel.Token);
+        cancel.Cancel();
+        await MustFailAsync(() => attempt).WaitAsync(TimeSpan.FromSeconds(5));
+        cancelledEnv.SetException(new IOException("synthetic late environment fault"));
+        if (ensureCalls != 0) throw new Exception("Cancellation allowed browser initialization.");
     }
 
     private static async Task MustFailAsync(Func<Task> action)
