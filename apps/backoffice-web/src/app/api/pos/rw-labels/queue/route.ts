@@ -38,9 +38,17 @@ async function registry(scope:Awaited<ReturnType<typeof context>>){
  return entries;
 }
 function error(e:unknown){if(e instanceof PosGuardError)return nc(fail(e.code,"Access denied.",e.status));return nc(featureGateFail(e)??fail("RW_LABEL_UNAVAILABLE","Label queue unavailable; do not retry an unknown print.",503));}
-export async function GET(){
+export async function GET(req:Request){
  if(!labelRehearsalAllowed(process.env))return denied();
- try{const s=await context();const entries=await registry(s);
+ try{const s=await context();const requestId=new URL(req.url).searchParams.get("requestId");
+ if(requestId!==null){
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId))return nc(fail("RW_LABEL_INVALID","Invalid request ID.",422));
+  const q=await getPrimarySupabaseServiceClient().rpc("rw_label_status_rehearsal",{p_tenant:s.tenantId,p_branch:s.branchId,p_device:s.deviceCode,p_actor:s.actorId,p_request:requestId});
+  if(q.error)return nc(fail("RW_LABEL_STATUS_UNAVAILABLE","Status unavailable; do not print again.",503));
+  if(!q.data)return nc(fail("RW_LABEL_REQUEST_NOT_FOUND","Request not found in this session scope; do not automatically retry.",404));
+  return nc(ok(q.data));
+ }
+ const entries=await registry(s);
  return nc(ok({branchId:s.branchId,printers:entries.map(x=>({bindingId:x.bindingId,name:x.name,media:x.binding.media,runtime:x.binding.runtime,ready:x.ready}))}));
  }catch(e){return error(e);}
 }

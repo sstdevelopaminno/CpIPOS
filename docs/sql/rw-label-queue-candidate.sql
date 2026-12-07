@@ -167,4 +167,20 @@ begin
 end $body$;
 revoke all on function public.rw_label_register_draft_rehearsal(uuid,uuid,text,uuid,uuid,text,text,numeric,numeric,integer,text) from public,anon,authenticated;
 grant execute on function public.rw_label_register_draft_rehearsal(uuid,uuid,text,uuid,uuid,text,text,numeric,numeric,integer,text) to service_role;
+-- Read-only status lookup by original authenticated requester. No HTML or claim token returned.
+create function public.rw_label_status_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_actor uuid,p_request uuid)
+returns jsonb language sql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+ select jsonb_build_object('batch_id',q.id,'request_id',q.request_id,
+ 'total_sheets',count(s.id),'total_labels',sum((s.payload->>'labelCount')::integer),
+ 'pending',count(*) filter(where s.status='pending'),
+ 'spool_accepted',count(*) filter(where s.status='printed'),
+ 'in_flight',count(*) filter(where s.status='printing' and s.claimed_at>now()-interval '2 minutes'),
+ 'review_required',count(*) filter(where s.status='manual_review' or (s.status='printing' and s.claimed_at<=now()-interval '2 minutes')),
+ 'physical_print_confirmed',false)
+ from rw_label_candidate.batches q join rw_label_candidate.sheets s on s.batch_id=q.id
+ where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and q.actor_id=p_actor and q.request_id=p_request
+ group by q.id,q.request_id
+$body$;
+revoke all on function public.rw_label_status_rehearsal(uuid,uuid,text,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.rw_label_status_rehearsal(uuid,uuid,text,uuid,uuid) to service_role;
 commit;

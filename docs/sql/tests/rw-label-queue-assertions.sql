@@ -17,6 +17,8 @@ begin
  if has_function_privilege('authenticated','public.rw_label_register_draft_rehearsal(uuid,uuid,text,uuid,uuid,text,text,numeric,numeric,integer,text)','EXECUTE') then raise exception 'draft ACL leak';end if;
  perform public.rw_label_register_draft_rehearsal(t,br,'POS-1',pr,a,'windows_native','windows_spool_custom_v1',50,30,203,'gap');
  if (select count(*) from rw_label_candidate.bindings where not enabled)<>1 or (select count(*) from public.rw_label_registry_rehearsal(t,br,'POS-1'))<>1 then raise exception 'draft exposed as active';end if;
+ if has_function_privilege('anon','public.rw_label_status_rehearsal(uuid,uuid,text,uuid,uuid)','EXECUTE') or has_function_privilege('authenticated','public.rw_label_status_rehearsal(uuid,uuid,text,uuid,uuid)','EXECUTE') then raise exception 'status ACL leak';end if;
+ if public.rw_label_status_rehearsal(t,br,'POS-1',actor,req) is not null then raise exception 'unknown request found';end if;
  payload:=jsonb_build_object('protocol','rw_label_sheet_v1','printerId',pr,'agentId',a,'mediaId',m,'runtime','windows_native','transport','windows_spool_custom_v1','mediaKind','gap','paperWidthMm',104,'paperHeightMm',30,'dpi',203,'pageNumber',1,'pageCount',2,'labelCount',2,'html','<html>synthetic</html>');
  sheets:=jsonb_build_array(payload,payload||'{"pageNumber":2,"labelCount":1}'::jsonb);
  begin perform rw_label_candidate.enqueue(other,br,'POS-1',actor,req,b,sheets);raise exception 'EXPECTED_DENY';
@@ -44,6 +46,12 @@ begin
  if job.id is null or job.payload->>'pageNumber'<>'2' then raise exception 'missing second sheet';end if;
  if not rw_label_candidate.finish(t,br,'POS-1',a,job.id,job.claim_token,false) then raise exception 'unknown outcome failed';end if;
  if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'unknown retried or later batch leaked';end if;
+ if (public.rw_label_status_rehearsal(t,br,'POS-1',actor,req)->>'spool_accepted')::integer is distinct from 1 or (public.rw_label_status_rehearsal(t,br,'POS-1',actor,req)->>'review_required')::integer is distinct from 1 then raise exception 'status totals incorrect';end if;
+ if public.rw_label_status_rehearsal(other,br,'POS-1',actor,req) is not null or public.rw_label_status_rehearsal(t,other,'POS-1',actor,req) is not null or public.rw_label_status_rehearsal(t,br,'POS-2',actor,req) is not null or public.rw_label_status_rehearsal(t,br,'POS-1',other,req) is not null then raise exception 'status scope leak';end if;
+ if public.rw_label_status_rehearsal(t,br,'POS-1',actor,req)->'physical_print_confirmed' is distinct from 'false'::jsonb then raise exception 'false physical confirmation';end if;
+ update rw_label_candidate.sheets set status='printing',claimed_at=now()-interval '3 minutes' where id=job.id;
+ if (public.rw_label_status_rehearsal(t,br,'POS-1',actor,req)->>'review_required')::integer is distinct from 1 then raise exception 'stale claim status incorrect';end if;
+ if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'stale claim replayed';end if;
  raise notice 'RW LABEL ACL / scope / atomic rollback / exact replay / ordered claim / unknown outcome: PASS';
 end $$;
 rollback;
