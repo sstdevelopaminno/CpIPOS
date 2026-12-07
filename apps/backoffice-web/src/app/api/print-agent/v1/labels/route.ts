@@ -28,7 +28,7 @@ export async function POST(req:Request){
    if(body.action==="heartbeat"){
     const q=await db.rpc("rw_label_heartbeat_rehearsal",{...scope,...binding});
     if(q.error||q.data!==true)return nc(fail("RW_LABEL_HEARTBEAT_DENIED","Enrolled label capability unavailable.",409));
-    return nc(ok({ready:true}));
+    return nc(ok({ready:true,agentId:agent.id,printerId:body.printerId,mediaId:body.mediaId}));
    }
    const q=await db.rpc("rw_label_claim_rehearsal",{...scope,...binding,p_protocol:LABEL_PROTOCOL});
    if(q.error)return nc(fail("RW_LABEL_CLAIM_UNAVAILABLE","Claim unavailable.",503));

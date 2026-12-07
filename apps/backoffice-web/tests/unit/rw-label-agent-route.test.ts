@@ -54,6 +54,7 @@ describe("RW label agent authenticated route contract",()=>{
   const injection={tenantId:media,branchId:media,agentId:media,deviceCode:"OTHER"};
   const beat=await POST(req("heartbeat",{...injection,printerId:printer,mediaId:media}));
   expect(beat.status).toBe(200);expect(beat.headers.get("Cache-Control")).toContain("no-store");
+  expect((await beat.json()).data).toEqual({ready:true,agentId:agent,printerId:printer,mediaId:media});
   expect(m.rpc).toHaveBeenCalledWith("rw_label_heartbeat_rehearsal",{...scope,p_printer:printer,p_media:media});
   const claim=await POST(req("claim",{...injection,printerId:printer,mediaId:media}));
   expect(claim.status).toBe(200);expect((await claim.json()).data.jobs[0].id).toBe(job);

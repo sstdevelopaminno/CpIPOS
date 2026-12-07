@@ -42,7 +42,7 @@ internal object AndroidLabelExecution {
             ?: error("label_verified_adapter_unavailable")
     }
 
-    fun validate(binding: Binding, sheet: Sheet, raster: Raster) {
+    fun validateSheet(binding: Binding, sheet: Sheet) {
         val zero = UUID(0, 0)
         require(listOf(binding.agentId,binding.printerId,binding.mediaId).none { it == zero })
         require(sheet.protocol == "rw_label_sheet_v1" && sheet.runtime == "android_native" &&
@@ -52,6 +52,11 @@ internal object AndroidLabelExecution {
             sheet.heightMm == binding.heightMm && sheet.dpi == binding.dpi && sheet.mediaKind == binding.mediaKind)
         require(binding.mediaKind in setOf("gap","black_mark","sheet"))
         require(sheet.pages in 1..500 && sheet.page in 1..sheet.pages && sheet.labels in 1..100)
+        LabelSheetRaster.size(binding.widthMm,binding.heightMm,binding.dpi)
+    }
+
+    fun validate(binding: Binding, sheet: Sheet, raster: Raster) {
+        validateSheet(binding,sheet)
         val size = LabelSheetRaster.size(binding.widthMm,binding.heightMm,binding.dpi)
         require(raster.width == size.widthDots && raster.height == size.heightDots &&
             raster.bytes.size == size.rowBytes * size.heightDots)
@@ -68,11 +73,19 @@ internal object AndroidLabelExecution {
      * A lost claim response is thus also a halt. No hardware or network is used here
      * unless an exact reviewed adapter and authenticated finish callback are supplied. */
     fun executeClaim(journal: AndroidLabelJournal, claim: Claim, binding: Binding, raster: Raster,
-                     reviewedAdapters: List<Adapter>, finish: (UUID, UUID, Boolean) -> Unit) {
+                     reviewedAdapters: List<Adapter>, finish: (UUID, UUID, Boolean) -> Unit) =
+        executeRenderedClaim(journal,claim,binding,{ raster },reviewedAdapters,finish)
+
+    // Record exact attempt before rendering or hardware I/O. The same core is
+    // used by the typed native agent candidate and existing unit fixtures.
+    fun executeRenderedClaim(journal: AndroidLabelJournal, claim: Claim, binding: Binding, render: () -> Raster,
+                             reviewedAdapters: List<Adapter>, finish: (UUID, UUID, Boolean) -> Unit) {
         require(claim.jobId != UUID(0,0) && claim.token != UUID(0,0))
         journal.recordAttempt(claim.jobId)
         try {
             val adapter = selectAdapter(binding,reviewedAdapters)
+            validateSheet(binding,claim.sheet)
+            val raster = render()
             validate(binding,claim.sheet,raster)
             adapter.submitOnce(binding,raster)
         } catch (failure: Exception) {
@@ -109,8 +122,11 @@ internal class AndroidLabelJournal(private val directory: File) : Closeable {
             lock = lockFile.channel.tryLock() ?: error("label_station_locked")
         } catch (e: Exception) { lockFile.close(); throw e }
     }
-    @Synchronized fun beginClaim() {
+    @Synchronized fun assertCanClaim() {
         check(!pending.exists() && !jobMarker.exists()) { "label_station_review_required" }
+    }
+    @Synchronized fun beginClaim() {
+        assertCanClaim()
         writeNew(pending,"claim_started")
     }
     @Synchronized fun recordAttempt(job: UUID) {
