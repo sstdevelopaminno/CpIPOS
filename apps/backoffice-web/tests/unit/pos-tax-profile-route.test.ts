@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const st = vi.hoisted(() => ({
   role:"owner", tenant:"tenant-a", branch:"branch-a", sessionTenant:"tenant-a", sessionBranch:"branch-a",
   row:{id:"00000000-0000-4000-8000-000000000001",tax_id:"0125561003169",entity_type:"company",is_active:true} as Record<string,unknown>|null,
-  error:null as {code:string}|null, calls:[] as Array<unknown[]>, audit:vi.fn(), lookup:vi.fn(), archivedRows:[] as Array<Record<string,unknown>>, archivedCount:0
+  error:null as {code:string}|null, calls:[] as Array<unknown[]>, audit:vi.fn(), lookup:vi.fn(), rateLimit:vi.fn(), archivedRows:[] as Array<Record<string,unknown>>, archivedCount:0
 }));
 vi.mock("@/lib/pos-api-auth",()=>({getPosApiAuthContext:async()=>({tenantId:st.tenant,branchId:st.branch,userId:"actor-a",branchRole:st.role,platformRole:"staff"})}));
 vi.mock("@/lib/pos-session-guard",()=>({requirePosSession:async()=>({session:{tenant_id:st.sessionTenant,branch_id:st.sessionBranch}})}));
 vi.mock("@/lib/audit-log",()=>({appendAuditLog:st.audit}));
+vi.mock("@/lib/server/rate-limit",()=>({enforceRateLimit:st.rateLimit}));
 vi.mock("@/lib/pos-tax-juristic-lookup",()=>({isJuristicLookupId:(x:unknown)=>x==="0125561003169",lookupDbdJuristic:st.lookup}));
 vi.mock("@/lib/supabase-admin",()=>({getSupabaseServiceClient:()=>({
   from:(table:string)=>{
@@ -29,6 +30,7 @@ beforeEach(()=>{
   Object.assign(st,{role:"owner",tenant:"tenant-a",branch:"branch-a",sessionTenant:"tenant-a",sessionBranch:"branch-a",row:{id,tax_id:"0125561003169",entity_type:"company",is_active:true},error:null,calls:[],archivedRows:[],archivedCount:0});
   st.audit.mockReset().mockResolvedValue({inserted:true});
   st.lookup.mockReset().mockResolvedValue({status:"found"});
+  st.rateLimit.mockReset().mockResolvedValue({ok:true,source:"memory",retryAfterSeconds:0});
 });
 describe("tax registry mutations",()=>{
   it("archives only selected active row in authenticated scope, never deletes invoices",async()=>{
@@ -78,6 +80,7 @@ describe("juristic lookup",()=>{
     st.row={...st.row,is_active:false};
     expect((await (await POST(request(body))).json()).data.status).toBe("archived");
     expect(st.lookup).not.toHaveBeenCalled();
+    expect(st.rateLimit).not.toHaveBeenCalled();
   });
   it("calls DBD only when scoped registry has no matching ID; denies individual lookup",async()=>{
     st.row=null;
@@ -86,6 +89,8 @@ describe("juristic lookup",()=>{
     expect(st.lookup).not.toHaveBeenCalled();
     expect((await (await POST(request(body))).json()).data.status).toBe("found");
     expect(st.lookup).toHaveBeenCalledWith("0125561003169");
+    expect(st.rateLimit).toHaveBeenNthCalledWith(1,{namespace:"tax-dbd-actor",key:JSON.stringify(["tenant-a","actor-a"]),max:20,windowMs:60000,failClosedOnBackendError:true});
+    expect(st.rateLimit).toHaveBeenNthCalledWith(2,{namespace:"tax-dbd-tenant",key:"tenant-a",max:120,windowMs:60000,failClosedOnBackendError:true});
     expect(st.calls).toContainEqual(["eq","tenant_id","tenant-a"]);
     expect(st.calls).toContainEqual(["eq","branch_id","branch-a"]);
   });
@@ -116,5 +121,49 @@ describe("archived registry server pagination",()=>{
   });
   it("denies archived lookup to cashier",async()=>{
     st.role="cashier";expect((await GET(get("page=1"))).status).toBe(403);expect(st.calls).toHaveLength(0);
+  });
+});
+
+describe("DBD external lookup quotas",()=>{
+  const body={action:"lookup",tax_id:"0125561003169",entity_type:"company"};
+  it("blocks a limited actor before consuming the tenant quota or contacting DBD",async()=>{
+    st.row=null;
+    st.rateLimit.mockResolvedValueOnce({ok:false,source:"memory",retryAfterSeconds:31});
+    const res=await POST(request(body));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("31");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(st.rateLimit).toHaveBeenCalledTimes(1);
+    expect(st.lookup).not.toHaveBeenCalled();
+  });
+  it("blocks tenant-wide quota exhaustion after allowing the actor",async()=>{
+    st.row=null;
+    st.rateLimit.mockResolvedValueOnce({ok:true,source:"memory",retryAfterSeconds:0})
+      .mockResolvedValueOnce({ok:false,source:"memory",retryAfterSeconds:17});
+    const res=await POST(request(body));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("17");
+    expect(st.lookup).not.toHaveBeenCalled();
+  });
+  it("fails closed on distributed backend outage without blocking existing profiles or archive",async()=>{
+    st.rateLimit.mockResolvedValue({ok:false,source:"backend_unavailable",retryAfterSeconds:60});
+    expect((await POST(request(body))).status).toBe(200);
+    expect(st.rateLimit).not.toHaveBeenCalled();
+    expect((await POST(request({action:"archive",profile_id:id}))).status).toBe(200);
+    expect(st.rateLimit).not.toHaveBeenCalled();
+    st.row=null;
+    const res=await POST(request(body));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("60");
+    expect(st.lookup).not.toHaveBeenCalled();
+  });
+  it("rejects invalid and unauthorized requests before the limiter",async()=>{
+    st.row=null;
+    expect((await POST(request({...body,tenant_id:"tenant-b"}))).status).toBe(422);
+    expect((await POST(request(body,"https://evil.example"))).status).toBe(403);
+    st.sessionBranch="branch-b";
+    expect((await POST(request(body))).status).toBe(403);
+    expect(st.rateLimit).not.toHaveBeenCalled();
+    expect(st.lookup).not.toHaveBeenCalled();
   });
 });
