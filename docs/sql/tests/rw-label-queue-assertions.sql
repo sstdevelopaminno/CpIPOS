@@ -1,0 +1,42 @@
+-- Disposable PostgreSQL only. Synthetic UUIDs; no production data.
+begin;
+do $$
+declare t uuid:='11111111-1111-4111-8111-111111111111'; br uuid:='22222222-2222-4222-8222-222222222222';
+ a uuid:='33333333-3333-4333-8333-333333333333'; pr uuid:='44444444-4444-4444-8444-444444444444';
+ m uuid:='55555555-5555-4555-8555-555555555555'; b uuid:='66666666-6666-4666-8666-666666666666';
+ actor uuid:='77777777-7777-4777-8777-777777777777'; req uuid:='88888888-8888-4888-8888-888888888888';
+ req2 uuid:='99999999-9999-4999-8999-999999999999'; other uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ payload jsonb; sheets jsonb; batch uuid; job record; count_rows integer;
+begin
+ if has_schema_privilege('anon','rw_label_candidate','USAGE') or has_schema_privilege('authenticated','rw_label_candidate','USAGE') then raise exception 'ACL schema leak';end if;
+ if has_function_privilege('authenticated','rw_label_candidate.enqueue(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('anon','rw_label_candidate.claim(uuid,uuid,text,uuid,text)','EXECUTE') then raise exception 'ACL execute leak';end if;
+ insert into rw_label_candidate.bindings values(b,t,br,'POS-1',pr,a,m,true,'windows_native','windows_spool_custom_v1',104,30,203,'gap');
+ insert into rw_label_candidate.capabilities values(b,a,'rw_label_sheet_v1',true,now());
+ payload:=jsonb_build_object('protocol','rw_label_sheet_v1','printerId',pr,'agentId',a,'mediaId',m,'runtime','windows_native','transport','windows_spool_custom_v1','mediaKind','gap','paperWidthMm',104,'paperHeightMm',30,'dpi',203,'pageNumber',1,'pageCount',2,'labelCount',2,'html','<html>synthetic</html>');
+ sheets:=jsonb_build_array(payload,payload||'{"pageNumber":2,"labelCount":1}'::jsonb);
+ begin perform rw_label_candidate.enqueue(other,br,'POS-1',actor,req,b,sheets);raise exception 'EXPECTED_DENY';
+ exception when raise_exception then if sqlerrm<>'RW_LABEL_ROUTE_UNAVAILABLE' then raise;end if;end;
+ begin perform rw_label_candidate.enqueue(t,br,'POS-1',actor,req,b,jsonb_build_array(payload,payload||'{"pageNumber":2,"paperWidthMm":80}'::jsonb));raise exception 'EXPECTED_DENY';
+ exception when raise_exception then if sqlerrm<>'RW_LABEL_INVALID_SHEET' then raise;end if;end;
+ if exists(select 1 from rw_label_candidate.batches) or exists(select 1 from rw_label_candidate.sheets) then raise exception 'partial batch';end if;
+ batch:=rw_label_candidate.enqueue(t,br,'POS-1',actor,req,b,sheets);
+ if batch is distinct from rw_label_candidate.enqueue(t,br,'POS-1',actor,req,b,sheets) then raise exception 'replay identity';end if;
+ begin perform rw_label_candidate.enqueue(t,br,'POS-1',actor,req,b,jsonb_set(sheets,'{0,html}','"different"'));raise exception 'EXPECTED_DENY';
+ exception when raise_exception then if sqlerrm<>'RW_LABEL_REPLAY_CONFLICT' then raise;end if;end;
+ select count(*) into count_rows from rw_label_candidate.sheets;if count_rows<>2 then raise exception 'duplicate sheets';end if;
+ if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'receipt_html_v1')) or exists(select 1 from rw_label_candidate.claim(t,other,'POS-1',a,'rw_label_sheet_v1')) or exists(select 1 from rw_label_candidate.claim(t,br,'POS-2',a,'rw_label_sheet_v1')) or exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',other,'rw_label_sheet_v1')) then raise exception 'claim scope leak';end if;
+ update rw_label_candidate.capabilities set last_seen_at=now()-interval '1 minute' where binding_id=b;
+ if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'stale agent claimed';end if;
+ update rw_label_candidate.capabilities set last_seen_at=now() where binding_id=b;
+ select * into job from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1');
+ if job.id is null or job.payload->>'pageNumber'<>'1' then raise exception 'missing first sheet';end if;
+ if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'duplicate or out-of-order claim';end if;
+ if rw_label_candidate.finish(t,br,'POS-1',other,job.id,job.claim_token,true) or rw_label_candidate.finish(t,br,'POS-1',a,job.id,other,true) then raise exception 'invalid ack accepted';end if;
+ if not rw_label_candidate.finish(t,br,'POS-1',a,job.id,job.claim_token,true) then raise exception 'ack failed';end if;
+ select * into job from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1');
+ if job.id is null or job.payload->>'pageNumber'<>'2' then raise exception 'missing second sheet';end if;
+ if not rw_label_candidate.finish(t,br,'POS-1',a,job.id,job.claim_token,false) then raise exception 'unknown outcome failed';end if;
+ if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'unknown retried';end if;
+ raise notice 'RW LABEL ACL / scope / atomic rollback / exact replay / ordered claim / unknown outcome: PASS';
+end $$;
+rollback;

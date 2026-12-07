@@ -1,0 +1,117 @@
+-- Rehearsal only: deliberately not a Supabase migration. Do not apply to live.
+begin;
+create schema rw_label_candidate;
+revoke all on schema rw_label_candidate from public,anon,authenticated;
+grant usage on schema rw_label_candidate to service_role;
+create table rw_label_candidate.bindings(
+ id uuid primary key, tenant_id uuid not null, branch_id uuid not null, device_code text not null check(length(device_code) between 1 and 160),
+ printer_id uuid not null, agent_id uuid not null, media_id uuid not null, enabled boolean not null default false,
+ runtime text not null, transport text not null, paper_width numeric(4,1) not null check(paper_width between 10 and 500),
+ paper_height numeric(4,1) not null check(paper_height between 10 and 500), dpi integer not null check(dpi in(203,300)),
+ media_kind text not null check(media_kind in('gap','black_mark','sheet')),
+ check((runtime='windows_native' and transport='windows_spool_custom_v1') or (runtime='android_native' and transport='android_label_raster_v1')),
+ unique(tenant_id,branch_id,device_code,printer_id,media_id)
+);
+-- Enrollment records must be established by a trusted server, not a printer settings form.
+create table rw_label_candidate.capabilities(
+ binding_id uuid primary key references rw_label_candidate.bindings(id), agent_id uuid not null,
+ protocol text not null check(protocol='rw_label_sheet_v1'), active boolean not null default false, last_seen_at timestamptz not null
+);
+create table rw_label_candidate.batches(
+ id uuid primary key default gen_random_uuid(), tenant_id uuid not null,branch_id uuid not null, device_code text not null,
+ actor_id uuid not null,request_id uuid not null,binding_id uuid not null references rw_label_candidate.bindings(id),
+ snapshot jsonb not null, created_at timestamptz not null default now(),
+ unique(tenant_id,branch_id,device_code,request_id)
+);
+create table rw_label_candidate.sheets(
+ id uuid primary key default gen_random_uuid(),batch_id uuid not null references rw_label_candidate.batches(id),
+ page_number integer not null check(page_number between 1 and 500),payload jsonb not null,
+ status text not null default 'pending' check(status in('pending','printing','printed','manual_review')),
+ claim_token uuid,claimed_at timestamptz, completed_at timestamptz,
+ unique(batch_id,page_number)
+);
+alter table rw_label_candidate.bindings enable row level security;
+alter table rw_label_candidate.capabilities enable row level security;
+alter table rw_label_candidate.batches enable row level security;
+alter table rw_label_candidate.sheets enable row level security;
+revoke all on all tables in schema rw_label_candidate from public,anon,authenticated,service_role;
+-- Server enrollment/authorization is intentionally out of scope of this disposable fixture.
+-- No claim through existing receipt endpoints or automatic retry after uncertain spool acceptance.
+create function rw_label_candidate.enqueue(
+ p_tenant uuid,p_branch uuid,p_device text,p_actor uuid,p_request uuid,p_binding uuid,p_sheets jsonb
+) returns uuid language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $$
+declare b rw_label_candidate.bindings%rowtype; cap rw_label_candidate.capabilities%rowtype;
+ old rw_label_candidate.batches%rowtype; bid uuid; item jsonb; i integer:=0; n integer; total integer:=0;
+begin
+ if p_tenant is null or p_branch is null or p_device is null or p_actor is null or p_request is null or p_binding is null or
+    jsonb_typeof(p_sheets) is distinct from 'array' then raise exception 'RW_LABEL_INVALID'; end if;
+ n:=jsonb_array_length(p_sheets);
+ if n<1 or n>500 or octet_length(p_sheets::text)>8388608 then raise exception 'RW_LABEL_INVALID';end if;
+ perform pg_advisory_xact_lock(hashtextextended(concat_ws(':',p_tenant,p_branch,p_device,p_request),0));
+ select * into old from rw_label_candidate.batches where tenant_id=p_tenant and branch_id=p_branch and device_code=p_device and request_id=p_request;
+ if found then
+  if old.actor_id<>p_actor or old.binding_id<>p_binding or old.snapshot is distinct from p_sheets then raise exception 'RW_LABEL_REPLAY_CONFLICT';end if;
+  return old.id;
+ end if;
+ select * into b from rw_label_candidate.bindings where id=p_binding and tenant_id=p_tenant and branch_id=p_branch and device_code=p_device and enabled for share;
+ if not found then raise exception 'RW_LABEL_ROUTE_UNAVAILABLE';end if;
+ select * into cap from rw_label_candidate.capabilities where binding_id=b.id and agent_id=b.agent_id and active and protocol='rw_label_sheet_v1' and last_seen_at between now()-interval '45 seconds' and now() for share;
+ if not found then raise exception 'RW_LABEL_AGENT_UNAVAILABLE';end if;
+ for item in select value from jsonb_array_elements(p_sheets) loop
+  i:=i+1;
+  if jsonb_typeof(item) is distinct from 'object' or item->>'protocol' is distinct from 'rw_label_sheet_v1'
+   or item->>'printerId' is distinct from b.printer_id::text or item->>'agentId' is distinct from b.agent_id::text
+   or item->>'mediaId' is distinct from b.media_id::text or item->>'runtime' is distinct from b.runtime
+   or item->>'transport' is distinct from b.transport or item->>'mediaKind' is distinct from b.media_kind
+   or jsonb_typeof(item->'paperWidthMm') is distinct from 'number' or jsonb_typeof(item->'paperHeightMm') is distinct from 'number'
+   or (item->>'paperWidthMm')::numeric is distinct from b.paper_width or (item->>'paperHeightMm')::numeric is distinct from b.paper_height
+   or item->'dpi' is distinct from to_jsonb(b.dpi) or item->'pageNumber' is distinct from to_jsonb(i) or item->'pageCount' is distinct from to_jsonb(n)
+   or jsonb_typeof(item->'labelCount') is distinct from 'number' or (item->>'labelCount') !~ '^[1-9][0-9]{0,2}$'
+   or jsonb_typeof(item->'html') is distinct from 'string' or length(item->>'html') not between 1 and 400000 then
+   raise exception 'RW_LABEL_INVALID_SHEET';end if;
+  total:=total+(item->>'labelCount')::integer;
+  if (item->>'labelCount')::integer>100 or total>500 then raise exception 'RW_LABEL_COPY_LIMIT';end if;
+ end loop;
+ insert into rw_label_candidate.batches(tenant_id,branch_id,device_code,actor_id,request_id,binding_id,snapshot)
+ values(p_tenant,p_branch,p_device,p_actor,p_request,p_binding,p_sheets) returning id into bid;
+ insert into rw_label_candidate.sheets(batch_id,page_number,payload)
+ select bid,ordinality::integer,value from jsonb_array_elements(p_sheets) with ordinality;
+ return bid;
+end $$;
+create function rw_label_candidate.claim(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_protocol text)
+returns table(id uuid,claim_token uuid,payload jsonb) language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $$
+begin
+ if p_protocol is distinct from 'rw_label_sheet_v1' or p_tenant is null or p_branch is null or p_device is null or p_agent is null then return;end if;
+ return query
+ with next_sheet as (
+  select s.id from rw_label_candidate.sheets s
+  join rw_label_candidate.batches q on q.id=s.batch_id
+  join rw_label_candidate.bindings b on b.id=q.binding_id and b.tenant_id=q.tenant_id and b.branch_id=q.branch_id and b.device_code=q.device_code
+  join rw_label_candidate.capabilities c on c.binding_id=b.id and c.agent_id=b.agent_id
+  where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and b.agent_id=p_agent and b.enabled
+    and c.active and c.protocol=p_protocol and c.last_seen_at between now()-interval '45 seconds' and now()
+    and s.status='pending'
+    -- A batch snapshot cannot silently migrate to a changed printer/agent/media.
+    and s.payload->>'printerId'=b.printer_id::text and s.payload->>'agentId'=b.agent_id::text
+    and s.payload->>'mediaId'=b.media_id::text and s.payload->>'runtime'=b.runtime and s.payload->>'transport'=b.transport
+    and s.payload->>'mediaKind'=b.media_kind and (s.payload->>'paperWidthMm')::numeric=b.paper_width and (s.payload->>'paperHeightMm')::numeric=b.paper_height
+    and s.payload->'dpi'=to_jsonb(b.dpi)
+    and not exists(select 1 from rw_label_candidate.sheets prev where prev.batch_id=s.batch_id and prev.page_number<s.page_number and prev.status<>'printed')
+  order by q.created_at,q.id,s.page_number limit 1 for update of s skip locked
+ )
+ update rw_label_candidate.sheets s set status='printing',claim_token=gen_random_uuid(),claimed_at=now()
+ from next_sheet n where s.id=n.id returning s.id,s.claim_token,s.payload;
+end $$;
+create function rw_label_candidate.finish(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_id uuid,p_token uuid,p_ack boolean)
+returns boolean language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $$
+declare changed integer;
+begin
+ update rw_label_candidate.sheets s set status=case when p_ack is true then 'printed' else 'manual_review' end,completed_at=now()
+ from rw_label_candidate.batches q,rw_label_candidate.bindings b
+ where s.batch_id=q.id and q.binding_id=b.id and q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device
+ and s.payload->>'agentId'=p_agent::text and s.id=p_id and s.claim_token=p_token and s.status='printing';
+ get diagnostics changed=row_count;return changed=1;
+end $$;
+revoke all on all functions in schema rw_label_candidate from public,anon,authenticated;
+grant execute on all functions in schema rw_label_candidate to service_role;
+commit;
