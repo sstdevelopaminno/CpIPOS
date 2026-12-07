@@ -1,5 +1,8 @@
 // Local-only browser component regression. No real auth, database or stock writes.
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -8,19 +11,25 @@ import { chromium, webkit, devices } from "playwright";
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"../apps/backoffice-web");
 const requireApp=createRequire(resolve(root,"package.json"));
 const requireVitest=createRequire(requireApp.resolve("vitest/package.json"));
-const {createServer}=await import(pathToFileURL(resolve(dirname(requireVitest.resolve("vite/package.json")),"dist/node/index.js")).href);
+const {build}=await import(pathToFileURL(resolve(dirname(requireVitest.resolve("vite/package.json")),"dist/node/index.js")).href);
 const fixture=resolve(root,"tests/browser");
-const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"></head><body><div id="root"></div><script type="module" src="/tests/browser/mobile-stock-fixture.tsx"></script></body></html>';
-const server=await createServer({root,configFile:false,optimizeDeps:{noDiscovery:true,include:["react","react-dom","react/jsx-runtime","react-dom/client"]},esbuild:{jsx:"automatic"},resolve:{alias:[
+const out=await mkdtemp(resolve(tmpdir(),"cpipos-mobile-browser-"));
+await build({root,configFile:false,esbuild:{jsx:"automatic"},resolve:{dedupe:["react","react-dom"],alias:[
  {find:"next/navigation",replacement:resolve(fixture,"mobile-stock-navigation-stub.ts")},
  {find:"@/components/printing/browser-print-agent",replacement:resolve(fixture,"mobile-stock-shell-stub.tsx")},
  {find:"@/components/pos-preview/pos-shell-sidebar",replacement:resolve(fixture,"mobile-stock-shell-stub.tsx")},
  {find:"@",replacement:resolve(root,"src")}
- ]},server:{host:"127.0.0.1",port:4178,strictPort:true},plugins:[{name:"fixture-html",configureServer(s){s.middlewares.use(async(req,res,next)=>{
- if(!req.url?.startsWith("/preview/pos")||req.method!=="GET")return next();
- try{res.statusCode=200;res.setHeader("Content-Type","text/html");res.end(await s.transformIndexHtml(req.url,html));}catch(e){next(e);}
- });}}]});
-await server.listen();
+ ]},build:{outDir:out,emptyOutDir:true,rollupOptions:{input:resolve(fixture,"mobile-stock-fixture.html")}}});
+const server=createServer(async(req,res)=>{
+ try{
+  const path=new URL(req.url,"http://localhost").pathname;
+  const file=path.startsWith("/preview/pos")?resolve(out,"tests/browser/mobile-stock-fixture.html"):resolve(out,"."+path);
+  if(!file.startsWith(out+"/")){res.writeHead(403).end();return;}
+  const mime=file.endsWith(".js")?"application/javascript":file.endsWith(".css")?"text/css":"text/html";
+  res.writeHead(200,{"Content-Type":mime});res.end(await readFile(file));
+ }catch{res.writeHead(404).end();}
+});
+await new Promise((ok,reject)=>{server.once("error",reject);server.listen(4178,"127.0.0.1",ok);});
 const base="http://127.0.0.1:4178",branch="00000000-0000-4000-8000-000000000011";
 const count="/preview/pos/stock?view=mobile-count&branch_id="+branch;
 const entry="/preview/pos/stock/count?branch_id="+branch;
@@ -32,7 +41,8 @@ async function exercise(engine,descriptor,label){
  try{
   const context=await browser.newContext({...descriptor,viewport:{width:392,height:740}});
   const page=await context.newPage();
-  const errors=[];page.on("pageerror",e=>errors.push(e.message));
+  const errors=[];page.on("pageerror",e=>{errors.push(e.message);console.error("BROWSER_PAGE_ERROR",label,e.message);});
+  page.on("console",m=>{if(m.type()==="error")console.error("BROWSER_CONSOLE_ERROR",label,m.text());});
   let balance=100,requests=[],movements=new Map(),loseResponse=false;
   await page.route("**/api/backoffice/rw-live-branch-stock/session",async route=>{
    const req=route.request(),payload=req.postDataJSON(),headers=req.headers();
@@ -109,4 +119,4 @@ async function exercise(engine,descriptor,label){
 try{
  await exercise(chromium,devices["Pixel 7"],"Chromium Android-like");
  await exercise(webkit,devices["iPhone 13"],"WebKit iOS-like");
-}finally{await server.close();}
+}finally{await new Promise(ok=>server.close(ok));await rm(out,{recursive:true,force:true});}
