@@ -28,7 +28,17 @@ jobs:
         run: |
           set -euo pipefail
           corepack enable
+          # Exact vulnerable version introduced by the newer Miniflare dependency.
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = 'pnpm-workspace.yaml';
+          const source = fs.readFileSync(path, 'utf8');
+          const anchor = '  "ws@8.20.1": "8.23.0"';
+          if (source.split(anchor).length !== 2 || source.includes('ws@8.21.0')) throw Error('Unexpected override baseline');
+          fs.writeFileSync(path, source.replace(anchor, anchor + '\n  "ws@8.21.0": "8.23.0"'));
+          NODE
           corepack pnpm --filter backoffice-web add -D --save-exact @opennextjs/cloudflare@1.20.17 wrangler@4.164.0 --lockfile-only --ignore-scripts
+          corepack pnpm install --lockfile-only --ignore-scripts
           git diff --check
           git diff --stat
           dir="$RUNNER_TEMP/cf-adapter-candidate"
@@ -37,8 +47,9 @@ jobs:
           git rev-parse 'HEAD^{tree}' > "$dir/source-tree.txt"
           cp apps/backoffice-web/package.json "$dir/backoffice-package.json"
           cp pnpm-lock.yaml "$dir/pnpm-lock.yaml"
+          cp pnpm-workspace.yaml "$dir/pnpm-workspace.yaml"
           git diff --binary > "$dir/candidate.patch"
-          sha256sum "$dir/backoffice-package.json" "$dir/pnpm-lock.yaml"
+          sha256sum "$dir/backoffice-package.json" "$dir/pnpm-lock.yaml" "$dir/pnpm-workspace.yaml"
       - name: Audit candidate without suppressing findings
         run: |
           set -euo pipefail
@@ -86,7 +97,7 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, hashlib, base64
           root = pathlib.Path(os.environ['RUNNER_TEMP'])/'cf-adapter-candidate'
-          for name in ('backoffice-package.json','pnpm-lock.yaml'):
+          for name in ('backoffice-package.json','pnpm-lock.yaml','pnpm-workspace.yaml'):
               data=(root/name).read_bytes()
               actual=pathlib.Path('apps/backoffice-web/package.json' if name=='backoffice-package.json' else name).read_bytes()
               assert actual==data
