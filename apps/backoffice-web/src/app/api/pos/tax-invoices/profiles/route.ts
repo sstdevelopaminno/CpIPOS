@@ -18,30 +18,37 @@ async function context() {
 }
 const canManage = (role: string | null | undefined) => role === "owner" || role === "manager";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const { auth, tenantId, branchId } = await context();
     if (!canManage(auth.branchRole)) return nc(fail("forbidden_role", "เฉพาะ Owner หรือ Manager", 403));
     const db = getSupabaseServiceClient();
-    const q = await db.from("pos_tax_invoice_profiles").select(columns)
-      .eq("tenant_id", tenantId).eq("branch_id", branchId).eq("is_active", false)
-      .order("updated_at", { ascending: false }).limit(100);
+    const params = new URL(request.url).searchParams;
+    const search = (params.get("q") ?? "").trim();
+    const pageText = params.get("page") ?? "1";
+    const page = Number(pageText);
+    const pageSize = 10;
+    if (!/^[1-9]\d{0,5}$/.test(pageText) || !Number.isSafeInteger(page) ||
+        search.length > 200 || /[%_*\\]/.test(search))
+      return nc(fail("tax_profile_search_invalid", "คำค้นหาหรือเลขหน้าไม่ถูกต้อง", 422));
+    let query = db.from("pos_tax_invoice_profiles").select(columns, { count: "exact" })
+      .eq("tenant_id", tenantId).eq("branch_id", branchId).eq("is_active", false);
+    // Single-column filter avoids PostgREST raw OR expressions and searches before pagination.
+    if (search) query = query.ilike(/^\d+$/.test(search) ? "tax_id" : "display_name", "%" + search + "%");
+    const q = await query.order("updated_at", { ascending: false }).order("id", { ascending: true })
+      .range((page - 1) * pageSize, page * pageSize - 1);
     if (q.error) return nc(fail("tax_profiles_query_failed", "โหลดรายการที่ลบไม่สำเร็จ", 500));
     const profiles = q.data ?? [];
-    const ids = profiles.map(row => String(row.id));
-    const inv = ids.length ? await db.from("pos_tax_invoices").select("profile_id,issued_at")
-      .eq("tenant_id", tenantId).eq("branch_id", branchId).in("profile_id", ids) : { data: [], error: null };
-    if (inv.error) return nc(fail("tax_invoice_query_failed", "โหลดประวัติใบกำกับไม่สำเร็จ", 500));
-    const stats = new Map<string, { count: number; last: string | null }>();
-    for (const row of inv.data ?? []) {
-      const id = String(row.profile_id);
-      const current = stats.get(id) ?? { count: 0, last: null };
-      current.count++;
-      if (!current.last || String(row.issued_at) > current.last) current.last = String(row.issued_at);
-      stats.set(id, current);
-    }
-    return nc(ok({ profiles: profiles.map(row => ({ ...row, invoice_count: stats.get(String(row.id))?.count ?? 0,
-      last_issued_at: stats.get(String(row.id))?.last ?? null })) }));
+    // At most ten scoped count/latest queries, avoiding a silent 1,000-row invoice cap.
+    const stats = await Promise.all(profiles.map(async row => {
+      const inv = await db.from("pos_tax_invoices").select("issued_at", { count: "exact" })
+        .eq("tenant_id", tenantId).eq("branch_id", branchId).eq("profile_id", row.id)
+        .order("issued_at", { ascending: false }).limit(1);
+      if (inv.error || inv.count === null) throw new Error("tax_invoice_query_failed");
+      return { ...row, invoice_count: inv.count, last_issued_at: inv.data?.[0]?.issued_at ?? null };
+    }));
+    if (q.count === null) return nc(fail("tax_profiles_query_failed", "โหลดจำนวนทะเบียนไม่สำเร็จ", 500));
+    return nc(ok({ profiles: stats, page, page_size: pageSize, total: q.count }));
   } catch { return nc(fail("tax_profile_scope_denied", "ไม่สามารถเข้าถึงทะเบียนผู้เสียภาษี", 403)); }
 }
 

@@ -163,6 +163,8 @@ function entityLabel(value: TaxEntityType, lang: Language) {
 export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { lang: Language; role: string; registryOnly?: boolean }) {
   const [profiles, setProfiles] = useState<TaxProfile[]>([]);
   const profileLoadSequence = useRef(0);
+  const submittedSearch = useRef("");
+  const [archivedTotal, setArchivedTotal] = useState(0);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -194,29 +196,44 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
 
   const canManageSeller = role === "owner" || role === "manager";
   const matchingProfiles = useMemo(() => profiles.filter(profile => profile.is_active === !archived), [profiles, archived]);
-  const totalPages = Math.max(1, Math.ceil(matchingProfiles.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil((archived ? archivedTotal : matchingProfiles.length) / PAGE_SIZE));
   const visibleProfiles = useMemo(
-    () => matchingProfiles.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
-    [matchingProfiles, page]
+    () => archived ? matchingProfiles : matchingProfiles.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
+    [matchingProfiles, page, archived]
   );
 
-  async function loadProfiles(query = search, showArchived = archived) {
+  async function loadProfiles(query = search, showArchived = archived, requestedPage = 1) {
+    submittedSearch.current = query.trim();
     const sequence = ++profileLoadSequence.current;
     setLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams({ mode: "profiles" });
       if (query.trim()) params.set("q", query.trim());
-      const response = await fetch(showArchived ? "/api/pos/tax-invoices/profiles" : `/api/pos/tax-invoices?${params}`, { cache: "no-store", credentials: "include", signal: AbortSignal.timeout(12000) });
-      const body = (await response.json().catch(() => null)) as ApiBody<{ profiles?: TaxProfile[] }> | null;
+      if (showArchived) params.set("page", String(requestedPage));
+      const response = await fetch(showArchived ? `/api/pos/tax-invoices/profiles?${params}` : `/api/pos/tax-invoices?${params}`, { cache: "no-store", credentials: "include", signal: AbortSignal.timeout(12000) });
+      const body = (await response.json().catch(() => null)) as ApiBody<{ profiles?: TaxProfile[]; total?: number; page?: number; page_size?: number }> | null;
       if (!response.ok || body?.error) throw new Error(body?.error?.message ?? "Unable to load tax profiles.");
       if (sequence !== profileLoadSequence.current) return;
       const rows = Array.isArray(body?.data?.profiles) ? body!.data!.profiles! : [];
-      setProfiles(showArchived && query.trim() ? rows.filter(row => row.display_name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) || row.tax_id.includes(query.trim())) : rows);
-      setPage(1);
+      if (showArchived) {
+        const total = body?.data?.total;
+        if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0 ||
+            body?.data?.page !== requestedPage || body?.data?.page_size !== PAGE_SIZE) throw new Error("Invalid registry pagination");
+        const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+        if (requestedPage > lastPage) {
+          await loadProfiles(query, true, lastPage);
+          return;
+        }
+        setArchivedTotal(total);
+      } else setArchivedTotal(0);
+      setProfiles(rows);
+      setPage(showArchived ? requestedPage : 1);
     } catch (caught) {
       if (sequence !== profileLoadSequence.current) return;
       setProfiles([]);
+      setArchivedTotal(0);
+      setPage(1);
       setError(caught instanceof Error ? caught.message : "โหลดข้อมูลไม่สำเร็จ");
     } finally {
       if (sequence === profileLoadSequence.current) setLoading(false);
@@ -238,11 +255,11 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
       });
       const body = await response.json().catch(() => null) as ApiBody<{message: string; audit_recorded: boolean}> | null;
       if (!response.ok || body?.error) throw new Error(body?.error?.message ?? "เปลี่ยนสถานะทะเบียนไม่สำเร็จ");
-      await loadProfiles(search, restore);
+      await loadProfiles(submittedSearch.current, restore, restore ? page : 1);
       setSuccess(body?.data?.message ?? "เปลี่ยนสถานะทะเบียนสำเร็จ");
       if (body?.data?.audit_recorded === false) setError("เปลี่ยนสถานะแล้ว แต่บันทึก Audit Log ไม่สำเร็จ กรุณาแจ้งผู้ดูแล");
     } catch (caught) {
-      await loadProfiles(search, restore);
+      await loadProfiles(submittedSearch.current, restore, restore ? page : 1);
       setError(caught instanceof Error ? caught.message : "ผลการทำรายการไม่แน่นอน กรุณาตรวจสอบรายการก่อนทำซ้ำ");
     } finally { setProfileMutation(null); }
   }
@@ -549,14 +566,14 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
           <div className="mb-4 flex flex-wrap items-center gap-2">
             <input
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              disabled={Boolean(profileMutation)} onChange={(event) => setSearch(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") void loadProfiles(search);
+                if (event.key === "Enter" && !profileMutation) void loadProfiles(search);
               }}
               placeholder={lang === "th" ? "ค้นหาชื่อ หรือเลขผู้เสียภาษี..." : "Search name or tax ID..."}
               className="h-11 min-w-[260px] flex-1 rounded-lg border border-slate-300 px-3 text-sm font-semibold outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
             />
-            <button type="button" onClick={() => void loadProfiles(search)} className="h-11 rounded-lg bg-slate-900 px-4 text-sm font-black text-white">
+            <button type="button" disabled={Boolean(profileMutation)} onClick={() => void loadProfiles(search)} className="h-11 rounded-lg bg-slate-900 px-4 text-sm font-black text-white">
               {lang === "th" ? "ค้นหา" : "Search"}
             </button>
           </div>
@@ -615,11 +632,11 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
             </div>
           </div>
 
-          {matchingProfiles.length > PAGE_SIZE ? (
+          {totalPages > 1 ? (
             <div className="mt-4 flex items-center justify-end gap-3 text-sm font-bold text-slate-600">
-              <button type="button" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} className="rounded-lg border border-slate-300 px-3 py-2 disabled:opacity-40">ก่อนหน้า</button>
+              <button type="button" disabled={page <= 1 || loading || Boolean(profileMutation)} onClick={() => archived ? void loadProfiles(submittedSearch.current, true, page - 1) : setPage((value) => Math.max(1, value - 1))} className="rounded-lg border border-slate-300 px-3 py-2 disabled:opacity-40">ก่อนหน้า</button>
               <span>หน้า {page} / {totalPages}</span>
-              <button type="button" disabled={page >= totalPages} onClick={() => setPage((value) => Math.min(totalPages, value + 1))} className="rounded-lg border border-slate-300 px-3 py-2 disabled:opacity-40">ถัดไป</button>
+              <button type="button" disabled={page >= totalPages || loading || Boolean(profileMutation)} onClick={() => archived ? void loadProfiles(submittedSearch.current, true, page + 1) : setPage((value) => Math.min(totalPages, value + 1))} className="rounded-lg border border-slate-300 px-3 py-2 disabled:opacity-40">ถัดไป</button>
             </div>
           ) : null}
         </div>

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const st = vi.hoisted(() => ({
   role:"owner", tenant:"tenant-a", branch:"branch-a", sessionTenant:"tenant-a", sessionBranch:"branch-a",
   row:{id:"00000000-0000-4000-8000-000000000001",tax_id:"0125561003169",entity_type:"company",is_active:true} as Record<string,unknown>|null,
-  error:null as {code:string}|null, calls:[] as Array<unknown[]>, audit:vi.fn(), lookup:vi.fn()
+  error:null as {code:string}|null, calls:[] as Array<unknown[]>, audit:vi.fn(), lookup:vi.fn(), archivedRows:[] as Array<Record<string,unknown>>, archivedCount:0
 }));
 vi.mock("@/lib/pos-api-auth",()=>({getPosApiAuthContext:async()=>({tenantId:st.tenant,branchId:st.branch,userId:"actor-a",branchRole:st.role,platformRole:"staff"})}));
 vi.mock("@/lib/pos-session-guard",()=>({requirePosSession:async()=>({session:{tenant_id:st.sessionTenant,branch_id:st.sessionBranch}})}));
@@ -15,16 +15,18 @@ vi.mock("@/lib/supabase-admin",()=>({getSupabaseServiceClient:()=>({
       update:(...args:unknown[])=>{st.calls.push(["update",...args]);return q;},
       eq:(...args:unknown[])=>{st.calls.push(["eq",...args]);return q;},
       order:(...args:unknown[])=>{st.calls.push(["order",...args]);return q;},
-      limit:(...args:unknown[])=>{st.calls.push(["limit",...args]);return q;},
+      limit:(...args:unknown[])=>{st.calls.push(["limit",...args]);return table==="pos_tax_invoices" ? Promise.resolve({data:[{issued_at:"2026-12-01T00:00:00Z"}],count:1200,error:null}) : q;},
+      ilike:(...args:unknown[])=>{st.calls.push(["ilike",...args]);return q;},
+      range:(...args:unknown[])=>{st.calls.push(["range",...args]);return Promise.resolve({data:st.archivedRows,count:st.archivedCount,error:st.error});},
       maybeSingle:async()=>({data:st.row,error:st.error})};
     return q;
   }
 })}));
-import { POST } from "@/app/api/pos/tax-invoices/profiles/route";
+import { GET, POST } from "@/app/api/pos/tax-invoices/profiles/route";
 const id="00000000-0000-4000-8000-000000000001";
 const request=(body:unknown,origin="https://pos.example")=>new Request("https://pos.example/api/pos/tax-invoices/profiles",{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
 beforeEach(()=>{
-  Object.assign(st,{role:"owner",tenant:"tenant-a",branch:"branch-a",sessionTenant:"tenant-a",sessionBranch:"branch-a",row:{id,tax_id:"0125561003169",entity_type:"company",is_active:true},error:null,calls:[]});
+  Object.assign(st,{role:"owner",tenant:"tenant-a",branch:"branch-a",sessionTenant:"tenant-a",sessionBranch:"branch-a",row:{id,tax_id:"0125561003169",entity_type:"company",is_active:true},error:null,calls:[],archivedRows:[],archivedCount:0});
   st.audit.mockReset().mockResolvedValue({inserted:true});
   st.lookup.mockReset().mockResolvedValue({status:"found"});
 });
@@ -86,5 +88,33 @@ describe("juristic lookup",()=>{
     expect(st.lookup).toHaveBeenCalledWith("0125561003169");
     expect(st.calls).toContainEqual(["eq","tenant_id","tenant-a"]);
     expect(st.calls).toContainEqual(["eq","branch_id","branch-a"]);
+  });
+});
+
+describe("archived registry server pagination",()=>{
+  const get=(query:string)=>new Request("https://pos.example/api/pos/tax-invoices/profiles?"+query);
+  it("searches scoped archived records before range, including records beyond first 100",async()=>{
+    st.archivedRows=[{id,tax_id:"0125561003169",is_active:false}];st.archivedCount=121;
+    const res=await GET(get("q=0125561003169&page=12"));
+    expect(res.status).toBe(200);
+    expect((await res.json()).data).toMatchObject({total:121,page:12,page_size:10,profiles:[{id,invoice_count:1200,last_issued_at:"2026-12-01T00:00:00Z"}]});
+    expect(st.calls).toContainEqual(["eq","tenant_id","tenant-a"]);
+    expect(st.calls).toContainEqual(["eq","branch_id","branch-a"]);
+    expect(st.calls).toContainEqual(["eq","is_active",false]);
+    expect(st.calls).toContainEqual(["ilike","tax_id","%0125561003169%"]);
+    expect(st.calls).toContainEqual(["range",110,119]);
+    expect(st.calls.findIndex(x=>x[0]==="ilike")).toBeLessThan(st.calls.findIndex(x=>x[0]==="range"));
+    expect(st.calls).toContainEqual(["order","id",{ascending:true}]);
+    expect(st.calls).toContainEqual(["eq","profile_id",id]);
+  });
+  it("searches name server-side; rejects wildcard input and invalid page",async()=>{
+    expect((await GET(get("q="+encodeURIComponent("บริษัท ทดสอบ")+"&page=1"))).status).toBe(200);
+    expect(st.calls).toContainEqual(["ilike","display_name","%บริษัท ทดสอบ%"]);
+    st.calls=[];
+    for(const q of ["page=0","page=-1","page=1000000","q=%25","q=*"]) expect((await GET(get(q))).status).toBe(422);
+    expect(st.calls).toHaveLength(0);
+  });
+  it("denies archived lookup to cashier",async()=>{
+    st.role="cashier";expect((await GET(get("page=1"))).status).toBe(403);expect(st.calls).toHaveLength(0);
   });
 });
