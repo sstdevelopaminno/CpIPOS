@@ -82,6 +82,11 @@ create function rw_label_candidate.claim(p_tenant uuid,p_branch uuid,p_device te
 returns table(id uuid,claim_token uuid,payload jsonb) language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $$
 begin
  if p_protocol is distinct from 'rw_label_sheet_v1' or p_tenant is null or p_branch is null or p_device is null or p_agent is null then return;end if;
+ -- Serialize claims across batches for the same enrolled agent; no interleaved media.
+ perform pg_advisory_xact_lock(hashtextextended(concat_ws(':','rw-label-agent',p_tenant,p_branch,p_device,p_agent),0));
+ if exists(select 1 from rw_label_candidate.sheets s join rw_label_candidate.batches q on q.id=s.batch_id
+   where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and s.payload->>'agentId'=p_agent::text
+   and s.status in('printing','manual_review')) then return;end if;
  return query
  with next_sheet as (
   select s.id from rw_label_candidate.sheets s
@@ -114,4 +119,34 @@ begin
 end $$;
 revoke all on all functions in schema rw_label_candidate from public,anon,authenticated;
 grant execute on all functions in schema rw_label_candidate to service_role;
+-- PostgREST-compatible service-only wrappers for local integration; private tables stay unexposed.
+create function public.rw_label_registry_rehearsal(p_tenant uuid,p_branch uuid,p_device text)
+returns table(binding_id uuid,printer_id uuid,agent_id uuid,media_id uuid,runtime text,transport text,paper_width numeric,paper_height numeric,dpi integer,media_kind text,ready boolean,last_seen_at timestamptz)
+language sql security definer set search_path=pg_catalog,rw_label_candidate as $
+ select b.id,b.printer_id,b.agent_id,b.media_id,b.runtime,b.transport,b.paper_width,b.paper_height,b.dpi,b.media_kind,
+ coalesce(c.active and c.protocol='rw_label_sheet_v1' and c.last_seen_at between now()-interval '45 seconds' and now(),false),c.last_seen_at
+ from rw_label_candidate.bindings b left join rw_label_candidate.capabilities c on c.binding_id=b.id and c.agent_id=b.agent_id
+ where b.tenant_id=p_tenant and b.branch_id=p_branch and b.device_code=p_device and b.enabled
+ order by b.id limit 100
+$;
+create function public.rw_label_enqueue_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_actor uuid,p_request uuid,p_binding uuid,p_sheets jsonb)
+returns uuid language sql security definer set search_path=pg_catalog,rw_label_candidate as $
+ select rw_label_candidate.enqueue(p_tenant,p_branch,p_device,p_actor,p_request,p_binding,p_sheets)
+$;
+create function public.rw_label_claim_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_protocol text)
+returns table(id uuid,claim_token uuid,payload jsonb) language sql security definer set search_path=pg_catalog,rw_label_candidate as $
+ select * from rw_label_candidate.claim(p_tenant,p_branch,p_device,p_agent,p_protocol)
+$;
+create function public.rw_label_finish_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_id uuid,p_token uuid,p_ack boolean)
+returns boolean language sql security definer set search_path=pg_catalog,rw_label_candidate as $
+ select rw_label_candidate.finish(p_tenant,p_branch,p_device,p_agent,p_id,p_token,p_ack)
+$;
+revoke all on function public.rw_label_registry_rehearsal(uuid,uuid,text),
+ public.rw_label_enqueue_rehearsal(uuid,uuid,text,uuid,uuid,uuid,jsonb),
+ public.rw_label_claim_rehearsal(uuid,uuid,text,uuid,text),
+ public.rw_label_finish_rehearsal(uuid,uuid,text,uuid,uuid,uuid,boolean) from public,anon,authenticated;
+grant execute on function public.rw_label_registry_rehearsal(uuid,uuid,text),
+ public.rw_label_enqueue_rehearsal(uuid,uuid,text,uuid,uuid,uuid,jsonb),
+ public.rw_label_claim_rehearsal(uuid,uuid,text,uuid,text),
+ public.rw_label_finish_rehearsal(uuid,uuid,text,uuid,uuid,uuid,boolean) to service_role;
 commit;

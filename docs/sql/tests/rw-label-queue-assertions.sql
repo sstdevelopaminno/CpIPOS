@@ -12,6 +12,8 @@ begin
  if has_function_privilege('authenticated','rw_label_candidate.enqueue(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('anon','rw_label_candidate.claim(uuid,uuid,text,uuid,text)','EXECUTE') then raise exception 'ACL execute leak';end if;
  insert into rw_label_candidate.bindings values(b,t,br,'POS-1',pr,a,m,true,'windows_native','windows_spool_custom_v1',104,30,203,'gap');
  insert into rw_label_candidate.capabilities values(b,a,'rw_label_sheet_v1',true,now());
+ if has_function_privilege('anon','public.rw_label_registry_rehearsal(uuid,uuid,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_label_enqueue_rehearsal(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') then raise exception 'public wrapper ACL leak';end if;
+ if (select count(*) from public.rw_label_registry_rehearsal(t,br,'POS-1') where ready)<>1 or exists(select 1 from public.rw_label_registry_rehearsal(other,br,'POS-1')) then raise exception 'registry isolation';end if;
  payload:=jsonb_build_object('protocol','rw_label_sheet_v1','printerId',pr,'agentId',a,'mediaId',m,'runtime','windows_native','transport','windows_spool_custom_v1','mediaKind','gap','paperWidthMm',104,'paperHeightMm',30,'dpi',203,'pageNumber',1,'pageCount',2,'labelCount',2,'html','<html>synthetic</html>');
  sheets:=jsonb_build_array(payload,payload||'{"pageNumber":2,"labelCount":1}'::jsonb);
  begin perform rw_label_candidate.enqueue(other,br,'POS-1',actor,req,b,sheets);raise exception 'EXPECTED_DENY';
@@ -28,7 +30,9 @@ begin
  update rw_label_candidate.capabilities set last_seen_at=now()-interval '1 minute' where binding_id=b;
  if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'stale agent claimed';end if;
  update rw_label_candidate.capabilities set last_seen_at=now() where binding_id=b;
- select * into job from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1');
+ perform public.rw_label_enqueue_rehearsal(t,br,'POS-1',actor,req2,b,sheets);
+ update rw_label_candidate.batches set created_at=now()+interval '1 second' where request_id=req2;
+ select * into job from public.rw_label_claim_rehearsal(t,br,'POS-1',a,'rw_label_sheet_v1');
  if job.id is null or job.payload->>'pageNumber'<>'1' then raise exception 'missing first sheet';end if;
  if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'duplicate or out-of-order claim';end if;
  if rw_label_candidate.finish(t,br,'POS-1',other,job.id,job.claim_token,true) or rw_label_candidate.finish(t,br,'POS-1',a,job.id,other,true) then raise exception 'invalid ack accepted';end if;
@@ -36,7 +40,7 @@ begin
  select * into job from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1');
  if job.id is null or job.payload->>'pageNumber'<>'2' then raise exception 'missing second sheet';end if;
  if not rw_label_candidate.finish(t,br,'POS-1',a,job.id,job.claim_token,false) then raise exception 'unknown outcome failed';end if;
- if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'unknown retried';end if;
+ if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'unknown retried or later batch leaked';end if;
  raise notice 'RW LABEL ACL / scope / atomic rollback / exact replay / ordered claim / unknown outcome: PASS';
 end $$;
 rollback;
