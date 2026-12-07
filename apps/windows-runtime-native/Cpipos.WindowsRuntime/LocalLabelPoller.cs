@@ -62,6 +62,16 @@ internal sealed class LocalLabelPoller : IDisposable
         return true;
     }
 
+    internal async Task RecoverConfirmedAckAsync(CancellationToken token)
+    {
+        var id = _journal.RecoverableJob() ?? throw new InvalidOperationException("label_recovery_no_exact_job");
+        var data = await SendAsync(new { protocol = "rw_label_sheet_v1", action = "recover_ack", jobId = id }, token);
+        if (data.GetProperty("recoverable").ValueKind != JsonValueKind.True)
+            throw new InvalidOperationException("label_recovery_denied");
+        _journal.CompleteConfirmedClaim();
+        // Restart the QA host deliberately; never resume automatically here.
+    }
+
     private async Task<JsonElement> SendAsync(object body, CancellationToken token)
     {
         using var res = await _http.PostAsJsonAsync(_endpoint, body, token);

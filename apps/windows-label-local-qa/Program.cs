@@ -29,6 +29,8 @@ internal static class Program
         using var form = new Form { Text = "CpIPOS Label LOCAL QA — dedicated printer only", Width = 630, Height = 220 };
         using var button = new Button { Text = "Claim one synthetic label sheet", Dock = DockStyle.Top, Height = 45 };
         using var status = new Label { Text = "Use only an enrolled dedicated QA printer and synthetic data.", Dock = DockStyle.Fill };
+        using var recover = new Button { Text = "Verify recorded ACK (no print)", Dock = DockStyle.Bottom, Height = 40 };
+        form.Controls.Add(recover);
         form.Controls.Add(status);
         form.Controls.Add(button);
         bool busy = false, halted = false;
@@ -50,6 +52,18 @@ internal static class Program
             }
             finally { busy = false; button.Enabled = !halted; }
         };
+        recover.Click += async (_, _) =>
+        {
+            if (busy) return;
+            busy = true; button.Enabled = false; recover.Enabled = false; halted = true;
+            try
+            {
+                await poller.RecoverConfirmedAckAsync(CancellationToken.None);
+                status.Text = "Server ACK verified and recovery audited. Close and restart QA host deliberately. No sheet reprinted.";
+            }
+            catch { status.Text = "No recoverable confirmed ACK. Station remains halted. Do not retry printing."; }
+            finally { busy = false; recover.Enabled = true; }
+        };
         Application.Run(form);
         return 0;
     }
@@ -65,8 +79,10 @@ internal static class Program
                 MustFail(() => { using var second = new LabelStationJournal(path); });
                 first.BeginClaim();
                 first.RecordAttempt(job);
+                if (first.RecoverableJob() != job) throw new Exception("Exact recovery marker missing.");
                 MustFail(() => first.RecordAttempt(job));
                 first.CompleteConfirmedClaim();
+                if (first.RecoverableJob() != null) throw new Exception("Recovery marker retained after ACK.");
                 first.BeginClaim();
                 // Simulate loss of response after the next claim began.
             }

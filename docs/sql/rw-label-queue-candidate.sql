@@ -261,4 +261,28 @@ begin
 end $body$;
 revoke all on function public.rw_label_abandon_rehearsal(uuid,uuid,text,uuid,uuid,text) from public,anon,authenticated;
 grant execute on function public.rw_label_abandon_rehearsal(uuid,uuid,text,uuid,uuid,text) to service_role;
+-- Lost response recovery ONLY for an already committed positive spool ACK.
+-- This never changes sheet state, releases a real unknown claim, or reprints.
+create table rw_label_candidate.ack_recoveries(
+ sheet_id uuid primary key references rw_label_candidate.sheets(id),
+ agent_id uuid not null, created_at timestamptz not null default now()
+);
+alter table rw_label_candidate.ack_recoveries enable row level security;
+revoke all on rw_label_candidate.ack_recoveries from public,anon,authenticated,service_role;
+create function public.rw_label_recover_ack_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_id uuid)
+returns boolean language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+begin
+ if p_tenant is null or p_branch is null or p_device is null or p_agent is null or p_id is null then return false;end if;
+ perform pg_advisory_xact_lock(hashtextextended(concat_ws(':','rw-label-agent',p_tenant,p_branch,p_device,p_agent),0));
+ if not exists(select 1 from rw_label_candidate.sheets s join rw_label_candidate.batches q on q.id=s.batch_id
+ where s.id=p_id and q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device
+ and s.payload->>'agentId'=p_agent::text and s.status='printed' and s.claim_token is not null and s.completed_at is not null) then return false;end if;
+ if exists(select 1 from rw_label_candidate.sheets s join rw_label_candidate.batches q on q.id=s.batch_id
+ where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and s.payload->>'agentId'=p_agent::text
+ and s.status in('printing','manual_review')) then return false;end if;
+ insert into rw_label_candidate.ack_recoveries(sheet_id,agent_id) values(p_id,p_agent) on conflict(sheet_id) do nothing;
+ return true;
+end $body$;
+revoke all on function public.rw_label_recover_ack_rehearsal(uuid,uuid,text,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.rw_label_recover_ack_rehearsal(uuid,uuid,text,uuid,uuid) to service_role;
 commit;

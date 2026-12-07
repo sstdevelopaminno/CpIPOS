@@ -11,6 +11,7 @@ internal sealed class LabelStationJournal : IDisposable
     private readonly string _directory;
     private readonly FileStream _lock;
     private string Pending => Path.Combine(_directory, "unresolved.json");
+    private string PendingJob => Path.Combine(_directory, "unresolved.job");
 
     internal LabelStationJournal(string directory)
     {
@@ -22,7 +23,7 @@ internal sealed class LabelStationJournal : IDisposable
 
     internal void BeginClaim()
     {
-        if (File.Exists(Pending)) throw new InvalidOperationException("label_station_review_required");
+        if (File.Exists(Pending) || File.Exists(PendingJob)) throw new InvalidOperationException("label_station_review_required");
         WriteNew(Pending, JsonSerializer.Serialize(new { state = "claim_started", utc = DateTimeOffset.UtcNow }));
     }
 
@@ -34,11 +35,22 @@ internal sealed class LabelStationJournal : IDisposable
         // never authorized to spool again, including across process restarts.
         WriteNew(Path.Combine(_directory, jobId.ToString("N") + ".attempt"),
             JsonSerializer.Serialize(new { jobId, utc = DateTimeOffset.UtcNow }));
+        WriteNew(PendingJob, jobId.ToString("D"));
+    }
+
+    internal Guid? RecoverableJob()
+    {
+        if (!File.Exists(Pending) || !File.Exists(PendingJob)) return null;
+        if (!Guid.TryParseExact(File.ReadAllText(PendingJob), "D", out var id) || id == Guid.Empty ||
+            !File.Exists(Path.Combine(_directory, id.ToString("N") + ".attempt"))) return null;
+        return id;
     }
 
     internal void CompleteConfirmedClaim()
     {
         if (!File.Exists(Pending)) throw new InvalidOperationException("label_journal_invalid");
+        // A crash between deletions leaves an unresolved marker, never a new attempt.
+        File.Delete(PendingJob);
         File.Delete(Pending);
     }
 

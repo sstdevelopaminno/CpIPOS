@@ -42,6 +42,10 @@ begin
  if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'duplicate or out-of-order claim';end if;
  if rw_label_candidate.finish(t,br,'POS-1',other,job.id,job.claim_token,true) or rw_label_candidate.finish(t,br,'POS-1',a,job.id,other,true) then raise exception 'invalid ack accepted';end if;
  if not rw_label_candidate.finish(t,br,'POS-1',a,job.id,job.claim_token,true) then raise exception 'ack failed';end if;
+ if has_function_privilege('authenticated','public.rw_label_recover_ack_rehearsal(uuid,uuid,text,uuid,uuid)','EXECUTE') or has_function_privilege('anon','public.rw_label_recover_ack_rehearsal(uuid,uuid,text,uuid,uuid)','EXECUTE') then raise exception 'recovery ACL leak';end if;
+ if public.rw_label_recover_ack_rehearsal(other,br,'POS-1',a,job.id) or public.rw_label_recover_ack_rehearsal(t,br,'POS-2',a,job.id) or public.rw_label_recover_ack_rehearsal(t,br,'POS-1',other,job.id) then raise exception 'recovery scope leak';end if;
+ if not public.rw_label_recover_ack_rehearsal(t,br,'POS-1',a,job.id) or not public.rw_label_recover_ack_rehearsal(t,br,'POS-1',a,job.id) then raise exception 'positive ACK recovery failed';end if;
+ if (select count(*) from rw_label_candidate.ack_recoveries)<>1 then raise exception 'recovery audit duplicated';end if;
  select * into job from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1');
  if job.id is null or job.payload->>'pageNumber'<>'2' then raise exception 'missing second sheet';end if;
  if not rw_label_candidate.finish(t,br,'POS-1',a,job.id,job.claim_token,false) then raise exception 'unknown outcome failed';end if;
@@ -83,6 +87,8 @@ begin
  if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'quarantine lost';end if;
  if (public.rw_label_status_rehearsal(t,br,'POS-1',actor,req2)->>'cancelled')::integer is distinct from 1 or (public.rw_label_status_rehearsal(t,br,'POS-1',actor,req2)->>'review_required')::integer is distinct from 1 then raise exception 'abandon status mismatch';end if;
  if rw_label_candidate.finish(t,br,'POS-1',a,job.id,job.claim_token,true) then raise exception 'late ACK altered quarantine';end if;
+ if public.rw_label_recover_ack_rehearsal(t,br,'POS-1',a,job.id) then raise exception 'unknown recovery allowed';end if;
+ if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'recovery released quarantine';end if;
  raise notice 'RW LABEL ACL / scope / atomic rollback / exact replay / ordered claim / unknown outcome: PASS';
 end $$;
 rollback;
