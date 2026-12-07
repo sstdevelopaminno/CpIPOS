@@ -1,121 +1,54 @@
-# Temporary source-only remediation candidate generator. Remove before final merge.
-name: Dependency remediation candidate
+# Temporary read-only transport of the already-tested candidate. Remove in final atomic commit.
+name: Dependency verified artifact handoff
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    types: [synchronize]
 permissions:
   contents: read
+  actions: read
 jobs:
-  resolve-and-audit:
+  verified-handoff:
     if: github.head_ref == 'security/dependency-remediation-20261208' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Resolve exact candidate versions using existing pnpm
-        shell: bash
+      - name: Download exact successful Phase 3 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          corepack enable
-          corepack pnpm --version
-          git rev-parse HEAD
-          corepack pnpm --filter backoffice-web add --save-exact next@16.4.6 --lockfile-only --ignore-scripts
-          corepack pnpm --filter backoffice-web add -D --save-exact eslint-config-next@16.4.6 @opennextjs/cloudflare@1.20.2 --lockfile-only --ignore-scripts
-          corepack pnpm -w add -D --save-exact playwright@1.55.1 --lockfile-only --ignore-scripts
-          corepack pnpm --filter backoffice-web add -D --save-exact vitest@4.1.12 vite@7.3.7 postcss@8.5.23 --lockfile-only --ignore-scripts
-          # Scope overrides to vulnerable resolved versions; avoid forced major upgrades.
-          node <<'NODE'
-          const fs = require('node:fs');
-          const path = 'pnpm-workspace.yaml';
-          const old = fs.readFileSync(path, 'utf8');
-          if (/^overrides:/m.test(old)) throw Error('Existing overrides need review');
-          const overrides = {
-            'source-map-js@1.2.1': '1.2.2',
-            '@babel/core@7.29.0': '7.29.6',
-            'proxy-addr@2.0.7': '2.0.8',
-            'cross-spawn@7.0.6': '7.1.1',
-            'body-parser@2.2.2': '2.4.0',
-            'brace-expansion@1.1.14': '1.1.21',
-            'brace-expansion@2.1.1': '2.1.7',
-            'brace-expansion@5.0.6': '5.0.12',
-            'form-data@4.0.5': '4.0.6',
-            'js-yaml@4.1.1': '4.3.2',
-            'nanoid@3.3.12': '3.3.18',
-            'undici@7.24.8': '7.30.1',
-            'ws@8.20.1': '8.23.0',
-            // Both the React hooks plugin and its validation-error helper accept Zod 4.
-            'eslint-plugin-react-hooks@7.1.1>zod': '4.6.6',
-            // Isolated dev-only native dependency candidate: validate actual load/transform.
-            'miniflare@4.20260526.0>sharp': '0.35.6'
-          };
-          fs.writeFileSync(path, old.trimEnd() + '\n\noverrides:\n' + Object.entries(overrides).map(([k,v]) => '  '+JSON.stringify(k)+': '+JSON.stringify(v)).join('\n')+'\n');
-          NODE
-          corepack pnpm install --lockfile-only --ignore-scripts
-          git diff --check
-          git diff --stat
-          mkdir -p "$RUNNER_TEMP/dependency-candidate"
-          git diff --binary > "$RUNNER_TEMP/dependency-candidate/dependency-candidate.patch"
-          cp pnpm-lock.yaml "$RUNNER_TEMP/dependency-candidate/pnpm-lock.yaml"
-          cp pnpm-workspace.yaml "$RUNNER_TEMP/dependency-candidate/pnpm-workspace.yaml"
-          cp package.json "$RUNNER_TEMP/dependency-candidate/root-package.json"
-          cp apps/backoffice-web/package.json "$RUNNER_TEMP/dependency-candidate/backoffice-package.json"
-          git rev-parse HEAD > "$RUNNER_TEMP/dependency-candidate/source-head.txt"
-          sha256sum pnpm-lock.yaml
-      - name: Audit resolved full and production dependency graph
-        shell: bash
+          gh api repos/sstdevelopaminno/CpIPOS/actions/artifacts/16093260343/zip > "$RUNNER_TEMP/phase3.zip"
+          echo "f684a5665173f1bde85f37a37fa6744c70dfd2bb57b3a7d3e699239868ae8b6a  $RUNNER_TEMP/phase3.zip" | sha256sum -c -
+      - name: Verify exact bytes and export Git blob input (no credentials or source execution)
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/dependency-candidate"
-          set +e
-          corepack pnpm audit --json > "$dir/audit-full.json"
-          full=$?
-          corepack pnpm audit --prod --json > "$dir/audit-production.json"
-          prod=$?
-          set -e
-          printf 'full=%s\nproduction=%s\n' "$full" "$prod" | tee "$dir/audit-exit-codes.txt"
-          node -e 'for(const p of process.argv.slice(1)){const j=JSON.parse(require("fs").readFileSync(p,"utf8"));if(j.error || !j.metadata || !j.metadata.vulnerabilities) throw Error("Audit not verified: "+p); console.log(p, JSON.stringify(j.metadata.vulnerabilities))}' "$dir/audit-full.json" "$dir/audit-production.json"
-      - name: Frozen candidate lock verification
-        run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Verify candidate dev tool resolution and image processing
-        working-directory: apps/backoffice-web
-        run: |
-          node --input-type=module <<'NODE'
-          import { createRequire } from 'node:module';
-          const require = createRequire(import.meta.url);
-          const vitest = createRequire(require.resolve('vitest/package.json'));
-          const vite = vitest('vite/package.json');
-          if (vite.version !== '7.3.7') throw Error('Wrong Vitest Vite peer: '+vite.version);
-          await import(vitest.resolve('vite/module-runner'));
-          const wrangler = createRequire(require.resolve('wrangler/package.json'));
-          const miniflare = createRequire(wrangler.resolve('miniflare'));
-          const sharp = miniflare('sharp');
-          if (sharp.versions.sharp !== '0.35.6') throw Error('Wrong Miniflare sharp');
-          const result = await sharp({create:{width:2,height:2,channels:3,background:'#fff'}}).resize(1,1).png().toBuffer({resolveWithObject:true});
-          if (result.info.width !== 1 || result.info.height !== 1) throw Error('Image transform failed');
-          console.log('Vitest Vite peer and Miniflare sharp smoke passed');
-          NODE
-      - name: Candidate typecheck
-        run: corepack pnpm run typecheck
-      - name: Candidate lint
-        run: corepack pnpm run lint
-      - name: Candidate regression
-        run: corepack pnpm run test
-      - name: Stable baseline and migration regression
-        run: node --test scripts/tests/*.test.mjs
-      - name: Candidate backoffice build (no deployment)
-        run: corepack pnpm --filter backoffice-web build
-      - name: Upload candidate for review (no push or deployment)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: dependency-remediation-candidate
-          path: ${{ runner.temp }}/dependency-candidate/
-          if-no-files-found: error
-          retention-days: 3
+          echo "VERIFIED_TREE $(git rev-parse 'HEAD^{tree}')"
+          echo "VERIFIED_HEAD $(git rev-parse HEAD)"
+          python3 - <<'PY'
+          import zipfile, hashlib, os, base64, json
+          expected = {
+            'root-package.json': '5bc5bf28ec832484417b626ddeb784816f148b844479b0dae7779ec9295b1b99',
+            'backoffice-package.json': '6a0656562685491a4134de72c4ec2ee3905763ef1b214282580056767643427c',
+            'pnpm-workspace.yaml': '81c9e308c4f5d427f70b5309d58c20d8d76ed089e64b5d506c03febd3be1f0a8',
+            'pnpm-lock.yaml': '2e7d0c38e1b994ed0bd9dbc2094718b4ae995c7723921b5dc63dc43038ff6972'
+          }
+          with zipfile.ZipFile(os.path.join(os.environ['RUNNER_TEMP'], 'phase3.zip')) as z:
+              assert z.testzip() is None
+              assert z.read('source-head.txt').decode().strip() == '2caacb5b3e94ba5fdb25adb56fdff7650708a739'
+              full=json.loads(z.read('audit-full.json'))['metadata']['vulnerabilities']
+              prod=json.loads(z.read('audit-production.json'))['metadata']['vulnerabilities']
+              assert full['critical']==full['high']==0 and not any(prod.values())
+              for name, digest in expected.items():
+                  data=z.read(name)
+                  assert hashlib.sha256(data).hexdigest()==digest
+                  encoded=base64.b64encode(data).decode()
+                  print('VERIFIED_FILE '+name+' '+str(len(data)))
+                  for i in range(0,len(encoded),2048):
+                      print('VERIFIED_CHUNK '+name+' '+str(i//2048)+' '+encoded[i:i+2048])
+                  print('VERIFIED_END '+name)
+          PY
