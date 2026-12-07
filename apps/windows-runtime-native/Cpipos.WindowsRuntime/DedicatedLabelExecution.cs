@@ -20,7 +20,19 @@ internal sealed class DedicatedLabelExecution
     internal async Task ExecuteClaimAsync(Guid jobId, Guid claimToken, JsonElement payload,
         Binding binding, Func<string, CancellationToken, Task<CoreWebView2>> renderOfflineSheet,
         Func<Guid, Guid, bool, CancellationToken, Task> finish,
-        CancellationToken token)
+        CancellationToken token) =>
+        ExecuteCoreAsync(jobId, claimToken, payload, binding, async (html, ct) =>
+        {
+            var browser = await renderOfflineSheet(html, ct);
+            await LabelCustomMediaSpool.SubmitRenderedSheetAsync(browser,
+                binding.InstalledPrinterName, binding.WidthMm, binding.HeightMm, binding.Dpi, ct);
+        }, finish, token);
+
+    // Same execution core used by the real native path; QA injects a synthetic
+    // spool callback to verify the state machine without a printer.
+    internal async Task ExecuteCoreAsync(Guid jobId, Guid claimToken, JsonElement payload,
+        Binding binding, Func<string, CancellationToken, Task> submit,
+        Func<Guid, Guid, bool, CancellationToken, Task> finish, CancellationToken token)
     {
         await _gate.WaitAsync(token);
         try
@@ -32,10 +44,7 @@ internal sealed class DedicatedLabelExecution
             try
             {
                 var html = Validate(payload, binding);
-                var browser = await renderOfflineSheet(html, token);
-                await LabelCustomMediaSpool.SubmitRenderedSheetAsync(browser,
-                    binding.InstalledPrinterName, binding.WidthMm, binding.HeightMm,
-                    binding.Dpi, token);
+                await submit(html, token);
                 accepted = true;
             }
             catch

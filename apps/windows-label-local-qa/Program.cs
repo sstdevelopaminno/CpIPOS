@@ -11,6 +11,7 @@ internal static class Program
         {
             JournalTest();
             EndpointTest();
+            ExecutionTest().GetAwaiter().GetResult();
             return 0;
         }
         if (args.Length != 0 || Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_QA") != "1")
@@ -86,6 +87,50 @@ internal static class Program
             "https://pos.cuttingpointinnovation.com/api/print-agent/v1/jobs/claim" })
             if (LocalLabelPoller.EndpointAllowed(new Uri(url), false, true))
                 throw new Exception("Unexpected remote endpoint allowed.");
+    }
+
+    private static async Task ExecutionTest()
+    {
+        var binding = new DedicatedLabelExecution.Binding(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            "Synthetic QA printer", 50, 30, 203, "gap");
+        var job = Guid.NewGuid(); var claim = Guid.NewGuid();
+        JsonElement Payload(Guid media) => JsonSerializer.SerializeToElement(new {
+            protocol = "rw_label_sheet_v1", runtime = "windows_native", transport = "windows_spool_custom_v1",
+            agentId = binding.AgentId, printerId = binding.PrinterId, mediaId = media,
+            paperWidthMm = binding.WidthMm, paperHeightMm = binding.HeightMm, dpi = binding.Dpi,
+            mediaKind = binding.MediaKind, pageNumber = 1, pageCount = 1, labelCount = 1, html = "synthetic sheet"
+        });
+        int submissions = 0; var acks = new List<bool>();
+        Task Submit(string html, CancellationToken ct) { if (html != "synthetic sheet") throw new Exception("Wrong sheet."); submissions++; return Task.CompletedTask; }
+        Task Finish(Guid id, Guid token, bool ok, CancellationToken ct)
+        {
+            if (id != job || token != claim) throw new Exception("ACK identity changed.");
+            acks.Add(ok); return Task.CompletedTask;
+        }
+        var executor = new DedicatedLabelExecution();
+        await executor.ExecuteCoreAsync(job, claim, Payload(binding.MediaId), binding, Submit, Finish, CancellationToken.None);
+        if (submissions != 1 || !acks.SequenceEqual(new[]{true})) throw new Exception("Spool/ACK sequence failed.");
+        await MustFailAsync(() => executor.ExecuteCoreAsync(job, claim, Payload(binding.MediaId), binding, Submit, Finish, CancellationToken.None));
+        if (submissions != 1 || acks.Count != 1) throw new Exception("Duplicate sheet accepted.");
+        executor = new DedicatedLabelExecution(); acks.Clear();
+        await MustFailAsync(() => executor.ExecuteCoreAsync(job, claim, Payload(Guid.NewGuid()), binding, Submit, Finish, CancellationToken.None));
+        if (submissions != 1 || !acks.SequenceEqual(new[]{false})) throw new Exception("Wrong media was spooled.");
+        executor = new DedicatedLabelExecution(); acks.Clear();
+        await MustFailAsync(() => executor.ExecuteCoreAsync(job, claim, Payload(binding.MediaId), binding,
+            (_, _) => throw new InvalidOperationException("synthetic spool error"), Finish, CancellationToken.None));
+        if (!acks.SequenceEqual(new[]{false})) throw new Exception("Unknown outcome not quarantined.");
+        executor = new DedicatedLabelExecution(); acks.Clear();
+        await MustFailAsync(() => executor.ExecuteCoreAsync(job, claim, Payload(binding.MediaId), binding, Submit,
+            (_, _, _, _) => throw new IOException("synthetic lost ACK"), CancellationToken.None));
+        await MustFailAsync(() => executor.ExecuteCoreAsync(Guid.NewGuid(), claim, Payload(binding.MediaId), binding, Submit, Finish, CancellationToken.None));
+        if (submissions != 2 || acks.Count != 0) throw new Exception("Lost ACK permitted further spool.");
+    }
+
+    private static async Task MustFailAsync(Func<Task> action)
+    {
+        try { await action(); }
+        catch (InvalidOperationException) { return; }
+        throw new Exception("Expected fail-closed execution.");
     }
 
     private static void JournalTest()
