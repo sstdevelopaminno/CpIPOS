@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
+import {labelBoundedJson} from "@/lib/retail-wholesale/label-bounded-json";
 import type {LabelLine,LabelSettings} from "@/lib/retail-wholesale/label-print";
 type Entry={bindingId:string;name:string;media:{id:string;paperWidth:number;paperHeight:number;dpi:203|300;mediaKind:string};runtime:string;ready:boolean};
 type Registry={branchId:string;printers:Entry[]};
@@ -10,8 +11,8 @@ export function RwManagedLabelPanel({th,lines,settings,valid,onMedia,onManaged}:
  const [requestId,setRequestId]=useState(""),[status,setStatus]=useState<BatchStatus|null>(null),[checking,setChecking]=useState(false);
  const busy=useRef(false);
  const [count,setCount]=useState(""),[evidence,setEvidence]=useState(""),[scanChecked,setScanChecked]=useState(false),[attesting,setAttesting]=useState(false);
- useEffect(()=>{const controller=new AbortController();fetch("/api/pos/rw-labels/queue",{cache:"no-store",signal:controller.signal}).then(async r=>{
-  if(!r.ok)return;const response=await r.json();
+ useEffect(()=>{const controller=new AbortController();labelBoundedJson("/api/pos/rw-labels/queue",{cache:"no-store",signal:controller.signal}).then(({response:r,json:response})=>{
+  if(!r.ok)return;
   if(controller.signal.aborted||!response.data||!Array.isArray(response.data.printers))return;
   setRegistry(response.data);onManaged(true);
   try{const raw=sessionStorage.getItem("cpipos-label-local-unresolved:"+response.data.branchId);
@@ -25,8 +26,7 @@ export function RwManagedLabelPanel({th,lines,settings,valid,onMedia,onManaged}:
   if(!registry||!requestId||checking)return;
   setChecking(true);
   try{
-   const res=await fetch("/api/pos/rw-labels/queue?requestId="+encodeURIComponent(requestId),{cache:"no-store"});
-   const json=await res.json();
+   const {response:res,json}=await labelBoundedJson("/api/pos/rw-labels/queue?requestId="+encodeURIComponent(requestId),{cache:"no-store"});
    if(!res.ok||!json.data)throw Error("status unavailable");
    const d=json.data as BatchStatus;
    setStatus(d);
@@ -41,8 +41,7 @@ export function RwManagedLabelPanel({th,lines,settings,valid,onMedia,onManaged}:
   try{
    if(!status.operator_attested){
     if(Number(count)!==status.total_labels||!scanChecked||evidence.trim().length<10||evidence.trim().length>500)return;
-    const res=await fetch("/api/pos/rw-labels/queue",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({requestId,count:Number(count),evidence,scanChecked})});
-    const body=await res.json();
+    const {response:res,json:body}=await labelBoundedJson("/api/pos/rw-labels/queue",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({requestId,count:Number(count),evidence,scanChecked})});
     if(!res.ok||body.data?.operator_attested!==true)throw Error("attestation unconfirmed");
    }
    sessionStorage.removeItem("cpipos-label-local-unresolved:"+registry.branchId);setStatus(null);setRequestId("");setState("idle");setCount("");setEvidence("");setScanChecked(false);
@@ -60,8 +59,7 @@ export function RwManagedLabelPanel({th,lines,settings,valid,onMedia,onManaged}:
    const key="cpipos-label-local-unresolved:"+registry.branchId;
    if(sessionStorage.getItem(key)){setState("unknown");setMessage(t("มีคำขอเดิมที่ยังไม่ยืนยัน กรุณาตรวจคิวทดสอบก่อนส่งงานใหม่","Unresolved request exists. Check the rehearsal queue before sending another."));return;}
    sessionStorage.setItem(key,JSON.stringify({requestId,bindingId:entry.bindingId,createdAt:Date.now()}));setRequestId(requestId);setStatus(null);
-   const response=await fetch("/api/pos/rw-labels/queue",{method:"POST",headers:{"content-type":"application/json"},body});
-   const data=await response.json();
+   const {response,json:data}=await labelBoundedJson("/api/pos/rw-labels/queue",{method:"POST",headers:{"content-type":"application/json"},body});
    if(!response.ok||data.data?.queued!==true||typeof data.data.batch_id!=="string")throw Error("unconfirmed");
    setState("queued");
    setMessage(t("รับเข้าคิวทดสอบแล้ว ไม่ใช่หลักฐานว่าพิมพ์ออกจริง","Accepted into rehearsal queue, not physical print confirmation.")+" · "+data.data.batch_id);

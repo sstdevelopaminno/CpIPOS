@@ -5,6 +5,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.net.Proxy
@@ -23,12 +25,7 @@ internal class AndroidLabelHttpApi(
     localQa: Boolean
 ) : AndroidLabelAgentCandidate.Api {
     private val url = endpoint.toHttpUrl()
-    private val client = OkHttpClient.Builder()
-        .proxy(Proxy.NO_PROXY)
-        .followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false)
-        .callTimeout(20, TimeUnit.SECONDS)
-        .build()
+    private val client = newClient()
 
     init {
         require(localQa && endpointAllowed(url)) { "label_local_endpoint_required" }
@@ -75,7 +72,7 @@ internal class AndroidLabelHttpApi(
     private fun request(action: String, body: JSONObject): JSONObject {
         body.put("action",action).put("protocol","rw_label_sheet_v1")
         val req = Request.Builder().url(url).header("x-print-agent-key",agentKey)
-            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            .post(oneShotBody(body.toString())).build()
         client.newCall(req).execute().use { res ->
             check(res.isSuccessful) { "label_http_unconfirmed" }
             val payload = res.body ?: error("label_response_missing")
@@ -105,6 +102,23 @@ internal class AndroidLabelHttpApi(
     }
 
     companion object {
+        internal fun newClient() = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .build()
+
+        internal fun oneShotBody(json: String): RequestBody {
+            val delegate = json.toRequestBody("application/json".toMediaType())
+            return object : RequestBody() {
+                override fun contentType() = delegate.contentType()
+                override fun contentLength() = delegate.contentLength()
+                override fun isOneShot() = true
+                override fun writeTo(sink: BufferedSink) = delegate.writeTo(sink)
+            }
+        }
+
         internal fun endpointAllowed(url: HttpUrl): Boolean =
             url.scheme == "http" && url.host == "127.0.0.1" &&
             url.encodedPath == "/api/print-agent/v1/labels" &&

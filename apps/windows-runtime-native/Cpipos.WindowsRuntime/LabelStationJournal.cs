@@ -45,7 +45,7 @@ internal sealed class LabelStationJournal : IDisposable
 
     internal Guid? RecoverableJob()
     {
-        if (!File.Exists(Pending) || !File.Exists(PendingJob)) return null;
+        if (!File.Exists(PendingJob)) return null;
         if (!Guid.TryParseExact(File.ReadAllText(PendingJob), "D", out var id) || id == Guid.Empty ||
             !File.Exists(Path.Combine(_directory, id.ToString("N") + ".attempt"))) return null;
         return id;
@@ -53,10 +53,11 @@ internal sealed class LabelStationJournal : IDisposable
 
     internal void CompleteConfirmedClaim()
     {
-        if (!File.Exists(Pending)) throw new InvalidOperationException("label_journal_invalid");
-        // A crash between deletions leaves an unresolved marker, never a new attempt.
-        File.Delete(PendingJob);
+        if (!File.Exists(Pending) && RecoverableJob() == null) throw new InvalidOperationException("label_journal_invalid");
+        // Retain the exact job identity until pending is removed. If interrupted,
+        // the surviving job marker still blocks claims and supports ACK recovery.
         File.Delete(Pending);
+        File.Delete(PendingJob);
     }
 
     private static void WriteNew(string path, string content)

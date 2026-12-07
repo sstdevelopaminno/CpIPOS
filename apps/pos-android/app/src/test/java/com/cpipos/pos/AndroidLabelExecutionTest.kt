@@ -95,6 +95,21 @@ class AndroidLabelExecutionTest {
          mustFail { AndroidLabelExecution.recoverConfirmedAck(j){true} }
      }
  }
+ @Test fun interruptedConfirmedCleanupKeepsRecoverableIdentity() {
+     val dir=tmp.newFolder()
+     AndroidLabelJournal(dir).use { j->j.beginClaim();j.recordAttempt(claim.jobId) }
+     // Simulate crash after the first deletion in confirmed cleanup.
+     assertTrue(java.io.File(dir,"unresolved").delete())
+     AndroidLabelJournal(dir).use { j->
+         mustFail { j.beginClaim() }
+         assertEquals(claim.jobId,j.recoverableJob())
+         mustFail { AndroidLabelExecution.recoverConfirmedAck(j){false} }
+         AndroidLabelExecution.recoverConfirmedAck(j){it==claim.jobId}
+         j.assertCanClaim()
+         j.beginClaim()
+         mustFail { j.recordAttempt(claim.jobId) }
+     }
+ }
  @Test fun unavailableAdapterDoesNotSendBytes() {
      val acks=mutableListOf<Boolean>()
      AndroidLabelJournal(tmp.newFolder()).use { j ->

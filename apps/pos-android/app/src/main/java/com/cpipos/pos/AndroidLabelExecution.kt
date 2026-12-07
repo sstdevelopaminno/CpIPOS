@@ -42,6 +42,10 @@ internal object AndroidLabelExecution {
             ?: error("label_verified_adapter_unavailable")
     }
 
+    fun rasterSize(binding: Binding): LabelSheetRaster.Size =
+        if (GainschaGs2408dTspl.matches(binding.hardware)) GainschaGs2408dTspl.size(binding)
+        else LabelSheetRaster.size(binding.widthMm,binding.heightMm,binding.dpi)
+
     fun validateSheet(binding: Binding, sheet: Sheet) {
         val zero = UUID(0, 0)
         require(listOf(binding.agentId,binding.printerId,binding.mediaId).none { it == zero })
@@ -52,12 +56,12 @@ internal object AndroidLabelExecution {
             sheet.heightMm == binding.heightMm && sheet.dpi == binding.dpi && sheet.mediaKind == binding.mediaKind)
         require(binding.mediaKind in setOf("gap","black_mark","sheet"))
         require(sheet.pages in 1..500 && sheet.page in 1..sheet.pages && sheet.labels in 1..100)
-        LabelSheetRaster.size(binding.widthMm,binding.heightMm,binding.dpi)
+        rasterSize(binding)
     }
 
     fun validate(binding: Binding, sheet: Sheet, raster: Raster) {
         validateSheet(binding,sheet)
-        val size = LabelSheetRaster.size(binding.widthMm,binding.heightMm,binding.dpi)
+        val size = rasterSize(binding)
         require(raster.width == size.widthDots && raster.height == size.heightDots &&
             raster.bytes.size == size.rowBytes * size.heightDots)
         val remainder = size.widthDots % 8
@@ -135,14 +139,16 @@ internal class AndroidLabelJournal(private val directory: File) : Closeable {
         writeNew(jobMarker,job.toString())
     }
     @Synchronized fun recoverableJob(): UUID? {
-        if (!pending.isFile || !jobMarker.isFile || jobMarker.length() != 36L) return null
+        if (!jobMarker.isFile || jobMarker.length() != 36L) return null
         val id = runCatching { UUID.fromString(jobMarker.readText()) }.getOrNull() ?: return null
         return id.takeIf { attempt(it).isFile && attempt(it).length() == 36L && attempt(it).readText() == it.toString() }
     }
     @Synchronized fun completeConfirmed() {
-        check(pending.isFile)
+        // Keep exact job identity until the pending marker is gone. A crash
+        // between deletions leaves a recoverable, still-blocking job marker.
+        check(pending.isFile || recoverableJob() != null)
+        if (pending.exists()) check(pending.delete())
         if (jobMarker.exists()) check(jobMarker.delete())
-        check(pending.delete())
     }
     private fun attempt(job: UUID) = File(directory,job.toString() + ".attempt")
     private fun writeNew(file: File, value: String) {

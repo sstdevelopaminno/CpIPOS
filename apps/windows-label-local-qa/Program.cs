@@ -146,6 +146,9 @@ internal static class Program
                 first.RecordAttempt(job);
                 if (first.RecoverableJob() != job) throw new Exception("Exact recovery marker missing.");
                 MustFail(() => first.RecordAttempt(job));
+                File.Delete(Path.Combine(path, "unresolved.json")); // synthetic interruption between cleanup deletions
+                MustFail(first.BeginClaim);
+                if (first.RecoverableJob() != job) throw new Exception("Interrupted cleanup lost job identity.");
                 first.CompleteConfirmedClaim();
                 if (first.RecoverableJob() != null) throw new Exception("Recovery marker retained after ACK.");
                 first.BeginClaim();

@@ -1,6 +1,12 @@
 package com.cpipos.pos
 
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
+import java.net.ServerSocket
+import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -44,7 +50,7 @@ class AndroidLabelAgentCandidateTest {
             assertEquals(claim.jobId,job);events.add("recover");return recovered
         }
     }
-    private fun host(j:AndroidLabelJournal,api:FakeApi,adapters:List<AndroidLabelExecution.Adapter> = listOf(adapter),
+    private fun host(j:AndroidLabelJournal,api:AndroidLabelAgentCandidate.Api,adapters:List<AndroidLabelExecution.Adapter> = listOf(adapter),
                      render:(AndroidLabelAgentCandidate.Delivery)->AndroidLabelExecution.Raster = {
                          events.add("render");raster
                      }) = AndroidLabelAgentCandidate(b,j,adapters,api,render)
@@ -58,6 +64,46 @@ class AndroidLabelAgentCandidateTest {
             "http://user:pass@127.0.0.1:3000/api/print-agent/v1/labels",
             "http://127.0.0.1.example.org/api/print-agent/v1/labels").forEach {
             assertFalse(AndroidLabelHttpApi.endpointAllowed(it.toHttpUrl()))
+        }
+    }
+    @Test fun retryAfterZeroNeverReplaysClaim() {
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout=3000
+            val task=FutureTask<Int> {
+                var count=0
+                server.accept().use { sock ->
+                    sock.soTimeout=3000
+                    val input=sock.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    assertTrue(input.readLine().startsWith("POST "))
+                    var length=0
+                    while(true) {
+                        val line=input.readLine() ?: error("EOF")
+                        if(line.isEmpty())break
+                        if(line.startsWith("Content-Length:",true))length=line.substringAfter(':').trim().toInt()
+                    }
+                    repeat(length){check(input.read()!=-1)}
+                    count++
+                    sock.getOutputStream().write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    sock.getOutputStream().flush()
+                }
+                server.soTimeout=1000
+                try { server.accept().use { count++ } } catch(_:SocketTimeoutException) {}
+                count
+            }
+            Thread(task).apply { isDaemon=true;start() }
+            val api=object:AndroidLabelAgentCandidate.Api by FakeApi() {
+                override fun claim(binding:AndroidLabelExecution.Binding):AndroidLabelAgentCandidate.Delivery? {
+                    val req=Request.Builder().url("http://127.0.0.1:${server.localPort}/api/print-agent/v1/labels")
+                        .post(AndroidLabelHttpApi.oneShotBody("{\"action\":\"claim\"}")).build()
+                    AndroidLabelHttpApi.newClient().newCall(req).execute().use{res->check(res.isSuccessful)}
+                    return null
+                }
+            }
+            AndroidLabelJournal(tmp.newFolder()).use { j ->
+                reject {host(j,api).pollOnce()}
+                reject {j.assertCanClaim()}
+            }
+            assertEquals(1,task.get(5,TimeUnit.SECONDS))
         }
     }
     @Test fun noReviewedAdapterMeansNoNetwork() {
