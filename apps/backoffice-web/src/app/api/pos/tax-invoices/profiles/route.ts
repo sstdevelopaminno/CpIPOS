@@ -3,6 +3,7 @@ import { fail, ok } from "@/lib/http";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { enforceRateLimit } from "@/lib/server/rate-limit";
 import { isJuristicLookupId, lookupDbdJuristic } from "@/lib/pos-tax-juristic-lookup";
 
 const columns = "id,entity_type,display_name,tax_id,address_line,subdistrict,district,province,postal_code,is_active,created_at,updated_at";
@@ -71,6 +72,21 @@ export async function POST(request: Request) {
         .order("is_active", { ascending: false }).limit(1).maybeSingle();
       if (local.error) return nc(fail("tax_profile_query_failed", "ตรวจสอบทะเบียนเดิมไม่สำเร็จ", 503));
       if (local.data) return nc(ok({ status: local.data.is_active ? "existing" : "archived" }));
+      // Only external registry misses consume this dedicated quota. Never use a
+      // client-provided scope, tax ID or IP as the limiter key.
+      for (const quota of [
+        { namespace: "tax-dbd-actor", key: JSON.stringify([tenantId, auth.userId]), max: 20 },
+        { namespace: "tax-dbd-tenant", key: tenantId, max: 120 }
+      ]) {
+        const limit = await enforceRateLimit({ ...quota, windowMs: 60_000, failClosedOnBackendError: true });
+        if (!limit.ok) {
+          const unavailable = limit.source === "backend_unavailable";
+          const response = nc(fail(unavailable ? "juristic_lookup_unavailable" : "juristic_lookup_rate_limited",
+            "ระบบค้นหานิติบุคคลไม่พร้อมใช้งาน กรุณากรอกข้อมูลเองหรือลองใหม่ภายหลัง", unavailable ? 503 : 429));
+          response.headers.set("Retry-After", String(Math.max(1, limit.retryAfterSeconds)));
+          return response;
+        }
+      }
       return nc(ok(await lookupDbdJuristic(raw.tax_id)));
     }
     if (!canManage(auth.branchRole)) return nc(fail("forbidden_role", "เฉพาะ Owner หรือ Manager ลบ/คืนทะเบียนได้", 403));
