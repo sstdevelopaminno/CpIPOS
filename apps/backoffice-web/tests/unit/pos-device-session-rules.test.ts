@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blocksTerminalOccupancy, pickBlockingTerminalSession, resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
+import { blocksTerminalOccupancy, pickBlockingTerminalSession, permitsAssignedDevice, resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
 
 describe("resolveDeviceSessionAccess", () => {
   it("allows a free device without revoking anything", () => {
@@ -81,5 +81,19 @@ describe("mixed terminal sessions", () => {
     })).toMatchObject({ok:false,code:"device_in_use"});
     expect(pickBlockingTerminalSession([own],"staff")).toBe(own);
     expect(pickBlockingTerminalSession([],"staff")).toBeNull();
+  });
+});
+
+describe("cashier device scope fail-closed policy", () => {
+  it("preserves the existing no-assignment and explicit all-device policy", () => {
+    expect(permitsAssignedDevice(null,"device-1")).toBe(true);
+    expect(permitsAssignedDevice({scope_mode:"all_devices",device_id:null},"device-1")).toBe(true);
+  });
+  it("requires the exact assigned device and rejects deleted or malformed assignments", () => {
+    expect(permitsAssignedDevice({scope_mode:"single_device",device_id:"device-1"},"device-1")).toBe(true);
+    expect(permitsAssignedDevice({scope_mode:"single_device",device_id:"device-1"},"device-2")).toBe(false);
+    expect(permitsAssignedDevice({scope_mode:"single_device",device_id:null},"device-1")).toBe(false);
+    expect(permitsAssignedDevice({scope_mode:"invalid",device_id:"device-1"},"device-1")).toBe(false);
+    expect(permitsAssignedDevice(null,"")).toBe(false);
   });
 });
