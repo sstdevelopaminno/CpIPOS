@@ -65,9 +65,9 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,mobile=fal
   const fingerprint=JSON.stringify(command);
   if(uncertain&&request.current?.fingerprint!==fingerprint){setError(t("ต้องตรวจสอบรายการเดิมก่อนส่งใหม่","Reconcile the previous request before submitting again."));return;}
   if(request.current?.fingerprint!==fingerprint)request.current={id:crypto.randomUUID(),fingerprint};
-  const pending=request.current;
-  if(!pending)return;
-  const payload:MobileStockCommand={...command,requestId:pending.id};
+  const currentRequest=request.current;
+  if(!currentRequest)return;
+  const payload:MobileStockCommand={...command,requestId:currentRequest.id};
   try{parseRwSessionStockAdjustment(payload);}catch{setError(t("กรุณาตรวจสอบจำนวนและต้นทุน","Check quantity and cost."));return;}
   if(mobile){
    if(!recoveryKey||!actorId)return;
@@ -75,9 +75,9 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,mobile=fal
    try{sessionStorage.setItem(recoveryKey,JSON.stringify(envelope));}catch{setError(t("ไม่สามารถเก็บคำขอกู้คืน กรุณาเปิดการจัดเก็บข้อมูลของเบราว์เซอร์","Browser storage is required for safe recovery."));return;}
    setPending(envelope);
   }
-  await submit(payload);
+  await submit(payload,true);
  }
- async function submit(payload:MobileStockCommand){
+ async function submit(payload:MobileStockCommand,fresh=false){
   if(running.current)return;
   running.current=true;setBusy(true);setError("");
   try{
@@ -105,7 +105,13 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,mobile=fal
     RW_INVALID_STOCK_ADJUSTMENT:t("ข้อมูลปรับสต๊อกไม่ถูกต้อง","Invalid adjustment.")
    };
    if(typeof code==="string"&&Object.hasOwn(messages,code)){
-    setError(messages[code]);if(mobile||code==="RW_STOCK_REQUEST_CONFLICT")setUncertain(true);
+    setError(messages[code]);
+    // A definitive rejection on the initial attempt may be edited. Never discard
+    // a previously uncertain request based on a later permission or stock error.
+    if(mobile&&fresh&&recoveryKey&&code!=="RW_STOCK_REQUEST_CONFLICT"){
+     try{sessionStorage.removeItem(recoveryKey);setPending(null);request.current=null;setUncertain(false);}
+     catch{setUncertain(true);}
+    }else if(mobile||code==="RW_STOCK_REQUEST_CONFLICT")setUncertain(true);
    }else{setUncertain(true);setError(t("ยังยืนยันผลบันทึกไม่ได้ ให้ตรวจสอบประวัติหรือส่งคำขอเดิมซ้ำ ห้ามสร้างรายการใหม่","Outcome uncertain. Review history or retry the identical request; do not create a new adjustment."));}
   }catch{setUncertain(true);setError(t("การเชื่อมต่อขัดข้อง ห้ามสร้างรายการใหม่ ให้ตรวจสอบประวัติหรือส่งคำขอเดิมซ้ำ","Connection lost. Review history or retry the identical request, not a new adjustment."));}
   finally{running.current=false;setBusy(false);}
