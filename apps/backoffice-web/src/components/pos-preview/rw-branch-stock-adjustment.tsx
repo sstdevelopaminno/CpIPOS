@@ -81,7 +81,7 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,mobile=fal
   if(running.current)return;
   running.current=true;setBusy(true);setError("");
   try{
-   const {res:response,body}=await fetchCatalogJson("/api/backoffice/rw-live-branch-stock/session",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+   const {res:response,body}=await fetchCatalogJson("/api/backoffice/rw-live-branch-stock/session",{method:"POST",headers:{"Content-Type":"application/json",...(mobile&&mobileScope?{"x-rw-expected-actor":mobileScope.actorId,"x-rw-expected-tenant":mobileScope.tenantId}:{})},body:JSON.stringify(payload)});
    if(response.ok&&!body?.error&&typeof body?.data?.movement_id==="string"&&typeof body?.data?.quantity_after==="number"){
     setNotice(t("บันทึกสต๊อกสำเร็จ คงเหลือ ","Stock recorded. Balance: ")+body.data.quantity_after);
     if(mobile&&recoveryKey){
@@ -99,6 +99,7 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,mobile=fal
     RW_STOCK_VALUATION_REVIEW:t("ต้องตรวจสอบต้นทุนและมูลค่าสต๊อกก่อน","Stock valuation requires review."),
     RW_STOCK_REQUEST_CONFLICT:t("คำขอซ้ำมีข้อมูลไม่ตรงกัน กรุณาตรวจสอบประวัติ","Request conflict. Review stock history."),
     RW_STOCK_PRODUCT_NOT_FOUND:t("ไม่พบสินค้าที่ใช้งานในสาขานี้","Active product not found."),
+    RW_RECOVERY_SCOPE_MISMATCH:t("กรุณาใช้บัญชีเดิมเพื่อยืนยันคำขอ","Sign in as the original account to confirm the request."),
     RW_FORBIDDEN:t("ไม่มีสิทธิ์ปรับสต๊อก","Access denied."),
     RW_BRANCH_SESSION_REQUIRED:t("กรุณาเข้าสู่ POS ของสาขานี้","Sign in to this branch."),
     RW_INVALID_STOCK_ADJUSTMENT:t("ข้อมูลปรับสต๊อกไม่ถูกต้อง","Invalid adjustment.")
@@ -111,7 +112,7 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,mobile=fal
  }
  return <div className="grid gap-3">
   {mobile&&recoveryBlocked&&<p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">{t("ไม่สามารถตรวจสอบคำขอค้างในแท็บนี้ได้ กรุณาใช้บัญชีเดิมและติดต่อผู้ดูแลเพื่อตรวจสอบประวัติ ห้ามสร้างรายการซ้ำ","Pending recovery cannot be verified in this tab. Use the original account and reconcile history; do not create a duplicate.")}</p>}
-  <button type="button" disabled={!enabled||!recoveryReady||recoveryBlocked} onClick={begin} title={!enabled?t("ยังไม่สามารถปรับสต๊อกได้ในขณะนี้","Stock adjustment is currently unavailable."):undefined} className="min-h-8 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-2 text-xs font-bold text-blue-800 disabled:opacity-50">{mobile?(confirmed?t("สแกนสินค้าถัดไป","Scan next product"):t("เปิดหน้าตรวจนับ","Open stock count")):t("เพิ่ม/ตัดสต๊อก","Adjust stock")}</button>
+  <button type="button" disabled={!enabled||!recoveryReady||recoveryBlocked} onClick={begin} title={!enabled?t("ยังไม่สามารถปรับสต๊อกได้ในขณะนี้","Stock adjustment is currently unavailable."):undefined} className={mobile?"min-h-12 w-full rounded-lg border border-blue-200 bg-blue-50 px-3 text-base font-bold text-blue-800 disabled:opacity-50":"min-h-8 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-2 text-xs font-bold text-blue-800 disabled:opacity-50"}>{mobile?(confirmed?t("สแกนสินค้าถัดไป","Scan next product"):t("เปิดหน้าตรวจนับ","Open stock count")):t("เพิ่ม/ตัดสต๊อก","Adjust stock")}</button>
   {notice&&<span role="status" className={mobile?"rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-800":"text-[10px] text-emerald-700"}>{notice}</span>}
   {open&&createPortal(<dialog ref={dialog} aria-labelledby={id} onCancel={e=>{e.preventDefault();close();}} className="m-auto w-[calc(100%-1rem)] max-w-lg rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-900/50"><form onSubmit={save} className="flex max-h-[92dvh] min-h-0 flex-col">
    <header className="shrink-0 border-b p-4"><h3 id={id} className="text-lg font-extrabold">{t("ปรับสต๊อกสินค้า","Branch stock adjustment")}</h3>{selected&&<><p className="text-sm">{name} · {selected.sku}</p><p className="mt-1 text-xs text-slate-600">{t("คงเหลือ","Current balance")}: {stock??"—"} · {t("ต้นทุนเฉลี่ย","Average cost")}: {unitCost??"—"}</p></>}</header>
