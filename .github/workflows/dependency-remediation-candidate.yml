@@ -1,0 +1,63 @@
+# Temporary source-only remediation candidate generator. Remove before final merge.
+name: Dependency remediation candidate
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  resolve-and-audit:
+    if: github.head_ref == 'security/dependency-remediation-20261208' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Resolve exact candidate versions using existing pnpm
+        shell: bash
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack pnpm --version
+          git rev-parse HEAD
+          corepack pnpm --filter backoffice-web add --save-exact next@16.4.6 --lockfile-only --ignore-scripts
+          corepack pnpm --filter backoffice-web add -D --save-exact eslint-config-next@16.4.6 @opennextjs/cloudflare@1.20.2 --lockfile-only --ignore-scripts
+          corepack pnpm -w add -D --save-exact playwright@1.55.1 --lockfile-only --ignore-scripts
+          git diff --check
+          git diff --stat
+          mkdir -p "$RUNNER_TEMP/dependency-candidate"
+          git diff --binary > "$RUNNER_TEMP/dependency-candidate/dependency-candidate.patch"
+          cp pnpm-lock.yaml "$RUNNER_TEMP/dependency-candidate/pnpm-lock.yaml"
+          cp package.json "$RUNNER_TEMP/dependency-candidate/root-package.json"
+          cp apps/backoffice-web/package.json "$RUNNER_TEMP/dependency-candidate/backoffice-package.json"
+          git rev-parse HEAD > "$RUNNER_TEMP/dependency-candidate/source-head.txt"
+          sha256sum pnpm-lock.yaml
+      - name: Audit resolved full and production dependency graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/dependency-candidate"
+          set +e
+          corepack pnpm audit --json > "$dir/audit-full.json"
+          full=$?
+          corepack pnpm audit --prod --json > "$dir/audit-production.json"
+          prod=$?
+          set -e
+          printf 'full=%s\nproduction=%s\n' "$full" "$prod" | tee "$dir/audit-exit-codes.txt"
+          node -e 'for(const p of process.argv.slice(1)){const j=JSON.parse(require("fs").readFileSync(p,"utf8"));if(j.error || !j.metadata || !j.metadata.vulnerabilities) throw Error("Audit not verified: "+p); console.log(p, JSON.stringify(j.metadata.vulnerabilities))}' "$dir/audit-full.json" "$dir/audit-production.json"
+      - name: Frozen candidate lock verification
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Upload candidate for review (no push or deployment)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dependency-remediation-candidate
+          path: ${{ runner.temp }}/dependency-candidate/
+          if-no-files-found: error
+          retention-days: 3
