@@ -167,6 +167,9 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const [archived, setArchived] = useState(false);
+  const [profileMutation, setProfileMutation] = useState<string | null>(null);
+  const [lookupState, setLookupState] = useState<"idle"|"loading"|"found"|"partial"|"not_found"|"unavailable"|"existing"|"archived">("idle");
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileForm, setProfileForm] = useState<ProfileForm>(EMPTY_PROFILE);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -194,22 +197,48 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
     [profiles, page]
   );
 
-  async function loadProfiles(query = search) {
+  async function loadProfiles(query = search, showArchived = archived) {
     setLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams({ mode: "profiles" });
       if (query.trim()) params.set("q", query.trim());
-      const response = await fetch(`/api/pos/tax-invoices?${params}`, { cache: "no-store", credentials: "include" });
+      const response = await fetch(showArchived ? "/api/pos/tax-invoices/profiles" : `/api/pos/tax-invoices?${params}`, { cache: "no-store", credentials: "include", signal: AbortSignal.timeout(12000) });
       const body = (await response.json().catch(() => null)) as ApiBody<{ profiles?: TaxProfile[] }> | null;
       if (!response.ok || body?.error) throw new Error(body?.error?.message ?? "Unable to load tax profiles.");
-      setProfiles(Array.isArray(body?.data?.profiles) ? body!.data!.profiles! : []);
+      const rows = Array.isArray(body?.data?.profiles) ? body!.data!.profiles! : [];
+      setProfiles(showArchived && query.trim() ? rows.filter(row => row.display_name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) || row.tax_id.includes(query.trim())) : rows);
       setPage(1);
     } catch (caught) {
+      setProfiles([]);
       setError(caught instanceof Error ? caught.message : "โหลดข้อมูลไม่สำเร็จ");
     } finally {
       setLoading(false);
     }
+  }
+
+  async function changeProfileStatus(profile: TaxProfile) {
+    const restore = archived;
+    if (profileMutation || !canManageSeller) return;
+    if (!window.confirm(restore ? "คืนทะเบียน " + profile.display_name + " ?" :
+      "ลบ " + profile.display_name + " ออกจากรายการที่ใช้งาน? ประวัติใบกำกับภาษีเดิมจะไม่ถูกลบ และสามารถคืนทะเบียนได้")) return;
+    setProfileMutation(profile.id);
+    setError(null);
+    try {
+      const response = await fetch("/api/pos/tax-invoices/profiles", {
+        method: "POST", credentials: "include", cache: "no-store", signal: AbortSignal.timeout(12000),
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ action: restore ? "restore" : "archive", profile_id: profile.id })
+      });
+      const body = await response.json().catch(() => null) as ApiBody<{message: string; audit_recorded: boolean}> | null;
+      if (!response.ok || body?.error) throw new Error(body?.error?.message ?? "เปลี่ยนสถานะทะเบียนไม่สำเร็จ");
+      await loadProfiles(search, restore);
+      setSuccess(body?.data?.message ?? "เปลี่ยนสถานะทะเบียนสำเร็จ");
+      if (body?.data?.audit_recorded === false) setError("เปลี่ยนสถานะแล้ว แต่บันทึก Audit Log ไม่สำเร็จ กรุณาแจ้งผู้ดูแล");
+    } catch (caught) {
+      await loadProfiles(search, restore);
+      setError(caught instanceof Error ? caught.message : "ผลการทำรายการไม่แน่นอน กรุณาตรวจสอบรายการก่อนทำซ้ำ");
+    } finally { setProfileMutation(null); }
   }
 
   async function loadSeller() {
@@ -246,26 +275,29 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
     const postalCode = digits(profileForm.postal_code);
     setAddressOptions([]);
     setAddressError(null);
-    setProfileForm((current) =>
-      current.subdistrict || current.district || current.province
-        ? { ...current, subdistrict: "", district: "", province: "" }
-        : current
-    );
-    if (postalCode.length !== 5) return;
+    setAddressLoading(false);
+    if (!profileOpen || postalCode.length !== 5) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       setAddressLoading(true);
       try {
         const response = await fetch(`/api/pos/tax-invoices?mode=address&postal_code=${encodeURIComponent(postalCode)}`, {
           cache: "no-store",
-          credentials: "include"
+          credentials: "include", signal: AbortSignal.timeout(10000)
         });
         const body = (await response.json().catch(() => null)) as ApiBody<{ options?: AddressOption[] }> | null;
         if (!response.ok || body?.error) throw new Error(body?.error?.message ?? "ค้นหาที่อยู่ไม่สำเร็จ");
         if (cancelled) return;
         const options = Array.isArray(body?.data?.options) ? body!.data!.options! : [];
         setAddressOptions(options);
-        if (options.length === 1) selectAddress(options[0]);
+        setProfileForm(current => {
+          if (current.postal_code !== postalCode) return current;
+          const matched = options.find(option => option.subdistrict === current.subdistrict &&
+            option.district === current.district && option.province === current.province);
+          const selected = matched ?? (options.length === 1 ? options[0] : null);
+          return selected ? { ...current, subdistrict: selected.subdistrict, district: selected.district, province: selected.province } :
+            { ...current, subdistrict: "", district: "", province: "" };
+        });
         if (options.length === 0) setAddressError("ไม่พบตำบล/อำเภอ/จังหวัดสำหรับรหัสไปรษณีย์นี้");
       } catch (caught) {
         if (!cancelled) setAddressError(caught instanceof Error ? caught.message : "ค้นหาที่อยู่ไม่สำเร็จ");
@@ -278,7 +310,47 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profileForm.postal_code]);
+  }, [profileForm.postal_code, profileOpen]);
+
+  useEffect(() => {
+    const id = profileForm.tax_id;
+    const type = profileForm.entity_type;
+    setLookupState("idle");
+    if (!profileOpen || !["company", "limited_partnership"].includes(type) || !/^0\d{12}$/.test(id) || !validThaiTaxId(id)) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setLookupState("loading");
+      const deadline = window.setTimeout(() => controller.abort(), 14000);
+      try {
+        const response = await fetch("/api/pos/tax-invoices/profiles", {
+          method: "POST", credentials: "include", cache: "no-store", signal: controller.signal,
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ action: "lookup", tax_id: id, entity_type: type })
+        });
+        const body = await response.json().catch(() => null) as ApiBody<{status: string; profile?: ProfileForm; address_complete?: boolean}> | null;
+        if (cancelled) return;
+        if (!response.ok || !body?.data || body.error) { setLookupState("unavailable"); return; }
+        const result = body.data;
+        if (result.status === "existing" || result.status === "archived" || result.status === "not_found" || result.status === "unavailable") {
+          setLookupState(result.status); return;
+        }
+        if (result.status !== "found" || result.profile?.tax_id !== id) { setLookupState("unavailable"); return; }
+        const found = result.profile;
+        setProfileForm(current => {
+          if (current.tax_id !== id || current.entity_type !== type) return current;
+          const result = { ...current, display_name: current.display_name || found.display_name };
+          // Preserve a manually supplied invoice/branch address as a unit.
+          if (current.address_line || current.postal_code || current.subdistrict || current.district || current.province) return result;
+          return { ...result, address_line: found.address_line,
+            postal_code: found.postal_code, subdistrict: found.subdistrict, district: found.district, province: found.province };
+        });
+        setLookupState(result.address_complete ? "found" : "partial");
+      } catch { if (!cancelled) setLookupState("unavailable"); }
+      finally { window.clearTimeout(deadline); }
+    }, 400);
+    return () => { cancelled = true; window.clearTimeout(timer); controller.abort(); };
+  }, [profileOpen, profileForm.tax_id, profileForm.entity_type]);
 
   function selectAddress(option: AddressOption) {
     setProfileForm((current) => ({
@@ -292,6 +364,7 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
 
   function openNewProfile() {
     setProfileForm(EMPTY_PROFILE);
+    setLookupState("idle");
     setAddressOptions([]);
     setAddressError(null);
     setError(null);
@@ -299,6 +372,10 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
   }
 
   async function saveProfile() {
+    if (lookupState === "existing" || lookupState === "archived") {
+      setError("มีทะเบียนเลขนี้แล้ว กรุณาใช้รายการเดิมหรือคืนทะเบียนก่อน");
+      return;
+    }
     if (!validThaiTaxId(profileForm.tax_id)) {
       setError(lang === "th" ? "เลขผู้เสียภาษี 13 หลักไม่ถูกต้อง" : "Invalid 13-digit tax ID.");
       return;
@@ -319,8 +396,9 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
       const body = (await response.json().catch(() => null)) as ApiBody<{ message?: string }> | null;
       if (!response.ok || body?.error) throw new Error(body?.error?.message ?? "บันทึกไม่สำเร็จ");
       setProfileOpen(false);
+      setArchived(false);
       setSuccess(body?.data?.message ?? "บันทึกข้อมูลผู้เสียภาษีสำเร็จ");
-      await loadProfiles();
+      await loadProfiles(search, false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "บันทึกไม่สำเร็จ");
     } finally {
@@ -458,6 +536,10 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
         </header>
 
         <div className="p-5 sm:p-6">
+          {canManageSeller ? <div className="mb-3 flex gap-2">
+            <button type="button" disabled={loading || Boolean(profileMutation)} onClick={() => { setArchived(false); void loadProfiles(search, false); }} className={`rounded-lg border px-3 py-2 text-sm font-bold ${!archived ? "border-blue-500 text-blue-700" : "border-slate-200 text-slate-600"}`}>ทะเบียนที่ใช้งาน</button>
+            <button type="button" disabled={loading || Boolean(profileMutation)} onClick={() => { setArchived(true); void loadProfiles(search, true); }} className={`rounded-lg border px-3 py-2 text-sm font-bold ${archived ? "border-blue-500 text-blue-700" : "border-slate-200 text-slate-600"}`}>รายการที่ลบ / คืนทะเบียน</button>
+          </div> : null}
           <div className="mb-4 flex flex-wrap items-center gap-2">
             <input
               value={search}
@@ -501,11 +583,18 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
                       <td className="px-4 py-3 text-center font-black text-slate-700">{profile.invoice_count}</td>
                       <td className="px-4 py-3 text-sm font-semibold text-slate-500">{dateTime(profile.last_issued_at, lang)}</td>
                       <td className="px-4 py-3 text-right">
-                        {registryOnly
-                          ? <span className="text-xs font-semibold text-slate-500">ข้อมูลผู้ซื้อพร้อมใช้อ้างอิง</span>
-                          : <button type="button" onClick={() => openIssue(profile)} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-black text-white hover:bg-blue-700">
-                              {lang === "th" ? "เลือกบิล / ออกใบกำกับ" : "Choose bill"}
-                            </button>}
+                        <div className="flex flex-wrap justify-end gap-2">
+                          {!archived && (registryOnly
+                            ? <span className="text-xs font-semibold text-slate-500">ข้อมูลผู้ซื้อพร้อมใช้อ้างอิง</span>
+                            : <button type="button" disabled={Boolean(profileMutation) || loading} onClick={() => openIssue(profile)} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-black text-white hover:bg-blue-700 disabled:opacity-50">
+                                {lang === "th" ? "เลือกบิล / ออกใบกำกับ" : "Choose bill"}
+                              </button>)}
+                          {canManageSeller ? <button type="button" disabled={Boolean(profileMutation) || loading}
+                            onClick={() => void changeProfileStatus(profile)}
+                            className={`rounded-lg border px-3 py-2 text-xs font-black disabled:opacity-50 ${archived ? "border-blue-200 text-blue-700" : "border-red-200 text-red-700 hover:bg-red-50"}`}>
+                            {profileMutation === profile.id ? "กำลังดำเนินการ..." : archived ? "คืนทะเบียน" : "ลบ"}
+                          </button> : null}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -534,12 +623,12 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
         <div className="fixed inset-0 z-[210] grid place-items-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
           <section className="max-h-[94vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
             <header className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
-              <div><h2 className="text-xl font-black text-slate-950">เพิ่มข้อมูลผู้เสียภาษี</h2><p className="mt-1 text-sm font-semibold text-slate-500">กรอกรหัสไปรษณีย์ก่อน ระบบจะล็อกจังหวัด/อำเภอ/ตำบลจากข้อมูลที่ถูกต้อง</p></div>
+              <div><h2 className="text-xl font-black text-slate-950">เพิ่มข้อมูลผู้เสียภาษี</h2><p className="mt-1 text-sm font-semibold text-slate-500">กรอกเลขผู้เสียภาษีของบริษัทหรือ หจก. ระบบจะค้นหาข้อมูลสำนักงานใหญ่จาก DBD ให้อัตโนมัติ หากไม่พบให้กรอกตามเดิม</p></div>
               <button type="button" disabled={profileSaving} onClick={() => setProfileOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 font-black text-slate-600">×</button>
             </header>
             <div className="grid gap-4 p-5 sm:grid-cols-2">
               <label className="grid gap-1.5 text-sm font-bold text-slate-700">ประเภทนาม
-                <select value={profileForm.entity_type} onChange={(event) => setProfileForm({ ...profileForm, entity_type: event.target.value as TaxEntityType })} className="h-11 rounded-lg border border-slate-300 px-3">
+                <select value={profileForm.entity_type} onChange={(event) => setProfileForm(current => ({ ...current, entity_type: event.target.value as TaxEntityType }))} className="h-11 rounded-lg border border-slate-300 px-3">
                   <option value="company">บริษัท</option><option value="limited_partnership">หจก.</option><option value="shop">ร้านค้า</option><option value="individual">บุคคลธรรมดา</option>
                 </select>
               </label>
@@ -547,11 +636,16 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
                 <input value={profileForm.display_name} onChange={(event) => setProfileForm({ ...profileForm, display_name: event.target.value })} className="h-11 rounded-lg border border-slate-300 px-3" />
               </label>
               <label className="grid gap-1.5 text-sm font-bold text-slate-700">เลขผู้เสียภาษี
-                <input value={profileForm.tax_id} maxLength={13} inputMode="numeric" onChange={(event) => setProfileForm({ ...profileForm, tax_id: digits(event.target.value).slice(0, 13) })} className={`h-11 rounded-lg border px-3 font-mono ${profileForm.tax_id.length === 13 && !validThaiTaxId(profileForm.tax_id) ? "border-red-400" : "border-slate-300"}`} />
+                <input value={profileForm.tax_id} maxLength={13} inputMode="numeric" onChange={(event) => setProfileForm(current => ({ ...(current.tax_id.length === 13 ? EMPTY_PROFILE : current), entity_type: current.entity_type, tax_id: digits(event.target.value).slice(0, 13) }))} className={`h-11 rounded-lg border px-3 font-mono ${profileForm.tax_id.length === 13 && !validThaiTaxId(profileForm.tax_id) ? "border-red-400" : "border-slate-300"}`} />
               </label>
               <label className="grid gap-1.5 text-sm font-bold text-slate-700">รหัสไปรษณีย์
-                <input value={profileForm.postal_code} maxLength={5} inputMode="numeric" onChange={(event) => setProfileForm({ ...profileForm, postal_code: digits(event.target.value).slice(0, 5) })} className="h-11 rounded-lg border border-slate-300 px-3 font-mono" />
+                <input value={profileForm.postal_code} maxLength={5} inputMode="numeric" onChange={(event) => setProfileForm(current => ({ ...current, postal_code: digits(event.target.value).slice(0, 5), subdistrict: "", district: "", province: "" }))} className="h-11 rounded-lg border border-slate-300 px-3 font-mono" />
               </label>
+              {lookupState !== "idle" ? <p role="status" className="sm:col-span-2 rounded-lg bg-blue-50 p-3 text-sm font-semibold text-blue-900">{
+                ({loading:"กำลังค้นหาข้อมูลนิติบุคคล...", found:"พบข้อมูล DBD — ตรวจสอบชื่อและที่อยู่สำหรับออกภาษีก่อนบันทึก ระบบไม่แทนที่ข้อมูลที่กรอกเอง",
+                partial:"พบข้อมูล DBD บางส่วน กรุณาตรวจสอบและกรอกรหัสไปรษณีย์/เลือกพื้นที่ให้ครบ", not_found:"ไม่พบข้อมูลนิติบุคคล กรุณากรอกเอง",
+                unavailable:"ระบบค้นหาไม่พร้อมใช้งาน กรุณากรอกเอง", existing:"มีทะเบียนเลขนี้แล้ว กรุณาเลือกรายการเดิม", archived:"พบทะเบียนที่ถูกลบ กรุณาให้ Owner/Manager คืนทะเบียนเดิม"})[lookupState]
+              }</p> : null}
               <label className="sm:col-span-2 grid gap-1.5 text-sm font-bold text-slate-700">ที่อยู่ผู้เสียภาษี (บ้านเลขที่ / หมู่ / ถนน / อาคาร)
                 <input value={profileForm.address_line} onChange={(event) => setProfileForm({ ...profileForm, address_line: event.target.value })} className="h-11 rounded-lg border border-slate-300 px-3" />
               </label>
@@ -559,7 +653,7 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
               <div className="sm:col-span-2">
                 {addressLoading ? <p className="text-sm font-bold text-blue-600">กำลังค้นหาที่อยู่จากรหัสไปรษณีย์...</p> : null}
                 {addressError ? <p className="rounded-lg bg-red-50 px-3 py-2 text-sm font-bold text-red-700">{addressError}</p> : null}
-                {addressOptions.length > 1 && !profileForm.subdistrict ? (
+                {addressOptions.length > 1 ? (
                   <div className="grid gap-2 rounded-xl border border-blue-100 bg-blue-50 p-3 sm:grid-cols-2">
                     <p className="sm:col-span-2 text-sm font-black text-blue-950">รหัสนี้มีหลายพื้นที่ กรุณาเลือกให้ตรงกับที่อยู่จริง</p>
                     {addressOptions.map((option) => (
@@ -583,7 +677,7 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
             </div>
             <footer className="flex justify-end gap-2 border-t border-slate-200 p-4">
               <button type="button" onClick={() => setProfileOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-black text-slate-700">ยกเลิก</button>
-              <button type="button" disabled={profileSaving} onClick={() => void saveProfile()} className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-black text-white disabled:opacity-50">{profileSaving ? "กำลังบันทึก..." : "บันทึก"}</button>
+              <button type="button" disabled={profileSaving || lookupState === "loading" || lookupState === "existing" || lookupState === "archived"} onClick={() => void saveProfile()} className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-black text-white disabled:opacity-50">{profileSaving ? "กำลังบันทึก..." : "บันทึก"}</button>
             </footer>
           </section>
         </div>
