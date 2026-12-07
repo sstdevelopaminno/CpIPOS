@@ -1,0 +1,34 @@
+name: Checkout print 707 isolated regression
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/backoffice-web/src/components/printing/windows-native-print-agent.tsx'
+      - 'apps/backoffice-web/src/components/pos/pos-sales-module.tsx'
+      - 'apps/backoffice-web/src/lib/printing/checkout-print-wake-policy.ts'
+      - 'apps/backoffice-web/src/lib/printing/payment-notice-qr-loader.ts'
+      - 'apps/backoffice-web/tests/unit/*707.test.ts'
+      - 'apps/backoffice-web/tests/unit/print-latency-stability-contract.test.ts'
+      - '.github/workflows/checkout-print-707-isolated-regression.yml'
+permissions:
+  contents: read
+concurrency:
+  group: checkout-print-707-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile
+      - name: Real Windows worker and QR behavior with synthetic dependencies
+        run: corepack pnpm --filter backoffice-web exec vitest run tests/unit/checkout-print-latency-707.test.ts tests/unit/windows-checkout-wake-runtime-707.test.ts tests/unit/print-latency-stability-contract.test.ts tests/unit/core-windows-customer-print-uat.test.ts
+      - name: Report protected source gate without changing fingerprints
+        run: node --test scripts/tests/stable-package-baseline.test.mjs
