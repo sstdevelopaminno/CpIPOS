@@ -63,8 +63,29 @@ internal static class LabelCustomMediaSpool
         cancellationToken.ThrowIfCancellationRequested();
         var settings = CreateSettings(dedicatedBrowser.Environment, enrolledPrinterName, widthMm, heightMm, dpi);
         cancellationToken.ThrowIfCancellationRequested();
-        var status = await dedicatedBrowser.PrintAsync(settings);
-        if (status != CoreWebView2PrintStatus.Succeeded)
-            throw new InvalidOperationException("label_spool_outcome_unknown");
+        // A deadline is not cancellation of the physical print. Never submit
+        // again or promote a later driver completion to a positive ACK.
+        await AwaitSpoolAsync(dedicatedBrowser.PrintAsync(settings),
+            TimeSpan.FromSeconds(20), cancellationToken);
+    }
+
+    internal static async Task AwaitSpoolAsync(Task<CoreWebView2PrintStatus> submission,
+        TimeSpan deadline, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var status = await submission.WaitAsync(deadline, cancellationToken);
+            if (status != CoreWebView2PrintStatus.Succeeded)
+                throw new InvalidOperationException("label_spool_outcome_unknown");
+        }
+        catch (Exception error) when (error is TimeoutException or OperationCanceledException)
+        {
+            // Observe eventual faults without waiting, touching the browser,
+            // acknowledging success, or restarting the operation.
+            _ = submission.ContinueWith(t => { _ = t.Exception; },
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted |
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            throw new InvalidOperationException("label_spool_outcome_unknown_do_not_reprint", error);
+        }
     }
 }

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Cpipos.WindowsRuntime;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
 
 internal static class Program
 {
@@ -12,6 +13,7 @@ internal static class Program
             JournalTest();
             EndpointTest();
             ExecutionTest().GetAwaiter().GetResult();
+            SpoolDeadlineTest().GetAwaiter().GetResult();
             return 0;
         }
         if (args.Length != 0 || Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_QA") != "1")
@@ -124,6 +126,66 @@ internal static class Program
             (_, _, _, _) => throw new IOException("synthetic lost ACK"), CancellationToken.None));
         await MustFailAsync(() => executor.ExecuteCoreAsync(Guid.NewGuid(), claim, Payload(binding.MediaId), binding, Submit, Finish, CancellationToken.None));
         if (submissions != 2 || acks.Count != 0) throw new Exception("Lost ACK permitted further spool.");
+    }
+
+    private static async Task SpoolDeadlineTest()
+    {
+        var ok = Task.FromResult(CoreWebView2PrintStatus.Succeeded);
+        await LabelCustomMediaSpool.AwaitSpoolAsync(ok, TimeSpan.FromSeconds(1), CancellationToken.None);
+        var stalled = new TaskCompletionSource<CoreWebView2PrintStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var b = new DedicatedLabelExecution.Binding(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            "Synthetic QA printer", 50, 30, 203, "gap");
+        var job = Guid.NewGuid(); var claim = Guid.NewGuid();
+        var payload = JsonSerializer.SerializeToElement(new {
+            protocol = "rw_label_sheet_v1", runtime = "windows_native", transport = "windows_spool_custom_v1",
+            agentId = b.AgentId, printerId = b.PrinterId, mediaId = b.MediaId, mediaKind = b.MediaKind,
+            paperWidthMm = b.WidthMm, paperHeightMm = b.HeightMm, dpi = b.Dpi,
+            pageNumber = 1, pageCount = 1, labelCount = 1, html = "synthetic sheet"
+        });
+        string directory = Path.Combine(Path.GetTempPath(), "cpipos-label-deadline-" + Guid.NewGuid().ToString("N"));
+        var acknowledgments = new List<bool>();
+        int submissions = 0;
+        try
+        {
+            using (var journal = new LabelStationJournal(directory))
+            {
+                journal.BeginClaim(); journal.RecordAttempt(job);
+                var executor = new DedicatedLabelExecution();
+                Task Submit(string html, CancellationToken ct)
+                {
+                    submissions++;
+                    return LabelCustomMediaSpool.AwaitSpoolAsync(stalled.Task, TimeSpan.FromMilliseconds(30), ct);
+                }
+                Task Finish(Guid id, Guid token, bool accepted, CancellationToken ct)
+                {
+                    if (id != job || token != claim) throw new Exception("ACK identity changed.");
+                    acknowledgments.Add(accepted);
+                    if (accepted) journal.CompleteConfirmedClaim();
+                    return Task.CompletedTask;
+                }
+                await MustFailAsync(() => executor.ExecuteCoreAsync(job, claim, payload, b, Submit, Finish,
+                    CancellationToken.None)).WaitAsync(TimeSpan.FromSeconds(5));
+                if (stalled.Task.IsCompleted || !acknowledgments.SequenceEqual(new[]{false}) ||
+                    journal.RecoverableJob() != job)
+                    throw new Exception("Timeout did not preserve unknown outcome.");
+                // A late successful driver result cannot become a positive ACK.
+                stalled.SetResult(CoreWebView2PrintStatus.Succeeded);
+                await MustFailAsync(() => executor.ExecuteCoreAsync(Guid.NewGuid(), claim, payload, b, Submit, Finish, CancellationToken.None));
+                if (submissions != 1 || !acknowledgments.SequenceEqual(new[]{false}))
+                    throw new Exception("Late completion allowed another print or ACK.");
+                MustFail(journal.BeginClaim);
+            }
+            using var restart = new LabelStationJournal(directory);
+            MustFail(restart.BeginClaim);
+            if (restart.RecoverableJob() != job) throw new Exception("Unknown marker lost across restart.");
+        }
+        finally { Directory.Delete(directory, true); }
+
+        var lateFault = new TaskCompletionSource<CoreWebView2PrintStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        await MustFailAsync(() => LabelCustomMediaSpool.AwaitSpoolAsync(lateFault.Task, TimeSpan.FromSeconds(1), cancel.Token));
+        lateFault.SetException(new IOException("synthetic late driver error"));
     }
 
     private static async Task MustFailAsync(Func<Task> action)
