@@ -197,7 +197,13 @@ function LoginDevicesPageContent() {
         const { response, body } = await fetchJsonWithRetry<DevicesResponse>("/api/auth/devices", undefined, 2);
         if (!response.ok || !body?.data) {
           if (mounted) {
-            router.replace(`/login/employee?flow=${flow}`);
+            if (response.status === 401) {
+              router.replace(`/login/employee?flow=${flow}`);
+            } else {
+              const message = mapDeviceError(body?.error?.code, body?.error?.message);
+              setError(message);
+              setPopup({ type: "error", message, code: body?.error?.code });
+            }
           }
           return;
         }
