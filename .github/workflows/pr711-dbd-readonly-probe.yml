@@ -1,0 +1,61 @@
+name: PR711 isolated DBD runtime probe
+on:
+  push:
+    branches: ['qa/pr711-dbd-runtime-20261208']
+    paths: ['.github/workflows/pr711-dbd-readonly-probe.yml']
+permissions:
+  contents: read
+jobs:
+  dbd-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 58a9dfdafed0053938b0c26fd6b3cbdbd02e6447
+          persist-credentials: false
+      - name: Verify exact candidate source and public DBD response shape
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "58a9dfdafed0053938b0c26fd6b3cbdbd02e6447"
+          test "$(git hash-object apps/backoffice-web/src/lib/pos-tax-juristic-lookup.ts)" = "98049f4aca66920f92ee0f03a4f66fd3f4fe7f86"
+          node --version
+          node --input-type=module <<'JS'
+          import { performance } from 'node:perf_hooks';
+          const id = '0105500002383';
+          const url = 'https://openapi.dbd.go.th/api/v1/juristic_person/' + id;
+          const rec = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+          const str = (v, max=500) => typeof v === 'string' && v.trim().length <= max ? v.trim() : '';
+          async function probe(timeout) {
+            const start = performance.now();
+            const out = {candidate:'58a9dfdafed0053938b0c26fd6b3cbdbd02e6447', timeout_ms:timeout, result:'NOT_VERIFIED'};
+            try {
+              const res = await fetch(url,{headers:{Accept:'application/json'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(timeout)});
+              out.http_status = res.status;
+              if (!res.ok || !res.headers.get('content-type')?.toLowerCase().includes('json') || !res.body) throw new Error('HTTP_OR_CONTENT_TYPE');
+              const reader = res.body.getReader(); const chunks=[]; let bytes=0;
+              try {
+                while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>128000){void reader.cancel().catch(()=>{});throw new Error('BODY_LIMIT');}chunks.push(value);}
+              } finally {reader.releaseLock();}
+              const root=rec(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+              const matches=Array.isArray(root.data)?root.data.map(e=>rec(rec(e)['cd:OrganizationJuristicPerson'])).filter(e=>e['cd:OrganizationJuristicID']===id):[];
+              const e=rec(matches[0]),type=str(e['cd:OrganizationJuristicType'],100);
+              const addr=rec(rec(e['cd:OrganizationJuristicAddress'])['cr:AddressType']);
+              out.dbd_status=rec(root.status).code ?? null;
+              out.matches=matches.length;
+              out.fields={name:!!str(e['cd:OrganizationJuristicNameTH']),supported_type:type.includes('บริษัท')||type==='ห้างหุ้นส่วนจำกัด',address:!!str(addr['cd:Address']),subdistrict:!!str(rec(addr['cd:CitySubDivision'])['cr:CitySubDivisionTextTH'],120),district:!!str(rec(addr['cd:City'])['cr:CityTextTH'],120),province:!!str(rec(addr['cd:CountrySubDivision'])['cr:CountrySubDivisionTextTH'],120)};
+              out.result=out.dbd_status==='1000'&&out.matches===1&&out.fields.name&&out.fields.supported_type?'EGRESS_AND_BASIC_MAPPING_PASS':'RESPONSE_SCHEMA_NOT_VERIFIED';
+            }catch(e){out.error=e.cause?.code??e.code??e.name;out.detail=e.message;}
+            out.elapsed_ms=Math.round(performance.now()-start);
+            console.log(JSON.stringify(out));
+            return out;
+          }
+          const exact=await probe(5000);
+          if(exact.result!=='EGRESS_AND_BASIC_MAPPING_PASS'){
+            console.log('Longer diagnostic only; not acceptance of candidate 5s timeout.');
+            await probe(30000);
+            process.exitCode=1;
+          }
+          console.log('Scope: public endpoint from isolated GitHub runner only; no POS session, Vercel runtime, customer data, database writes, or physical UAT.');
+          JS
