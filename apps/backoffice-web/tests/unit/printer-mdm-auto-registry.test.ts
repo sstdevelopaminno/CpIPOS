@@ -112,6 +112,60 @@ describe("printer MDM auto registry policy", () => {
     expect(inner).toMatchObject({ verificationSupportedNow: false });
   });
 
+  function legacyBondedPayload(overrides: Record<string, unknown> = {}) {
+    const payload = autoSetupPayload();
+    const row = {
+      name: "GLPrinter",
+      address: "10:20:30:40:50:60",
+      physical_fingerprint: "bluetooth:mac:10:20:30:40:50:60",
+      printer_name_hint: true,
+      native_transport_candidate: true,
+      ...overrides
+    };
+    return {
+      ...payload,
+      printer: { inventory: {
+        ...payload.printer.inventory,
+        bluetooth: { ...payload.printer.inventory.bluetooth, bonded_devices: [row] }
+      } }
+    };
+  }
+
+  it("discovers exact older bonded inventory without automatically printing or routing", () => {
+    const candidate = extractCandidates(legacyBondedPayload()).find((row) => row.mode === "bluetooth");
+    expect(candidate).toMatchObject({
+      fingerprint: "bluetooth:mac:10:20:30:40:50:60",
+      displayName: "GLPrinter",
+      status: "needs_check",
+      verificationSupportedNow: false,
+      capabilities: { legacy_bonded_discovery_only: true }
+    });
+  });
+
+  it.each([
+    { physical_fingerprint_stability: "session_scoped" },
+    { physical_fingerprint_stability: null },
+    { physical_fingerprint: "bluetooth:mac:10:20:30:40:50:61" },
+    { address: "invalid" },
+    { address: "02:00:00:00:00:00", physical_fingerprint: "bluetooth:mac:02:00:00:00:00:00" },
+    { printer_name_hint: false, spp_uuid_present: true },
+    { native_transport_candidate: false }
+  ])("rejects incomplete or unsafe older bonded evidence: %j", (overrides) => {
+    expect(extractCandidates(legacyBondedPayload(overrides)).some((row) => row.mode === "bluetooth")).toBe(false);
+  });
+
+  it("requires permission, Bluetooth enabled and exact-bonded capability for the older payload", () => {
+    const noPermission = legacyBondedPayload();
+    noPermission.printer.inventory.bluetooth.connect_permission_granted = false;
+    const disabled = legacyBondedPayload();
+    disabled.printer.inventory.bluetooth.enabled = false;
+    const noCapability = legacyBondedPayload();
+    noCapability.runtime_capabilities.printer.bluetooth_exact_bonded_verification = false;
+    for (const payload of [noPermission, disabled, noCapability]) {
+      expect(extractCandidates(payload).some((row) => row.mode === "bluetooth")).toBe(false);
+    }
+  });
+
   it("infers 58mm only from explicit 58 evidence", () => {
     expect(inferPaperWidth("XP-58")).toBe(58);
     expect(inferPaperWidth("GLPrinter80")).toBe(80);

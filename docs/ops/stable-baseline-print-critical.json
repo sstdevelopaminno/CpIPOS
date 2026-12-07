@@ -15,7 +15,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/optical/work-orders/[workOrderId]/print/route.ts",
-      "blob": "b03feb5e277d089cd5308f0686dddbfb12091284"
+      "blob": "7bf38abd9bcfa5676bbca60a31d1f35bdac13a9f"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/kitchen-dispatch/route.ts",
@@ -23,7 +23,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/pay/route.ts",
-      "blob": "d2b2fd120e9429aa9f30a0990227054672f96cab"
+      "blob": "02c56e51dd41ba9f03f141e81023a87893dbb119"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payment-notice/route.ts",
@@ -43,7 +43,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
-      "blob": "025c1566933c2a5fe6f41fb6085cd5000240a83b"
+      "blob": "2ddd44225212e4f19d17cd9e29af60aadf894f34"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/slip-verify/route.ts",
@@ -111,7 +111,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/[shiftId]/print/route.ts",
-      "blob": "26f9a00e4c174eef0d20cb688db1140391b8d057"
+      "blob": "49f91bb3a456b19689eb3e42a3b064523d80cfa2"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/clear-open-bills/route.ts",
@@ -119,7 +119,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/close/route.ts",
-      "blob": "2ff7b974dd14db5869c5daed893badf50dfa6d7d"
+      "blob": "2990df5216c446012a0e3eea3153cc006024b272"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/current/route.ts",
@@ -135,7 +135,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/open/route.ts",
-      "blob": "d65876b78fc5b567a7d61231c22cc99bdd6f846c"
+      "blob": "74fe4b740fc1a0941e45978f99748e2c3fe2785e"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
@@ -159,7 +159,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
-      "blob": "66d386eebfbdb1b7ede14e1e8a13433d0cd2bdea"
+      "blob": "b05eb7798cc437d8300670cc13082d80188d35b2"
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-sales-summary-dashboard.tsx",
@@ -175,7 +175,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-optical-pickup-balance-dialog.tsx",
-      "blob": "ffa71bca591456dd8e15c69d978c01839ca5fc95"
+      "blob": "63b77dbd9ac6d1188ae19a76e92fc1a4e3e7f165"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
@@ -187,11 +187,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
-      "blob": "6f37ee7ff3cb6790a83f647f53ec970503a36e14"
+      "blob": "eb1c79742516fa211fb5816be894f9596a33f595"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
-      "blob": "1d4dc79a400fad33f4996a10436cc765c8596b25"
+      "blob": "662db7c4f7a96aa7ad0e5343f70cd3c93fe06604"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/recycling-batch-print.tsx",
@@ -267,11 +267,11 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/optical/optical-deposit-receipt-80mm.ts",
-      "blob": "08799009716c188dc1a2de7cf83ebec9bdd1cbf2"
+      "blob": "799b2f0a8ecd4b7ac2ff63b65f9328d85d702fea"
     },
     {
       "path": "apps/backoffice-web/src/lib/optical/optical-receipt-i18n.ts",
-      "blob": "f0ace45132fda86404bb54e81366e2a00c90e786"
+      "blob": "66bfe13dddc5e61ffc5b22ff4a679c9821c00e4e"
     },
     {
       "path": "apps/backoffice-web/src/lib/pos-api-feature-guard.ts",
@@ -358,8 +358,24 @@
       "blob": "b1bd8adb07b6af2a49058da52895f119ab4fc64b"
     },
     {
+      "path": "apps/backoffice-web/src/lib/printing/optical-closed-shift-snapshot.ts",
+      "blob": "379b6435b8027650f3e09807858fe7f44bceb21e"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/optical-runtime-printer-binding.ts",
+      "blob": "8dcf836f55d7fae8d934f39a432005758ae69ea7"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/optical-shift-print-service.ts",
+      "blob": "fe1027f2bca3440b95e21bb06c3ea8b3ba50cabb"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/optical-shift-slip.ts",
+      "blob": "d914c70f071a367efcdfbe946cd55d3a1d1da7d0"
+    },
+    {
       "path": "apps/backoffice-web/src/lib/printing/optical-work-order-print-client.ts",
-      "blob": "4d244da23578501619bf1f86dd890cb7f74c4f8e"
+      "blob": "a39f1e28ee8f462eabbe137772652aefcded2453"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/payment-notice-html-template.ts",
@@ -395,7 +411,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/printer-mdm-auto-registry.ts",
-      "blob": "0b27c80aed74c77bbd515e5b107f3f82fcb44a64"
+      "blob": "7864c24312be5ed9f5bfb13921bef340622feac6"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/printer-routing-service.ts",
@@ -452,6 +468,14 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
       "blob": "c051c2a763d3e08e400625246378c4fd63757bcc"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/rw-committed-receipt.ts",
+      "blob": "e0de28a2e45363c0081beb3f1b4c81b209f53c29"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/rw-document-queue-candidate.ts",
+      "blob": "a902bee7e6d30b354341a0848dfd3700d11c66ca"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/rw-thermal-layout.ts",
@@ -514,6 +538,10 @@
       "blob": "820ca805ed430fd8b7a1d5c023f5557d924a30c8"
     },
     {
+      "path": "apps/backoffice-web/src/lib/server/rw-legacy-write-fence.ts",
+      "blob": "147836edf1334bbb411c52f04c79631f1599ff5a"
+    },
+    {
       "path": "apps/backoffice-web/src/lib/services/kitchen-routing-service.ts",
       "blob": "8f8edac3127eb123248b296929f913dcbc51992f"
     },
@@ -526,12 +554,16 @@
       "blob": "aabaa49a00170104d4a91255f0f81036222163f4"
     },
     {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/HtmlReceiptRasterizer.kt",
+      "blob": "97716f2f420a048cc0e934daaca5dbc0b8a8badf"
+    },
+    {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/MainActivity.kt",
       "blob": "620e19c6aa260ebbbc856a8942778e0fe43526a9"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt",
-      "blob": "e981f33c2d5382f377c74bf347247bf65bf659d3"
+      "blob": "040dd5154bef457ba10589b87c9a59e2d5f81632"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosMdmAgent.kt",
@@ -539,7 +571,11 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosPrintAgent.kt",
-      "blob": "848df7dfdbb4ffb19587d65d4559f36f5b77511d"
+      "blob": "60e4136c9328c610bbf6ab6d101e04646e938e1f"
+    },
+    {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",
+      "blob": "f97f2d3a9d429e84ca483499e7b60bdf814059c0"
     },
     {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/LocalPrintBridge.cs",

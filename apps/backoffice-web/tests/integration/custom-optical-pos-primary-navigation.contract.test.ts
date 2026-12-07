@@ -41,7 +41,7 @@ describe("CUSTOM Optical first-class POS menus and branch-scoped customer/work-o
     const api=read("app/api/pos/optical/customers/route.ts");
     expect(customer).toContain('<PosOpticalCustomerModal open={open}');
     expect(existing).toContain("<PosOpticalCustomerModal");
-    expect(customer).toContain('fetch("/api/pos/optical/customers"');
+    expect(customer).toContain('fetch("/api/pos/optical/customers?"+new URLSearchParams');
     expect(modal).toContain('fetch("/api/pos/optical/customers"');
     expect(api).toContain('.eq("tenant_id",scope.session.tenant_id)');
     expect(api).toContain('.eq("branch_id",scope.session.branch_id)');
@@ -58,7 +58,7 @@ describe("CUSTOM Optical first-class POS menus and branch-scoped customer/work-o
     expect(api).toContain('Cache-Control","private, no-store"');
     expect(api).not.toContain("optical_post_deposit_tx");
     expect(api).not.toContain("optical_create_work_order_tx");
-    expect(view).toContain('fetch("/api/pos/optical/work-orders/overview"');
+    expect(view).toContain('fetch("/api/pos/optical/work-orders/overview?"+new URLSearchParams');
     expect(view).not.toContain('method:"POST"');
   });
 });

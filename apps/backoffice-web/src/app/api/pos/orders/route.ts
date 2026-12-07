@@ -1,3 +1,4 @@
+import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import crypto from "node:crypto";
 import { after } from "next/server";
@@ -135,6 +136,8 @@ export async function POST(request: Request) {
   try {
     const scope = await requirePosSession();
     requirePermission(scope, "sale:create");
+    const rwFence=await checkRwLegacyWriteFence(scope.session.tenant_id,scope.session.branch_id);
+    if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
     const { shift } = await requireActiveShift(scope);
     await requireTenantFeature(scope.session.tenant_id, "core_pos_sales", scope.session.branch_id);
     scopeForAudit = {

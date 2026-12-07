@@ -19,6 +19,8 @@ import {
   type CoreDisplayPricing
 } from "@/lib/customer-display-v2";
 
+import {customerDisplayBrandingCookie,readCustomerDisplayBranding,resolveCustomerDisplayLogo} from "@/lib/customer-display-branding";
+
 const CART_KEY = "pos_sales_cart_v012";
 const SALES_SNAPSHOT_KEY = "pos_sales_snapshot_v001";
 const ACTIVE_ORDER_KEY = "pos_active_order_v001";
@@ -169,7 +171,7 @@ export function PosCustomerDisplayV2Publisher() {
   const timerRef = useRef<number | null>(null);
   const publishedSignatureRef = useRef("");
   const inFlightRef = useRef(false);
-  const pendingRef = useRef<{ payload: CustomerDisplayV2Payload; signature: string } | null>(null);
+  const pendingRef = useRef<{ payload: CustomerDisplayV2Payload; signature: string; sourceScope: {tenant_id:string;branch_id:string} } | null>(null);
   const previousCartSignatureRef = useRef<string | null>(null);
   const previousPricingSignatureRef = useRef<string | null>(null);
   const previousPaymentSignatureRef = useRef<string | null>(null);
@@ -182,16 +184,17 @@ export function PosCustomerDisplayV2Publisher() {
     let disposed = false;
     let activeController: AbortController | null = null;
     let latestSale: DisplaySaleState | null = null;
+    let confirmedFallbackPayment: CustomerDisplayV2PaymentState | null = null;
     let paidTimer: number | null = null;
 
-    const publish = (payload: CustomerDisplayV2Payload, signature: string) => {
+    const publish = (payload: CustomerDisplayV2Payload, signature: string, sourceScope: {tenant_id:string;branch_id:string}) => {
       if (disposed) return;
       if (Date.now() < publishRetryNotBeforeRef.current) {
-        pendingRef.current = { payload, signature };
+        pendingRef.current = { payload, signature, sourceScope };
         return;
       }
       if (inFlightRef.current) {
-        pendingRef.current = { payload, signature };
+        pendingRef.current = { payload, signature, sourceScope };
         return;
       }
 
@@ -207,10 +210,14 @@ export function PosCustomerDisplayV2Publisher() {
       void fetch("/api/pos/customer-display/v2/publish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ payload }),
+        body: JSON.stringify({ payload, source_scope: {
+          ...sourceScope,
+          device_id: payload.device_id, device_code: payload.device_code
+        } }),
         signal: controller.signal
       })
         .then(async (response) => {
+          if (response.status===409) snapshotReadAtRef.current=0;
           if (!response.ok) throw new Error(`customer_display_v2_publish_${response.status}`);
           const result = await response.json() as { data?: { channel?: string } };
           if (!disposed) signalCustomerDisplayUpdate(result.data?.channel);
@@ -232,7 +239,7 @@ export function PosCustomerDisplayV2Publisher() {
           const pending = pendingRef.current;
           pendingRef.current = null;
           if (pending && pending.signature !== publishedSignatureRef.current) {
-            publish(pending.payload, pending.signature);
+            publish(pending.payload, pending.signature, pending.sourceScope);
           }
         });
     };
@@ -242,7 +249,10 @@ export function PosCustomerDisplayV2Publisher() {
       if ((window.localStorage.getItem(CUSTOMER_DISPLAY_V2_ENABLED_KEY) !== "1" && !isIntegratedWindowsWebPos())) return;
 
       const nowMs = Date.now();
-      const explicitPayment=latestSale?.paymentState;
+      // Keep confirmed legacy receipts idle after the paid interval, even if
+      // the cashier still has the receipt modal open and the old cart exists.
+      const explicitPayment=latestSale?.paymentState===undefined
+        ?confirmedFallbackPayment??undefined:latestSale.paymentState;
       const expiredPaid=explicitPayment?.phase==="paid"&&nowMs-Date.parse(explicitPayment.updated_at)>=CUSTOMER_DISPLAY_V2_PAID_VISIBLE_MS;
       const cart = expiredPaid?[]:(latestSale?.cart ?? readJson<CartItem[]>(CART_KEY) ?? []);
       const activeOrder = latestSale ? { order_no: latestSale.orderNo } : readJson<ActiveOrder>(ACTIVE_ORDER_KEY);
@@ -252,6 +262,7 @@ export function PosCustomerDisplayV2Publisher() {
       }
       const snapshot = snapshotCacheRef.current;
       const device = snapshot?.device_policy ?? null;
+      if (!snapshot?.tenant_id || !snapshot.branch_id || !(device?.id || device?.code)) return;
       const cartSignature = JSON.stringify(cart.map((item) => [item.product_id, item.name, item.quantity, item.price, item.notes ?? null]));
       let lastActivityAtMs = readLastActivityAt();
 
@@ -294,11 +305,13 @@ export function PosCustomerDisplayV2Publisher() {
       });
       const idle = phase === "idle";
       const storeName = String(snapshot?.store_profile?.display_name ?? snapshot?.store_profile?.name ?? "CpIPOS").trim() || "CpIPOS";
+      const brandingKey=customerDisplayBrandingCookie({tenantId:String(snapshot?.tenant_id??""),branchId:String(snapshot?.branch_id??""),id:device?.id,code:device?.code});
+      const branding=readCustomerDisplayBranding(document.cookie,brandingKey);
       const payload: CustomerDisplayV2Payload = {
         version: 2,
         phase,
         store_name: storeName,
-        store_logo_url: String(snapshot?.store_profile?.logo_url ?? "").trim() || null,
+        store_logo_url: resolveCustomerDisplayLogo(branding,snapshot?.store_profile?.logo_url),
         branch_name: String(snapshot?.branch_name ?? "").trim() || null,
         device_id: String(device?.id ?? "").trim() || null,
         device_code: String(device?.code ?? "").trim() || null,
@@ -323,6 +336,7 @@ export function PosCustomerDisplayV2Publisher() {
         updated_at: new Date(nowMs).toISOString()
       };
       const signature = JSON.stringify({
+        tenant: snapshot.tenant_id, branch: snapshot.branch_id,
         version: payload.version,
         phase: payload.phase,
         store_name: payload.store_name,
@@ -344,7 +358,7 @@ export function PosCustomerDisplayV2Publisher() {
         last_activity_at: payload.last_activity_at,
         expected_channel: buildCustomerDisplayV2Channel({ id: device?.id, code: device?.code })
       });
-      publish(payload, signature);
+      publish(payload, signature, {tenant_id:snapshot.tenant_id,branch_id:snapshot.branch_id});
     };
 
     const schedule = (delay = 120) => {
@@ -386,6 +400,7 @@ export function PosCustomerDisplayV2Publisher() {
         detail.paymentState={...detail.paymentState,updated_at:latestSale.paymentState.updated_at};
       }
       latestSale = detail;
+      if (!detail.paymentOpen || detail.paymentState!==undefined) confirmedFallbackPayment=null;
       if(detail.paymentState!==undefined){
         cancelPaidTimer();
         window.localStorage.removeItem(CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY);
@@ -404,6 +419,8 @@ export function PosCustomerDisplayV2Publisher() {
       if(latestSale?.paymentState!==undefined)return;
       cancelPaidTimer();
       const detail = (event as CustomEvent<CustomerDisplayV2PaymentState | null>).detail;
+      if (detail?.phase==="paid" && latestSale?.paymentOpen) confirmedFallbackPayment=detail;
+      else if (detail || !latestSale?.paymentOpen) confirmedFallbackPayment=null;
       if (!detail) {
         window.localStorage.removeItem(CUSTOMER_DISPLAY_V2_PAYMENT_STORAGE_KEY);
       } else {

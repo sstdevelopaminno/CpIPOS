@@ -13,7 +13,7 @@ import { getCurrentLanguage } from "@/lib/i18n";
 import { requirePosPagePermission, requirePosPageSession } from "@/lib/pos-page-guard";
 import { loadPosSalesListData } from "@/lib/services/pos-sales-list-service";
 
-export default async function PosSalesListPage({searchParams}:{searchParams?:Promise<RecyclingReportQuery>}) {
+export default async function PosSalesListPage({searchParams}:{searchParams?:Promise<RecyclingReportQuery&{pending_bills?:string;recover_shift?:string;recover_order?:string}>}) {
   const posMenuScope = await requirePosPageSession();
   await assertPosMenuPageAllowed(posMenuScope.session.tenant_id, "/preview/pos/sales-list");
   // Only CUSTOM Recycling has the buy-in/sell-out inventory and accounting
@@ -28,11 +28,11 @@ export default async function PosSalesListPage({searchParams}:{searchParams?:Pro
     return <RecyclingSalesListPageContent scope={posMenuScope} search={options}/>;
   }
   // A CUSTOM Optical contract can read its basic bill history without buying
-  // advanced_sales_reports. Never grant report exports or bill mutations here.
+  // advanced_sales_reports. Keep exports gated and use only dedicated scoped Optical actions.
   // Optical stores that explicitly purchased advanced reports keep the full
   // existing reporting page; the read-only alternative is for basic contracts.
   const basicOptical = await requireOpticalRetailEntitlement(posMenuScope.session.tenant_id) &&
-    !await hasBranchFeature(posMenuScope.session.tenant_id, posMenuScope.session.branch_id, "advanced_sales_reports");
+    (options?.pending_bills==="1"||Boolean(options?.recover_shift&&options?.recover_order)||!await hasBranchFeature(posMenuScope.session.tenant_id, posMenuScope.session.branch_id, "advanced_sales_reports"));
   if (basicOptical) {
     requirePermission(posMenuScope, "sales:list:view");
     const lang = await getCurrentLanguage();
@@ -45,7 +45,7 @@ export default async function PosSalesListPage({searchParams}:{searchParams?:Pro
       platformRole: "tenant_user"
     });
     return <PosOpticalBasicSalesHistory lang={lang} initialRecords={history.records}
-      initialBranches={history.branchOptions} />;
+      initialBranches={history.branchOptions} canManage={branchRole==="owner"||branchRole==="manager"} currentBranchId={posMenuScope.session.branch_id} />;
   }
   const scope = await requirePosPagePermission("sales:list:view");
   const lang = await getCurrentLanguage();

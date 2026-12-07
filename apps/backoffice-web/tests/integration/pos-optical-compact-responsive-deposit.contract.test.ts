@@ -49,7 +49,7 @@ describe("CUSTOM Optical responsive POS and safe deposit UI",()=>{
  it("makes stock vertically scrollable without removing branch permissions or stock verification",()=>{
   const source=read("components/pos/optical-stock-workspace.tsx");
   expect(source).toContain('data-testid="custom-optical-inventory"');
-  expect(source).toContain("overflow-y-auto overscroll-y-contain");
+  expect(source).toContain("overflow-auto overscroll-auto");
   expect(source).toContain('aria-label={T("รายการสต๊อก Optical")}');
   expect(source).toContain("sticky top-0 z-10");
   expect(source).toContain("remaining(row)");

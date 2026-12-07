@@ -12,7 +12,7 @@ class ProcurementError extends Error {
  constructor(public code:string,public status=409){super(code);}
 }
 function noCache(response:Response){response.headers.set("Cache-Control","private, no-store, max-age=0");return response;}
-const known=new Set(["FORBIDDEN_PROCUREMENT","FORBIDDEN_WAREHOUSE","RW_THB_REQUIRED","SUPPLIER_NOT_FOUND","WAREHOUSE_NOT_FOUND","PURCHASE_ORDER_NOT_FOUND","PURCHASE_LINE_NOT_FOUND","SEPARATE_APPROVER_REQUIRED","PURCHASE_OVER_RECEIPT","REQUEST_CONFLICT","DUPLICATE_SKU","SKU_NOT_REGISTERED","INVALID_PURCHASE_LINE","INVALID_PURCHASE_ORDER","INVALID_SUPPLIER","PURCHASE_AMOUNT_OVERFLOW","PURCHASE_TOTAL_MISMATCH","APPROVAL_REQUIRED"]);
+const known=new Set(["FORBIDDEN_PROCUREMENT","FORBIDDEN_WAREHOUSE","RW_THB_REQUIRED","SUPPLIER_NOT_FOUND","WAREHOUSE_NOT_FOUND","PURCHASE_ORDER_NOT_FOUND","PURCHASE_LINE_NOT_FOUND","SEPARATE_APPROVER_REQUIRED","PURCHASE_OVER_RECEIPT","REQUEST_CONFLICT","DUPLICATE_SKU","SKU_NOT_REGISTERED","INVALID_PURCHASE_LINE","INVALID_PURCHASE_ORDER","INVALID_SUPPLIER","PURCHASE_AMOUNT_OVERFLOW","PURCHASE_TOTAL_MISMATCH","APPROVAL_REQUIRED","RW_SUPPLIER_TERMS_INVALID","RW_SUPPLIER_TERMS_CONFLICT","RW_REQUISITION_INVALID","RW_REQUISITION_NOT_FOUND","RW_REQUISITION_APPROVAL_REQUIRED"]);
 function check(error:{code?:string;message?:string}|null){
  if(!error)return;
  if(error.code==="23505")throw new ProcurementError("DUPLICATE_RECORD");
@@ -46,7 +46,15 @@ async function scope(){
 export async function GET(req:Request){
  try{
   const {db,common,owner}=await scope();
-  const pageText=new URL(req.url).searchParams.get("page")??"0";
+  const url=new URL(req.url),view=url.searchParams.get("view");
+  if(view==="lifecycle"||view==="outstanding"){
+   if(view==="outstanding"&&!owner)throw new ProcurementError("FORBIDDEN_PROCUREMENT",403);
+   const args={t:common.p_tenant,b:common.p_branch,a:common.p_actor};
+   const result=view==="lifecycle"?await db.rpc("rw_procurement_lifecycle_read_candidate",args):await db.rpc("rw_ap_outstanding_candidate",args);
+   check(result.error);if(!result.data||result.data.checkoutEnabled!==false)throw new ProcurementError("PROCUREMENT_DATABASE_UNAVAILABLE",503);
+   return noCache(ok(result.data));
+  }
+  const pageText=url.searchParams.get("page")??"0";
   if(!/^\d{1,4}$/.test(pageText))throw new ProcurementInputError("INVALID_PAGE");
   const page=Number(pageText);const offset=page*10;
   const t=common.p_tenant,b=common.p_branch;
@@ -81,11 +89,15 @@ export async function POST(req:Request){
   const raw=await req.text();if(raw.length>65536)throw new ProcurementInputError("INVALID_PROCUREMENT_COMMAND");
   let input:unknown;try{input=JSON.parse(raw);}catch{throw new ProcurementInputError("INVALID_PROCUREMENT_COMMAND");}
   const c=parseProcurementCommand(input);
-  if(c.action!=="create_order"&&!owner)throw new ProcurementError("FORBIDDEN_PROCUREMENT",403);
+  if(!["create_order","create_requisition","convert_requisition"].includes(c.action)&&!owner)throw new ProcurementError("FORBIDDEN_PROCUREMENT",403);
   let result;
   switch(c.action){
    case "create_supplier":result=await db.rpc("rw_create_supplier_candidate",{...common,p_id:c.requestId,p_code:c.code,p_name:c.name});break;
    case "create_order":result=await db.rpc("rw_create_purchase_order_candidate",{...common,p_id:c.requestId,p_order_no:c.orderNo,p_supplier:c.supplierId,p_warehouse:c.warehouseId,p_lines:c.lines});break;
+   case "save_supplier_terms":result=await db.rpc("rw_supplier_terms_save_candidate",{t:common.p_tenant,b:common.p_branch,a:common.p_actor,s:c.supplierId,p_revision:c.revision,p_days:c.termDays});break;
+   case "create_requisition":result=await db.rpc("rw_requisition_create_candidate",{t:common.p_tenant,b:common.p_branch,a:common.p_actor,p_id:c.requestId,s:c.supplierId,w:c.warehouseId,p_revision:c.termsRevision,p_reason:c.reason,p_lines:c.lines});break;
+   case "approve_requisition":result=await db.rpc("rw_requisition_approve_candidate",{t:common.p_tenant,b:common.p_branch,a:common.p_actor,p_id:c.requisitionId});break;
+   case "convert_requisition":result=await db.rpc("rw_requisition_convert_candidate",{t:common.p_tenant,b:common.p_branch,a:common.p_actor,p_id:c.requisitionId,p_order:c.requestId,p_no:c.orderNo});break;
    case "approve_order":result=await db.rpc("rw_approve_purchase_order_candidate",{...common,p_order:c.orderId});break;
    case "receive_line":result=await db.rpc("rw_receive_approved_po_candidate",{...common,p_order:c.orderId,p_line:c.lineId,p_request:c.requestId,p_quantity:c.quantity});break;
   }

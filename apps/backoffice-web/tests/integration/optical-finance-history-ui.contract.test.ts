@@ -31,7 +31,11 @@ describe("CUSTOM Optical reports: presentation-only, normal packages unchanged",
   });
   it("preserves receipt reprinting and improves empty histories",()=>{
     const source=read("components/pos-preview/pos-receipts-workspace.tsx");
-    expect(source).toContain("useState(opticalMode)");
+    // Optical summary is now explicitly opened in a modal, not shown by default.
+    expect(source).toContain("const [opticalSummaryOpen, setOpticalSummaryOpen] = useState(false)");
+    expect(source).toContain("if (opticalMode) { setOpticalSummaryOpen(true); return; }");
+    expect(source).toContain("!opticalMode && summaryVisible");
+    expect(source).toContain("dialog.showModal()");
     expect(source).toContain("CUSTOM · OPTICAL RECEIPTS");
     expect(source).toContain("ไม่พบใบเสร็จตามวันที่หรือสถานะที่เลือก");
     expect(source).toContain("reprint");

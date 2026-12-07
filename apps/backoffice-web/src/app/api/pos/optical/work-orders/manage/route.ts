@@ -35,7 +35,7 @@ export async function GET(request:Request){
    payments=p.data??[];
   }
   const response=ok({order,lines:lines??[],payments,financeReady,
-   canManage:financeReady});
+   canManage:financeReady&&scope.permissions.includes("sale:create")});
   response.headers.set("Cache-Control","private, no-store");return response;
  }catch(e){return errorResponse(e);}
 }

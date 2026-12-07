@@ -10,7 +10,7 @@ declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-00
  req uuid:='00000000-0000-0000-0000-000000000902';pay uuid:='00000000-0000-0000-0000-000000000903'; oid uuid; r jsonb; legacy record;
  lines jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000041","quantity":1,"unit":"carton","revision":"2026-11-29T00:00:00Z"}]';
 begin
- if has_function_privilege('authenticated','public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint)','EXECUTE') then raise exception 'RW_BROWSER_GRANTED';end if;
+ if has_function_privilege('authenticated','public.rw_canonical_create_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,text,jsonb)','EXECUTE') then raise exception 'RW_BROWSER_GRANTED';end if;
  begin perform public.rw_canonical_create_test(t,b,a,sh,req,lines,1);raise exception 'EXPECTED_FAILURE';
  exception when others then if sqlerrm<>'RW_QUOTE_TOTAL_MISMATCH' then raise;end if;end;
  begin perform public.rw_canonical_create_test(t,b,a,sh,req,replace(lines::text,'2026-11-29','2026-11-28')::jsonb,2400);raise exception 'EXPECTED_FAILURE';
@@ -45,7 +45,28 @@ begin
  then raise exception 'RW_ATOMIC_CHECKOUT_REPLAY';end if;
  if (select count(*) from public.payments where order_id=oid)<>1 or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>7
  then raise exception 'RW_ATOMIC_CHECKOUT_DUPLICATED';end if;
- if has_function_privilege('authenticated','public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint)','EXECUTE') then raise exception 'RW_BROWSER_GRANTED';end if;
+ if has_function_privilege('authenticated','public.rw_canonical_cash_checkout_test(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,jsonb)','EXECUTE') then raise exception 'RW_BROWSER_GRANTED';end if;
+ -- Explicit retail mode must not apply the wholesale threshold even at six pieces.
+ begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000905',lines,2400,2400,'retail');raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_QUOTE_TOTAL_MISMATCH' then raise;end if;end;
+ begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000905',lines,3000,2999,'retail');raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_PAYMENT_TOTAL_MISMATCH' then raise;end if;end;
+ if exists(select 1 from public.rw_canonical_test_quotes where request_key='rw-test:00000000-0000-0000-0000-000000000905')
+ or exists(select 1 from public.orders where request_id='rw-test:00000000-0000-0000-0000-000000000905')
+ or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>7 then raise exception 'RW_RETAIL_ROLLBACK_FAILED';end if;
+ r:=public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000905',lines,3000,3000,'retail');oid:=(r->>'order_id')::uuid;
+ if r->>'duplicate'<>'false' or (r->>'total_minor')::bigint<>3000 or (r->>'paid_minor')::bigint<>3000
+ or (r->>'cogs_snapshot_minor')::bigint<>1350 or (select count(*) from public.order_items where order_id=oid and quantity=6 and unit_price=5 and line_total=30)<>1
+ or (select count(*) from public.payments where order_id=oid and amount=30)<>1 then raise exception 'RW_RETAIL_CHECKOUT';end if;
+ if public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000905',lines,3000,3000,'retail')->>'duplicate'<>'true' then raise exception 'RW_RETAIL_REPLAY';end if;
+ begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000905',lines,3000,3000,'wholesale');raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'REQUEST_CONFLICT' then raise;end if;end;
+ begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000906',lines,2400,2400,null);raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_INVALID_CHECKOUT' then raise;end if;end;
+ begin perform public.rw_canonical_cash_checkout_test(t,b,a,sh,'00000000-0000-0000-0000-000000000906',lines,2400,2400,'wholesale');raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'INSUFFICIENT_STOCK' then raise;end if;end;
+ if (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>1
+ or (select count(*) from public.payments where order_id=oid)<>1 then raise exception 'RW_RETAIL_DOUBLE_OR_NEGATIVE_STOCK';end if;
 end $test$;
 rollback;
 select 'RW CANONICAL RPC SNAPSHOT INTEGRATION PASSED';

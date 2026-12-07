@@ -38,7 +38,7 @@ internal class HtmlReceiptRasterizer(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun render(html: String, paperWidthMm: Int): ByteArray {
+    fun render(html: String, paperWidthMm: Int, centered80: Boolean = false): ByteArray {
         if (html.isBlank()) throw NativePrintException("receipt_html_empty", false, "Receipt HTML is empty")
         val targetDots = if (paperWidthMm <= 58) 384 else 576
         // Capture at the printer's native horizontal resolution. The previous 2x
@@ -264,15 +264,26 @@ internal class HtmlReceiptRasterizer(context: Context) {
             if (!hasMeaningfulDarkPixels(cropped)) {
                 throw NativePrintException("receipt_html_render_blank", true, "HTML receipt rendered a blank bitmap")
             }
-            val scaledHeight = max(1, (cropped.height.toDouble() * targetDots / cropped.width).roundToInt())
-            val scaled = if (cropped.width == targetDots) cropped else Bitmap.createScaledBitmap(cropped, targetDots, scaledHeight, true)
+            val inkWidth = centeredInkWidth(targetDots, centered80 && paperWidthMm == 80)
+            val scaledHeight = max(1, (cropped.height.toDouble() * inkWidth / cropped.width).roundToInt())
+            if (scaledHeight > MAX_RENDER_HEIGHT_PX) {
+                if (cropped !== source) cropped.recycle()
+                throw NativePrintException("receipt_html_render_too_tall", false, "Scaled receipt exceeds render limit")
+            }
+            val scaled = if (cropped.width == inkWidth) cropped else Bitmap.createScaledBitmap(cropped, inkWidth, scaledHeight, true)
+            val output = if (inkWidth == targetDots) scaled else
+                Bitmap.createBitmap(targetDots, scaledHeight, Bitmap.Config.ARGB_8888).also { bitmap ->
+                    bitmap.eraseColor(Color.WHITE)
+                    Canvas(bitmap).drawBitmap(scaled, ((targetDots - inkWidth) / 2).toFloat(), 0f, null)
+                }
             try {
-                bitmapToEscPosRaster(scaled).also { bytes ->
+                bitmapToEscPosRaster(output).also { bytes ->
                     if (isRasterOutputTooSmallForTest(bytes.size)) {
                         throw NativePrintException("receipt_html_render_blank", true, "HTML receipt raster output was too small")
                     }
                 }
             } finally {
+                if (output !== scaled) output.recycle()
                 if (scaled !== cropped) scaled.recycle()
                 if (cropped !== source) cropped.recycle()
             }
@@ -472,6 +483,11 @@ internal class HtmlReceiptRasterizer(context: Context) {
         const val PDF_RENDER_DPI = 203
         const val MAX_RECEIPT_MEDIA_HEIGHT_MILS = 48_000
         const val MIN_RECEIPT_MEDIA_HEIGHT_MILS = 4_000
+
+        // 576-dot head is 72mm at 203dpi. Leave a symmetric 8-dot (~1mm)
+        // safety margin inside the printhead; physical roll margins are hardware.
+        internal fun centeredInkWidth(targetDots: Int, centered: Boolean): Int =
+            if (centered && targetDots == 576) 560 else targetDots
 
         fun usableRenderHeightForTest(measuredHeight: Int, contentHeight: Int, scale: Float): Int {
             return max(measuredHeight, (contentHeight * scale).roundToInt())

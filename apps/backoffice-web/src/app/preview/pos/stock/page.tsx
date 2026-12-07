@@ -3,6 +3,9 @@ import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { RwBulkCatalogEntry } from "@/components/pos-preview/rw-bulk-catalog-entry";
+import { RwMobileCountQr } from "@/components/pos-preview/rw-mobile-count-qr";
+import { RwBranchStockAdjustment } from "@/components/pos-preview/rw-branch-stock-adjustment";
+import { mobileCountScopeAllowed } from "@/lib/retail-wholesale/mobile-count-policy";
 import { RwWarehouseLockedWorkspace } from "@/components/pos-preview/rw-warehouse-locked-workspace";
 import type { BranchRole } from "@pos/shared-types";
 import { PosBackButton } from "@/components/pos-preview/pos-back-button";
@@ -165,6 +168,12 @@ export default async function PosStockPage({
   });
   const lang = await getCurrentLanguage();
   const th = lang === "th";
+  const initialParams=(await searchParams)??{};
+  const mobileCount=initialParams.view==="mobile-count";
+  const mobileEnabled=process.env.RW_MOBILE_COUNT_ENABLED==="true";
+  if(mobileCount&&!mobileCountScopeAllowed({requestedBranch:initialParams.branch_id,sessionBranch:scope.session.branch_id,role:scope.session.role,mode:customStockMode,enabled:mobileEnabled})){
+    return <main className="mx-auto max-w-lg space-y-3 p-4"><h2 className="text-lg font-bold">{th?"ไม่มีสิทธิ์ตรวจนับสาขานี้":"Branch count access denied"}</h2><Link href="/preview/pos/more">{th?"กลับเมนู":"Back to menu"}</Link></main>;
+  }
 
   let totalProducts = 0;
   let lowStockCount = 0;
@@ -189,8 +198,8 @@ export default async function PosStockPage({
   let rwBranchStockEnabled = false;
 
   try {
-    const resolvedSearchParams = (await searchParams) ?? {};
-    warehouseView = retailWholesale && resolvedSearchParams.stock_scope === "warehouse";
+    const resolvedSearchParams = initialParams;
+    warehouseView = retailWholesale && !mobileCount && resolvedSearchParams.stock_scope === "warehouse";
     bulkView = retailWholesale && !warehouseView && resolvedSearchParams.view === "bulk-add";
     const cookieStore = await cookies();
     const cookieFallback = readBoolCookie(cookieStore.get(POS_ALLOW_NEGATIVE_STOCK_COOKIE)?.value);
@@ -277,7 +286,7 @@ export default async function PosStockPage({
       const manage=canManageCatalog&&selectedBranchId===auth.branchId&&(!requestedBranchId||requestedBranchId===selectedBranchId);
       // A branch change remounts the draft; never carry rows or new categories to another branch.
       const bulkBranchOptions=allBranches.filter(branch=>(membershipRows??[]).some(row=>row.branch_id===branch.id&&(row.role==="owner"||row.role==="manager")));
-      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
+      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} batchEnabled={manage&&rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
     }
     // The inactive warehouse workspace has no branch stock query or branch totals.
     let liveWarehouseGate:{stage:string;master_data_enabled:boolean;purchasing_enabled:boolean;goods_receipt_enabled:boolean;transfer_draft_enabled:boolean}|null=null;
@@ -617,10 +626,20 @@ export default async function PosStockPage({
     }));
   }
 
+  if(mobileCount){
+    const enabled=rwBranchStockEnabled&&!rwDataWarning&&canManageCatalog&&selectedBranchId===scope.session.branch_id;
+    return <main className="mx-auto min-h-0 w-full max-w-lg space-y-4 overflow-y-auto p-4">
+      <Link href="/preview/pos/stock" className="inline-flex min-h-11 items-center rounded-lg border px-3 text-sm">{th?"กลับจัดการสินค้า":"Back to inventory"}</Link>
+      <header className="rounded-xl border border-blue-200 bg-blue-50 p-4"><h2 className="text-xl font-extrabold">{th?"ตรวจนับสต๊อกสินค้า":"Mobile stock count"}</h2><p className="mt-2 text-sm">{selectedBranchName}</p></header>
+      {!enabled&&<p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">{th?"ยังไม่สามารถตรวจนับได้ หรือข้อมูลสินค้ายังไม่ครบ":"Count is unavailable or inventory data is incomplete."}</p>}
+      {enabled&&<RwBranchStockAdjustment key={selectedBranchId} th={th} branchId={selectedBranchId} products={productsForTable} enabled={enabled} mobile/>}
+    </main>;
+  }
+
   return (
     <section className={retailWholesale ? "rw-stock-layout flex h-full min-h-0 w-full flex-col overflow-y-auto bg-white" : "pos-section-card w-full self-start overflow-hidden rounded-2xl border border-slate-300 bg-white"}>
       <div className="border-b border-slate-200 bg-[linear-gradient(130deg,#f8fbff_0%,#f2f7ff_34%,#fff7ed_100%)] px-4 py-3 lg:px-6 lg:py-4">
-        <div className="grid gap-3 lg:grid-cols-[minmax(260px,1fr)_minmax(360px,520px)_auto] lg:items-start">
+        <div className={retailWholesale?"grid min-w-0 grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,420px)] md:items-start":"grid gap-3 lg:grid-cols-[minmax(260px,1fr)_minmax(360px,520px)_auto] lg:items-start"}>
           <div>
             <PosBackButton lang={lang} href="/preview/pos/more" label={lang === "th" ? "กลับเมนูเพิ่มเติม" : "Back to More"} className="mb-3" />
             <h2 className="mt-1 text-xl font-extrabold text-slate-900 lg:text-2xl">
@@ -642,7 +661,7 @@ export default async function PosStockPage({
             {branchScopeWarning ? <p className="mt-1 text-xs font-semibold text-amber-700">{branchScopeWarning}</p> : null}
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className={retailWholesale?"rw-stock-header-actions flex min-w-0 flex-wrap items-center justify-start gap-2 md:col-span-2 md:justify-end":"flex flex-wrap items-center justify-end gap-2"}>
             <details className="group relative">
               <summary className="inline-flex min-h-10 cursor-pointer list-none items-center rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 shadow-sm transition hover:bg-slate-50">
                 <span className="group-open:hidden">{th ? "แสดงสรุป" : "Show Summary"}</span>
@@ -659,6 +678,7 @@ export default async function PosStockPage({
                 </div>
               </div>
             </details>
+            {!warehouseView&&retailWholesale&&canManageCatalog&&<RwMobileCountQr branchId={selectedBranchId} branchName={selectedBranchName} th={th} unavailableReason={selectedBranchId!==scope.session.branch_id?(th?"เลือกสาขาที่เข้าสู่ระบบอยู่":"Select your signed-in branch"):rwDataWarning?(th?"ข้อมูลสินค้าไม่ครบ กรุณาลองใหม่":"Product data incomplete. Retry."):!mobileEnabled?(th?"ระบบจัดการสต๊อกผ่านมือถือยังไม่เปิดใช้งาน":"Mobile stock management is not enabled yet"):!rwBranchStockEnabled?(th?"สาขานี้ยังไม่ผ่านเงื่อนไขเปิดใช้การปรับสต๊อก":"Stock adjustment is unavailable for this branch"):undefined}/>}
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}</Link>}
             {!warehouseView ? retailWholesale ? <RwProductPopup th={th} branchId={selectedBranchId} categories={categoryList} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
               th={th}
@@ -702,6 +722,7 @@ export default async function PosStockPage({
             retailWholesale={retailWholesale}
             rwAtomicUat={rwAtomicUat}
             rwCatalogEnabled={rwCatalogEnabled}
+            rwBatchEnabled={rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"}
             rwDataIncomplete={!!rwDataWarning}
             rwBranchStockEnabled={rwBranchStockEnabled&&!rwDataWarning}
              rwReferenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"}

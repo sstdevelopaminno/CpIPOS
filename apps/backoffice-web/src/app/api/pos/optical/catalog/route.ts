@@ -8,7 +8,7 @@ import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 import { requireOpticalRetailEntitlement } from "@/lib/server/optical-entitlement";
 import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
 import { collectPagedShiftRows } from "@/lib/pos-shift-query-pagination";
-import {getOpticalBranchScope,verifyOpticalBranch} from "@/lib/server/optical-stock-branch-scope";
+import {getOpticalBranchScope,getOpticalManageBranchScope,verifyOpticalBranch} from "@/lib/server/optical-stock-branch-scope";
 
 /**
  * Optical-specific catalog writes only. Stock quantities / inventory movements
@@ -76,6 +76,7 @@ async function context(request:Request,requestedBranchId?:string|null) {
   if(role!=="owner"&&role!=="manager") {
     throw new PosGuardError("optical_catalog_role_forbidden","Only an owner or manager can change Optical products.",403);
   }
+  verifyOpticalBranch(branchId,await getOpticalManageBranchScope(scope,branches));
   const currency=await getTenantPosCurrencyCode(scope.session.tenant_id);
   return {scope,branchId,currency,db:getSupabaseServiceClient()};
 }
@@ -106,7 +107,7 @@ function isOpticalProduct(product:{category?:string|null;metadata?:Record<string
 async function findProduct(ctx:Awaited<ReturnType<typeof context>>,id:string) {
   if(!/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(id))return null;
   const {data,error}=await ctx.db.from("products")
-    .select("id,name,sku,price,category,sell_unit,metadata,stock_deduction_mode")
+    .select("id,name,sku,price,category,sell_unit,metadata,stock_deduction_mode,updated_at")
     .eq("id",id).eq("tenant_id",ctx.scope.session.tenant_id)
     .eq("branch_id",ctx.branchId)
     .is("deleted_at",null).maybeSingle();
@@ -157,11 +158,82 @@ export async function POST(request:Request){
 }
 export async function PATCH(request:Request){
   try{
-    const body=await request.json().catch(()=>null) as {id?:string;item?:ProductInput;branch_id?:string}|null;
+    const body=await request.json().catch(()=>null) as {id?:string;item?:ProductInput;branch_id?:string;edit_fields?:string;expected_product_at?:string;expected_bin_at?:string;reason?:string}|null;
     const ctx=await context(request,body?.branch_id);
     const product=await findProduct(ctx,String(body?.id??""));
     if(!product)return response("optical_catalog_not_found","ไม่พบสินค้า Optical ในสาขานี้",404);
     if(!body?.item)return response("optical_catalog_invalid","ข้อมูลสินค้าไม่ครบ",422);
+    if(body.edit_fields==="specification"){
+      if(process.env.OPTICAL_ATOMIC_PRICE_EDIT_ENABLED!=="true"||ctx.currency!=="LAK")
+        return response("optical_spec_not_released","Atomic specification editing is not enabled.",403);
+      const keys=["unit","brand","model","color","frame_size","lens_name","lens_index","lens_sph","lens_cyl","lens_axis"];
+      const reason=typeof body.reason==="string"?body.reason.trim():"";
+      const version=(v:unknown)=>typeof v==="string"&&v.length<=64&&Number.isFinite(Date.parse(v));
+      if(Object.keys(body.item).some(k=>!keys.includes(k))||keys.some(k=>!Object.prototype.hasOwnProperty.call(body.item,k))||
+        !version(body.expected_product_at)||!version(body.expected_bin_at)||reason.length<3||reason.length>300)
+        return response("optical_spec_invalid","Invalid specification, reason or stock versions.",422);
+      const item=parseItem({...body.item,name:product.name,sku:product.sku,kind:product.metadata?.optical_kind,price:product.price},ctx.currency);
+      const {unit,brand,model,color,frame_size,lens_name,lens_index,lens_sph,lens_cyl,lens_axis}=item;
+      const {data,error}=await ctx.db.rpc("optical_edit_linked_specification_v1",{
+        p_tenant_id:ctx.scope.session.tenant_id,p_branch_id:ctx.branchId,p_actor:ctx.scope.session.user_id,p_product_id:product.id,
+        p_expected_product_at:body.expected_product_at!,p_expected_bin_at:body.expected_bin_at!,
+        p_fields:{unit,brand,model,color,frame_size,lens_name,lens_index,lens_sph,lens_cyl,lens_axis},p_reason:reason});
+      if(error){
+        const msg=error.message??"";
+        if(msg.includes("FORBIDDEN"))return response("optical_spec_forbidden","Store owner or manager permission required.",403);
+        if(msg.includes("OPTICAL_SPEC_UNIT_HISTORY"))return response("optical_spec_unit_history","Cannot change unit for stock or a SKU with transaction history.",409);
+        if(msg.includes("CONFLICT"))return response("optical_spec_conflict","Stock or bill changed. Refresh first.",409);
+        if(msg.includes("OPTICAL_SPEC_INVALID"))return response("optical_spec_invalid","Invalid specification.",422);
+        return response("optical_spec_unavailable","Specification change not confirmed. Refresh before retrying.",503);
+      }
+      if(data!==true)return response("optical_spec_unavailable","Specification change not confirmed.",503);
+      return NextResponse.json({data:{updated:true},error:null});
+    }
+    if(body.edit_fields==="price"){
+      if(process.env.OPTICAL_ATOMIC_PRICE_EDIT_ENABLED!=="true"||ctx.currency!=="LAK")
+        return response("optical_price_not_released","Atomic price editing is not enabled.",403);
+      const price=body.item.price,reason=typeof body.reason==="string"?body.reason.trim():"";
+      const version=(v:unknown)=>typeof v==="string"&&v.length<=64&&Number.isFinite(Date.parse(v));
+      if(Object.keys(body.item).some(k=>k!=="price")||typeof price!=="number"||!Number.isSafeInteger(price)||price<0||price>999999999||
+        !version(body.expected_product_at)||!version(body.expected_bin_at)||reason.length<3||reason.length>300)
+        return response("optical_price_invalid","Enter an integer LAK price, reason and current stock versions.",422);
+      const {data,error}=await ctx.db.rpc("optical_edit_linked_price_v1",{
+        p_tenant_id:ctx.scope.session.tenant_id,p_branch_id:ctx.branchId,p_actor:ctx.scope.session.user_id,
+        p_product_id:product.id,p_expected_product_at:body.expected_product_at!,p_expected_bin_at:body.expected_bin_at!,
+        p_price:price,p_reason:reason});
+      if(error){
+        const msg=error.message??"";
+        if(msg.includes("OPTICAL_PRICE_FORBIDDEN"))return response("optical_price_forbidden","Store owner or manager permission required.",403);
+        if(msg.includes("OPTICAL_PRICE_CONFLICT"))return response("optical_price_conflict","Stock or bill changed. Refresh and reconcile reservations before editing.",409);
+        return response("optical_price_unavailable","Price change not confirmed. Refresh before retrying.",503);
+      }
+      if(data!==true)return response("optical_price_unavailable","Price change not confirmed. Refresh before retrying.",503);
+      return NextResponse.json({data:{updated:true},error:null});
+    }
+    // Explicit general-field edit: never reconstruct authoritative bin fields
+    // from a disabled or stale client form.
+    if(body.edit_fields==="general"){
+      if(body.expected_product_at!==product.updated_at)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
+      const input=body.item;
+      if(Object.keys(input).some(k=>!["name","sku","note"].includes(k)))
+        return response("optical_catalog_invalid","Only general details can be edited here.",422);
+      const name=safe(input.name,180),sku=safe(input.sku,90),note=safe(input.note,500);
+      if(!name||!sku||!/^([^\s,;()]){1,90}$/.test(sku))
+        return response("optical_catalog_required","ชื่อสินค้า และ SKU / บาร์โค้ด จำเป็นต้องกรอก",422);
+      if(await skuTaken(ctx,[sku],product.id))
+        return response("optical_catalog_sku_duplicate","SKU / บาร์โค้ด ซ้ำภายในสาขา",409);
+      const metadata=product.metadata&&typeof product.metadata==="object"?product.metadata:{};
+      const query=ctx.db.from("products").update({name,sku,
+        metadata:{...metadata,optical_note:note},updated_at:new Date().toISOString()})
+        .eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id)
+        .eq("branch_id",ctx.branchId).is("deleted_at",null);
+      const result=await (product.updated_at?query.eq("updated_at",product.updated_at):query.is("updated_at",null)).select("id").maybeSingle();
+      if(result.error)return response(result.error.code==="23505"?"optical_catalog_sku_duplicate":"optical_catalog_update_failed","แก้ไขสินค้าไม่สำเร็จ",result.error.code==="23505"?409:503);
+      if(!result.data)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
+      await audit(ctx,"optical_catalog_general_updated",[product.id]);
+      return NextResponse.json({data:{updated:true},error:null});
+    }
+    if(body.edit_fields!==undefined)return response("optical_catalog_invalid","Unknown edit scope.",422);
     const item=parseItem(body.item,ctx.currency);
     if(await skuTaken(ctx,[item.sku],product.id))
       return response("optical_catalog_sku_duplicate","SKU / บาร์โค้ด ซ้ำภายในสาขา",409);
@@ -170,24 +242,10 @@ export async function PATCH(request:Request){
       .eq("tenant_id",ctx.scope.session.tenant_id)
       .eq("branch_id",ctx.branchId).eq("product_id",product.id).maybeSingle();
     if(binError)return response("optical_catalog_inventory_check_failed","ตรวจสอบสต๊อกสินค้าไม่สำเร็จ",503);
-    if(bin && (bin.kind!==item.kind || Number(bin.unit_price)!==item.price)) {
-      return response("optical_catalog_inventory_linked",
-        "สินค้านี้เชื่อมสต๊อก Optical แล้ว การเปลี่ยนราคา/ประเภทต้องผ่านระบบปรับสต๊อกที่ตรวจสอบได้",409);
-    }
+    if(bin&&(bin.kind!==item.kind||Number(bin.unit_price)!==item.price))return response("optical_catalog_inventory_linked","Use the atomic price or specification editor for this product.",409);
+    if(bin)return response("optical_catalog_stock_linked","Use scoped general or atomic linked edits for this product.",409);
     const metadata=product.metadata && typeof product.metadata==="object"?product.metadata:{};
-    // Optical stock bins are authoritative. Never silently rewrite a linked
-    // brand, model, color, size or prescription from a legacy product mutation.
-    if(bin && (String(bin.brand??"")!==item.brand ||
-      (bin.kind==="frame" && (String(bin.model??"")!==item.model ||
-        String(bin.color??"")!==item.color || String(bin.frame_size??"")!==item.frame_size)) ||
-      (bin.kind==="lens" && (String(bin.model??"")!==item.lens_name ||
-        String(bin.lens_index??"")!==item.lens_index ||
-        (bin.lens_sph??null)!==item.lens_sph ||
-        (bin.lens_cyl??null)!==item.lens_cyl)))) {
-      return response("optical_catalog_stock_linked",
-        "สินค้าที่เชื่อมสต๊อก Optical แล้วต้องแก้ข้อมูลรุ่น/ค่าสายตาผ่านการตรวจสอบสต๊อก",409);
-    }
-    const {error}=await ctx.db.from("products").update({
+    const updateQuery=ctx.db.from("products").update({
       name:item.name,sku:item.sku,category:item.category,price:item.price,sell_unit:item.unit,
       metadata:{...metadata,business_mode:"optical_retail",optical_kind:item.kind,
         optical_note:item.note,optical_brand:item.brand,optical_model:item.model,
@@ -198,8 +256,10 @@ export async function PATCH(request:Request){
       updated_at:new Date().toISOString()
     }).eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id)
       .eq("branch_id",ctx.branchId).is("deleted_at",null);
+    const {data:updated,error}=await (product.updated_at?updateQuery.eq("updated_at",product.updated_at):updateQuery.is("updated_at",null)).select("id").maybeSingle();
     if(error)return response(error.code==="23505"?"optical_catalog_sku_duplicate":"optical_catalog_update_failed",
       error.code==="23505"?"SKU / บาร์โค้ด ซ้ำภายในสาขา":"แก้ไขสินค้าไม่สำเร็จ",error.code==="23505"?409:500);
+    if(!updated)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
     await audit(ctx,"optical_catalog_updated",[product.id]);
     return NextResponse.json({data:{updated:true},error:null});
   }catch(error){return catchError(error);}
@@ -216,7 +276,7 @@ export async function PUT(request:Request){
     if(!product)return response("optical_catalog_not_found","ไม่พบสินค้า Optical ในสาขานี้",404);
     const archived=body.action==="archive";
     const metadata=product.metadata && typeof product.metadata==="object"?product.metadata:{};
-    const {error}=await ctx.db.from("products").update({
+    const archiveQuery=ctx.db.from("products").update({
       is_active:!archived,
       metadata:{
         ...metadata,
@@ -226,6 +286,8 @@ export async function PUT(request:Request){
       updated_at:new Date().toISOString()
     }).eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id)
       .eq("branch_id",ctx.branchId).is("deleted_at",null);
+    const {data:changed,error}=await (product.updated_at?archiveQuery.eq("updated_at",product.updated_at):archiveQuery.is("updated_at",null)).select("id").maybeSingle();
+    if(!changed&&!error)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
     if(error)return response("optical_catalog_visibility_failed","เปลี่ยนสถานะการจำหน่ายไม่สำเร็จ",503);
     await audit(ctx,archived?"optical_catalog_sale_archived":"optical_catalog_sale_restored",[product.id]);
     return NextResponse.json({data:{archived},error:null});
@@ -234,10 +296,11 @@ export async function PUT(request:Request){
 
 export async function DELETE(request:Request){
   try{
-    const body=await request.json().catch(()=>null) as {id?:string;branch_id?:string}|null;
+    const body=await request.json().catch(()=>null) as {id?:string;branch_id?:string;expected_product_at?:string|null;archive_if_referenced?:boolean}|null;
     const ctx=await context(request,body?.branch_id);
     const product=await findProduct(ctx,String(body?.id??""));
     if(!product)return response("optical_catalog_not_found","ไม่พบสินค้า Optical ในสาขานี้",404);
+    if(body?.archive_if_referenced===true&&body.expected_product_at!==product.updated_at)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
     // Deleting an inventory-linked SKU could break outstanding reservations,
     // receipts or legacy recipes: require a separate stock cutover instead.
     const refs=await Promise.all([
@@ -246,16 +309,33 @@ export async function DELETE(request:Request){
       ctx.db.from("recipes").select("product_id").eq("tenant_id",ctx.scope.session.tenant_id)
         .eq("branch_id",ctx.branchId).eq("product_id",product.id).limit(1),
       ctx.db.from("optical_work_order_lines").select("id").eq("tenant_id",ctx.scope.session.tenant_id)
+        .eq("branch_id",ctx.branchId).eq("product_id",product.id).limit(1),
+      ctx.db.from("order_items").select("id").eq("tenant_id",ctx.scope.session.tenant_id)
+        .eq("branch_id",ctx.branchId).eq("product_id",product.id).limit(1),
+      ctx.db.from("optical_stock_adjustments").select("id").eq("tenant_id",ctx.scope.session.tenant_id)
+        .eq("branch_id",ctx.branchId).eq("product_id",product.id).limit(1),
+      ctx.db.from("optical_pos_sale_stock_ledger").select("id").eq("tenant_id",ctx.scope.session.tenant_id)
         .eq("branch_id",ctx.branchId).eq("product_id",product.id).limit(1)
     ]);
     if(refs.some(r=>r.error))return response("optical_catalog_reference_check_failed","ตรวจสอบรายการอ้างอิงไม่สำเร็จ",503);
-    if(refs.some(r=>(r.data??[]).length>0))return response("optical_catalog_in_use",
-      "สินค้านี้ยังมีข้อมูลสต๊อก สูตร หรือใบสั่งงานอ้างอิง กรุณาติดต่อผู้จัดการเพื่อตรวจสอบก่อนลบ",409);
-    const {error}=await ctx.db.from("products").update({
-      is_active:false,deleted_at:new Date().toISOString(),
+    if(refs.some(r=>(r.data??[]).length>0)){
+      if(body?.archive_if_referenced!==true)return response("optical_catalog_in_use","สินค้านี้มีข้อมูลอ้างอิง ให้ใช้การเก็บประวัติแทน",409);
+      const now=new Date().toISOString();
+      const q=ctx.db.from("products").update({is_active:false,updated_at:now,metadata:{...product.metadata,optical_sale_archived_at:now,optical_sale_archived_by:ctx.scope.session.user_id}})
+        .eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id).eq("branch_id",ctx.branchId).is("deleted_at",null);
+      const {data,error}=await (product.updated_at?q.eq("updated_at",product.updated_at):q.is("updated_at",null)).select("id").maybeSingle();
+      if(error)return response("optical_catalog_visibility_failed","ไม่สามารถนำสินค้าออกจากหน้าขายได้",503);
+      if(!data)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
+      await audit(ctx,"optical_catalog_sale_archived",[product.id]);
+      return NextResponse.json({data:{deleted:false,archived:true},error:null});
+    }
+    const deleteQuery=ctx.db.from("products").update({
+      is_active:false,deleted_at:new Date().toISOString(),updated_at:new Date().toISOString(),
       deleted_by:ctx.scope.session.user_id,delete_reason:"optical_catalog_soft_delete"
     }).eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id)
       .eq("branch_id",ctx.branchId).is("deleted_at",null);
+    const {data:deleted,error}=await (product.updated_at?deleteQuery.eq("updated_at",product.updated_at):deleteQuery.is("updated_at",null)).select("id").maybeSingle();
+    if(!deleted&&!error)return response("optical_catalog_changed","สินค้าเปลี่ยนแปลงแล้ว กรุณาโหลดข้อมูลใหม่",409);
     if(error)return response("optical_catalog_delete_failed","ไม่สามารถลบสินค้าได้",500);
     await audit(ctx,"optical_catalog_soft_deleted",[product.id]);
     return NextResponse.json({data:{deleted:true},error:null});

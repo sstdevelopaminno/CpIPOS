@@ -64,9 +64,19 @@ async function scope() {
   if(!owner&&!manager)throw new WarehouseError("FORBIDDEN_BRANCH",403);
   return {db,tenant:auth.tenantId,branch:auth.branchId,actor:auth.userId,owner};
 }
-export async function GET() {
+export async function GET(req?:Request) {
   try {
-    const {db,tenant,branch,owner}=await scope();
+    const {db,tenant,branch,actor,owner}=await scope();
+    const query=req?new URL(req.url).searchParams:null;
+    if(query?.get("view")==="advanced"){
+      if(!owner)throw new WarehouseError("FORBIDDEN_WAREHOUSE",403);
+      if([...query.keys()].some(k=>!["view","warehouseId","page"].includes(k)))throw new WarehouseError("INVALID_COMMAND");
+      const page=query.get("page")??"0";if(!/^\d{1,4}$/.test(page))throw new WarehouseError("INVALID_PAGE");
+      const w=query.get("warehouseId");
+      const result=await db.rpc("rw_warehouse_dashboard_candidate",{t:tenant,b:branch,a:actor,p_warehouse:w===null?null:uuid(w),p_page:Number(page)});
+      dbResult(result.error);if(!result.data||result.data.checkoutEnabled!==false||result.data.glPosted!==false)throw new WarehouseError("WAREHOUSE_DATABASE_UNAVAILABLE",503);
+      return nonCache(ok(result.data));
+    }
     let transferQuery=db.from("rw_warehouse_transfers").select("id,warehouse_id,destination_branch_id,status,created_at,rw_warehouse_transfer_lines(sku,quantity,received)").eq("tenant_id",tenant);
     if(!owner)transferQuery=transferQuery.eq("destination_branch_id",branch);
     const transfers=await transferQuery.order("created_at",{ascending:false}).limit(100);
@@ -95,6 +105,18 @@ export async function POST(req:Request) {
     let fn:string;
     let params:Record<string,unknown>;
     switch(action) {
+      case "prepare_count": {
+        const keys=["action","requestId","warehouseId","sku","countedQuantity","reason","expectedQuantity","expectedMinor","ledgerCount"];
+        if(Object.keys(body).length!==keys.length||keys.some(k=>!Object.hasOwn(body,k)))throw new WarehouseError("INVALID_COMMAND");
+        const n=integer(body.countedQuantity,0);if(n>999999999)throw new WarehouseError("INVALID_QUANTITY");
+        for(const k of ["expectedQuantity","expectedMinor","ledgerCount"]){const v=body[k];if(typeof v!=="string"||!/^(0|[1-9]\d{0,18})$/.test(v)||BigInt(v)>9223372036854775807n)throw new WarehouseError("INVALID_QUANTITY");}
+        fn="rw_warehouse_count_prepare_candidate";params={t:tenant,b:branch,a:actor,p_id:request,w:uuid(body.warehouseId),p_sku:clean(body.sku,40),p_count:n,p_reason:clean(body.reason,300),p_expected_qty:body.expectedQuantity,p_expected_minor:body.expectedMinor,p_expected_ledger:body.ledgerCount};break;
+      }
+      case "decide_count": {
+        const keys=["action","requestId","decision"];
+        if(Object.keys(body).length!==keys.length||keys.some(k=>!Object.hasOwn(body,k))||(body.decision!=="approve"&&body.decision!=="reject"))throw new WarehouseError("INVALID_COMMAND");
+        fn="rw_warehouse_count_decide_candidate";params={t:tenant,b:branch,a:actor,p_id:request,p_decision:body.decision};break;
+      }
       case "create_warehouse": {
         const result=await db.from("rw_warehouses").insert({tenant_id:tenant,id:request,code:clean(body.code,40),name:clean(body.name,120)}).select("id").single();
         dbResult(result.error);return nonCache(ok(result.data,201));

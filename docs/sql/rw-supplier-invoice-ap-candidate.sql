@@ -9,7 +9,7 @@ create table public.rw_supplier_invoices (
  terms text not null check(terms in ('cash','credit')),
  currency text not null check(currency='THB'),
  net_minor bigint not null check(net_minor between 1 and 99999999999999),
- tax_minor bigint not null default 0 check(tax_minor=0),
+ tax_minor bigint not null default 0 check(tax_minor>=0 and net_minor::numeric+tax_minor<=99999999999999),
  status text not null default 'matched_pending_finance' check(status='matched_pending_finance'),
  prepared_by uuid not null, request_snapshot jsonb not null, created_at timestamptz not null default now(),
  primary key(tenant_id,id), unique(tenant_id,supplier_id,invoice_no),
@@ -39,6 +39,28 @@ alter table public.rw_ap_payment_proposals enable row level security;
 revoke all on public.rw_supplier_invoices,public.rw_supplier_invoice_receipts,public.rw_ap_payment_proposals from public,anon,authenticated,service_role;
 grant select,insert on public.rw_supplier_invoices,public.rw_supplier_invoice_receipts,public.rw_ap_payment_proposals to service_role;
 
+-- Independent finance attestation of a synthetic supplier tax document.
+create table public.rw_input_vat_evidence_candidate(
+ tenant_id uuid not null,branch_id uuid not null,invoice_id uuid not null,supplier_id uuid not null,
+ invoice_no text not null,invoice_date date not null,net_minor bigint not null check(net_minor>0),tax_minor bigint not null check(tax_minor>0),
+ tax_document_ref text not null,reviewer uuid not null,created_at timestamptz not null default clock_timestamp(),
+ primary key(tenant_id,branch_id,invoice_id),unique(tenant_id,supplier_id,tax_document_ref),
+ foreign key(tenant_id,supplier_id) references public.rw_suppliers(tenant_id,id));
+alter table public.rw_input_vat_evidence_candidate enable row level security;
+revoke all on public.rw_input_vat_evidence_candidate from public,anon,authenticated,service_role;
+grant select,insert on public.rw_input_vat_evidence_candidate to service_role;
+create function public.rw_attest_input_vat_candidate(t uuid,b uuid,a uuid,i uuid,s uuid,n text,d date,p_net bigint,p_tax bigint,p_ref text)
+returns void language plpgsql security invoker set search_path=pg_catalog,public as $f$
+begin
+ if current_database()<>'rw_warehouse_test' or inet_server_addr() is null then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ perform public.finance_accounting_check_actor(t,b,a);
+ if i is null or s is null or n is null or length(btrim(n)) not between 1 and 90 or d is null or p_net is null or p_net not between 1 and 99999999999999 or p_tax is null or p_tax<=0 or p_tax<>round(p_net::numeric*700/10000) or p_net::numeric+p_tax>99999999999999 or p_ref is null or p_ref not like 'SYNTHETIC:%' or length(p_ref) not between 12 and 120 then raise exception 'VERIFIED_INPUT_VAT_REQUIRED';end if;
+ insert into public.rw_input_vat_evidence_candidate(tenant_id,branch_id,invoice_id,supplier_id,invoice_no,invoice_date,net_minor,tax_minor,tax_document_ref,reviewer)
+ values(t,b,i,s,btrim(n),d,p_net,p_tax,p_ref,a) on conflict(tenant_id,branch_id,invoice_id) do nothing;
+ if not exists(select 1 from public.rw_input_vat_evidence_candidate x where x.tenant_id=t and x.branch_id=b and x.invoice_id=i and x.supplier_id=s and x.invoice_no=btrim(n) and x.invoice_date=d and x.net_minor=p_net and x.tax_minor=p_tax and x.tax_document_ref=p_ref and x.reviewer=a) then raise exception 'REQUEST_CONFLICT';end if;
+end $f$;
+revoke all on function public.rw_attest_input_vat_candidate(uuid,uuid,uuid,uuid,uuid,text,date,bigint,bigint,text) from public,anon,authenticated,service_role;
+grant execute on function public.rw_attest_input_vat_candidate(uuid,uuid,uuid,uuid,uuid,text,date,bigint,bigint,text) to service_role;
 create function public.rw_match_supplier_invoice_candidate(
  p_tenant uuid,p_branch uuid,p_actor uuid,p_id uuid,p_order uuid,p_invoice_no text,p_invoice_date date,p_due_date date,
  p_terms text,p_evidence text,p_receipts uuid[],p_net_minor bigint,p_tax_minor bigint)
@@ -47,7 +69,7 @@ declare po public.rw_purchase_orders%rowtype; prior public.rw_supplier_invoices%
  signature jsonb; receipt_id uuid; receipt_row record; expected numeric:=0; normalized uuid[];
 begin
  perform public.rw_require_procurement_actor_candidate(p_tenant,p_branch,p_actor,true);
- if p_tax_minor is distinct from 0 then raise exception 'VERIFIED_INPUT_VAT_REQUIRED'; end if;
+ if p_tax_minor is null or p_tax_minor<0 or (p_tax_minor>0 and (current_database()<>'rw_warehouse_test' or not exists(select 1 from public.rw_input_vat_evidence_candidate v join public.rw_purchase_orders h on h.tenant_id=v.tenant_id and h.supplier_id=v.supplier_id where v.tenant_id=p_tenant and v.branch_id=p_branch and v.invoice_id=p_id and h.id=p_order and h.branch_id=p_branch and v.invoice_no=btrim(p_invoice_no) and v.invoice_date=p_invoice_date and v.net_minor=p_net_minor and v.tax_minor=p_tax_minor and v.reviewer<>p_actor))) then raise exception 'VERIFIED_INPUT_VAT_REQUIRED'; end if;
  if p_id is null or p_order is null or p_invoice_no is null or length(btrim(p_invoice_no)) not between 1 and 90
  or p_invoice_date is null or p_due_date is null or p_due_date<p_invoice_date
  or p_terms is null or p_terms not in ('cash','credit') or (p_terms='cash' and p_due_date<>p_invoice_date)
@@ -79,8 +101,8 @@ begin
   expected:=expected+receipt_row.cost_minor;
  end loop;
  if expected<>p_net_minor then raise exception 'INVOICE_AMOUNT_MISMATCH'; end if;
- insert into public.rw_supplier_invoices(tenant_id,id,branch_id,order_id,supplier_id,invoice_no,invoice_date,due_date,evidence_ref,terms,currency,net_minor,prepared_by,request_snapshot)
- values(p_tenant,p_id,p_branch,p_order,po.supplier_id,btrim(p_invoice_no),p_invoice_date,p_due_date,btrim(p_evidence),p_terms,'THB',p_net_minor,p_actor,signature);
+ insert into public.rw_supplier_invoices(tenant_id,id,branch_id,order_id,supplier_id,invoice_no,invoice_date,due_date,evidence_ref,terms,currency,net_minor,tax_minor,prepared_by,request_snapshot)
+ values(p_tenant,p_id,p_branch,p_order,po.supplier_id,btrim(p_invoice_no),p_invoice_date,p_due_date,btrim(p_evidence),p_terms,'THB',p_net_minor,p_tax_minor,p_actor,signature);
  insert into public.rw_supplier_invoice_receipts(tenant_id,invoice_id,receipt_request_id,quantity,net_minor)
  select p_tenant,p_id,r.request_id,r.quantity,r.cost_minor from public.rw_purchase_receipt_events r where r.tenant_id=p_tenant and r.request_id=any(normalized);
  return jsonb_build_object('id',p_id,'net_minor',p_net_minor,'status','matched_pending_finance');
@@ -106,7 +128,7 @@ begin
  return jsonb_build_object('id',prior.id,'status',prior.status);
  end if;
  select coalesce(sum(amount_minor),0) into reserved from public.rw_ap_payment_proposals where tenant_id=p_tenant and invoice_id=p_invoice;
- if reserved+p_amount>inv.net_minor then raise exception 'AP_OVERPAYMENT_PROPOSAL'; end if;
+ if reserved+p_amount>inv.net_minor+inv.tax_minor then raise exception 'AP_OVERPAYMENT_PROPOSAL'; end if;
  insert into public.rw_ap_payment_proposals(tenant_id,id,invoice_id,amount_minor,method,evidence_ref,prepared_by)
  values(p_tenant,p_id,p_invoice,p_amount,p_method,btrim(p_evidence),p_actor);
  return jsonb_build_object('id',p_id,'status','pending_finance');

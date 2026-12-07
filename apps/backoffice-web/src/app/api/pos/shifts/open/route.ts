@@ -331,7 +331,13 @@ export async function POST(request: Request) {
     });
 
     // A print failure must not turn a committed shift into a failed mutation.
-    const rwPrintStatus = !recyclingRequested && !opticalShift.enabled ? await (async () => {
+    const rwPrintStatus = opticalShift.enabled ? await (async()=>{
+      try{
+        const {tryOpticalShiftTransition}=await import("@/lib/printing/optical-shift-print-service");
+        const {opticalRuntimeFromHeader}=await import("@/lib/printing/optical-runtime-printer-binding");
+        return await tryOpticalShiftTransition({auth:{tenantId:sessionScope.tenantId,branchId:sessionScope.branchId,userId:sessionScope.userId,branchRole:sessionScope.role as "owner"|"manager"|"staff"|"accountant",platformRole:"tenant_user"},shiftId:createdShift.id,deviceCode:scope.session.device_code,runtime:opticalRuntimeFromHeader(request.headers.get("x-optical-print-runtime")),kind:"open",requestId:"auto-first",autoFirst:true});
+      }catch{return "unknown" as const;}
+    })() : !recyclingRequested && !opticalShift.enabled ? await (async () => {
       try {
         const { queueRwShiftTransition } = await import("@/lib/printing/routed-print-service");
         return await queueRwShiftTransition({auth:{tenantId:sessionScope.tenantId,branchId:sessionScope.branchId,userId:sessionScope.userId,branchRole:sessionScope.role as "owner"|"manager"|"staff"|"accountant",platformRole:"tenant_user"},shiftId:createdShift.id,runtimeDeviceCode:scope.session.device_code,session:scope.session,kind:"open",operator:scope.user.full_name,allowMain:true});

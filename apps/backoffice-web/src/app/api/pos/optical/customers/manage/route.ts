@@ -29,7 +29,7 @@ export async function GET(request:Request){
     .eq("tenant_id",scope.session.tenant_id).eq("branch_id",scope.session.branch_id).eq("customer_id",id)
     .order("examined_at",{ascending:false}).limit(40);
   if(historyError)return fail("exam_load_failed","Unable to load eye-exam history.",503);
-  const response=ok({customer,exams:exams??[],canArchive:["owner","manager"].includes(String(scope.session.role))});
+  const response=ok({customer,exams:exams??[],canEdit:scope.permissions.includes("sale:create"),canArchive:scope.permissions.includes("sale:create")&&["owner","manager"].includes(String(scope.session.role))});
   response.headers.set("Cache-Control","private, no-store");return response;
  }catch(e){return e instanceof Error&&e.message==="optical_denied"?fail("optical_denied","Optical mode not approved.",403):bad(e);}
 }

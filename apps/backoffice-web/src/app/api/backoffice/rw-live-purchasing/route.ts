@@ -73,6 +73,7 @@ export async function POST(req:Request){
     if(process.env.RW_LIVE_GOODS_RECEIPT_ENABLED!=="true")return nc(fail("RW_GR_NOT_ENABLED","Goods receipt disabled.",503));
     r=await db.rpc("rw_live_receive_po_v1",{...scope,p_order:c.orderId,p_line:c.lineId,p_request:c.requestId,p_quantity:c.quantity,p_evidence:c.evidenceRef});break;
   }
+  if(!r)return nc(fail("RW_INVALID_COMMAND","Unsupported live purchasing command.",422));
   if(r.error){const code=r.error.message?.split("\n")[0]??"";const allowed=new Set(["RW_MASTER_NOT_ENABLED","RW_PURCHASING_NOT_ENABLED","REQUEST_CONFLICT","SEPARATE_APPROVER_REQUIRED","RW_SKU_NOT_VERIFIED","RW_WAREHOUSE_NOT_FOUND","PURCHASE_ORDER_NOT_FOUND","SUPPLIER_NOT_FOUND","WAREHOUSE_NOT_FOUND","SKU_NOT_REGISTERED","INVALID_PURCHASE_LINE","INVALID_PURCHASE_ORDER","RW_MASTER_INVALID","RW_GR_NOT_ENABLED","RW_GR_EVIDENCE_REUSED","PURCHASE_OVER_RECEIPT","PURCHASE_LINE_NOT_FOUND","RW_GR_SOURCE_MISMATCH","INVALID_PURCHASE_RECEIPT"]);
    if(code==="FORBIDDEN_PROCUREMENT"||code==="RW_THB_REQUIRED")return nc(fail("RW_FORBIDDEN","Access denied.",403));
    if(allowed.has(code)||r.error.code==="23505")return nc(fail(r.error.code==="23505"?"DUPLICATE_RECORD":code,"Command rejected.",409));

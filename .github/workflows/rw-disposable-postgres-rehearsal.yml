@@ -1,0 +1,77 @@
+name: RW disposable PostgreSQL 17 integration rehearsal
+on:
+  push:
+    branches: [rw/production-migration-packaging-20261205]
+    paths:
+      - '.github/workflows/rw-disposable-postgres-rehearsal.yml'
+      - 'docs/sql/**'
+      - 'supabase/migrations/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rw-disposable-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  postgres-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: rw_warehouse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_warehouse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: rw_warehouse_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify ephemeral target and exact payloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = rw_warehouse_test
+          test "$(psql -X -Atc "select current_setting('server_version_num')::int/10000")" = 17
+          test "$(psql -X -Atc "select count(*) from pg_tables where schemaname='public'")" = 0
+          git rev-parse HEAD
+          cmp docs/sql/release/rw-checkout-foundation-install.sql supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql
+          cmp docs/sql/release/rw-checkout-cash-rpc-install.sql supabase/migrations/20261203162532_rw_checkout_cash_rpc_dormant.sql
+          sha256sum supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql supabase/migrations/20261203162532_rw_checkout_cash_rpc_dormant.sql
+          bash -n scripts/rehearse-rw-canonical-dormant-local.sh
+      - name: Run existing integrated synthetic PostgreSQL assertions
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS
+          bash docs/sql/tests/run-rw-warehouse-postgres.sh
+      - name: Check dormant payload rollback after integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          do $check$ begin
+            if current_database()<>'rw_warehouse_test' then raise exception 'WRONG_DB';end if;
+            if to_regclass('public.rw_checkout_release') is not null
+              or to_regclass('app.rw_cash_price_permits_v1') is not null
+              or to_regprocedure('public.rw_checkout_cash_v1(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,uuid,text)') is not null
+            then raise exception 'DORMANT_PAYLOAD_NOT_ROLLED_BACK';end if;
+          end $check$;
+          select 'RW_SYNTHETIC_PAYLOAD_ROLLBACK_VERIFIED';
+          SQL
+          echo 'Synthetic fixture only; no full Primary schema restore or production authorization.'

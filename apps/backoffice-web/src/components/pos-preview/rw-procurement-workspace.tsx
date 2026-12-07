@@ -2,6 +2,8 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {bahtToPositiveMinor,parseProcurementCommand} from "@/lib/retail-wholesale/procurement-command";
 import {parseLivePurchasingCommand} from "@/lib/retail-wholesale/live-purchasing-command";
+import {openWarehouseDocument} from "@/lib/retail-wholesale/warehouse-document-print";
+import {RwReceiptHistory} from "@/components/pos-preview/rw-receipt-history";
 type Supplier={id:string;code:string;name:string};
 type Line={id:string;sku:string;quantity:number;net_minor:number;received_quantity:number|null};
 type Order={id:string;order_no:string;supplier_name:string;warehouse_id:string;status:string;net_minor:number;canApprove:boolean;lines:Line[]};
@@ -16,6 +18,7 @@ export function RwProcurementWorkspace({th,live=false,mode="all",onChanged}:{th:
  const [warehouseCode,setWarehouseCode]=useState(""),[warehouseName,setWarehouseName]=useState(""),[skuWarehouse,setSkuWarehouse]=useState(""),[sku,setSku]=useState("");
  const tr=(a:string,b:string)=>th?a:b;
  const [data,setData]=useState<Data|null>(null),[page,setPage]=useState(0),[busy,setBusy]=useState(false);
+ const [receiptRevision,setReceiptRevision]=useState(0);
  const [error,setError]=useState(""),[notice,setNotice]=useState("");
  const [code,setCode]=useState(""),[name,setName]=useState(""),[orderNo,setOrderNo]=useState(""),[supplier,setSupplier]=useState(""),[warehouse,setWarehouse]=useState("");
  const [lines,setLines]=useState<DraftLine[]>([blank()]);
@@ -42,7 +45,7 @@ export function RwProcurementWorkspace({th,live=false,mode="all",onChanged}:{th:
    const action=pending.current.action;pending.current=null;setRetry(false);
    if(action==="create_supplier"){setCode("");setName("");}
    if(action==="create_order"){setOrderNo("");setLines([blank()]);}
-   if(action==="receive_line"){setQuantities({});setEvidence({});}
+   if(action==="receive_line"){setQuantities({});setEvidence({});setReceiptRevision(v=>v+1);}
    if(action==="create_warehouse"){setWarehouseCode("");setWarehouseName("");}
    if(action==="register_sku")setSku("");
    setNotice(live?(th?"บันทึกข้อมูลจริงสำเร็จ":"Saved live record"):(th?"บันทึกสำเร็จ (UAT)":"Saved (UAT)"));
@@ -56,6 +59,20 @@ export function RwProcurementWorkspace({th,live=false,mode="all",onChanged}:{th:
  function createOrder(){
   try{void send({action:"create_order",requestId:crypto.randomUUID(),orderNo,supplierId:supplier,warehouseId:warehouse,lines:lines.map(l=>({sku:l.sku,quantity:Number(l.quantity),unit_net_minor:bahtToPositiveMinor(l.price)}))});}
   catch(e){setError(e instanceof Error?e.message:"INVALID_PROCUREMENT_COMMAND");}
+ }
+ function printOrder(o:Order,receiptSummary=false){
+  if(!data)return;
+  try{
+   const warehouseLabel=data.warehouses.find(w=>w.id===o.warehouse_id);
+   openWarehouseDocument({
+    title:receiptSummary?tr("สรุปการรับสินค้าตามใบสั่งซื้อ","PO goods receipt summary"):tr("ใบสั่งซื้อ · สำเนาจากระบบ","Purchase order · system copy"),
+    identity:o.order_no+" · "+o.id,
+    fields:[[tr("ซัพพลายเออร์","Supplier"),o.supplier_name],[tr("คลังปลายทาง","Warehouse"),warehouseLabel?warehouseLabel.code+" · "+warehouseLabel.name:o.warehouse_id],[tr("รหัสสาขา","Branch ID"),data.branchId],[tr("สถานะ PO","PO status"),o.status==="approved"?tr("อนุมัติแล้ว","Approved"):o.status],[tr("พิมพ์เมื่อ","Printed at"),new Date().toLocaleString(th?"th-TH":"en-GB",{timeZone:"Asia/Bangkok"})],[tr("ยอดสุทธิก่อนภาษี","Net before VAT"),money(o.net_minor)]],
+    headers:[tr("ลำดับ","No."),"SKU",tr("จำนวนสั่ง","Ordered"),tr("รับแล้ว","Received"),tr("คงรับ","Outstanding"),tr("สุทธิก่อน VAT","Net before VAT")],
+    rows:o.lines.map((l,i)=>[String(i+1),l.sku,String(l.quantity),l.received_quantity===null?"—":String(l.received_quantity),l.received_quantity===null?"—":String(l.quantity-l.received_quantity),money(l.net_minor)]),
+    note:(live?"":"UAT · ")+(receiptSummary?tr("สรุปยอดรับสะสม ไม่ใช่ใบรับสินค้า GRN รายครั้งหรือใบกำกับภาษี","Cumulative receipt summary, not an individual GRN or tax invoice."):tr("สำเนาข้อมูล PO ตามสถานะปัจจุบัน ไม่ใช่หลักฐานชำระเงินหรือใบกำกับภาษี","Current PO status copy; not proof of payment or a tax invoice.")),printLabel:tr("พิมพ์","Print")
+   });
+  }catch{setError(tr("ไม่สามารถเปิดเอกสารพิมพ์ได้ กรุณาอนุญาตป๊อปอัป","Unable to open print document. Allow pop-ups."));}
  }
  return <section className="space-y-4 border-t border-slate-200 bg-slate-50 p-4" data-testid={live?"rw-procurement-live":"rw-procurement-uat"}>
   <header><h2 className="text-xl font-extrabold text-slate-900">{tr("จัดซื้อและซัพพลายเออร์","Purchasing & suppliers")}</h2>
@@ -107,15 +124,17 @@ export function RwProcurementWorkspace({th,live=false,mode="all",onChanged}:{th:
     {!data.orders.length&&<p className="text-sm text-slate-500">{tr("ยังไม่มีใบสั่งซื้อ","No purchase orders")}</p>}
     {data.orders.map(o=><article key={o.id} className="space-y-2 rounded-lg border p-3">
      <div className="flex flex-wrap items-center justify-between gap-2"><strong>{o.order_no} · {o.supplier_name}</strong><span>{money(o.net_minor)} · {o.status==="approved"?tr("อนุมัติแล้ว","Approved"):tr("ร่าง","Draft")}</span></div>
+     <div className="flex flex-wrap gap-2"><button type="button" className={field} onClick={()=>printOrder(o)}>{tr("พิมพ์ใบสั่งซื้อ A4","Print PO A4")}</button><button type="button" className={field} onClick={()=>printOrder(o,true)}>{tr("พิมพ์สรุปรับสินค้า","Print receipt summary")}</button></div>
      {mode!=="receive"&&o.canApprove&&<button type="button" className={primary} onClick={()=>void send({action:"approve_order",orderId:o.id})}>{tr("อนุมัติใบสั่งซื้อ","Approve PO")}</button>}
      {o.lines.map(l=><div className="flex flex-wrap items-center gap-2 border-t pt-2 text-sm" key={l.id}>
-      <span className="min-w-40 flex-1">{l.sku} · {l.received_quantity??0}/{l.quantity} · {money(l.net_minor)}</span>
+      <span className="min-w-40 flex-1">{l.sku} · {l.received_quantity??"—"}/{l.quantity} · {money(l.net_minor)}</span>
       {(mode==="all"||mode==="receive")&&(!live||data.receiptEnabled)&&data.owner&&o.status==="approved"&&l.received_quantity!==null&&l.received_quantity<l.quantity&&<form className="flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();void send({action:"receive_line",requestId:crypto.randomUUID(),orderId:o.id,lineId:l.id,quantity:Number(quantities[l.id]??"1"),...(live?{evidenceRef:evidence[l.id]??""}:{})});}}>
        <label className="flex items-center gap-1">{tr("รับ","Receive")}<input className={field+" w-24"} required type="number" min="1" max={l.quantity-l.received_quantity} step="1" value={quantities[l.id]??"1"} onChange={e=>setQuantities(old=>({...old,[l.id]:e.target.value}))}/></label>
        {live&&<label className="grid gap-1">{tr("เลขอ้างอิงใบส่งสินค้า/หลักฐาน","Delivery evidence reference")}<input className={field} required minLength={8} maxLength={120} value={evidence[l.id]??""} onChange={e=>setEvidence(old=>({...old,[l.id]:e.target.value}))}/></label>}
        <button className={primary} type="submit">{tr("รับเข้าคลัง","Receive to warehouse")}</button>
       </form>}
      </div>)}
+     {live&&<RwReceiptHistory orderId={o.id} th={th} revision={receiptRevision}/>}
     </article>)}
     <div className="flex flex-wrap gap-2"><button type="button" className={field} disabled={page===0} onClick={()=>setPage(p=>p-1)}>{tr("ก่อนหน้า","Previous")}</button><button type="button" className={field} disabled={!data.hasNext||page!==data.page} onClick={()=>setPage(p=>p+1)}>{tr("ถัดไป","Next")}</button><button type="button" className={field} onClick={()=>void refresh(page).catch(e=>setError(e instanceof Error?e.message:"PROCUREMENT_UNAVAILABLE"))}>{tr("รีเฟรช","Refresh")}</button></div>
     <p className="text-xs text-slate-500">{tr("แสดง PO ทีละ 10 ฉบับ · รายชื่อผู้จำหน่าย/คลังไม่เกิน 100 และ SKU 500 รายการ","10 POs per page · limits: 100 suppliers/warehouses, 500 SKUs")}</p>

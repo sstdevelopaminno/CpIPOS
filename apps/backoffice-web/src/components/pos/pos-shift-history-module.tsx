@@ -1,4 +1,7 @@
 "use client";
+import {useOpticalShiftReconciliation} from "@/lib/optical/use-shift-reconciliation";
+import {opticalPrintRuntimeHeaders} from "@/lib/printing/optical-runtime-printer-binding";
+import {wakeNativePrintAgent} from "@/lib/native-print-wake";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveShiftCycle, slotLabel, slotWindowLabel } from "@/lib/pos-shift-schedule";
@@ -740,7 +743,7 @@ const laoShiftLabels = {
   "allBranches": "ທຸກສາຂາ",
   "finishAndExit": "ສຳເລັດ",
   "printing": "ກຳລັງພິມ...",
-  "printReceipt": "ພິມໃບສະຫຼຸບ Bluetooth",
+  "printReceipt": "ພິມໃບສະຫຼຸບຜ່ານເຄື່ອງພິມທີ່ຕັ້ງໄວ້",
   "printRequiredHint": "ການພິມ Bluetooth ເປັນທາງເລືອກ",
   "printSuccessHint": "ພິມ Bluetooth ສຳເລັດ",
   "printPendingHint": "ກຳລັງກວດສອບສະຖານະເຄື່ອງພິມ...",
@@ -962,7 +965,10 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
   const hasClosingCashInput = closingCash.trim().length > 0;
   const closingCashAmount = Number(closingCash.trim() || "0");
   const closingCashIsValid = Number.isFinite(closingCashAmount) && closingCashAmount >= 0;
-  const closingCashExpected = Number((activeShiftOpeningCash + (activeShiftMetrics?.cash_total ?? 0)).toFixed(2));
+  const reconciliation=useOpticalShiftReconciliation(sessionShift?.id,opticalDaily&&modalKind==="close");
+  const opticalSnapshot=reconciliation.snapshot;
+  const expectedVerified=!opticalDaily||opticalSnapshot?.expected_cash!=null;
+  const closingCashExpected = opticalDaily?(opticalSnapshot?.expected_cash??0):Number((activeShiftOpeningCash + (activeShiftMetrics?.cash_total ?? 0)).toFixed(2));
   const closingCashVariance = closingCashIsValid ? Number((closingCashAmount - closingCashExpected).toFixed(2)) : 0;
   const cashFloatLabel = shiftCaption(lang, "ใส่เงินทอน", "Cash float");
   const cashVarianceLabel = shiftCaption(lang, "สถานะเงินสด", "Cash status");
@@ -1134,7 +1140,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
       window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const response = await fetch("/api/pos/shifts/open", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...opticalPrintRuntimeHeaders() },
         body: JSON.stringify({ opening_cash: parsed }),
         signal: controller.signal
       });
@@ -1142,7 +1148,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
       if (!response.ok) {
         throw new Error(body?.error?.message ?? "Open shift failed.");
       }
-      if(body?.data?.rw_shift_print_status==="queued")window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+      if(body?.data?.rw_shift_print_status==="queued"){ window.dispatchEvent(new Event("cpi-windows-print-agent-wake")); wakeNativePrintAgent(); }
       else if(body?.data?.rw_shift_print_status)window.alert(shiftCaption(lang,"เปิดกะสำเร็จ แต่ยังยืนยันการส่งใบเปิดกะไม่ได้ กรุณาตรวจเครื่องพิมพ์ก่อน","Shift opened. Print submission could not be confirmed; check the printer."));
       setMessage(text.shiftOpened);
       if (typeof window !== "undefined") {
@@ -1182,6 +1188,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
 
   async function closeShiftNow() {
     if (busy || !sessionShift?.id) return;
+    if(opticalDaily&&!expectedVerified){setError(shiftCaption(lang,"ยังตรวจสอบยอดกะไม่ได้ กรุณาตรวจสอบบิลค้างและโหลดข้อมูลใหม่","Shift reconciliation unavailable. Check pending bills and refresh."));return;}
     const parsed = Number(closingCash.trim() || "0");
     if (!closingCash.trim() || !Number.isFinite(parsed) || parsed < 0) {
       setError(text.invalidMoney);
@@ -1195,7 +1202,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
       window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const closeRes = await fetch("/api/pos/shifts/close", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...opticalPrintRuntimeHeaders() },
         body: JSON.stringify({ closing_cash: parsed })
       });
       const closeBody = (await closeRes.json().catch(() => null)) as CloseShiftResponse | null;
@@ -1210,6 +1217,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
               (shiftCaption(lang, "ยังมีบิลค้างอยู่ในหน้าขาย กรุณากลับไปชำระหรือยกเลิกบิลให้เรียบร้อยก่อนปิดกะ", "There are open bills in sales. Please pay or cancel them before closing this shift."))
           );
         }
+        if(opticalDaily)reconciliation.refresh();
         throw new Error(closeBody?.error?.message ?? "Close shift failed.");
       }
       setCloseRecoveryHref(null);
@@ -1225,7 +1233,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
       // Printing must not reopen the shift or change its accounting totals.
       if(closeBody.data.rw_shift_print_status==="queued"){
         setReceiptPrintStatus("printing");
-        window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+        { window.dispatchEvent(new Event("cpi-windows-print-agent-wake")); wakeNativePrintAgent(); }
       }else if(closeBody.data.rw_shift_print_status){
         setReceiptPrintStatus("failed");
         setReceiptPrintError(shiftCaption(lang,"ปิดกะสำเร็จ แต่ยังยืนยันงานพิมพ์ไม่ได้ กรุณาตรวจเครื่องก่อนพิมพ์ซ้ำ","Shift closed; print submission unconfirmed. Check the printer before reprinting."));
@@ -1384,7 +1392,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
       window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const response = await fetch(`/api/pos/shifts/${receiptToPrint.shift_id}/print`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...opticalPrintRuntimeHeaders() },
         body: JSON.stringify({
           request_id: mode === "auto_first" ? "auto-first-close" : crypto.randomUUID(),
           print_mode: mode,
@@ -1407,7 +1415,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
         }
         // Wake the Windows in-session agent immediately. Android keeps its own
         // adaptive 1/3/8/15/30-second claim loop and will pick up the same job.
-        window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+        { window.dispatchEvent(new Event("cpi-windows-print-agent-wake")); wakeNativePrintAgent(); }
         if (printedCount > 0 && unsettledCount === 0) {
           setReceiptPrinted(true);
           setReceiptPrintStatus("printed");
@@ -1437,6 +1445,21 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
 
   async function printSelectedShiftDetail58() {
     if (!selectedShift || printInFlightRef.current || busy) return;
+    if(opticalDaily){
+      if(selectedShift.status!=="closed"&&selectedShift.status!=="open")return;
+      printInFlightRef.current=true;setBusy("print");setError(null);
+      const controller=new AbortController();
+      const timeout=window.setTimeout(()=>controller.abort(),12000);
+      try{
+        const response=await fetch(`/api/pos/shifts/${selectedShift.id}/print`,{method:"POST",signal:controller.signal,headers:{"Content-Type":"application/json",...opticalPrintRuntimeHeaders()},body:JSON.stringify({print_mode:"manual",request_id:crypto.randomUUID(),document_kind:selectedShift.status==="open"?"open":"close"})});
+        const body=await response.json() as RoutedShiftPrintResponseBody;
+        if(!response.ok||body.data?.queued!==true)throw Error(body.error?.message??"Print not confirmed");
+        window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));wakeNativePrintAgent();
+        setMessage(shiftCaption(lang,"ส่งงานพิมพ์แล้ว กรุณาตรวจสอบสถานะที่เครื่องพิมพ์","Print queued. Check the printer."));
+      }catch(e){setError(controller.signal.aborted?shiftCaption(lang,"ยังยืนยันผลพิมพ์ไม่ได้ กรุณาตรวจสอบคิวและกระดาษก่อนพิมพ์ซ้ำ","Print outcome unconfirmed. Check the queue and paper before retrying."):e instanceof Error?e.message:String(e));}
+      finally{window.clearTimeout(timeout);printInFlightRef.current=false;setBusy(null);}
+      return;
+    }
     const nativeLayout = hasLocalWindowsPrintBridge() ? rwWindowsLayout : null;
     const receiptHtml = buildShiftDetailReceiptHtml({
       rwWindowsLayout: nativeLayout,
@@ -1913,12 +1936,18 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                   <strong>{formatMoney(activeShiftMetrics?.transfer_total ?? 0, lang)}</strong>
                 </p>
                 <p className="flex items-center justify-between gap-3 border-t border-slate-200 pt-2"><span>{cashFloatLabel}</span><strong>{formatMoney(activeShiftOpeningCash, lang)}</strong></p>
-                <p className="flex items-center justify-between gap-3"><span>{text.receiptExpectedCash}</span><strong>{formatMoney(closingCashExpected, lang)}</strong></p>
+                {opticalDaily?<div className="grid gap-2 border-t border-slate-200 pt-2">
+                  <p className="flex justify-between gap-2"><span>{lang==="lo"?"ຮັບເງິນສົດໃບວຽກ":lang==="th"?"รับเงินสดใบงาน":"Work-order cash"}</span><strong>{opticalSnapshot?formatMoney(opticalSnapshot.work_cash,lang):"—"}</strong></p>
+                  <p className="flex justify-between gap-2"><span>{lang==="lo"?"ຮັບເງິນໂອນໃບວຽກ":lang==="th"?"รับเงินโอนใบงาน":"Work-order transfer"}</span><strong>{opticalSnapshot?formatMoney(opticalSnapshot.work_transfer,lang):"—"}</strong></p>
+                  {!expectedVerified?<p role="status" className="text-rose-700">{opticalSnapshot?.pending_count?shiftCaption(lang,"มีบิลค้าง กรุณาจัดการก่อนปิดกะ","Resolve pending bills first."):reconciliation.failed||opticalSnapshot?shiftCaption(lang,"ยังตรวจสอบยอดไม่ได้ กรุณาให้ผู้จัดการร้านตรวจสอบรายการ","Reconciliation unavailable. Review with store manager."):shiftCaption(lang,"กำลังตรวจสอบยอดกะ...","Checking shift totals...")}</p>:null}
+                  <div className="flex flex-wrap gap-2"><button type="button" onClick={reconciliation.refresh} disabled={Boolean(busy)} className="min-h-10 rounded-lg border bg-white px-3">{shiftCaption(lang,"ตรวจสอบยอดใหม่","Refresh totals")}</button>{opticalSnapshot?.pending_count?<a href="/preview/pos/sales-list?pending_bills=1#optical-pending-bills" className="rounded-lg border bg-white px-3 py-2">{shiftCaption(lang,"จัดการบิลค้าง","Pending bills")}</a>:null}</div>
+                </div>:null}
+                <p className="flex items-center justify-between gap-3"><span>{text.receiptExpectedCash}</span><strong>{expectedVerified?formatMoney(closingCashExpected, lang):"—"}</strong></p>
                 <p className="flex items-center justify-between gap-3 border-t border-slate-200 pt-2">
                   <span>{cashVarianceLabel}</span>
                   <strong
                     className={
-                      !hasClosingCashInput
+                      !hasClosingCashInput||!expectedVerified
                         ? "text-slate-600"
                         : !closingCashIsValid || Math.abs(closingCashVariance) < 0.01
                         ? "text-emerald-700"
@@ -1927,7 +1956,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                           : "text-orange-600"
                     }
                   >
-                    {!hasClosingCashInput
+                    {!expectedVerified?"—":!hasClosingCashInput
                       ? cashWaitingLabel
                       : !closingCashIsValid || Math.abs(closingCashVariance) < 0.01
                       ? cashBalancedLabel
@@ -2125,14 +2154,14 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                       onClick={() => void printSelectedShiftDetail58()}
                       className="h-10 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white disabled:opacity-60"
                     >
-                      {rwWindowsLayout ? shiftCaption(lang, "พิมพ์ "+(rwWindowsLayout.paper??80)+"mm", "Print "+(rwWindowsLayout.paper??80)+"mm") : shiftCaption(lang, "พิมพ์ 58mm", "Print 58mm")}
+                      {opticalDaily?text.printReceipt:rwWindowsLayout ? shiftCaption(lang, "พิมพ์ "+(rwWindowsLayout.paper??80)+"mm", "Print "+(rwWindowsLayout.paper??80)+"mm") : shiftCaption(lang, "พิมพ์ 58mm", "Print 58mm")}
                     </button>
                   ) : null}
                   {modalKind !== "active" && modalKind !== "details" && modalKind !== "summary" ? (
                     <button
                       type="button"
                       onClick={() => void (modalKind === "open" ? openShiftNow() : closeShiftNow())}
-                      disabled={Boolean(busy)}
+                      disabled={Boolean(busy)||(modalKind==="close"&&!expectedVerified)}
                       className="h-10 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white disabled:opacity-60"
                     >
                       {busy === "open" ? text.openingShiftTitle : busy === "close" ? "..." : text.confirm}

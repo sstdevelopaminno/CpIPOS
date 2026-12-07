@@ -1,0 +1,443 @@
+{
+  "scope": "Seven mismatched RW tables; catalog definitions only, no customer data; diagnostic, not migration",
+  "relations": [
+    {
+      "name": "rw_ap_payment_proposals",
+      "kind": "c",
+      "constraint_name": "rw_ap_payment_proposals_amount_minor_check",
+      "definition": "CHECK (((amount_minor >= 1) AND (amount_minor <= '99999999999999'::bigint)))"
+    },
+    {
+      "name": "rw_ap_payment_proposals",
+      "kind": "c",
+      "constraint_name": "rw_ap_payment_proposals_evidence_ref_check",
+      "definition": "CHECK ((((length(evidence_ref) >= 8) AND (length(evidence_ref) <= 120)) AND (evidence_ref = btrim(evidence_ref))))"
+    },
+    {
+      "name": "rw_ap_payment_proposals",
+      "kind": "c",
+      "constraint_name": "rw_ap_payment_proposals_method_check",
+      "definition": "CHECK ((method = ANY (ARRAY['cash'::text, 'bank_transfer'::text])))"
+    },
+    {
+      "name": "rw_ap_payment_proposals",
+      "kind": "c",
+      "constraint_name": "rw_ap_payment_proposals_status_check",
+      "definition": "CHECK ((status = 'pending_finance'::text))"
+    },
+    {
+      "name": "rw_ap_payment_proposals",
+      "kind": "f",
+      "constraint_name": "rw_ap_payment_proposals_tenant_id_invoice_id_fkey",
+      "definition": "FOREIGN KEY (tenant_id, invoice_id) REFERENCES rw_supplier_invoices(tenant_id, id)"
+    },
+    {
+      "name": "rw_ap_payment_proposals",
+      "kind": "p",
+      "constraint_name": "rw_ap_payment_proposals_pkey",
+      "definition": "PRIMARY KEY (tenant_id, id)"
+    },
+    {
+      "name": "rw_ap_payment_proposals",
+      "kind": "u",
+      "constraint_name": "rw_ap_payment_proposals_tenant_id_method_evidence_ref_key",
+      "definition": "UNIQUE (tenant_id, method, evidence_ref)"
+    },
+    {
+      "name": "rw_purchase_order_lines",
+      "kind": "c",
+      "constraint_name": "rw_purchase_order_lines_check",
+      "definition": "CHECK ((((net_minor >= 1) AND (net_minor <= '99999999999999'::bigint)) AND ((net_minor)::numeric = ((quantity)::numeric * (unit_net_minor)::numeric))))"
+    },
+    {
+      "name": "rw_purchase_order_lines",
+      "kind": "c",
+      "constraint_name": "rw_purchase_order_lines_line_no_check",
+      "definition": "CHECK (((line_no >= 1) AND (line_no <= 100)))"
+    },
+    {
+      "name": "rw_purchase_order_lines",
+      "kind": "c",
+      "constraint_name": "rw_purchase_order_lines_quantity_check",
+      "definition": "CHECK (((quantity >= 1) AND (quantity <= '99999999999999'::bigint)))"
+    },
+    {
+      "name": "rw_purchase_order_lines",
+      "kind": "c",
+      "constraint_name": "rw_purchase_order_lines_unit_net_minor_check",
+      "definition": "CHECK (((unit_net_minor >= 1) AND (unit_net_minor <= '99999999999999'::bigint)))"
+    },
+    {
+      "name": "rw_purchase_order_lines",
+      "kind": "f",
+      "constraint_name": "rw_purchase_order_lines_tenant_id_order_id_warehouse_id_fkey",
+      "definition": "FOREIGN KEY (tenant_id, order_id, warehouse_id) REFERENCES rw_purchase_orders(tenant_id, id, warehouse_id)"
+    },
+    {
+      "name": "rw_purchase_order_lines",
+      "kind": "f",
+      "constraint_name": "rw_purchase_order_lines_tenant_id_warehouse_id_sku_fkey",
+      "definition": "FOREIGN KEY (tenant_id, warehouse_id, sku) REFERENCES rw_warehouse_balances(tenant_id, warehouse_id, sku)"
+    },
+    {
+      "name": "rw_purchase_order_lines",
+      "kind": "p",
+      "constraint_name": "rw_purchase_order_lines_pkey",
+      "definition": "PRIMARY KEY (tenant_id, id)"
+    },
+    {
+      "name": "rw_purchase_order_lines",
+      "kind": "u",
+      "constraint_name": "rw_purchase_order_lines_tenant_id_order_id_line_no_key",
+      "definition": "UNIQUE (tenant_id, order_id, line_no)"
+    },
+    {
+      "name": "rw_purchase_order_lines",
+      "kind": "u",
+      "constraint_name": "rw_purchase_order_lines_tenant_id_order_id_sku_key",
+      "definition": "UNIQUE (tenant_id, order_id, sku)"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "c",
+      "constraint_name": "rw_purchase_orders_check",
+      "definition": "CHECK ((((status = 'draft'::text) AND (approved_by IS NULL) AND (approved_at IS NULL)) OR ((status = 'approved'::text) AND (approved_by IS NOT NULL) AND (approved_at IS NOT NULL) AND (approved_by <> prepared_by))))"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "c",
+      "constraint_name": "rw_purchase_orders_currency_check",
+      "definition": "CHECK ((currency = 'THB'::text))"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "c",
+      "constraint_name": "rw_purchase_orders_net_minor_check",
+      "definition": "CHECK (((net_minor >= 1) AND (net_minor <= '99999999999999'::bigint)))"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "c",
+      "constraint_name": "rw_purchase_orders_order_no_check",
+      "definition": "CHECK (((order_no = btrim(order_no)) AND ((length(order_no) >= 1) AND (length(order_no) <= 90))))"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "c",
+      "constraint_name": "rw_purchase_orders_status_check",
+      "definition": "CHECK ((status = ANY (ARRAY['draft'::text, 'approved'::text])))"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "f",
+      "constraint_name": "rw_purchase_orders_branch_id_fkey",
+      "definition": "FOREIGN KEY (branch_id) REFERENCES branches(id)"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "f",
+      "constraint_name": "rw_purchase_orders_tenant_id_fkey",
+      "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "f",
+      "constraint_name": "rw_purchase_orders_tenant_id_supplier_id_fkey",
+      "definition": "FOREIGN KEY (tenant_id, supplier_id) REFERENCES rw_suppliers(tenant_id, id)"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "f",
+      "constraint_name": "rw_purchase_orders_tenant_id_warehouse_id_fkey",
+      "definition": "FOREIGN KEY (tenant_id, warehouse_id) REFERENCES rw_warehouses(tenant_id, id)"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "p",
+      "constraint_name": "rw_purchase_orders_pkey",
+      "definition": "PRIMARY KEY (tenant_id, id)"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "u",
+      "constraint_name": "rw_purchase_orders_tenant_id_id_warehouse_id_key",
+      "definition": "UNIQUE (tenant_id, id, warehouse_id)"
+    },
+    {
+      "name": "rw_purchase_orders",
+      "kind": "u",
+      "constraint_name": "rw_purchase_orders_tenant_id_order_no_key",
+      "definition": "UNIQUE (tenant_id, order_no)"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "c",
+      "constraint_name": "rw_supplier_invoices_check",
+      "definition": "CHECK ((due_date >= invoice_date))"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "c",
+      "constraint_name": "rw_supplier_invoices_check1",
+      "definition": "CHECK (((terms <> 'cash'::text) OR (due_date = invoice_date)))"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "c",
+      "constraint_name": "rw_supplier_invoices_currency_check",
+      "definition": "CHECK ((currency = 'THB'::text))"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "c",
+      "constraint_name": "rw_supplier_invoices_evidence_ref_check",
+      "definition": "CHECK ((((length(evidence_ref) >= 8) AND (length(evidence_ref) <= 120)) AND (evidence_ref = btrim(evidence_ref))))"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "c",
+      "constraint_name": "rw_supplier_invoices_invoice_no_check",
+      "definition": "CHECK ((((length(invoice_no) >= 1) AND (length(invoice_no) <= 90)) AND (invoice_no = btrim(invoice_no))))"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "c",
+      "constraint_name": "rw_supplier_invoices_net_minor_check",
+      "definition": "CHECK (((net_minor >= 1) AND (net_minor <= '99999999999999'::bigint)))"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "c",
+      "constraint_name": "rw_supplier_invoices_status_check",
+      "definition": "CHECK ((status = 'matched_pending_finance'::text))"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "c",
+      "constraint_name": "rw_supplier_invoices_tax_minor_check",
+      "definition": "CHECK ((tax_minor = 0))"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "c",
+      "constraint_name": "rw_supplier_invoices_terms_check",
+      "definition": "CHECK ((terms = ANY (ARRAY['cash'::text, 'credit'::text])))"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "f",
+      "constraint_name": "rw_supplier_invoices_branch_id_fkey",
+      "definition": "FOREIGN KEY (branch_id) REFERENCES branches(id)"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "f",
+      "constraint_name": "rw_supplier_invoices_tenant_id_order_id_fkey",
+      "definition": "FOREIGN KEY (tenant_id, order_id) REFERENCES rw_purchase_orders(tenant_id, id)"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "f",
+      "constraint_name": "rw_supplier_invoices_tenant_id_supplier_id_fkey",
+      "definition": "FOREIGN KEY (tenant_id, supplier_id) REFERENCES rw_suppliers(tenant_id, id)"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "p",
+      "constraint_name": "rw_supplier_invoices_pkey",
+      "definition": "PRIMARY KEY (tenant_id, id)"
+    },
+    {
+      "name": "rw_supplier_invoices",
+      "kind": "u",
+      "constraint_name": "rw_supplier_invoices_tenant_id_supplier_id_invoice_no_key",
+      "definition": "UNIQUE (tenant_id, supplier_id, invoice_no)"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "c",
+      "constraint_name": "rw_verified_purchase_lines_check",
+      "definition": "CHECK (((received_quantity >= 0) AND (received_quantity <= ordered_quantity)))"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "c",
+      "constraint_name": "rw_verified_purchase_lines_check1",
+      "definition": "CHECK (((received_cost_minor >= 0) AND (received_cost_minor <= net_cost_minor)))"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "c",
+      "constraint_name": "rw_verified_purchase_lines_check2",
+      "definition": "CHECK (((received_quantity <> ordered_quantity) OR (received_cost_minor = net_cost_minor)))"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "c",
+      "constraint_name": "rw_verified_purchase_lines_check3",
+      "definition": "CHECK (((received_quantity <> 0) OR (received_cost_minor = 0)))"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "c",
+      "constraint_name": "rw_verified_purchase_lines_currency_check",
+      "definition": "CHECK ((currency = 'THB'::text))"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "c",
+      "constraint_name": "rw_verified_purchase_lines_net_cost_minor_check",
+      "definition": "CHECK (((net_cost_minor >= 1) AND (net_cost_minor <= '99999999999999'::bigint)))"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "c",
+      "constraint_name": "rw_verified_purchase_lines_ordered_quantity_check",
+      "definition": "CHECK (((ordered_quantity >= 1) AND (ordered_quantity <= '99999999999999'::bigint)))"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "c",
+      "constraint_name": "rw_verified_purchase_lines_source_document_check",
+      "definition": "CHECK ((((length(btrim(source_document)) >= 1) AND (length(btrim(source_document)) <= 120)) AND (source_document = btrim(source_document))))"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "c",
+      "constraint_name": "rw_verified_purchase_lines_source_line_check",
+      "definition": "CHECK ((source_line > 0))"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "f",
+      "constraint_name": "rw_verified_purchase_lines_tenant_id_fkey",
+      "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "f",
+      "constraint_name": "rw_verified_purchase_lines_tenant_id_warehouse_id_sku_fkey",
+      "definition": "FOREIGN KEY (tenant_id, warehouse_id, sku) REFERENCES rw_warehouse_balances(tenant_id, warehouse_id, sku)"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "p",
+      "constraint_name": "rw_verified_purchase_lines_pkey",
+      "definition": "PRIMARY KEY (tenant_id, id)"
+    },
+    {
+      "name": "rw_verified_purchase_lines",
+      "kind": "u",
+      "constraint_name": "rw_verified_purchase_lines_tenant_id_source_document_source_key",
+      "definition": "UNIQUE (tenant_id, source_document, source_line)"
+    },
+    {
+      "name": "rw_warehouse_ledger",
+      "kind": "c",
+      "constraint_name": "rw_warehouse_ledger_check",
+      "definition": "CHECK ((((event = 'warehouse_receipt'::text) AND (transfer_id IS NULL) AND (warehouse_delta > 0) AND (transit_delta = 0) AND (branch_delta = 0) AND (warehouse_value_delta >= 0) AND (transit_value_delta = 0) AND (branch_value_delta = 0)) OR ((event = 'dispatch'::text) AND (transfer_id IS NOT NULL) AND (warehouse_delta < 0) AND (transit_delta = (- warehouse_delta)) AND (branch_delta = 0) AND (warehouse_value_delta <= 0) AND (transit_value_delta = (- warehouse_value_delta)) AND (branch_value_delta = 0)) OR ((event = 'branch_receipt'::text) AND (transfer_id IS NOT NULL) AND (warehouse_delta = 0) AND (transit_delta < 0) AND (branch_delta = (- transit_delta)) AND (warehouse_value_delta = 0) AND (transit_value_delta <= 0) AND (branch_value_delta = (- transit_value_delta)))))"
+    },
+    {
+      "name": "rw_warehouse_ledger",
+      "kind": "c",
+      "constraint_name": "rw_warehouse_ledger_event_check",
+      "definition": "CHECK ((event = ANY (ARRAY['warehouse_receipt'::text, 'dispatch'::text, 'branch_receipt'::text])))"
+    },
+    {
+      "name": "rw_warehouse_ledger",
+      "kind": "f",
+      "constraint_name": "rw_warehouse_ledger_tenant_id_request_id_fkey",
+      "definition": "FOREIGN KEY (tenant_id, request_id) REFERENCES rw_warehouse_commands(tenant_id, request_id)"
+    },
+    {
+      "name": "rw_warehouse_ledger",
+      "kind": "f",
+      "constraint_name": "rw_warehouse_ledger_tenant_id_transfer_id_warehouse_id_fkey",
+      "definition": "FOREIGN KEY (tenant_id, transfer_id, warehouse_id) REFERENCES rw_warehouse_transfers(tenant_id, id, warehouse_id)"
+    },
+    {
+      "name": "rw_warehouse_ledger",
+      "kind": "f",
+      "constraint_name": "rw_warehouse_ledger_tenant_id_warehouse_id_sku_fkey",
+      "definition": "FOREIGN KEY (tenant_id, warehouse_id, sku) REFERENCES rw_warehouse_balances(tenant_id, warehouse_id, sku)"
+    },
+    {
+      "name": "rw_warehouse_ledger",
+      "kind": "p",
+      "constraint_name": "rw_warehouse_ledger_pkey",
+      "definition": "PRIMARY KEY (tenant_id, id)"
+    },
+    {
+      "name": "rw_warehouse_ledger",
+      "kind": "u",
+      "constraint_name": "rw_warehouse_ledger_tenant_id_request_id_sku_event_key",
+      "definition": "UNIQUE (tenant_id, request_id, sku, event)"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "c",
+      "constraint_name": "rw_warehouse_transfer_lines_check",
+      "definition": "CHECK (((received >= 0) AND (received <= quantity)))"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "c",
+      "constraint_name": "rw_warehouse_transfer_lines_check1",
+      "definition": "CHECK (((received_minor >= 0) AND (received_minor <= dispatched_minor)))"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "c",
+      "constraint_name": "rw_warehouse_transfer_lines_check2",
+      "definition": "CHECK (((received <> quantity) OR (received_minor = dispatched_minor)))"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "c",
+      "constraint_name": "rw_warehouse_transfer_lines_dispatched_minor_check",
+      "definition": "CHECK ((dispatched_minor >= 0))"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "c",
+      "constraint_name": "rw_warehouse_transfer_lines_quantity_check",
+      "definition": "CHECK ((quantity > 0))"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "f",
+      "constraint_name": "rw_warehouse_transfer_lines_destination_ingredient_id_fkey",
+      "definition": "FOREIGN KEY (destination_ingredient_id) REFERENCES ingredients(id)"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "f",
+      "constraint_name": "rw_warehouse_transfer_lines_destination_product_id_fkey",
+      "definition": "FOREIGN KEY (destination_product_id) REFERENCES products(id)"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "f",
+      "constraint_name": "rw_warehouse_transfer_lines_tenant_id_transfer_id_warehous_fkey",
+      "definition": "FOREIGN KEY (tenant_id, transfer_id, warehouse_id) REFERENCES rw_warehouse_transfers(tenant_id, id, warehouse_id)"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "f",
+      "constraint_name": "rw_warehouse_transfer_lines_tenant_id_warehouse_id_sku_fkey",
+      "definition": "FOREIGN KEY (tenant_id, warehouse_id, sku) REFERENCES rw_warehouse_balances(tenant_id, warehouse_id, sku)"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "p",
+      "constraint_name": "rw_warehouse_transfer_lines_pkey",
+      "definition": "PRIMARY KEY (tenant_id, transfer_id, sku)"
+    },
+    {
+      "name": "rw_warehouse_transfer_lines",
+      "kind": "u",
+      "constraint_name": "rw_warehouse_transfer_lines_tenant_id_transfer_id_destinati_key",
+      "definition": "UNIQUE (tenant_id, transfer_id, destination_ingredient_id)"
+    }
+  ]
+}

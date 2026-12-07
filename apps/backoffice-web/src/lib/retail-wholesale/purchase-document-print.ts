@@ -1,0 +1,12 @@
+import {escapeRwDocumentText as esc} from "./quotation-print";
+type Line={sku:string;quantity:number;unit_net_minor:number};
+type Document={kind:"PR"|"PO";number:string;supplier:string;warehouse:string;status:string;termsDays:number|null;reason?:string;netMinor:number;lines:Line[]};
+const money=(v:number)=>new Intl.NumberFormat("th-TH",{minimumFractionDigits:2,maximumFractionDigits:2}).format(v/100);
+export function rwPurchaseDocumentHtml(d:Document){
+ if(!d.number||!Array.isArray(d.lines)||!d.lines.length||d.lines.length>100||!Number.isSafeInteger(d.netMinor)||d.netMinor<1)throw Error("RW_PURCHASE_DOCUMENT_INVALID");
+ let total=0n;
+ const rows=d.lines.map((l,i)=>{if(typeof l.sku!=="string"||!Number.isSafeInteger(l.quantity)||!Number.isSafeInteger(l.unit_net_minor)||l.quantity<1||l.unit_net_minor<1)throw Error("RW_PURCHASE_DOCUMENT_INVALID");const line=BigInt(l.quantity)*BigInt(l.unit_net_minor);total+=line;if(line>BigInt(Number.MAX_SAFE_INTEGER))throw Error("RW_PURCHASE_DOCUMENT_INVALID");return "<tr><td>"+(i+1)+"</td><td>"+esc(l.sku)+"</td><td>"+esc(l.quantity)+"</td><td>"+money(l.unit_net_minor)+"</td><td>"+money(Number(line))+"</td></tr>";}).join("");
+ if(total!==BigInt(d.netMinor))throw Error("RW_PURCHASE_DOCUMENT_INVALID");
+ const title=d.kind==="PR"?"ใบขอซื้อ / PURCHASE REQUISITION":"ใบสั่งซื้อ / PURCHASE ORDER";
+ return '<!doctype html><html lang="th"><head><meta charset="utf-8"><title>'+esc(title)+'</title><style>@page{size:A4;margin:14mm}body{font:13px Arial,sans-serif;color:#172033}table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:7px;text-align:left}thead{display:table-header-group}tr{break-inside:avoid}p{overflow-wrap:anywhere}h1{font-size:22px}@media print{button{display:none}}</style></head><body><button id="print-document">พิมพ์ / PDF</button><p>UAT — สำเนาทดสอบ ไม่ใช่ใบสั่งซื้อที่ส่งถึงผู้จำหน่าย</p><h1>'+esc(title)+'</h1><p>เลขอ้างอิง: '+esc(d.number)+'</p><p>ผู้จำหน่าย: '+esc(d.supplier)+'</p><p>คลังสินค้า: '+esc(d.warehouse)+'</p><p>สถานะ: '+esc(d.status)+'</p><p>เครดิต: '+esc(d.termsDays===null?"ไม่ระบุ":d.termsDays+" วัน")+'</p><table><thead><tr><th>#</th><th>SKU</th><th>จำนวนชิ้น</th><th>ทุน/ชิ้น</th><th>ยอดก่อนภาษี</th></tr></thead><tbody>'+rows+'</tbody></table><h2>ยอดก่อนภาษี '+money(d.netMinor)+' บาท</h2><p>เหตุผล: '+esc(d.reason??"ไม่ระบุ")+'</p><p>ภาษีซื้ออ้างอิงใบแจ้งหนี้ที่ตรวจสอบแล้ว ไม่คำนวณจากใบขอซื้อหรือ PO</p></body></html>';
+}

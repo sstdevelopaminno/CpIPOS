@@ -9,17 +9,17 @@ import type {Language} from "@/lib/i18n";
 
 export type OpticalRow={
   id:string;name:string;sku:string|null;category:string|null;price:number;is_active:boolean;
-  sell_unit:string|null;metadata:Record<string,unknown>|null;
+  sell_unit:string|null;metadata:Record<string,unknown>|null;updated_at:string|null;
   available:number|null;recipeAttached:boolean;
   opticalBin?:{product_id:string;kind:string;brand:string|null;model:string|null;
     color:string|null;frame_size:string|null;lens_type:string|null;lens_index:string|null;
-    lens_sph:number|null;lens_cyl:number|null;on_hand:number;reserved:number;unit_price:number;currency_code:string}|null
+    lens_sph:number|null;lens_cyl:number|null;on_hand:number;reserved:number;unit_price:number;currency_code:string;updated_at:string|null}|null
 };
 type Kind="frame"|"lens"|"accessory";
 type Draft={name:string;sku:string;kind:Kind;price:string;unit:string;note:string;
   brand:string;model:string;color:string;frame_size:string;lens_name:string;
   lens_index:string;lens_sph:string;lens_cyl:string;lens_axis:string;initial_quantity?:string};
-type Modal=null|"add"|"bulk"|"edit"|"delete"|"sku"|"media"|"best"|"adjust"|"scan"|"summary";
+type Modal=null|"spec"|"price"|"add"|"bulk"|"edit"|"delete"|"visibility"|"sku"|"media"|"best"|"adjust"|"scan"|"summary";
 const types:Record<Kind,string>={frame:"กรอบแว่น",lens:"เลนส์",accessory:"อุปกรณ์เสริม"};
 const blank=():Draft=>({name:"",sku:"",kind:"frame",price:"",unit:"ชิ้น",note:"",
   brand:"",model:"",color:"",frame_size:"",lens_name:"",lens_index:"",lens_sph:"",lens_cyl:"",lens_axis:"",initial_quantity:""});
@@ -32,16 +32,16 @@ const kind=(row:OpticalRow):Kind=>{
   if(/อุปกรณ์|accessory/i.test(row.category??""))return "accessory";
   return "frame";
 };
-const forEdit=(r:OpticalRow):Draft=>({name:r.name,sku:r.sku??"",kind:kind(r),
+const forEdit=(r:OpticalRow):Draft=>({name:r.name,sku:r.sku??"",kind:r.opticalBin&&(r.opticalBin.kind==="frame"||r.opticalBin.kind==="lens"||r.opticalBin.kind==="accessory")?r.opticalBin.kind:kind(r),
   price:String(r.opticalBin?.unit_price??r.price),unit:r.sell_unit??"ชิ้น",note:String(r.metadata?.optical_note??""),
-  brand:String(r.opticalBin?.brand??r.metadata?.optical_brand??""),
-  model:String(r.opticalBin?.model??r.metadata?.optical_model??""),
-  color:String(r.opticalBin?.color??r.metadata?.optical_color??""),
-  frame_size:String(r.opticalBin?.frame_size??r.metadata?.optical_frame_size??""),
-  lens_name:String(r.opticalBin?.model??r.metadata?.optical_lens_name??r.name),
-  lens_index:String(r.opticalBin?.lens_index??r.metadata?.optical_lens_index??""),
-  lens_sph:String(r.opticalBin?.lens_sph??r.metadata?.optical_lens_sph??""),
-  lens_cyl:String(r.opticalBin?.lens_cyl??r.metadata?.optical_lens_cyl??""),
+  brand:String(r.opticalBin?(r.opticalBin.brand??""):(r.metadata?.optical_brand??"")),
+  model:String(r.opticalBin?(r.opticalBin.model??""):(r.metadata?.optical_model??"")),
+  color:String(r.opticalBin?(r.opticalBin.color??""):(r.metadata?.optical_color??"")),
+  frame_size:String(r.opticalBin?(r.opticalBin.frame_size??""):(r.metadata?.optical_frame_size??"")),
+  lens_name:String(r.opticalBin?(r.opticalBin.model??""):(r.metadata?.optical_lens_name??r.name)),
+  lens_index:String(r.opticalBin?(r.opticalBin.lens_index??""):(r.metadata?.optical_lens_index??"")),
+  lens_sph:String(r.opticalBin?(r.opticalBin.lens_sph??""):(r.metadata?.optical_lens_sph??"")),
+  lens_cyl:String(r.opticalBin?(r.opticalBin.lens_cyl??""):(r.metadata?.optical_lens_cyl??"")),
   lens_axis:String(r.metadata?.optical_lens_axis??"")});
 function detail(r:OpticalRow,key:"brand"|"model"|"color"|"frame_size"|"lens_index"|"lens_sph"|"lens_cyl"|"lens_type"|"lens_name") {
   const raw=key==="lens_name"?r.opticalBin?.model??r.metadata?.optical_lens_name??r.name:
@@ -70,8 +70,8 @@ function checkRows(rows:Draft[],currency:SalesCurrencyCode){
   }
   return "";
 }
-export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,canManage,lang,showInactive}:{
-  rows:OpticalRow[];branch:string;branchId:string;branches:{id:string;name:string}[];currency:SalesCurrencyCode;canManage:boolean;lang:Language;showInactive:boolean
+export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranches,currency,canManage,lang,showInactive,atomicPriceEnabled}:{
+  rows:OpticalRow[];branch:string;branchId:string;branches:{id:string;name:string}[];manageBranches:{id:string;name:string}[];currency:SalesCurrencyCode;canManage:boolean;lang:Language;showInactive:boolean;atomicPriceEnabled:boolean
 }){
   const T=(thai:string)=>opticalStockText(lang,thai);
   const [search,setSearch]=useState(""),[filter,setFilter]=useState("all"),[stock,setStock]=useState("all");
@@ -80,6 +80,9 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
   const [modal,setModal]=useState<Modal>(null),[selected,setSelected]=useState<OpticalRow|null>(null);
   const [draft,setDraft]=useState<Draft>(blank()),[bulk,setBulk]=useState<Draft[]>([blank(),blank(),blank()]);
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
+  const linkedEdit=modal==="edit"&&Boolean(selected?.opticalBin);
+  const [priceReason,setPriceReason]=useState("");
+  const tr=(th:string,en:string,lo:string)=>lang==="lo"?lo:lang==="en"?en:th;
   const [images,setImages]=useState<Record<string,{thumbnail_url:string}>>({});
   const [targetBranchId,setTargetBranchId]=useState(branchId);
   const [bestLoading,setBestLoading]=useState(false),[bestError,setBestError]=useState("");
@@ -142,7 +145,8 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
     if(m==="scan")setScanSku("");
     if(m==="add"){setDraft({...blank(),kind:tab});setInitialReceiveQuantity("");setNewProductCreated(false);}
     if(m==="add"||m==="bulk")setTargetBranchId(branchId);
-    if(m==="edit"&&r)setDraft(forEdit(r));
+    if((m==="edit"||m==="price"||m==="spec")&&r){const d=forEdit(r);if(m==="spec"&&d.kind!=="lens"){d.lens_name="";d.lens_index="";d.lens_sph="";d.lens_cyl="";d.lens_axis="";}setDraft(d);}
+    if(m==="price"||m==="spec")setPriceReason("");
     if(m==="bulk"){
       setNewProductCreated(false);setPendingBulkReceipts([]);setBulkReceiptTotal(0);
       setBulk([blank(),blank(),blank()].map(row=>({...row,kind:tab})));
@@ -220,8 +224,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
   }};
   async function changeSaleVisibility(item:OpticalRow,action:"archive"|"restore"){
     if(!canManage||busy)return;
-    if(!window.confirm(T(action==="archive"?
-      "หยุดจำหน่ายสินค้านี้ โดยคงประวัติสต๊อกและใบสั่งงานไว้?":"เปิดจำหน่ายสินค้านี้อีกครั้ง?")))return;
+    if(modal!=="visibility"||selected?.id!==item.id)return;
     setBusy(true);setError("");
     try{
       const res=await fetch("/api/pos/optical/catalog",{
@@ -235,8 +238,23 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
         +(showInactive?"&show_inactive=1":""));
     }catch(e){setError(opticalStockError(lang,e instanceof Error?e.message:"เปลี่ยนสถานะสินค้าไม่สำเร็จ"));setBusy(false);}
   }
+  async function savePrice(){
+    if(!canManage||!atomicPriceEnabled||busy||!selected?.opticalBin||!selected.updated_at||!selected.opticalBin.updated_at)return;
+    const price=Number(draft.price),reason=priceReason.trim();
+    if((modal==="price"&&(!draft.price.trim()||!Number.isSafeInteger(price)||price<0||price>999999999))||reason.length<3||reason.length>300){setError(tr("กรอกราคา LAK จำนวนเต็มและเหตุผล 3–300 ตัวอักษร","Enter a whole LAK price and a 3–300 character reason","ປ້ອນລາຄາກີບເປັນຈຳນວນເຕັມ ແລະ ເຫດຜົນ"));return;}
+    setBusy(true);setError("");
+    const c=new AbortController(),timeout=window.setTimeout(()=>c.abort(),12000);
+    try{
+      const res=await fetch("/api/pos/optical/catalog",{method:"PATCH",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},signal:c.signal,body:JSON.stringify({id:selected.id,branch_id:branchId,edit_fields:modal==="spec"?"specification":"price",item:modal==="spec"?{unit:draft.unit,brand:draft.brand,model:draft.kind==="lens"?draft.lens_name:draft.model,color:draft.color,frame_size:draft.frame_size,lens_name:draft.lens_name,lens_index:draft.lens_index,lens_sph:draft.lens_sph,lens_cyl:draft.lens_cyl,lens_axis:draft.lens_axis}:{price},expected_product_at:selected.updated_at,expected_bin_at:selected.opticalBin.updated_at,reason})});
+      const body=await res.json() as {data?:{updated:boolean};error?:{message?:string}};
+      if(!res.ok||body.data?.updated!==true)throw Error(body.error?.message??"Price change not confirmed");
+      window.location.assign("/preview/pos/stock/custom?branch_id="+encodeURIComponent(branchId)+(showInactive?"&show_inactive=1":""));
+    }catch(e){setError((e instanceof Error?e.message:"Unknown outcome")+" · "+tr("โหลดข้อมูลใหม่ก่อนลองซ้ำ","Refresh before retrying","ກວດຄືນກ່ອນລອງໃໝ່"));}finally{window.clearTimeout(timeout);setBusy(false);}
+  }
   async function save(){
-    if(!modal||busy)return;
+    if(!canManage||!modal||busy)return;
+    if(modal==="price"||modal==="spec"){await savePrice();return;}
+    if(modal==="visibility"){if(selected)await changeSaleVisibility(selected,selected.is_active?"archive":"restore");return;}
     if(modal==="sku"||modal==="media"||modal==="best"||modal==="adjust"||modal==="scan"||modal==="summary")return;
     const items=modal==="bulk"?bulk:[draft];
     if(modal!=="delete"){
@@ -245,7 +263,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
         Number(initialReceiveQuantity)>100000)) {
         setError(T("จำนวนรับเข้าเริ่มต้นต้องเป็นจำนวนเต็มบวก 1–100,000 ชิ้น"));return;
       }
-      const err=checkRows(items,currency);
+      const err=linkedEdit ? (!draft.name.trim()||!/^([^\s,;()]){1,90}$/.test(draft.sku.trim()) ? T("กรุณากรอกชื่อและ SKU / บาร์โค้ด") : "") : checkRows(items,currency);
       if(err){setError(opticalStockError(lang,err));return;}
     }
     setBusy(true);setError("");
@@ -256,13 +274,14 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
       void _proposedQuantity;
       return catalog;
     });
-    const body=modal==="delete"?{id:selected?.id,branch_id:branchId}
-      :modal==="edit"?{id:selected?.id,item:draft,branch_id:branchId}:{items:catalogItems,branch_id:destination};
+    const body=modal==="delete"?{id:selected?.id,branch_id:branchId,expected_product_at:selected?.updated_at,archive_if_referenced:true}
+      :modal==="edit"?(linkedEdit?{id:selected?.id,edit_fields:"general",expected_product_at:selected?.updated_at,item:{name:draft.name,sku:draft.sku,note:draft.note},branch_id:branchId}:{id:selected?.id,item:draft,branch_id:branchId}):{items:catalogItems,branch_id:destination};
     try{
       const res=await fetch("/api/pos/optical/catalog",{method,credentials:"same-origin",
         headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store"});
-      const json=await res.json().catch(()=>null) as {error?:{message?:string}}|null;
+      const json=await res.json().catch(()=>null) as {data?:{deleted?:boolean;archived?:boolean};error?:{message?:string}}|null;
       if(!res.ok)throw new Error(json?.error?.message??"บันทึกไม่สำเร็จ");
+      if(modal==="delete"&&json?.data?.deleted!==true&&json?.data?.archived!==true)throw Error(tr("ยังยืนยันผลการลบไม่ได้ กรุณาโหลดข้อมูลใหม่","Deletion outcome not confirmed; refresh first.","ບໍ່ສາມາດຢືນຢັນຜົນ; ກວດຄືນກ່ອນ"));
       if(modal==="add" && draft.sku.trim()){
         setNewProductCreated(true);setBusy(false);
         openStockAdjustment(draft.sku,destination);
@@ -293,7 +312,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
     ?["frame","lens","accessory"]:["frame","lens"];
   const pages=Array.from({length:totalPages},(_,i)=>i+1).filter(p=>
     totalPages<=7||p===1||p===totalPages||Math.abs(p-currentPage)<=2);
-  return <main className="mx-auto h-full min-h-0 w-full max-w-7xl space-y-4 overflow-y-auto overscroll-y-contain px-3 pb-12 pt-3 lg:px-6" data-testid="custom-optical-inventory">
+  return <main className="mx-auto h-full min-h-0 min-w-0 w-full max-w-7xl flex-1 self-stretch space-y-4 overflow-auto overscroll-auto px-3 pb-12 pt-3 lg:px-6" data-testid="custom-optical-inventory">
     <header className="rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-100 via-green-50 to-white p-5 shadow-sm">
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-x-4" data-testid="optical-inventory-toolbar">
         <PosBackButton lang={lang} href="/preview/pos/more" label={T("กลับเมนูเพิ่มเติม")}/>
@@ -359,15 +378,15 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
           </select>
         </label>
       </div>
-      <div className="max-h-[min(62vh,720px)] overflow-auto overscroll-contain" role="region" aria-label={T("รายการสต๊อก Optical")} tabIndex={0}>
-        <table className="w-full min-w-[1080px] border-collapse text-sm">
+      <div className="max-h-[min(62dvh,720px)] min-w-0 overflow-auto overscroll-auto" role="region" aria-label={T("รายการสต๊อก Optical")} tabIndex={0}>
+        <table className="w-full min-w-[1080px] border-separate border-spacing-0 text-sm">
           <thead className="sticky top-0 z-10 bg-emerald-50 text-left text-slate-700"><tr>
             {["SKU / บาร์โค้ด","รูปสินค้า",...(tab==="frame"
               ?["แบรนด์","รุ่น","สี","ขนาด"]
               :tab==="lens"?["ยี่ห้อ","ชื่อเลนส์","Index","ค่าสายตา"]
               :["ชื่อสินค้า","ประเภท","รายละเอียด","หน่วย"]),
               "ราคา ("+currency+")","จำนวน","จำนวนคงเหลือ",...(canManage?["จัดการ"]:[])]
-              .map(label=><th key={label} className="whitespace-nowrap px-3 py-3">{label.startsWith("ราคา (")?T("ราคา (")+currency+")":T(label)}</th>)}
+              .map(label=><th key={label} className={"whitespace-nowrap px-3 py-3 "+(label==="จัดการ"?"sticky right-0 z-20 bg-emerald-50":"")}>{label.startsWith("ราคา (")?T("ราคา (")+currency+")":T(label)}</th>)}
           </tr></thead>
           <tbody>{subset.map(row=><tr key={row.id} className={"border-t border-slate-100 hover:bg-slate-50 "+(row.is_active?"":"bg-amber-50/60")}>
             <td className="px-3 py-3">
@@ -405,17 +424,20 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
               {remaining(row)??"—"}
               {!row.opticalBin?<small className="block max-w-[180px] text-xs font-medium text-amber-800">{T("ยังไม่บันทึกจำนวนรับเข้าสต๊อก ไม่ใช่ยอดคงเหลือ 0")}</small>:null}
             </td>
-            {canManage?<td className="whitespace-nowrap px-3 py-3">
+            {canManage?<td className="sticky right-0 z-[1] min-w-[164px] bg-white px-2 py-2">
               {!row.is_active?<span className="mr-2 inline-block rounded bg-amber-100 px-2 py-1 text-xs font-bold text-amber-900">{T("หยุดขาย")}</span>:null}
-              <button type="button" disabled={!row.is_active} className="mr-2 rounded-lg border border-blue-200 px-3 py-2 text-xs text-blue-700 disabled:opacity-40"
+              <div className="grid grid-cols-2 gap-1">
+              <button type="button" className="min-h-11 rounded-lg border border-blue-200 px-3 py-2 text-xs text-blue-700 disabled:opacity-40"
                 onClick={()=>show("edit",row)}>{T("แก้ไข")}</button>
-              <button type="button" disabled={!row.is_active} className="mr-2 rounded-lg border border-emerald-300 px-3 py-2 text-xs text-emerald-800 disabled:opacity-40"
+              {atomicPriceEnabled&&row.is_active&&row.opticalBin&&row.updated_at&&row.opticalBin.updated_at?<button type="button" className="min-h-11 rounded-lg border border-blue-300 px-2 text-xs text-blue-800" onClick={()=>show("price",row)}>{tr("แก้ราคาขาย","Edit sale price","ແກ້ລາຄາຂາຍ")}</button>:null}
+              {atomicPriceEnabled&&row.is_active&&row.opticalBin&&row.updated_at&&row.opticalBin.updated_at?<button type="button" className="min-h-11 rounded border border-blue-300 px-2 text-xs" onClick={()=>show("spec",row)}>{tr("แก้รายละเอียด/หน่วย","Edit specifications / unit","ແກ້ລາຍລະອຽດ")}</button>:null}
+              <button type="button" disabled={!row.is_active} className="min-h-11 rounded-lg border border-emerald-300 px-2 py-2 text-xs text-emerald-800 disabled:opacity-40"
                 onClick={()=>openStockAdjustment(row.sku??"")}>{T("+/- สต๊อก")}</button>
-              <button type="button" className="mr-2 rounded-lg border border-amber-300 px-3 py-2 text-xs text-amber-900"
-                onClick={()=>void changeSaleVisibility(row,row.is_active?"archive":"restore")}>
+              <button type="button" className="min-h-11 rounded-lg border border-amber-300 px-2 py-2 text-xs text-amber-900"
+                onClick={()=>show("visibility",row)}>
                 {T(row.is_active?"หยุดขาย":"เปิดขายอีกครั้ง")}</button>
-              {row.is_active?<button type="button" className="rounded-lg border border-rose-200 px-3 py-2 text-xs text-rose-700"
-                onClick={()=>show("delete",row)}>{T("ลบ")}</button>:null}
+              {row.is_active?<button type="button" data-testid="optical-delete-product" className="min-h-11 rounded-lg border border-rose-300 px-2 py-2 text-xs font-semibold text-rose-700"
+                onClick={()=>show("delete",row)}>{tr("ลบสินค้า","Delete product","ລຶບສິນຄ້າ")}</button>:null}</div>
             </td>:null}
           </tr>)}</tbody>
         </table>
@@ -436,14 +458,19 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
     </section>
     {modal?<div className="fixed inset-0 z-[160] flex items-center justify-center bg-slate-950/60 p-3">
       <section role="dialog" aria-modal="true" aria-labelledby="optical-modal-title"
-        className={"flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl "+(modal==="bulk"||modal==="media"?"max-w-6xl":"max-w-xl")}>
+        className={"flex max-h-[92dvh] min-h-0 w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl "+(modal==="bulk"||modal==="media"?"max-w-6xl":"max-w-xl")}>
         <header className="flex justify-between gap-3 border-b border-slate-200 p-5">
           <div><h2 id="optical-modal-title" className="text-lg font-extrabold">
-            {T(modal==="add"?"เพิ่มสินค้า":modal==="edit"?"แก้ไขสินค้า":modal==="bulk"?"สร้างสินค้าหลายรายการ":modal==="sku"?"SKU / บาร์โค้ด":modal==="media"?"จัดการรูปสินค้า":modal==="best"?"สินค้าขายดี 30 วันย้อนหลัง":modal==="scan"?"สแกนบาร์โค้ดเพื่อเพิ่ม/ลดสต๊อก":modal==="summary"?"สรุปจำนวนสินค้าในสต๊อก":modal==="adjust"?"รับเข้า / เบิกออกสต๊อก Optical":"ยืนยันการลบสินค้า")}
+            {modal==="spec"?tr("แก้รายละเอียด/หน่วย","Edit specifications / unit","ແກ້ລາຍລະອຽດ"):modal==="price"?tr("แก้ราคาขาย","Edit sale price","ແກ້ລາຄາຂາຍ"):T(modal==="add"?"เพิ่มสินค้า":modal==="edit"?"แก้ไขสินค้า":modal==="bulk"?"สร้างสินค้าหลายรายการ":modal==="sku"?"SKU / บาร์โค้ด":modal==="media"?"จัดการรูปสินค้า":modal==="best"?"สินค้าขายดี 30 วันย้อนหลัง":modal==="scan"?"สแกนบาร์โค้ดเพื่อเพิ่ม/ลดสต๊อก":modal==="summary"?"สรุปจำนวนสินค้าในสต๊อก":modal==="adjust"?"รับเข้า / เบิกออกสต๊อก Optical":modal==="visibility"?(selected?.is_active?"หยุดขาย":"เปิดขายอีกครั้ง"):"ยืนยันการลบสินค้า")}
           </h2>{modal!=="delete"&&modal!=="sku"&&modal!=="media"&&modal!=="best"&&modal!=="adjust"&&modal!=="scan"&&modal!=="summary"?<p className="mt-1 text-xs text-slate-500">{T("กรอกหรือสแกนบาร์โค้ดได้ · การสร้าง/แก้สินค้าไม่ใช่การรับสต๊อก · ต้องบันทึกจำนวนรับเข้าแยกด้วยรายการตรวจสอบ")}</p>:null}</div>
           <button aria-label={T("ปิด")} disabled={busy} className="px-2 text-xl" onClick={close}>×</button>
         </header>
-        <div className="min-h-0 overflow-y-auto p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto p-5">
+          {modal==="spec"?<div className="space-y-3"><strong>{selected?.name}</strong><p className="text-sm text-slate-600">{tr("แก้ข้อมูลให้ตรงกับสินค้าจริง ไม่เปลี่ยนประเภทหรือจำนวน หน่วยเปลี่ยนได้เฉพาะ SKU ไม่มีสต๊อกและประวัติ","Correct product details only. Unit changes require zero stock and no transaction history.","ແກ້ລາຍລະອຽດສິນຄ້າ; ບໍ່ປ່ຽນຈຳນວນ")}</p><label className="block">{tr("หน่วย","Unit","ຫົວໜ່ວຍ")}<input className={field} maxLength={30} value={draft.unit} onChange={e=>change("unit",e.target.value)}/></label>
+            {([{key:"brand",label:"Brand / ຍີ່ຫໍ້"},{key:"model",label:"Model / ລຸ້ນ"},{key:"color",label:"Color / ສີ"},{key:"frame_size",label:"Frame size"}] as const).filter(f=>draft.kind!=="lens"||f.key!=="model").map(f=><label key={f.key} className="block">{f.label}<input className={field} maxLength={120} value={draft[f.key]} onChange={e=>change(f.key,e.target.value)}/></label>)}
+            {draft.kind==="lens"?<>{(["lens_name","lens_index","lens_sph","lens_cyl","lens_axis"] as const).map(k=><label className="block" key={k}>{k.replace("lens_","").toUpperCase()}<input className={field} value={draft[k]} onChange={e=>change(k,e.target.value)}/></label>)}</>:null}
+            <label className="block">{tr("เหตุผล","Reason","ເຫດຜົນ")}<textarea className={field} maxLength={300} value={priceReason} onChange={e=>setPriceReason(e.target.value)}/></label></div>:null}
+          {modal==="price"?<div className="space-y-3"><strong>{selected?.name}</strong><p className="text-sm text-slate-600">{tr("เปลี่ยนราคาขายสำหรับรายการใหม่เท่านั้น ไม่แก้ไขบิลเก่า หากมีจองหรือบิลค้างระบบจะปฏิเสธ","New sales only. Existing bills stay unchanged. Reservations or pending bills block editing.","ລາຄາໃໝ່ສຳລັບການຂາຍໃໝ່; ບິນເກົ່າບໍ່ປ່ຽນ")}</p><label className="block">{tr("ราคาใหม่ (LAK)","New price (LAK)","ລາຄາໃໝ່ (LAK)")}<input className={field} type="number" min={0} step={1} value={draft.price} onChange={e=>change("price",e.target.value)}/></label><label className="block">{tr("เหตุผล","Reason","ເຫດຜົນ")}<textarea className={field} maxLength={300} value={priceReason} onChange={e=>setPriceReason(e.target.value)}/></label></div>:null}
           {modal==="scan"?<div className="space-y-4">
             <p className="text-sm text-slate-600">{T("ใช้เครื่องยิงบาร์โค้ดหรือพิมพ์ SKU แล้วกด Enter จากนั้นยืนยันการรับเข้า/เบิกออกในขั้นตอนถัดไป")}</p>
             <label className="block text-sm font-semibold">{T("SKU / บาร์โค้ดสินค้า")}
@@ -560,63 +587,65 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
             <button type="button" className="mt-4 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-bold text-white"
               onClick={()=>void navigator.clipboard?.writeText(selected?.sku??"")}>{T("คัดลอกรหัส")}</button>
           </div>:null}
+          {modal==="visibility"?<p className="rounded-lg bg-amber-50 p-4 text-sm text-amber-900">{T(selected?.is_active?"หยุดจำหน่ายสินค้านี้ โดยคงประวัติสต๊อกและใบสั่งงานไว้?":"เปิดจำหน่ายสินค้านี้อีกครั้ง?")} <strong>{selected?.name}</strong></p>:null}
+          {linkedEdit?<p className="mb-3 text-sm text-amber-900">{lang==="en"?"Stock-linked fields are protected. Edit general details here; stock changes require the audited stock workflow.":lang==="lo"?"ຂໍ້ມູນສາງຖືກປ້ອງກັນ. ແກ້ໄຂຂໍ້ມູນທົ່ວໄປໄດ້.":"สินค้าผูกสต๊อกแล้ว แก้ไขข้อมูลทั่วไปได้ ส่วนราคา ประเภท และรายละเอียดสต๊อกต้องผ่านขั้นตอนตรวจสอบแยก"}</p>:null}
           {modal==="delete"?<p className="rounded-lg bg-rose-50 p-4 text-sm text-rose-800">
-            {T("ต้องการลบสินค้า")} <strong>{selected?.name}</strong> {T("ใช่หรือไม่? ระบบใช้ Soft Delete และจะบล็อกสินค้าที่มีสต๊อก สูตร หรือใบสั่งงานผูกอยู่")}
-            <span className="mt-2 block font-semibold">{T("หากสินค้าเคยรับเข้า มีการจอง หรือมีใบสั่งงาน ให้ใช้ปุ่มหยุดขายแทน โดยจะเก็บยอดและประวัติทั้งหมดไว้")}</span>
+            {tr("ยืนยันลบสินค้า","Confirm product removal","ຢືນຢັນລຶບສິນຄ້າ")} <strong>{selected?.name}</strong>
+            <span className="mt-2 block font-semibold">{tr("สินค้าที่มีสต๊อกหรือประวัติอ้างอิง: ลบออกจากหน้าขาย (เก็บประวัติ) และเปิดขายอีกครั้งได้จากรายการหยุดขาย ยอดคงเหลือและยอดจองไม่ถูกลบ ส่วนสินค้าที่ไม่มีข้อมูลอ้างอิงใช้ Soft Delete","Referenced products are archived, not erased. Stock, reservations and history are retained; restore from inactive products. Unreferenced products use Soft Delete.","ສິນຄ້າທີ່ມີປະຫວັດຈະຖືກຢຸດຂາຍແລະເກັບປະຫວັດສາງ; ສາມາດເປີດຂາຍຄືນໄດ້.")}</span>
           </p>:null}
           {(modal==="add"||modal==="bulk")?<label className="mb-4 block text-sm font-bold">{T("เลือกสาขาที่ต้องการลงสินค้า")}
             <select value={targetBranchId} className={field+" mt-2"} onChange={e=>setTargetBranchId(e.target.value)}>
-              {branches.map(option=><option key={option.id} value={option.id}>{option.name}</option>)}
+              {manageBranches.map(option=><option key={option.id} value={option.id}>{option.name}</option>)}
             </select></label>:null}
           {(modal==="add"||modal==="edit")?<div className="grid gap-3 sm:grid-cols-2">
             <label className="sm:col-span-2 text-sm font-semibold">{T("ชื่อสินค้า *")}
               <input className={field+" mt-1"} maxLength={180} value={draft.name} onChange={e=>change("name",e.target.value)}/>
             </label>
             <label className="text-sm font-semibold">{T("ประเภท *")}
-              <select className={field+" mt-1"} value={draft.kind} onChange={e=>change("kind",e.target.value)}>
+              <select className={field+" mt-1"} disabled={linkedEdit} value={draft.kind} onChange={e=>change("kind",e.target.value)}>
                 {Object.entries(types).map(([k,v])=><option key={k} value={k}>{T(v)}</option>)}
               </select>
             </label>
             <label className="text-sm font-semibold">{T("แบรนด์ / ยี่ห้อ")}
-              <input className={field+" mt-1"} value={draft.brand} maxLength={120}
+              <input className={field+" mt-1"} disabled={linkedEdit} value={draft.brand} maxLength={120}
                 onChange={e=>change("brand",e.target.value)}/>
             </label>
             {draft.kind==="frame"?<>
               <label className="text-sm font-semibold">{T("รุ่น")}
-                <input className={field+" mt-1"} value={draft.model} maxLength={120}
+                <input className={field+" mt-1"} disabled={linkedEdit} value={draft.model} maxLength={120}
                   onChange={e=>change("model",e.target.value)}/></label>
               <label className="text-sm font-semibold">{T("สี")}
-                <input className={field+" mt-1"} value={draft.color} maxLength={80}
+                <input className={field+" mt-1"} disabled={linkedEdit} value={draft.color} maxLength={80}
                   onChange={e=>change("color",e.target.value)}/></label>
               <label className="text-sm font-semibold">{T("ขนาด")}
-                <input className={field+" mt-1"} value={draft.frame_size} maxLength={60}
+                <input className={field+" mt-1"} disabled={linkedEdit} value={draft.frame_size} maxLength={60}
                   onChange={e=>change("frame_size",e.target.value)}/></label>
             </>:draft.kind==="lens"?<>
               <label className="text-sm font-semibold">{T("ชื่อเลนส์")}
-                <input className={field+" mt-1"} value={draft.lens_name} maxLength={120}
+                <input className={field+" mt-1"} disabled={linkedEdit} value={draft.lens_name} maxLength={120}
                   onChange={e=>change("lens_name",e.target.value)}/></label>
               <label className="text-sm font-semibold">Index
-                <input className={field+" mt-1"} value={draft.lens_index} maxLength={40}
+                <input className={field+" mt-1"} disabled={linkedEdit} value={draft.lens_index} maxLength={40}
                   onChange={e=>change("lens_index",e.target.value)}/></label>
               <label className="text-sm font-semibold">SPH
-                <input className={field+" mt-1"} type="number" step="0.25" value={draft.lens_sph}
+                <input className={field+" mt-1"} type="number" step="0.25" disabled={linkedEdit} value={draft.lens_sph}
                   onChange={e=>change("lens_sph",e.target.value)}/></label>
               <label className="text-sm font-semibold">CYL
-                <input className={field+" mt-1"} type="number" step="0.25" value={draft.lens_cyl}
+                <input className={field+" mt-1"} type="number" step="0.25" disabled={linkedEdit} value={draft.lens_cyl}
                   onChange={e=>change("lens_cyl",e.target.value)}/></label>
               <label className="text-sm font-semibold">Axis
-                <input className={field+" mt-1"} type="number" min="0" max="180" value={draft.lens_axis}
+                <input className={field+" mt-1"} type="number" min="0" max="180" disabled={linkedEdit} value={draft.lens_axis}
                   onChange={e=>change("lens_axis",e.target.value)}/></label>
             </>:null}
             <label className="text-sm font-semibold">{T("SKU / บาร์โค้ด (กรอกหรือสแกน) *")}
               <input className={field+" mt-1"} value={draft.sku} maxLength={90} autoComplete="off" spellCheck={false} onKeyDown={e=>{if(e.key==="Enter")e.preventDefault();}} onChange={e=>change("sku",e.target.value)}/>
             </label>
             <label className="text-sm font-semibold">{T("ราคา (")}{currency}) *
-              <input className={field+" mt-1"} value={draft.price} type="number" min="0"
+              <input className={field+" mt-1"} disabled={linkedEdit} value={draft.price} type="number" min="0"
                 step={currency==="LAK"?"1":"0.01"} onChange={e=>change("price",e.target.value)}/>
             </label>
             <label className="text-sm font-semibold">{T("หน่วย")}
-              <input className={field+" mt-1"} value={draft.unit} maxLength={30} onChange={e=>change("unit",e.target.value)}/>
+              <input className={field+" mt-1"} disabled={linkedEdit} value={draft.unit} maxLength={30} onChange={e=>change("unit",e.target.value)}/>
             </label>
             {modal==="add"?<label className="sm:col-span-2 text-sm font-semibold">
               {T("จำนวนรับเข้าเริ่มต้น (จะเปิดหน้าต่างยืนยันสต๊อกแยก)")}
@@ -678,12 +707,12 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,currency,ca
           </>:null}
           {error&&(modal!=="adjust"||!adjustFieldError)?<p role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</p>:null}
         </div>
-        <footer className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50 p-4">
+        <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 bg-slate-50 p-4">
           <button className={btn} disabled={busy} onClick={close}>{T("ยกเลิก")}</button>
           {modal==="adjust"?<button className="min-h-10 rounded-xl bg-emerald-700 px-5 py-2 text-sm font-bold text-white disabled:opacity-50"
               disabled={busy} onClick={()=>void saveStockAdjustment()}>{T(busy?"กำลังบันทึก...":"ยืนยันปรับสต๊อก")}</button>:null}
           {modal!=="sku"&&modal!=="media"&&modal!=="best"&&modal!=="adjust"&&modal!=="scan"&&modal!=="summary"?<button className={"min-h-10 rounded-xl px-5 py-2 text-sm font-bold text-white disabled:opacity-50 "+(modal==="delete"?"bg-rose-700":"bg-emerald-700")}
-            disabled={busy} onClick={()=>void save()}>{T(busy?"กำลังบันทึก...":modal==="delete"?"ยืนยันลบ":modal==="bulk"?"บันทึกทั้งหมด":"บันทึก")}</button>:null}
+            disabled={busy} onClick={()=>void save()}>{T(busy?"กำลังบันทึก...":modal==="delete"?"ยืนยันลบ":modal==="visibility"?(selected?.is_active?"หยุดขาย":"เปิดขายอีกครั้ง"):modal==="bulk"?"บันทึกทั้งหมด":"บันทึก")}</button>:null}
         </footer>
       </section>
     </div>:null}

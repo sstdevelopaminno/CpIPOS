@@ -43,12 +43,12 @@ function transferDom(amount:string,qr:string){
 }
 beforeEach(()=>{
  vi.useFakeTimers();vi.setSystemTime(now);
- storage=new Map([[CUSTOMER_DISPLAY_V2_ENABLED_KEY,"1"],["pos_sales_snapshot_v001",JSON.stringify({branch_name:"Test branch",device_policy:{id:"dev-b",code:"POS-B"}})]]);
+ storage=new Map([[CUSTOMER_DISPLAY_V2_ENABLED_KEY,"1"],["pos_sales_snapshot_v001",JSON.stringify({tenant_id:"tenant-b",branch_id:"branch-b",branch_name:"Test branch",store_profile:{display_name:"Test shop",logo_url:"https://example.com/shop.png"},device_policy:{id:"dev-b",code:"POS-B"}})]]);
  nodes=new Map();observers=[];payloads=[];paymentEvents=0;failNext=false;win=new EventTarget();
  win.addEventListener(CUSTOMER_DISPLAY_V2_PAYMENT_EVENT,()=>{paymentEvents++;});
  Object.assign(win,{localStorage:{getItem:(k:string)=>storage.get(k)??null,setItem:(k:string,v:string)=>{storage.set(k,v);},removeItem:(k:string)=>{storage.delete(k);}},setTimeout,clearTimeout,setInterval,clearInterval});
  vi.stubGlobal("window",win);
- vi.stubGlobal("document",Object.assign(new EventTarget(),{body:{},querySelector:(s:string)=>nodes.get(s)??null}));
+ vi.stubGlobal("document",Object.assign(new EventTarget(),{body:{},cookie:"",querySelector:(s:string)=>nodes.get(s)??null}));
  vi.stubGlobal("CustomEvent",DetailEvent);
  vi.stubGlobal("MutationObserver",class{
   private callback:()=>void;
@@ -59,7 +59,9 @@ beforeEach(()=>{
  vi.stubGlobal("BroadcastChannel",undefined);
  vi.stubGlobal("fetch",vi.fn(async(url:string,init:RequestInit)=>{
   expect(url).toBe("/api/pos/customer-display/v2/publish");
-  const payload=JSON.parse(String(init.body)).payload as CustomerDisplayV2Payload;
+  const body=JSON.parse(String(init.body));
+  expect(body.source_scope).toEqual({tenant_id:"tenant-b",branch_id:"branch-b",device_id:"dev-b",device_code:"POS-B"});
+  const payload=body.payload as CustomerDisplayV2Payload;
   payloads.push(payload);
   if(failNext){failNext=false;return {ok:false,status:503};}
   return {ok:true,json:async()=>({data:{channel:"pos-dev-b-display"}})};
@@ -110,6 +112,20 @@ describe("CORE display event integration (simulated browser)",()=>{
   expect(latest()).toMatchObject({phase:"qr",total_amount:50,payment_qr_url:"/legacy-qr.png"});
   emit({cart:[],orderNo:null,paymentOpen:false});await tick();
   expect(latest()).toMatchObject({phase:"idle",payment_qr_url:null});
+ });
+ it("uses the terminal-specific system logo and never publishes an incomplete source scope",async()=>{
+  document.cookie="cpipos_cd_branding_tenant-b.branch-b.dev-b=system";
+  mount();emit(snapshot({tableUnavailable:true}));await tick();
+  expect(latest()).toMatchObject({phase:"idle",store_logo_url:null});
+  expect(screen()).toContain("cpipos-symbol-transparent.png");
+  document.cookie="cpipos_cd_branding_tenant-b.branch-b.dev-b=store";
+  await tick(600);
+  expect(latest().store_logo_url).toBe("https://example.com/shop.png");
+ });
+ it("fails closed when a cached snapshot lacks source scope",async()=>{
+  storage.set("pos_sales_snapshot_v001",JSON.stringify({branch_name:"Old branch",device_policy:{id:"dev-b",code:"POS-B"}}));
+  mount();emit(snapshot());await tick(600);
+  expect(payloads).toHaveLength(0);
  });
  it("keeps single-display observer suppression and ordinary unpaired browser gating",async()=>{
   storage.delete(CUSTOMER_DISPLAY_V2_ENABLED_KEY);

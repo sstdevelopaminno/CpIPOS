@@ -72,7 +72,10 @@ describe("WP-01.1 RW catalogue authorization and search",()=>{
   const table=read("components/pos-preview/stock-products-table.tsx");
   const popup=read("components/pos-preview/rw-product-popup.tsx");
   const page=read("app/preview/pos/stock/page.tsx");
-  expect(table).toContain("if (retailWholesale) return rwCatalogProductMatches");
+  expect(table).toContain("if (retailWholesale) {");
+  expect(table).toContain("if(activeBatch&&batchResult?.data)return batchResult.data.productIds.includes(item.id);");
+  expect(table).toContain('if(activeBatch&&batchResult?.error!=="RW_BATCH_NOT_FOUND")return false;');
+  expect(table).toContain("return rwCatalogProductMatches(item, productSearchText, productCategoryFilter);");
   expect(table).toContain('(!retailWholesale || (canManageCatalog && rwCatalogEnabled))');
   expect(table).toContain("retailWholesale&&rwDataIncomplete");
   expect(page).toContain("rwDataIncomplete={!!rwDataWarning}");

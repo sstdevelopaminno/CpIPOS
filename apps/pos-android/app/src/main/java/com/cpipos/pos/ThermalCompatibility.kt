@@ -1,0 +1,162 @@
+package com.cpipos.pos
+
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+
+/** Bounded, opt-in 80mm Bluetooth compatibility; never interprets raster bytes as text. */
+internal object ThermalCompatibility {
+    private const val WIDTH_BYTES = 72
+    private const val LEGACY_STRIP_ROWS = 32
+    private const val PILOT_STRIP_ROWS = 8
+    private const val CHUNK_BYTES = 1024
+    private const val MAX_ROWS = 16_000
+
+    // Only one documented cut opcode, after feed. Unsupported modes fail closed to no cut.
+    fun cutSuffix(enabled: Boolean, mode: String, variant: String, feedLines: Int): ByteArray {
+        if (!enabled || mode == "none") return byteArrayOf()
+        require(mode == "full" || mode == "partial")
+        require(variant == "feed" || variant == "legacy")
+        val command = if (variant == "feed")
+            byteArrayOf(0x1D, 0x56, if (mode == "full") 65 else 66, 0)
+        else byteArrayOf(0x1D, 0x56, if (mode == "full") 0 else 1)
+        return ByteArray(feedLines.coerceIn(0, 8)) { 0x0A } + command
+    }
+
+    // New pilot only. Exact profile name is a narrow compatibility selector, not a proof of cutter hardware.
+    fun useSeparateFinishing(version: String, bluetoothName: String): Boolean =
+        version == "1.0.32" && bluetoothName.equals("GLPrinter", ignoreCase = true)
+
+    // ESC J 160: nominally ~20 mm at 203 dpi; actual vertical motion unit is firmware-dependent.
+    // Feed even without a cutter; preserve explicit cut mode and variant and emit at most one cut.
+    private val SEPARATE_FEED = byteArrayOf(0x1B, 0x4A, 160.toByte())
+    fun separateFinishingSuffix(enabled: Boolean, mode: String, variant: String): ByteArray =
+        SEPARATE_FEED + cutSuffix(enabled, mode, variant, 0)
+
+    // Renderer contract: complete GS v 0 frames and exactly three trailing LF.
+    // Split only at row boundaries and recalculate each header; retain every pixel.
+    fun finishRaster(raster: ByteArray, suffix: ByteArray, framedPilot: Boolean = false): ByteArray {
+        val stripRows = if (framedPilot) PILOT_STRIP_ROWS else LEGACY_STRIP_ROWS
+        require(raster.size >= 11 && raster.takeLast(3) == listOf<Byte>(10, 10, 10))
+        val end = raster.size - 3
+        val out = ByteArrayOutputStream()
+        out.write(byteArrayOf(0x1B, 0x40, 0x1B, 0x61, 0x00))
+        var pos = 0
+        var totalRows = 0
+        fun u(index: Int) = raster[index].toInt() and 0xff
+        while (pos < end) {
+            require(end - pos >= 8)
+            require(u(pos) == 0x1D && u(pos+1) == 0x76 && u(pos+2) == 0x30 && u(pos+3) == 0)
+            val width = u(pos+4) + 256*u(pos+5)
+            val rows = u(pos+6) + 256*u(pos+7)
+            require(width == WIDTH_BYTES && rows in 1..192)
+            totalRows += rows
+            require(totalRows <= MAX_ROWS && end - pos - 8 >= width*rows)
+            var row = 0
+            while (row < rows) {
+                val count = minOf(stripRows, rows-row)
+                out.write(byteArrayOf(0x1D, 0x76, 0x30, 0, width.toByte(), 0, count.toByte(), 0))
+                out.write(raster, pos+8+row*width, count*width)
+                row += count
+            }
+            pos += 8+width*rows
+        }
+        require(pos == end && totalRows > 0)
+        out.write(byteArrayOf(10,10,10))
+        out.write(suffix)
+        return out.toByteArray()
+    }
+
+    // Preflight the complete framed output before opening a transport.
+    // Each raster command is <= 584 bytes (8 rows * 72 bytes + header).
+    // Keep the cutter suffix separate from raster writes; never resend on failure.
+    fun rasterFrameEnds(payload: ByteArray, separateFinishing: Boolean = false): List<Int> {
+        val prefix = byteArrayOf(0x1B,0x40,0x1B,0x61,0)
+        require(payload.size >= 16 && payload.copyOfRange(0,5).contentEquals(prefix))
+        fun u(i: Int) = payload[i].toInt() and 255
+        var pos = 5
+        var totalRows = 0
+        val ends = mutableListOf<Int>()
+        while (pos+8 <= payload.size && u(pos)==0x1D && u(pos+1)==0x76 && u(pos+2)==0x30) {
+            require(u(pos+3)==0 && u(pos+4)==WIDTH_BYTES && u(pos+5)==0 && u(pos+7)==0)
+            val rows=u(pos+6)
+            require(rows in 1..PILOT_STRIP_ROWS)
+            totalRows+=rows
+            require(totalRows<=MAX_ROWS)
+            pos+=8+WIDTH_BYTES*rows
+            require(pos<=payload.size)
+            ends.add(pos)
+        }
+        require(ends.isNotEmpty() && payload.size-pos in 3..15)
+        val suffix=payload.copyOfRange(pos,payload.size)
+        val allowed=if (separateFinishing) {
+            listOf(separateFinishingSuffix(false,"none","legacy"),
+                separateFinishingSuffix(true,"full","legacy"), separateFinishingSuffix(true,"partial","legacy"),
+                separateFinishingSuffix(true,"full","feed"), separateFinishingSuffix(true,"partial","feed"))
+        } else (0..8).flatMap { feed ->
+            listOf(byteArrayOf(),cutSuffix(true,"full","feed",feed),cutSuffix(true,"partial","feed",feed),
+                cutSuffix(true,"full","legacy",feed),cutSuffix(true,"partial","legacy",feed))
+        }
+        require(allowed.any { suffix.contentEquals(byteArrayOf(10,10,10)+it) })
+        return ends
+    }
+
+    fun writeFramedRaster(output: OutputStream, payload: ByteArray, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        val ends=rasterFrameEnds(payload)
+        output.write(payload,0,5)
+        output.flush()
+        pause(60L)
+        var start=5
+        for (end in ends) {
+            output.write(payload,start,end-start)
+            output.flush()
+            start=end
+            pause(20L)
+        }
+        pause(300L)
+        output.write(payload,start,payload.size-start)
+        output.flush()
+        pause(500L)
+    }
+
+    // Preserve exact raster bytes and use separate paced finishing writes on the same connection.
+    // Reset settle + slower framed writes reduce pressure; physical firmware acceptance is still required.
+    // No retries, no duplicate cut, no second socket. Caller enforces the 30s transport timeout.
+    fun writeSeparateFinishingRaster(output: OutputStream, payload: ByteArray, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        val ends = rasterFrameEnds(payload, separateFinishing = true)
+        require(ends.size <= 900)
+        output.write(payload, 0, 5)
+        output.flush()
+        pause(200L)
+        var start = 5
+        for (end in ends) {
+            output.write(payload, start, end - start)
+            output.flush()
+            start = end
+            pause(25L)
+        }
+        pause(600L)
+        val feedEnd = start + 3 + SEPARATE_FEED.size
+        output.write(payload, start, feedEnd - start)
+        output.flush()
+        pause(600L)
+        if (feedEnd < payload.size) {
+            output.write(payload, feedEnd, payload.size - feedEnd)
+            output.flush()
+        }
+        pause(1200L)
+    }
+
+    // Give small Bluetooth printer buffers time to consume the ordered stream.
+    // No retries, secondary cut, or separate socket. ACK is still transport-only.
+    fun writePaced(output: OutputStream, payload: ByteArray, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        var offset = 0
+        while (offset < payload.size) {
+            val count = minOf(CHUNK_BYTES, payload.size-offset)
+            output.write(payload, offset, count)
+            output.flush()
+            offset += count
+            if (offset < payload.size) pause(15L)
+        }
+        pause(200L)
+    }
+}
