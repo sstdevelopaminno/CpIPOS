@@ -1,0 +1,38 @@
+name: Mobile stock browser regression (isolated)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/backoffice-web/src/components/pos-preview/pos-viewport-guard.tsx'
+      - 'apps/backoffice-web/src/components/pos-preview/pos-shell-frame.tsx'
+      - 'apps/backoffice-web/src/components/pos-preview/rw-branch-stock-adjustment.tsx'
+      - 'apps/backoffice-web/src/lib/retail-wholesale/mobile-*.ts'
+      - 'apps/backoffice-web/src/app/preview/pos/stock/**'
+      - 'apps/backoffice-web/src/app/globals.css'
+      - 'apps/backoffice-web/src/lib/viewport-hooks.ts'
+      - 'apps/backoffice-web/tests/browser/mobile-stock-*'
+      - 'scripts/test-mobile-stock-browser.mjs'
+      - '.github/workflows/mobile-stock-browser-regression.yml'
+concurrency:
+  group: mobile-stock-browser-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile
+      - name: Install existing pinned Playwright browsers
+        run: corepack pnpm exec playwright install --with-deps chromium webkit
+      - name: Real component mobile browser regression with synthetic stock API
+        run: node scripts/test-mobile-stock-browser.mjs
