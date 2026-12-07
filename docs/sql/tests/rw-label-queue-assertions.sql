@@ -6,7 +6,7 @@ declare t uuid:='11111111-1111-4111-8111-111111111111'; br uuid:='22222222-2222-
  m uuid:='55555555-5555-4555-8555-555555555555'; b uuid:='66666666-6666-4666-8666-666666666666';
  actor uuid:='77777777-7777-4777-8777-777777777777'; req uuid:='88888888-8888-4888-8888-888888888888';
  req2 uuid:='99999999-9999-4999-8999-999999999999'; other uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
- payload jsonb; sheets jsonb; batch uuid; job record; count_rows integer; draft uuid; draft_media uuid;
+ payload jsonb; sheets jsonb; batch uuid; job record; count_rows integer; draft uuid; draft_media uuid; android_binding uuid; android_media uuid;
 begin
  if has_schema_privilege('anon','rw_label_candidate','USAGE') or has_schema_privilege('authenticated','rw_label_candidate','USAGE') then raise exception 'ACL schema leak';end if;
  if has_function_privilege('authenticated','rw_label_candidate.enqueue(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('anon','rw_label_candidate.claim(uuid,uuid,text,uuid,text,uuid,uuid)','EXECUTE') then raise exception 'ACL execute leak';end if;
@@ -33,6 +33,14 @@ begin
  if not exists(select 1 from public.rw_label_registry_rehearsal(t,br,'POS-2') where ready) then raise exception 'enrolled station not ready';end if;
  payload:=jsonb_build_object('protocol','rw_label_sheet_v1','printerId',pr,'agentId',a,'mediaId',m,'runtime','windows_native','transport','windows_spool_custom_v1','mediaKind','gap','paperWidthMm',104,'paperHeightMm',30,'dpi',203,'pageNumber',1,'pageCount',2,'labelCount',2,'html','<html>synthetic</html>');
  sheets:=jsonb_build_array(payload,payload||'{"pageNumber":2,"labelCount":1}'::jsonb);
+ -- Even a synthetic enabled Android row with fresh capability cannot enqueue.
+ android_binding:=gen_random_uuid();android_media:=gen_random_uuid();
+ insert into rw_label_candidate.bindings values(android_binding,t,br,'POS-3',pr,other,android_media,true,'android_native','android_label_raster_v1',104,30,203,'gap');
+ insert into rw_label_candidate.capabilities values(android_binding,other,'rw_label_sheet_v1',true,now());
+ begin perform rw_label_candidate.enqueue(t,br,'POS-3',actor,req,android_binding,jsonb_build_array(payload||jsonb_build_object('runtime','android_native','transport','android_label_raster_v1','agentId',other,'mediaId',android_media,'pageCount',1)));raise exception 'EXPECTED_DENY';
+ exception when raise_exception then if sqlerrm<>'RW_LABEL_ANDROID_TRANSPORT_UNVERIFIED' then raise;end if;end;
+ if public.rw_label_heartbeat_rehearsal(t,br,'POS-3',other,pr,android_media) then raise exception 'Android heartbeat unexpectedly enabled';end if;
+ if public.rw_label_activate_windows_rehearsal(t,br,'POS-3',android_binding,other,pr,android_media,actor,'synthetic wrong runtime approval') then raise exception 'Android activation via Windows';end if;
  begin perform rw_label_candidate.enqueue(other,br,'POS-1',actor,req,b,sheets);raise exception 'EXPECTED_DENY';
  exception when raise_exception then if sqlerrm<>'RW_LABEL_ROUTE_UNAVAILABLE' then raise;end if;end;
  begin perform rw_label_candidate.enqueue(t,br,'POS-1',actor,req,b,jsonb_build_array(payload,payload||'{"pageNumber":2,"paperWidthMm":80}'::jsonb));raise exception 'EXPECTED_DENY';

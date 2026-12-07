@@ -31,6 +31,8 @@ async function registry(scope:Awaited<ReturnType<typeof context>>){
   ]);
   if(p.error||a.error)throw Error("RW_LABEL_REGISTRY_UNAVAILABLE");
   if(!p.data||!a.data)continue;
+  // Android model-specific transport has not been enrolled or verified yet.
+  if(row.runtime!=="windows_native"||row.transport!=="windows_spool_custom_v1")continue;
   const b:LabelPrinterBinding={tenantId:scope.tenantId,branchId:scope.branchId,deviceCode:scope.deviceCode,printerId:row.printer_id,agentId:row.agent_id,enabled:true,purpose:"barcode_label",runtime:row.runtime,transport:row.transport,media:{id:row.media_id,paperWidth:Number(row.paper_width),paperHeight:Number(row.paper_height),dpi:row.dpi,mediaKind:row.media_kind}};
   const agent:LabelAgentCapability={tenantId:scope.tenantId,branchId:scope.branchId,deviceCode:scope.deviceCode,agentId:row.agent_id,printerIds:[row.printer_id],active:row.ready===true,lastSeenMs:Date.parse(row.last_seen_at??""),protocol:LABEL_PROTOCOL,runtime:b.runtime,transport:b.transport};
   entries.push({bindingId:row.binding_id,name:p.data.printer_name,binding:b,agent,ready:row.ready===true});

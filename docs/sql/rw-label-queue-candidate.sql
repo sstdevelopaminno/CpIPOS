@@ -55,6 +55,8 @@ begin
  end if;
  select * into b from rw_label_candidate.bindings where id=p_binding and tenant_id=p_tenant and branch_id=p_branch and device_code=p_device and enabled for share;
  if not found then raise exception 'RW_LABEL_ROUTE_UNAVAILABLE';end if;
+ -- No Android queue until a model-specific transport is verified.
+ if b.runtime<>'windows_native' then raise exception 'RW_LABEL_ANDROID_TRANSPORT_UNVERIFIED';end if;
  select * into cap from rw_label_candidate.capabilities where binding_id=b.id and agent_id=b.agent_id and active and protocol='rw_label_sheet_v1' and last_seen_at between now()-interval '45 seconds' and now() for share;
  if not found then raise exception 'RW_LABEL_AGENT_UNAVAILABLE';end if;
  for item in select value from jsonb_array_elements(p_sheets) loop
@@ -93,7 +95,7 @@ begin
   join rw_label_candidate.batches q on q.id=s.batch_id
   join rw_label_candidate.bindings b on b.id=q.binding_id and b.tenant_id=q.tenant_id and b.branch_id=q.branch_id and b.device_code=q.device_code
   join rw_label_candidate.capabilities c on c.binding_id=b.id and c.agent_id=b.agent_id
-  where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and b.agent_id=p_agent and b.enabled
+  where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and b.agent_id=p_agent and b.enabled and b.runtime='windows_native'
     and c.active and c.protocol=p_protocol and c.last_seen_at between now()-interval '45 seconds' and now()
     and (p_printer is null or (b.printer_id=p_printer and b.media_id=p_media))
     and s.status='pending'
