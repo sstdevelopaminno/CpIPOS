@@ -5,7 +5,7 @@ import { getRequestMeta, writeAuditLog, writeLoginAttempt } from "@/lib/server/a
 import { AuthTimeoutError, withAuthTimeout } from "@/lib/server/auth-timeout";
 import {evaluatePosEntryAccess,PosFeatureLookupUnavailable} from "@/lib/server/pos-entry-access-service";
 import { consumeLoginContext } from "@/lib/server/login-context";
-import { blocksTerminalOccupancy, resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
+import { blocksTerminalOccupancy, pickBlockingTerminalSession, resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
 import { readOpticalTerminalOccupancyContext } from "@/lib/server/optical-terminal-occupancy";
 import { createPosSession, createSessionHandoffToken, resolvePosRedirectTarget, resolveSessionCookieConfig } from "@/lib/server/pos-session";
 import { hasPermission, resolveEmployeeByUserId } from "@/lib/server/pre-entry-auth";
@@ -68,12 +68,6 @@ async function runBestEffort(label: string, action: () => PromiseLike<unknown> |
       error: error instanceof Error ? error.message : "Unknown error"
     });
   }
-}
-
-function pickNewestActiveSession(rows: Array<ActiveSessionRow | null | undefined>) {
-  return rows
-    .filter((row): row is ActiveSessionRow => Boolean(row))
-    .sort((a, b) => new Date(b.issued_at).getTime() - new Date(a.issued_at).getTime())[0] ?? null;
 }
 
 const DEVICE_SELECT_AUTH_TIMEOUT_MS = 30000;
@@ -220,9 +214,9 @@ export async function POST(request: Request) {
       readOpticalTerminalOccupancyContext(flow.tenantId, flow.branchId, sessionRows),
       "optical_terminal_occupancy_timeout", DEVICE_SELECT_AUTH_TIMEOUT_MS
     );
-    const activeSession = pickNewestActiveSession(sessionRows.filter(row =>
+    const activeSession = pickBlockingTerminalSession(sessionRows.filter(row =>
       blocksTerminalOccupancy(row, selectedDeviceCode, opticalContext)
-    ));
+    ), employee.userId);
     let overrideApplied = false;
     if (activeSession) {
       const accessDecision = resolveDeviceSessionAccess({
