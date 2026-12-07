@@ -9,7 +9,7 @@ declare t uuid:='11111111-1111-4111-8111-111111111111'; br uuid:='22222222-2222-
  payload jsonb; sheets jsonb; batch uuid; job record; count_rows integer; draft uuid; draft_media uuid; android_binding uuid; android_media uuid;
 begin
  if has_schema_privilege('anon','rw_label_candidate','USAGE') or has_schema_privilege('authenticated','rw_label_candidate','USAGE') then raise exception 'ACL schema leak';end if;
- if has_function_privilege('authenticated','rw_label_candidate.enqueue(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('anon','rw_label_candidate.claim(uuid,uuid,text,uuid,text,uuid,uuid)','EXECUTE') then raise exception 'ACL execute leak';end if;
+ if has_function_privilege('authenticated','rw_label_candidate.enqueue(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('anon','rw_label_candidate.claim(uuid,uuid,text,uuid,text,uuid,uuid,text,text,numeric)','EXECUTE') then raise exception 'ACL execute leak';end if;
  insert into rw_label_candidate.bindings values(b,t,br,'POS-1',pr,a,m,true,'windows_native','windows_spool_custom_v1',104,30,203,'gap');
  insert into rw_label_candidate.capabilities values(b,a,'rw_label_sheet_v1',true,now());
  if has_function_privilege('anon','public.rw_label_registry_rehearsal(uuid,uuid,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_label_enqueue_rehearsal(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') then raise exception 'public wrapper ACL leak';end if;
@@ -113,6 +113,21 @@ begin
  if rw_label_candidate.finish(t,br,'POS-1',a,job.id,job.claim_token,true) then raise exception 'late ACK altered quarantine';end if;
  if public.rw_label_recover_ack_rehearsal(t,br,'POS-1',a,job.id) then raise exception 'unknown recovery allowed';end if;
  if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'recovery released quarantine';end if;
+ -- A new synthetic Android station requires service-side evidence and exact USB identity.
+ android_binding:=public.rw_label_register_draft_rehearsal(t,br,'POS-4',pr,other,'android_native','android_label_raster_v1',104,30,203,'gap');
+ select media_id into android_media from rw_label_candidate.bindings where id=android_binding;
+ if has_function_privilege('anon','public.rw_label_activate_android_usb_rehearsal(uuid,uuid,text,uuid,uuid,uuid,uuid,text,text,numeric,uuid,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_label_android_usb_claim_rehearsal(uuid,uuid,text,uuid,uuid,uuid,text,text,numeric)','EXECUTE') then raise exception 'Android approval ACL leak';end if;
+ if public.rw_label_android_usb_heartbeat_rehearsal(t,br,'POS-4',other,pr,android_media,'usb-sha256:'||repeat('a',64),'synthetic',2.5) then raise exception 'Android draft heartbeat';end if;
+ if public.rw_label_activate_android_usb_rehearsal(other,br,'POS-4',android_binding,other,pr,android_media,'usb-sha256:'||repeat('a',64),'synthetic',2.5,actor,'synthetic USB approval evidence') then raise exception 'Android cross scope approval';end if;
+ if not public.rw_label_activate_android_usb_rehearsal(t,br,'POS-4',android_binding,other,pr,android_media,'usb-sha256:'||repeat('a',64),'synthetic',2.5,actor,'synthetic USB approval evidence') then raise exception 'Android activation failed';end if;
+ if exists(select 1 from public.rw_label_registry_rehearsal(t,br,'POS-4') where ready) then raise exception 'Android activation falsely online';end if;
+ if public.rw_label_android_usb_heartbeat_rehearsal(t,br,'POS-4',other,pr,android_media,'usb-sha256:'||repeat('b',64),'synthetic',2.5) or public.rw_label_android_usb_heartbeat_rehearsal(t,br,'POS-4',other,pr,android_media,'usb-sha256:'||repeat('a',64),'wrong',2.5) or public.rw_label_android_usb_heartbeat_rehearsal(t,br,'POS-4',other,pr,android_media,'usb-sha256:'||repeat('a',64),'synthetic',3) then raise exception 'Android wrong hardware heartbeat';end if;
+ if not public.rw_label_android_usb_heartbeat_rehearsal(t,br,'POS-4',other,pr,android_media,'usb-sha256:'||repeat('a',64),'synthetic',2.5) then raise exception 'Android heartbeat failed';end if;
+ perform rw_label_candidate.enqueue(t,br,'POS-4',actor,req,android_binding,jsonb_build_array(payload||jsonb_build_object('runtime','android_native','transport','android_label_raster_v1','agentId',other,'mediaId',android_media,'pageCount',1)));
+ if exists(select 1 from public.rw_label_claim_rehearsal(t,br,'POS-4',other,'rw_label_sheet_v1',pr,android_media)) or exists(select 1 from public.rw_label_android_usb_claim_rehearsal(t,br,'POS-4',other,pr,android_media,'usb-sha256:'||repeat('b',64),'synthetic',2.5)) then raise exception 'Android claim fence lost';end if;
+ select * into job from public.rw_label_android_usb_claim_rehearsal(t,br,'POS-4',other,pr,android_media,'usb-sha256:'||repeat('a',64),'synthetic',2.5);
+ if job.id is null or job.payload->>'runtime'<>'android_native' then raise exception 'Android approved claim failed';end if;
+ if not public.rw_label_finish_rehearsal(t,br,'POS-4',other,job.id,job.claim_token,true) then raise exception 'Android ACK failed';end if;
  raise notice 'RW LABEL ACL / scope / atomic rollback / exact replay / ordered claim / unknown outcome: PASS';
 end $$;
 rollback;

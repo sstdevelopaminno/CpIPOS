@@ -22,13 +22,15 @@ import java.util.concurrent.TimeUnit
 internal class AndroidLabelHttpApi(
     endpoint: String,
     private val agentKey: String,
-    localQa: Boolean
+    localQa: Boolean,
+    private val gapMm: Double
 ) : AndroidLabelAgentCandidate.Api {
     private val url = endpoint.toHttpUrl()
     private val client = newClient()
 
     init {
         require(localQa && endpointAllowed(url)) { "label_local_endpoint_required" }
+        require(gapMm.isFinite() && gapMm in 0.1..20.0 && kotlin.math.abs(gapMm*10-kotlin.math.round(gapMm*10))<1e-7)
         require(agentKey.isNotBlank() && agentKey.length <= 512 &&
             agentKey.all { it.code in 33..126 }) { "label_agent_key_invalid" }
     }
@@ -68,6 +70,8 @@ internal class AndroidLabelHttpApi(
 
     private fun bindingFields(b: AndroidLabelExecution.Binding) =
         JSONObject().put("printerId",b.printerId.toString()).put("mediaId",b.mediaId.toString())
+            .put("usb",JSONObject().put("fingerprint",b.hardware.physicalFingerprint)
+                .put("firmware",b.hardware.firmware).put("gapMm",gapMm))
 
     private fun request(action: String, body: JSONObject): JSONObject {
         body.put("action",action).put("protocol","rw_label_sheet_v1")

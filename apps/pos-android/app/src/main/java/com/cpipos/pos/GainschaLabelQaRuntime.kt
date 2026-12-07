@@ -11,7 +11,7 @@ import java.io.File
  * This does not start a service, register MDM, request permissions, enable a
  * server capability or share receipt-agent credentials. An authorized operator
  * must supply the independently approved binding and actual device descriptors.
- * The existing server fence intentionally denies Android claims.
+ * The disposable server additionally requires independent approved enrollment.
  */
 internal class GainschaLabelQaRuntime private constructor(
     private val session:GainschaGs2408dUsbSession,
@@ -56,7 +56,7 @@ internal class GainschaLabelQaRuntime private constructor(
             val manager=context.getSystemService(UsbManager::class.java)?:error("label_usb_host_unavailable")
             val session=GainschaGs2408dUsbSession(manager,enrollment,true)
             val adapter=GainschaGs2408dTspl.Adapter(binding.hardware,calibration,session)
-            val api=AndroidLabelHttpApi(localEndpoint,localAgentKey,true)
+            val api=AndroidLabelHttpApi(localEndpoint,localAgentKey,true,calibration.gapMm)
             val journal=AndroidLabelJournal(File(context.noBackupFilesDir,"rw-label-local/"+binding.agentId.toString()))
             try {
                 val agent=AndroidLabelAgentCandidate(binding,journal,listOf(adapter),api){ delivery ->

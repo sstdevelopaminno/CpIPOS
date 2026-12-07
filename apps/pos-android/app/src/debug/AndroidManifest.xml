@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/label_qa_network_security">
+        <!-- Debug-only explicit adb entry, not a production launcher or service. -->
+        <activity android:name=".GainschaLabelQaActivity" android:exported="true"
+            android:label="CpiPOS Label USB QA" android:excludeFromRecents="true" />
+        <receiver android:name=".GainschaLabelQaUsbPermissionReceiver" android:exported="false" />
+    </application>
+</manifest>

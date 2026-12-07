@@ -22,7 +22,7 @@ function req(action:string,patch:Record<string,unknown>={},credential:string|nul
 }
 beforeEach(()=>{
  vi.resetAllMocks();
- vi.stubEnv("RW_LABEL_REHEARSAL_ENABLED","true");vi.stubEnv("VERCEL","");vi.stubEnv("VERCEL_ENV","");vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL","http://127.0.0.1:54321");
+ vi.stubEnv("RW_LABEL_REHEARSAL_ENABLED","true");vi.stubEnv("RW_LABEL_ANDROID_USB_QA_ENABLED","");vi.stubEnv("VERCEL","");vi.stubEnv("VERCEL_ENV","");vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL","http://127.0.0.1:54321");
  key="synthetic-"+randomUUID();
  row={id:agent,tenant_id:tenant,branch_id:branch,device_code:"QA-1",status:"active",api_key_hash:hash(key)};
  m.from.mockImplementation((table:string)=>{
@@ -33,7 +33,7 @@ beforeEach(()=>{
   return builder;
  });
  m.mode.mockResolvedValue("retail_wholesale");m.life.mockResolvedValue({locked:false,exempt:false});m.feature.mockResolvedValue(undefined);
- m.rpc.mockImplementation(async(name:string)=>({data:name==="rw_label_claim_rehearsal"?[{id:job,claim_token:token,payload:{protocol}}]:true,error:null}));
+ m.rpc.mockImplementation(async(name:string)=>({data:["rw_label_claim_rehearsal","rw_label_android_usb_claim_rehearsal"].includes(name)?[{id:job,claim_token:token,payload:{protocol}}]:true,error:null}));
 });
 afterEach(()=>vi.unstubAllEnvs());
 describe("RW label agent authenticated route contract",()=>{
@@ -65,6 +65,25 @@ describe("RW label agent authenticated route contract",()=>{
   const recovery=await POST(req("recover_ack",{...injection,jobId:job}));
   expect(recovery.status).toBe(200);expect((await recovery.json()).data.physical_print_confirmed).toBe(false);
   expect(m.rpc).toHaveBeenCalledWith("rw_label_recover_ack_rehearsal",{...scope,p_id:job});
+ });
+ it("requires separate local USB flag and forwards only exact hardware evidence with authenticated scope",async()=>{
+  const usb={fingerprint:"usb-sha256:"+"a".repeat(64),firmware:"synthetic",gapMm:2.5};
+  const body={printerId:printer,mediaId:media,usb};
+  expect((await POST(req("heartbeat",body))).status).toBe(503);
+  expect(m.rpc).not.toHaveBeenCalled();
+  vi.stubEnv("RW_LABEL_ANDROID_USB_QA_ENABLED","true");
+  expect((await POST(req("heartbeat",{...body,usb:{...usb,gapMm:2.345}}))).status).toBe(422);
+  expect((await POST(req("claim",{...body,usb:{...usb,approved:true}}))).status).toBe(422);
+  expect(m.rpc).not.toHaveBeenCalled();
+  expect((await POST(req("heartbeat",body))).status).toBe(200);
+  const args={...scope,p_printer:printer,p_media:media,p_usb:usb.fingerprint,p_firmware:usb.firmware,p_gap:usb.gapMm};
+  expect(m.rpc).toHaveBeenCalledWith("rw_label_android_usb_heartbeat_rehearsal",args);
+  expect((await POST(req("claim",body))).status).toBe(200);
+  expect(m.rpc).toHaveBeenCalledWith("rw_label_android_usb_claim_rehearsal",args);
+  m.rpc.mockResolvedValue({data:false,error:null});
+  expect((await POST(req("heartbeat",body))).status).toBe(409);
+  vi.stubEnv("VERCEL_ENV","production");
+  expect((await POST(req("claim",body))).status).toBe(503);
  });
  it("rejects a rotated key or blocked agent even after real auth cache warmup",async()=>{
   expect((await POST(req("heartbeat",{printerId:printer,mediaId:media}))).status).toBe(200);

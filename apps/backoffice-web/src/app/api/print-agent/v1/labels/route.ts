@@ -2,7 +2,7 @@ import {requirePrintAgent,agentAuthFail} from "@/lib/printing/print-agent-servic
 import {loadPosSubscriptionLifecycleGuard} from "@/lib/services/pos-subscription-lifecycle-guard-service";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 import {LABEL_PROTOCOL} from "@/lib/retail-wholesale/label-native-candidate";
-import {labelRehearsalAllowed} from "@/lib/retail-wholesale/label-rehearsal-gate";
+import {labelRehearsalAllowed,labelAndroidUsbQaAllowed} from "@/lib/retail-wholesale/label-rehearsal-gate";
 import {ok,fail} from "@/lib/http";
 import {requirePosApiFeature,featureGateFail} from "@/lib/pos-api-feature-guard";
 import {getCustomPosStockUiMode} from "@/lib/server/custom-stock-ui-policy";
@@ -21,16 +21,30 @@ export async function POST(req:Request){
   if(body.action==="claim"||body.action==="heartbeat"){
    if(typeof body.printerId!=="string"||!uuid.test(body.printerId)||typeof body.mediaId!=="string"||!uuid.test(body.mediaId))return nc(fail("RW_LABEL_BINDING_REQUIRED","Exact enrolled printer and media required.",422));
    const binding={p_printer:body.printerId,p_media:body.mediaId};
+   const usbRequested=body.usb!==undefined;
+   let usb:{p_usb:string;p_firmware:string;p_gap:number}|null=null;
+   if(usbRequested){
+    if(!labelAndroidUsbQaAllowed(process.env))return nc(fail("RW_LABEL_ANDROID_QA_DISABLED","Android USB QA disabled.",503));
+    const u=body.usb;
+    if(!u||typeof u!=="object"||Array.isArray(u)||Object.keys(u).sort().join(",")!=="fingerprint,firmware,gapMm"||
+       typeof u.fingerprint!=="string"||!/^usb-sha256:[0-9a-f]{64}$/.test(u.fingerprint)||
+       typeof u.firmware!=="string"||u.firmware.length<1||u.firmware.length>160||u.firmware!==u.firmware.trim()||
+       typeof u.gapMm!=="number"||!Number.isFinite(u.gapMm)||u.gapMm<0.1||u.gapMm>20||Math.abs(u.gapMm*10-Math.round(u.gapMm*10))>1e-7)
+      return nc(fail("RW_LABEL_USB_INVALID","Exact approved USB identity and gap required.",422));
+    usb={p_usb:u.fingerprint,p_firmware:u.firmware,p_gap:u.gapMm};
+   }
    if(await getCustomPosStockUiMode(agent.tenant_id)!=="retail_wholesale")return nc(fail("RW_LABEL_MODE","RW label entitlement required.",403));
    await requirePosApiFeature({tenantId:agent.tenant_id,branchId:agent.branch_id},"stock_management");
    const life=await loadPosSubscriptionLifecycleGuard(agent.tenant_id,{forceFresh:true});
    if(!life||life.locked&&!life.exempt)return nc(fail("RW_LABEL_SUBSCRIPTION","Subscription unavailable.",423));
    if(body.action==="heartbeat"){
-    const q=await db.rpc("rw_label_heartbeat_rehearsal",{...scope,...binding});
+    const q=usb?await db.rpc("rw_label_android_usb_heartbeat_rehearsal",{...scope,...binding,...usb}):
+      await db.rpc("rw_label_heartbeat_rehearsal",{...scope,...binding});
     if(q.error||q.data!==true)return nc(fail("RW_LABEL_HEARTBEAT_DENIED","Enrolled label capability unavailable.",409));
     return nc(ok({ready:true,agentId:agent.id,printerId:body.printerId,mediaId:body.mediaId}));
    }
-   const q=await db.rpc("rw_label_claim_rehearsal",{...scope,...binding,p_protocol:LABEL_PROTOCOL});
+   const q=usb?await db.rpc("rw_label_android_usb_claim_rehearsal",{...scope,...binding,...usb}):
+     await db.rpc("rw_label_claim_rehearsal",{...scope,...binding,p_protocol:LABEL_PROTOCOL});
    if(q.error)return nc(fail("RW_LABEL_CLAIM_UNAVAILABLE","Claim unavailable.",503));
    return nc(ok({jobs:q.data??[]}));
   }

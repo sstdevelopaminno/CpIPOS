@@ -35,7 +35,18 @@ alter table rw_label_candidate.capabilities enable row level security;
 alter table rw_label_candidate.batches enable row level security;
 alter table rw_label_candidate.sheets enable row level security;
 revoke all on all tables in schema rw_label_candidate from public,anon,authenticated,service_role;
--- Server enrollment/authorization is intentionally out of scope of this disposable fixture.
+-- Local-only trusted Android USB approval. A fingerprint is an enrolled identity
+-- assertion, not cryptographic attestation of attached hardware.
+create table rw_label_candidate.android_usb_approvals(
+ binding_id uuid primary key references rw_label_candidate.bindings(id),
+ fingerprint text not null unique check(fingerprint ~ '^usb-sha256:[0-9a-f]{64}$'),
+ firmware text not null check(length(btrim(firmware)) between 1 and 160),
+ gap_mm numeric(3,1) not null check(gap_mm between 0.1 and 20),
+ approved_by uuid not null,evidence text not null check(length(btrim(evidence)) between 20 and 500),
+ approved_at timestamptz not null default now()
+);
+alter table rw_label_candidate.android_usb_approvals enable row level security;
+revoke all on rw_label_candidate.android_usb_approvals from public,anon,authenticated,service_role;
 -- No claim through existing receipt endpoints or automatic retry after uncertain spool acceptance.
 create function rw_label_candidate.enqueue(
  p_tenant uuid,p_branch uuid,p_device text,p_actor uuid,p_request uuid,p_binding uuid,p_sheets jsonb
@@ -55,8 +66,8 @@ begin
  end if;
  select * into b from rw_label_candidate.bindings where id=p_binding and tenant_id=p_tenant and branch_id=p_branch and device_code=p_device and enabled for share;
  if not found then raise exception 'RW_LABEL_ROUTE_UNAVAILABLE';end if;
- -- No Android queue until a model-specific transport is verified.
- if b.runtime<>'windows_native' then raise exception 'RW_LABEL_ANDROID_TRANSPORT_UNVERIFIED';end if;
+ -- Android remains unavailable unless independently approved in disposable QA.
+ if b.runtime='android_native' and not exists(select 1 from rw_label_candidate.android_usb_approvals u where u.binding_id=b.id) then raise exception 'RW_LABEL_ANDROID_TRANSPORT_UNVERIFIED';end if;
  select * into cap from rw_label_candidate.capabilities where binding_id=b.id and agent_id=b.agent_id and active and protocol='rw_label_sheet_v1' and last_seen_at between now()-interval '45 seconds' and now() for share;
  if not found then raise exception 'RW_LABEL_AGENT_UNAVAILABLE';end if;
  for item in select value from jsonb_array_elements(p_sheets) loop
@@ -80,7 +91,7 @@ begin
  select bid,ordinality::integer,value from jsonb_array_elements(p_sheets) with ordinality;
  return bid;
 end $$;
-create function rw_label_candidate.claim(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_protocol text,p_printer uuid default null,p_media uuid default null)
+create function rw_label_candidate.claim(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_protocol text,p_printer uuid default null,p_media uuid default null,p_usb text default null,p_firmware text default null,p_gap numeric default null)
 returns table(id uuid,claim_token uuid,payload jsonb) language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $$
 begin
  if p_protocol is distinct from 'rw_label_sheet_v1' or p_tenant is null or p_branch is null or p_device is null or p_agent is null or (p_printer is null)<>(p_media is null) then return;end if;
@@ -95,7 +106,10 @@ begin
   join rw_label_candidate.batches q on q.id=s.batch_id
   join rw_label_candidate.bindings b on b.id=q.binding_id and b.tenant_id=q.tenant_id and b.branch_id=q.branch_id and b.device_code=q.device_code
   join rw_label_candidate.capabilities c on c.binding_id=b.id and c.agent_id=b.agent_id
-  where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and b.agent_id=p_agent and b.enabled and b.runtime='windows_native'
+  where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and b.agent_id=p_agent and b.enabled
+    and ((b.runtime='windows_native' and p_usb is null and p_firmware is null and p_gap is null) or
+         (b.runtime='android_native' and p_printer is not null and p_media is not null and
+          exists(select 1 from rw_label_candidate.android_usb_approvals u where u.binding_id=b.id and u.fingerprint=p_usb and u.firmware=p_firmware and u.gap_mm=p_gap)))
     and c.active and c.protocol=p_protocol and c.last_seen_at between now()-interval '45 seconds' and now()
     and (p_printer is null or (b.printer_id=p_printer and b.media_id=p_media))
     and s.status='pending'
@@ -130,6 +144,7 @@ language sql security definer set search_path=pg_catalog,rw_label_candidate as $
  coalesce(c.active and c.protocol='rw_label_sheet_v1' and c.last_seen_at between now()-interval '45 seconds' and now(),false),c.last_seen_at
  from rw_label_candidate.bindings b left join rw_label_candidate.capabilities c on c.binding_id=b.id and c.agent_id=b.agent_id
  where b.tenant_id=p_tenant and b.branch_id=p_branch and b.device_code=p_device and b.enabled
+ and (b.runtime='windows_native' or exists(select 1 from rw_label_candidate.android_usb_approvals u where u.binding_id=b.id))
  order by b.id limit 100
 $body$;
 create function public.rw_label_enqueue_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_actor uuid,p_request uuid,p_binding uuid,p_sheets jsonb)
@@ -340,4 +355,57 @@ begin
 end $body$;
 revoke all on function public.rw_label_activate_windows_rehearsal(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,text) from public,anon,authenticated;
 grant execute on function public.rw_label_activate_windows_rehearsal(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,text) to service_role;
+-- Explicit approval by a trusted service-side QA operator. Never exposed to
+-- the native agent or POS form. The actual descriptor/calibration evidence is
+-- required before execution; no live approvals are created by this SQL file.
+create function public.rw_label_activate_android_usb_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_binding uuid,p_agent uuid,p_printer uuid,p_media uuid,p_usb text,p_firmware text,p_gap numeric,p_approver uuid,p_evidence text)
+returns boolean language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+declare b rw_label_candidate.bindings%rowtype; prev rw_label_candidate.android_usb_approvals%rowtype;
+begin
+ if p_tenant is null or p_branch is null or p_device is null or p_binding is null or p_agent is null or p_printer is null or p_media is null
+ or p_approver is null or p_usb is null or p_usb !~ '^usb-sha256:[0-9a-f]{64}$' or p_firmware is null or length(btrim(p_firmware)) not between 1 and 160 or p_firmware<>btrim(p_firmware)
+ or p_gap is null or p_gap not between 0.1 and 20 or p_gap<>round(p_gap,1) or p_evidence is null or length(btrim(p_evidence)) not between 20 and 500 then return false;end if;
+ perform pg_advisory_xact_lock(hashtextextended(concat_ws(':','rw-label-agent',p_tenant,p_branch,p_device,p_agent),0));
+ perform pg_advisory_xact_lock(hashtextextended('rw-label-usb:'||p_usb,0));
+ select * into b from rw_label_candidate.bindings where id=p_binding and tenant_id=p_tenant and branch_id=p_branch and device_code=p_device and agent_id=p_agent and printer_id=p_printer and media_id=p_media
+ and runtime='android_native' and transport='android_label_raster_v1' and dpi=203 and media_kind='gap' and paper_width between 25 and 104 for update;
+ if not found then return false;end if;
+ if exists(select 1 from rw_label_candidate.sheets s join rw_label_candidate.batches q on q.id=s.batch_id
+ where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and s.payload->>'agentId'=p_agent::text and s.status in('printing','manual_review')) then return false;end if;
+ select * into prev from rw_label_candidate.android_usb_approvals where binding_id=b.id;
+ if found then return b.enabled and prev.fingerprint=p_usb and prev.firmware=p_firmware and prev.gap_mm=p_gap and prev.approved_by=p_approver and prev.evidence=btrim(p_evidence);end if;
+ if b.enabled or exists(select 1 from rw_label_candidate.capabilities where binding_id=b.id)
+ or exists(select 1 from rw_label_candidate.android_usb_approvals where fingerprint=p_usb)
+ or exists(select 1 from rw_label_candidate.bindings x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.device_code=p_device and x.agent_id=p_agent and x.id<>b.id and x.enabled) then return false;end if;
+ insert into rw_label_candidate.android_usb_approvals(binding_id,fingerprint,firmware,gap_mm,approved_by,evidence)
+ values(b.id,p_usb,p_firmware,p_gap,p_approver,btrim(p_evidence));
+ update rw_label_candidate.bindings set enabled=true where id=b.id;
+ insert into rw_label_candidate.capabilities(binding_id,agent_id,protocol,active,last_seen_at) values(b.id,p_agent,'rw_label_sheet_v1',true,'-infinity'::timestamptz);
+ return true;
+end $body$;
+create function public.rw_label_android_usb_heartbeat_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_printer uuid,p_media uuid,p_usb text,p_firmware text,p_gap numeric)
+returns boolean language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+declare changed integer;
+begin
+ update rw_label_candidate.capabilities c set last_seen_at=now()
+ from rw_label_candidate.bindings b join rw_label_candidate.android_usb_approvals u on u.binding_id=b.id
+ where c.binding_id=b.id and c.agent_id=p_agent and c.active and c.protocol='rw_label_sheet_v1'
+ and b.enabled and b.tenant_id=p_tenant and b.branch_id=p_branch and b.device_code=p_device and b.agent_id=p_agent
+ and b.printer_id=p_printer and b.media_id=p_media and b.runtime='android_native' and b.transport='android_label_raster_v1'
+ and u.fingerprint=p_usb and u.firmware=p_firmware and u.gap_mm=p_gap;
+ get diagnostics changed=row_count;
+ return changed=1;
+end $body$;
+create function public.rw_label_android_usb_claim_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_printer uuid,p_media uuid,p_usb text,p_firmware text,p_gap numeric)
+returns table(id uuid,claim_token uuid,payload jsonb) language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+begin
+ if p_usb is null or p_firmware is null or p_gap is null or p_printer is null or p_media is null then return;end if;
+ return query select * from rw_label_candidate.claim(p_tenant,p_branch,p_device,p_agent,'rw_label_sheet_v1',p_printer,p_media,p_usb,p_firmware,p_gap);
+end $body$;
+revoke all on function public.rw_label_activate_android_usb_rehearsal(uuid,uuid,text,uuid,uuid,uuid,uuid,text,text,numeric,uuid,text),
+ public.rw_label_android_usb_heartbeat_rehearsal(uuid,uuid,text,uuid,uuid,uuid,text,text,numeric),
+ public.rw_label_android_usb_claim_rehearsal(uuid,uuid,text,uuid,uuid,uuid,text,text,numeric) from public,anon,authenticated;
+grant execute on function public.rw_label_activate_android_usb_rehearsal(uuid,uuid,text,uuid,uuid,uuid,uuid,text,text,numeric,uuid,text),
+ public.rw_label_android_usb_heartbeat_rehearsal(uuid,uuid,text,uuid,uuid,uuid,text,text,numeric),
+ public.rw_label_android_usb_claim_rehearsal(uuid,uuid,text,uuid,uuid,uuid,text,text,numeric) to service_role;
 commit;
