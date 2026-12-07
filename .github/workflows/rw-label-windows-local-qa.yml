@@ -1,0 +1,28 @@
+name: Windows dedicated label local QA
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/windows-label-local-qa/**'
+      - 'apps/windows-runtime-native/Cpipos.WindowsRuntime/*Label*.cs'
+      - '.github/workflows/rw-label-windows-local-qa.yml'
+permissions:
+  contents: read
+jobs:
+  build-and-journal-test:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Compile isolated local label host
+        run: dotnet build apps/windows-label-local-qa/WindowsLabelLocalQA.csproj -c Release
+      - name: Test station journal without printer or network
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "apps/windows-label-local-qa/bin/Release/net8.0-windows/WindowsLabelLocalQA.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Label journal test failed: $($p.ExitCode)" }

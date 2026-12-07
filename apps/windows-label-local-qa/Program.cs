@@ -1,0 +1,93 @@
+using System.Text.Json;
+using Cpipos.WindowsRuntime;
+using System.Windows.Forms;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args.SequenceEqual(new[] { "--self-test" }))
+        {
+            JournalTest();
+            return 0;
+        }
+        if (args.Length != 0 || Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_QA") != "1")
+            return 2;
+        ApplicationConfiguration.Initialize();
+        // Explicit local QA only. Never start the ordinary receipt bridge.
+        var endpoint = new Uri(Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_ENDPOINT") ?? "");
+        if (endpoint.Host != "127.0.0.1") return 2;
+        var key = Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_AGENT_KEY") ?? "";
+        var binding = JsonSerializer.Deserialize<DedicatedLabelExecution.Binding>(
+            File.ReadAllText(Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_BINDING_FILE") ?? ""))
+            ?? throw new InvalidOperationException("Binding missing.");
+        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "CpIPOS", "LabelLocalQA", "StationJournal", binding.AgentId.ToString("N"));
+        using var journal = new LabelStationJournal(directory);
+        using var poller = new LocalLabelPoller(endpoint, key, journal, binding);
+        using var form = new Form { Text = "CpIPOS Label LOCAL QA — dedicated printer only", Width = 630, Height = 220 };
+        using var button = new Button { Text = "Claim one synthetic label sheet", Dock = DockStyle.Top, Height = 45 };
+        using var status = new Label { Text = "Use only an enrolled dedicated QA printer and synthetic data.", Dock = DockStyle.Fill };
+        form.Controls.Add(status);
+        form.Controls.Add(button);
+        bool busy = false, halted = false;
+        form.FormClosing += (_, e) => { if (busy) e.Cancel = true; };
+        button.Click += async (_, _) =>
+        {
+            if (busy || halted) return;
+            busy = true; button.Enabled = false;
+            try
+            {
+                using var renderer = new OfflineLabelRenderer(binding);
+                var accepted = await poller.PollOnceAsync(renderer.RenderAsync, CancellationToken.None);
+                status.Text = accepted ? "Spool accepted; inspect paper and scan actual barcode." : "No eligible sheet.";
+            }
+            catch
+            {
+                halted = true;
+                status.Text = "Station halted: outcome unconfirmed. Inspect local journal and physical spool. DO NOT retry.";
+            }
+            finally { busy = false; button.Enabled = !halted; }
+        };
+        Application.Run(form);
+        return 0;
+    }
+
+    private static void JournalTest()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "cpipos-label-journal-" + Guid.NewGuid().ToString("N"));
+        var job = Guid.NewGuid();
+        try
+        {
+            using (var first = new LabelStationJournal(path))
+            {
+                MustFail(() => { using var second = new LabelStationJournal(path); });
+                first.BeginClaim();
+                first.RecordAttempt(job);
+                MustFail(() => first.RecordAttempt(job));
+                first.CompleteConfirmedClaim();
+                first.BeginClaim();
+                // Simulate loss of response after the next claim began.
+            }
+            using (var restart = new LabelStationJournal(path))
+                MustFail(restart.BeginClaim);
+            // Test-only cleanup of a synthetic marker, never an operator recovery method.
+            File.Delete(Path.Combine(path, "unresolved.json"));
+            using (var restart = new LabelStationJournal(path))
+            {
+                restart.BeginClaim();
+                MustFail(() => restart.RecordAttempt(job));
+            }
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    private static void MustFail(Action action)
+    {
+        try { action(); }
+        catch (IOException) { return; }
+        catch (InvalidOperationException) { return; }
+        throw new Exception("Expected fail-closed journal behavior.");
+    }
+}

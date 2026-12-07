@@ -1,0 +1,76 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+
+namespace Cpipos.WindowsRuntime;
+
+// Explicitly invoked by a dedicated local QA host; no startup hook or production
+// receipt polling modification. One request at a time; a lost response blocks the
+// station journal rather than attempting a new claim.
+internal sealed class LocalLabelPoller : IDisposable
+{
+    private readonly HttpClient _http;
+    private readonly Uri _endpoint;
+    private readonly LabelStationJournal _journal;
+    private readonly DedicatedLabelExecution _executor = new();
+    private readonly DedicatedLabelExecution.Binding _binding;
+
+    internal LocalLabelPoller(Uri endpoint, string agentKey,
+        LabelStationJournal journal, DedicatedLabelExecution.Binding binding)
+    {
+        if (Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_QA") != "1" ||
+            endpoint.Scheme != "http" || !endpoint.IsLoopback ||
+            endpoint.AbsolutePath != "/api/print-agent/v1/labels" ||
+            endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
+            endpoint.UserInfo.Length != 0 || string.IsNullOrWhiteSpace(agentKey))
+            throw new InvalidOperationException("label_local_qa_only");
+        _endpoint = endpoint; _journal = journal; _binding = binding;
+        _http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false, UseCookies = false })
+            { Timeout = TimeSpan.FromSeconds(20) };
+        _http.DefaultRequestHeaders.Add("x-print-agent-key", agentKey);
+    }
+
+    internal async Task<bool> PollOnceAsync(Func<string, CancellationToken, Task<CoreWebView2>> render, CancellationToken token)
+    {
+        if (SynchronizationContext.Current is not WindowsFormsSynchronizationContext)
+            throw new InvalidOperationException("label_sta_required");
+        _journal.BeginClaim();
+        var data = await SendAsync(new { protocol = "rw_label_sheet_v1", action = "claim" }, token);
+        var jobs = data.GetProperty("jobs");
+        if (jobs.ValueKind != JsonValueKind.Array || jobs.GetArrayLength() > 1)
+            throw new InvalidOperationException("label_claim_invalid");
+        if (jobs.GetArrayLength() == 0)
+        {
+            _journal.CompleteConfirmedClaim();
+            return false;
+        }
+        var job = jobs[0];
+        var jobId = job.GetProperty("id").GetGuid();
+        var claimToken = job.GetProperty("claim_token").GetGuid();
+        _journal.RecordAttempt(jobId);
+        await _executor.ExecuteClaimAsync(jobId, claimToken, job.GetProperty("payload"), _binding, render,
+            async (id, claim, ack, ct) =>
+            {
+                var result = await SendAsync(new { protocol = "rw_label_sheet_v1", action = "finish",
+                    jobId = id, claimToken = claim, ack }, ct);
+                if (result.GetProperty("acknowledged").ValueKind != JsonValueKind.True)
+                    throw new InvalidOperationException("label_ack_unconfirmed");
+                // Only a positive ACK can clear local unresolved intent.
+                if (ack) _journal.CompleteConfirmedClaim();
+            }, token);
+        return true;
+    }
+
+    private async Task<JsonElement> SendAsync(object body, CancellationToken token)
+    {
+        using var res = await _http.PostAsJsonAsync(_endpoint, body, token);
+        res.EnsureSuccessStatusCode();
+        var bytes = await res.Content.ReadAsByteArrayAsync(token);
+        if (bytes.Length > 4_000_000) throw new InvalidOperationException("label_response_invalid");
+        using var doc = JsonDocument.Parse(bytes);
+        return doc.RootElement.GetProperty("data").Clone();
+    }
+
+    public void Dispose() => _http.Dispose();
+}
