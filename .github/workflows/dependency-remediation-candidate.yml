@@ -29,7 +29,7 @@ jobs:
           corepack pnpm --filter backoffice-web add --save-exact next@16.4.6 --lockfile-only --ignore-scripts
           corepack pnpm --filter backoffice-web add -D --save-exact eslint-config-next@16.4.6 @opennextjs/cloudflare@1.20.2 --lockfile-only --ignore-scripts
           corepack pnpm -w add -D --save-exact playwright@1.55.1 --lockfile-only --ignore-scripts
-          corepack pnpm --filter backoffice-web add -D --save-exact vitest@4.1.12 postcss@8.5.23 --lockfile-only --ignore-scripts
+          corepack pnpm --filter backoffice-web add -D --save-exact vitest@4.1.12 vite@7.3.7 postcss@8.5.23 --lockfile-only --ignore-scripts
           # Scope overrides to vulnerable resolved versions; avoid forced major upgrades.
           node <<'NODE'
           const fs = require('node:fs');
@@ -49,7 +49,11 @@ jobs:
             'js-yaml@4.1.1': '4.3.2',
             'nanoid@3.3.12': '3.3.18',
             'undici@7.24.8': '7.30.1',
-            'ws@8.20.1': '8.23.0'
+            'ws@8.20.1': '8.23.0',
+            // Both the React hooks plugin and its validation-error helper accept Zod 4.
+            'eslint-plugin-react-hooks@7.1.1>zod': '4.6.6',
+            // Isolated dev-only native dependency candidate: validate actual load/transform.
+            'miniflare@4.20260526.0>sharp': '0.35.6'
           };
           fs.writeFileSync(path, old.trimEnd() + '\n\noverrides:\n' + Object.entries(overrides).map(([k,v]) => '  '+JSON.stringify(k)+': '+JSON.stringify(v)).join('\n')+'\n');
           NODE
@@ -79,12 +83,32 @@ jobs:
           node -e 'for(const p of process.argv.slice(1)){const j=JSON.parse(require("fs").readFileSync(p,"utf8"));if(j.error || !j.metadata || !j.metadata.vulnerabilities) throw Error("Audit not verified: "+p); console.log(p, JSON.stringify(j.metadata.vulnerabilities))}' "$dir/audit-full.json" "$dir/audit-production.json"
       - name: Frozen candidate lock verification
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Candidate typecheck and regression (isolated runner)
+      - name: Verify candidate dev tool resolution and image processing
+        working-directory: apps/backoffice-web
         run: |
-          corepack pnpm run typecheck
-          corepack pnpm run lint
-          corepack pnpm run test
-          node --test scripts/tests/*.test.mjs
+          node --input-type=module <<'NODE'
+          import { createRequire } from 'node:module';
+          const require = createRequire(import.meta.url);
+          const vitest = createRequire(require.resolve('vitest/package.json'));
+          const vite = vitest('vite/package.json');
+          if (vite.version !== '7.3.7') throw Error('Wrong Vitest Vite peer: '+vite.version);
+          await import(vitest.resolve('vite/module-runner'));
+          const wrangler = createRequire(require.resolve('wrangler/package.json'));
+          const miniflare = createRequire(wrangler.resolve('miniflare'));
+          const sharp = miniflare('sharp');
+          if (sharp.versions.sharp !== '0.35.6') throw Error('Wrong Miniflare sharp');
+          const result = await sharp({create:{width:2,height:2,channels:3,background:'#fff'}}).resize(1,1).png().toBuffer({resolveWithObject:true});
+          if (result.info.width !== 1 || result.info.height !== 1) throw Error('Image transform failed');
+          console.log('Vitest Vite peer and Miniflare sharp smoke passed');
+          NODE
+      - name: Candidate typecheck
+        run: corepack pnpm run typecheck
+      - name: Candidate lint
+        run: corepack pnpm run lint
+      - name: Candidate regression
+        run: corepack pnpm run test
+      - name: Stable baseline and migration regression
+        run: node --test scripts/tests/*.test.mjs
       - name: Candidate backoffice build (no deployment)
         run: corepack pnpm --filter backoffice-web build
       - name: Upload candidate for review (no push or deployment)
