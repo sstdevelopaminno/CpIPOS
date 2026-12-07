@@ -36,7 +36,8 @@ describe("print latency stability contract", () => {
   });
 
   it("prefetches payment QR data and tightens only the QR layout gap", () => {
-    expect(sales).toContain("paymentNoticeQrDataUriCacheRef");
+    expect(sales).toContain("paymentNoticeQrLoaderRef");
+    expect(sales).toContain("createPaymentNoticeQrLoader(loadPaymentNoticeQr)");
     expect(sales).toContain('cache: "force-cache"');
     expect(notice).toContain(".due-before-qr");
     expect(notice).toContain(".qr-wrap");
