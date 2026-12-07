@@ -46,7 +46,9 @@ export async function GET(req:Request){
   const q=await getPrimarySupabaseServiceClient().rpc("rw_label_status_rehearsal",{p_tenant:s.tenantId,p_branch:s.branchId,p_device:s.deviceCode,p_actor:s.actorId,p_request:requestId});
   if(q.error)return nc(fail("RW_LABEL_STATUS_UNAVAILABLE","Status unavailable; do not print again.",503));
   if(!q.data)return nc(fail("RW_LABEL_REQUEST_NOT_FOUND","Request not found in this session scope; do not automatically retry.",404));
-  return nc(ok(q.data));
+  const attested=await getPrimarySupabaseServiceClient().rpc("rw_label_attestation_status_rehearsal",{p_tenant:s.tenantId,p_branch:s.branchId,p_device:s.deviceCode,p_actor:s.actorId,p_request:requestId});
+  if(attested.error||typeof attested.data!=="boolean")return nc(fail("RW_LABEL_STATUS_UNAVAILABLE","Attestation status unavailable.",503));
+  return nc(ok({...q.data,operator_attested:attested.data}));
  }
  const entries=await registry(s);
  return nc(ok({branchId:s.branchId,printers:entries.map(x=>({bindingId:x.bindingId,name:x.name,media:x.binding.media,runtime:x.binding.runtime,ready:x.ready}))}));
@@ -74,5 +76,19 @@ export async function POST(req:Request){
   const q=await db.rpc("rw_label_enqueue_rehearsal",{p_tenant:s.tenantId,p_branch:s.branchId,p_device:s.deviceCode,p_actor:s.actorId,p_request:c.requestId,p_binding:entry.bindingId,p_sheets:plan.sheets.map(x=>x.payload)});
   if(q.error||typeof q.data!=="string")return nc(fail("RW_LABEL_ENQUEUE_UNCONFIRMED","Check existing request before retrying.",409));
   return nc(ok({mode:"local_rehearsal",queued:true,batch_id:q.data,total_labels:plan.totalLabels,total_sheets:plan.totalSheets,physical_print_confirmed:false}));
+ }catch(e){return error(e);}
+}
+
+export async function PATCH(req:Request){
+ if(!labelRehearsalAllowed(process.env))return denied();
+ try{
+  if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return nc(fail("RW_LABEL_ORIGIN","Same-origin JSON required.",403));
+  const s=await context();
+  let v;try{const raw=await req.text();if(raw.length>4096)throw Error();v=JSON.parse(raw);
+   if(!v||typeof v!=="object"||Array.isArray(v)||Object.keys(v).some(k=>!["requestId","count","evidence","scanChecked"].includes(k))||typeof v.requestId!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.requestId)||!Number.isSafeInteger(v.count)||v.count<1||v.count>500||typeof v.evidence!=="string"||v.evidence.trim().length<10||v.evidence.trim().length>500||v.scanChecked!==true)throw Error();
+  }catch{return nc(fail("RW_LABEL_ATTEST_INVALID","Count and physical scan evidence required.",422));}
+  const q=await getPrimarySupabaseServiceClient().rpc("rw_label_attest_rehearsal",{p_tenant:s.tenantId,p_branch:s.branchId,p_device:s.deviceCode,p_actor:s.actorId,p_request:v.requestId,p_count:v.count,p_evidence:v.evidence.trim()});
+  if(q.error||q.data?.operator_attested!==true)return nc(fail("RW_LABEL_ATTEST_UNCONFIRMED","Check existing request; do not print again.",409));
+  return nc(ok(q.data));
  }catch(e){return error(e);}
 }

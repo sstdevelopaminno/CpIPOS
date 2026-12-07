@@ -52,6 +52,22 @@ begin
  update rw_label_candidate.sheets set status='printing',claimed_at=now()-interval '3 minutes' where id=job.id;
  if (public.rw_label_status_rehearsal(t,br,'POS-1',actor,req)->>'review_required')::integer is distinct from 1 then raise exception 'stale claim status incorrect';end if;
  if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'stale claim replayed';end if;
+ if has_function_privilege('authenticated','public.rw_label_attest_rehearsal(uuid,uuid,text,uuid,uuid,integer,text)','EXECUTE') then raise exception 'attestation ACL leak';end if;
+ begin perform public.rw_label_attest_rehearsal(t,br,'POS-1',actor,req,3,'count and scan checked');raise exception 'EXPECTED_DENY';
+ exception when raise_exception then if sqlerrm<>'RW_LABEL_ATTEST_NOT_READY' then raise;end if;end;
+ -- Only the fixture simulates resolution of the original unknown spool outcome.
+ -- The candidate exposes no RPC to change that status or retry the sheet.
+ update rw_label_candidate.sheets set status='printed' where id=job.id;
+ begin perform public.rw_label_attest_rehearsal(t,br,'POS-1',actor,req,2,'count and scan checked');raise exception 'EXPECTED_DENY';
+ exception when raise_exception then if sqlerrm<>'RW_LABEL_ATTEST_NOT_READY' then raise;end if;end;
+ begin perform public.rw_label_attest_rehearsal(t,br,'POS-1',other,req,3,'count and scan checked');raise exception 'EXPECTED_DENY';
+ exception when raise_exception then if sqlerrm<>'RW_LABEL_REQUEST_NOT_FOUND' then raise;end if;end;
+ if public.rw_label_attest_rehearsal(t,br,'POS-1',actor,req,3,'count and scan checked')->>'duplicate' is distinct from 'false' then raise exception 'attestation first failed';end if;
+ if public.rw_label_attest_rehearsal(t,br,'POS-1',actor,req,3,'count and scan checked')->>'duplicate' is distinct from 'true' then raise exception 'attestation replay failed';end if;
+ begin perform public.rw_label_attest_rehearsal(t,br,'POS-1',actor,req,3,'different evidence');raise exception 'EXPECTED_DENY';
+ exception when raise_exception then if sqlerrm<>'RW_LABEL_ATTEST_CONFLICT' then raise;end if;end;
+ if not public.rw_label_attestation_status_rehearsal(t,br,'POS-1',actor,req) or public.rw_label_attestation_status_rehearsal(other,br,'POS-1',actor,req) then raise exception 'attestation status scope';end if;
+ if (select count(*) from rw_label_candidate.physical_attestations)<>1 then raise exception 'attestation duplicated';end if;
  raise notice 'RW LABEL ACL / scope / atomic rollback / exact replay / ordered claim / unknown outcome: PASS';
 end $$;
 rollback;

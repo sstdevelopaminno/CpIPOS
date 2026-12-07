@@ -183,4 +183,43 @@ returns jsonb language sql security definer set search_path=pg_catalog,rw_label_
 $body$;
 revoke all on function public.rw_label_status_rehearsal(uuid,uuid,text,uuid,uuid) from public,anon,authenticated;
 grant execute on function public.rw_label_status_rehearsal(uuid,uuid,text,uuid,uuid) to service_role;
+-- Append-only operator attestation for an entirely spool-accepted batch.
+-- No requeue or mutation of an uncertain sheet. This records an operator's
+-- physical inspection, not an independently verified printer receipt.
+create table rw_label_candidate.physical_attestations(
+ batch_id uuid primary key references rw_label_candidate.batches(id),
+ actor_id uuid not null, counted_labels integer not null check(counted_labels between 1 and 500),
+ evidence text not null check(length(btrim(evidence)) between 10 and 500),
+ created_at timestamptz not null default now()
+);
+alter table rw_label_candidate.physical_attestations enable row level security;
+revoke all on rw_label_candidate.physical_attestations from public,anon,authenticated,service_role;
+create function public.rw_label_attest_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_actor uuid,p_request uuid,p_count integer,p_evidence text)
+returns jsonb language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+declare q rw_label_candidate.batches%rowtype; prev rw_label_candidate.physical_attestations%rowtype; expected integer; open_count integer;
+begin
+ if p_actor is null or p_count is null or p_count not between 1 and 500 or p_evidence is null or length(btrim(p_evidence)) not between 10 and 500 then raise exception 'RW_LABEL_ATTEST_INVALID';end if;
+ select * into q from rw_label_candidate.batches where tenant_id=p_tenant and branch_id=p_branch and device_code=p_device and actor_id=p_actor and request_id=p_request for update;
+ if not found then raise exception 'RW_LABEL_REQUEST_NOT_FOUND';end if;
+ select * into prev from rw_label_candidate.physical_attestations where batch_id=q.id;
+ if found then
+  if prev.actor_id is distinct from p_actor or prev.counted_labels is distinct from p_count or prev.evidence is distinct from btrim(p_evidence) then raise exception 'RW_LABEL_ATTEST_CONFLICT';end if;
+  return jsonb_build_object('batch_id',q.id,'operator_attested',true,'duplicate',true);
+ end if;
+ select coalesce(sum((s.payload->>'labelCount')::integer),0),count(*) filter(where s.status<>'printed') into expected,open_count
+ from rw_label_candidate.sheets s where s.batch_id=q.id;
+ if expected<>p_count or open_count<>0 or expected=0 then raise exception 'RW_LABEL_ATTEST_NOT_READY';end if;
+ insert into rw_label_candidate.physical_attestations(batch_id,actor_id,counted_labels,evidence) values(q.id,p_actor,p_count,btrim(p_evidence));
+ return jsonb_build_object('batch_id',q.id,'operator_attested',true,'duplicate',false);
+end $body$;
+revoke all on function public.rw_label_attest_rehearsal(uuid,uuid,text,uuid,uuid,integer,text) from public,anon,authenticated;
+grant execute on function public.rw_label_attest_rehearsal(uuid,uuid,text,uuid,uuid,integer,text) to service_role;
+-- Status of the attestation remains scoped to the same original requester.
+create function public.rw_label_attestation_status_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_actor uuid,p_request uuid)
+returns boolean language sql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+ select exists(select 1 from rw_label_candidate.batches q join rw_label_candidate.physical_attestations a on a.batch_id=q.id
+ where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and q.actor_id=p_actor and q.request_id=p_request)
+$body$;
+revoke all on function public.rw_label_attestation_status_rehearsal(uuid,uuid,text,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.rw_label_attestation_status_rehearsal(uuid,uuid,text,uuid,uuid) to service_role;
 commit;
