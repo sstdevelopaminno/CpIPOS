@@ -9,7 +9,7 @@ declare t uuid:='11111111-1111-4111-8111-111111111111'; br uuid:='22222222-2222-
  payload jsonb; sheets jsonb; batch uuid; job record; count_rows integer;
 begin
  if has_schema_privilege('anon','rw_label_candidate','USAGE') or has_schema_privilege('authenticated','rw_label_candidate','USAGE') then raise exception 'ACL schema leak';end if;
- if has_function_privilege('authenticated','rw_label_candidate.enqueue(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('anon','rw_label_candidate.claim(uuid,uuid,text,uuid,text)','EXECUTE') then raise exception 'ACL execute leak';end if;
+ if has_function_privilege('authenticated','rw_label_candidate.enqueue(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('anon','rw_label_candidate.claim(uuid,uuid,text,uuid,text,uuid,uuid)','EXECUTE') then raise exception 'ACL execute leak';end if;
  insert into rw_label_candidate.bindings values(b,t,br,'POS-1',pr,a,m,true,'windows_native','windows_spool_custom_v1',104,30,203,'gap');
  insert into rw_label_candidate.capabilities values(b,a,'rw_label_sheet_v1',true,now());
  if has_function_privilege('anon','public.rw_label_registry_rehearsal(uuid,uuid,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_label_enqueue_rehearsal(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') then raise exception 'public wrapper ACL leak';end if;
@@ -34,10 +34,14 @@ begin
  if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'receipt_html_v1')) or exists(select 1 from rw_label_candidate.claim(t,other,'POS-1',a,'rw_label_sheet_v1')) or exists(select 1 from rw_label_candidate.claim(t,br,'POS-2',a,'rw_label_sheet_v1')) or exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',other,'rw_label_sheet_v1')) then raise exception 'claim scope leak';end if;
  update rw_label_candidate.capabilities set last_seen_at=now()-interval '1 minute' where binding_id=b;
  if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'stale agent claimed';end if;
- update rw_label_candidate.capabilities set last_seen_at=now() where binding_id=b;
+ if has_function_privilege('authenticated','public.rw_label_heartbeat_rehearsal(uuid,uuid,text,uuid,uuid,uuid)','EXECUTE') then raise exception 'heartbeat ACL leak';end if;
+ if public.rw_label_heartbeat_rehearsal(other,br,'POS-1',a,pr,m) or public.rw_label_heartbeat_rehearsal(t,br,'POS-2',a,pr,m) or public.rw_label_heartbeat_rehearsal(t,br,'POS-1',a,pr,other) then raise exception 'heartbeat scope leak';end if;
+ if not public.rw_label_heartbeat_rehearsal(t,br,'POS-1',a,pr,m) then raise exception 'heartbeat failed';end if;
+ if exists(select 1 from public.rw_label_claim_rehearsal(t,br,'POS-1',a,'rw_label_sheet_v1',pr,other)) or exists(select 1 from public.rw_label_claim_rehearsal(t,br,'POS-1',a,'rw_label_sheet_v1',other,m)) then raise exception 'wrong media claim';end if;
+
  perform public.rw_label_enqueue_rehearsal(t,br,'POS-1',actor,req2,b,sheets);
  update rw_label_candidate.batches set created_at=now()+interval '1 second' where request_id=req2;
- select * into job from public.rw_label_claim_rehearsal(t,br,'POS-1',a,'rw_label_sheet_v1');
+ select * into job from public.rw_label_claim_rehearsal(t,br,'POS-1',a,'rw_label_sheet_v1',pr,m);
  if job.id is null or job.payload->>'pageNumber'<>'1' then raise exception 'missing first sheet';end if;
  if exists(select 1 from rw_label_candidate.claim(t,br,'POS-1',a,'rw_label_sheet_v1')) then raise exception 'duplicate or out-of-order claim';end if;
  if rw_label_candidate.finish(t,br,'POS-1',other,job.id,job.claim_token,true) or rw_label_candidate.finish(t,br,'POS-1',a,job.id,other,true) then raise exception 'invalid ack accepted';end if;
@@ -73,7 +77,7 @@ begin
  if not public.rw_label_attestation_status_rehearsal(t,br,'POS-1',actor,req) or public.rw_label_attestation_status_rehearsal(other,br,'POS-1',actor,req) then raise exception 'attestation status scope';end if;
  if (select count(*) from rw_label_candidate.physical_attestations)<>1 then raise exception 'attestation duplicated';end if;
  if has_function_privilege('anon','public.rw_label_abandon_rehearsal(uuid,uuid,text,uuid,uuid,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_label_abandon_rehearsal(uuid,uuid,text,uuid,uuid,text)','EXECUTE') then raise exception 'abandon ACL leak';end if;
- select * into job from public.rw_label_claim_rehearsal(t,br,'POS-1',a,'rw_label_sheet_v1');
+ select * into job from public.rw_label_claim_rehearsal(t,br,'POS-1',a,'rw_label_sheet_v1',pr,m);
  if job.id is null then raise exception 'second batch missing';end if;
  begin perform public.rw_label_abandon_rehearsal(t,br,'POS-1',actor,req2,'station stopped and paper checked');raise exception 'EXPECTED_DENY';
  exception when raise_exception then if sqlerrm<>'RW_LABEL_ABANDON_NOT_READY' then raise;end if;end;

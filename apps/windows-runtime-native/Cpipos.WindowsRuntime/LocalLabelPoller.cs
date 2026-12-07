@@ -5,7 +5,7 @@ using Microsoft.Web.WebView2.Core;
 
 namespace Cpipos.WindowsRuntime;
 
-// Explicitly invoked by a dedicated local QA host; no startup hook or production
+// Used by the dedicated local QA host and explicit local Windows POS integration; no production
 // receipt polling modification. One request at a time; a lost response blocks the
 // station journal rather than attempting a new claim.
 internal sealed class LocalLabelPoller : IDisposable
@@ -35,8 +35,16 @@ internal sealed class LocalLabelPoller : IDisposable
     {
         if (SynchronizationContext.Current is not WindowsFormsSynchronizationContext)
             throw new InvalidOperationException("label_sta_required");
+        _journal.AssertCanClaim();
+        // Do not advertise ready for unresolved stations or an incompatible driver.
+        LabelCustomMediaSpool.ValidateDriver(_binding.InstalledPrinterName,_binding.WidthMm,_binding.HeightMm,_binding.Dpi);
+        var beat = await SendAsync(new { protocol = "rw_label_sheet_v1", action = "heartbeat",
+            printerId = _binding.PrinterId, mediaId = _binding.MediaId }, token);
+        if (beat.GetProperty("ready").ValueKind != JsonValueKind.True)
+            throw new InvalidOperationException("label_heartbeat_denied");
         _journal.BeginClaim();
-        var data = await SendAsync(new { protocol = "rw_label_sheet_v1", action = "claim" }, token);
+        var data = await SendAsync(new { protocol = "rw_label_sheet_v1", action = "claim",
+            printerId = _binding.PrinterId, mediaId = _binding.MediaId }, token);
         var jobs = data.GetProperty("jobs");
         if (jobs.ValueKind != JsonValueKind.Array || jobs.GetArrayLength() > 1)
             throw new InvalidOperationException("label_claim_invalid");

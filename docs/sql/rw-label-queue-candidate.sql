@@ -78,10 +78,10 @@ begin
  select bid,ordinality::integer,value from jsonb_array_elements(p_sheets) with ordinality;
  return bid;
 end $$;
-create function rw_label_candidate.claim(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_protocol text)
+create function rw_label_candidate.claim(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_protocol text,p_printer uuid default null,p_media uuid default null)
 returns table(id uuid,claim_token uuid,payload jsonb) language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $$
 begin
- if p_protocol is distinct from 'rw_label_sheet_v1' or p_tenant is null or p_branch is null or p_device is null or p_agent is null then return;end if;
+ if p_protocol is distinct from 'rw_label_sheet_v1' or p_tenant is null or p_branch is null or p_device is null or p_agent is null or (p_printer is null)<>(p_media is null) then return;end if;
  -- Serialize claims across batches for the same enrolled agent; no interleaved media.
  perform pg_advisory_xact_lock(hashtextextended(concat_ws(':','rw-label-agent',p_tenant,p_branch,p_device,p_agent),0));
  if exists(select 1 from rw_label_candidate.sheets s join rw_label_candidate.batches q on q.id=s.batch_id
@@ -95,6 +95,7 @@ begin
   join rw_label_candidate.capabilities c on c.binding_id=b.id and c.agent_id=b.agent_id
   where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and b.agent_id=p_agent and b.enabled
     and c.active and c.protocol=p_protocol and c.last_seen_at between now()-interval '45 seconds' and now()
+    and (p_printer is null or (b.printer_id=p_printer and b.media_id=p_media))
     and s.status='pending'
     -- A batch snapshot cannot silently migrate to a changed printer/agent/media.
     and s.payload->>'printerId'=b.printer_id::text and s.payload->>'agentId'=b.agent_id::text
@@ -133,9 +134,9 @@ create function public.rw_label_enqueue_rehearsal(p_tenant uuid,p_branch uuid,p_
 returns uuid language sql security definer set search_path=pg_catalog,rw_label_candidate as $body$
  select rw_label_candidate.enqueue(p_tenant,p_branch,p_device,p_actor,p_request,p_binding,p_sheets)
 $body$;
-create function public.rw_label_claim_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_protocol text)
+create function public.rw_label_claim_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_protocol text,p_printer uuid default null,p_media uuid default null)
 returns table(id uuid,claim_token uuid,payload jsonb) language sql security definer set search_path=pg_catalog,rw_label_candidate as $body$
- select * from rw_label_candidate.claim(p_tenant,p_branch,p_device,p_agent,p_protocol)
+ select * from rw_label_candidate.claim(p_tenant,p_branch,p_device,p_agent,p_protocol,p_printer,p_media)
 $body$;
 create function public.rw_label_finish_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_id uuid,p_token uuid,p_ack boolean)
 returns boolean language sql security definer set search_path=pg_catalog,rw_label_candidate as $body$
@@ -143,11 +144,11 @@ returns boolean language sql security definer set search_path=pg_catalog,rw_labe
 $body$;
 revoke all on function public.rw_label_registry_rehearsal(uuid,uuid,text),
  public.rw_label_enqueue_rehearsal(uuid,uuid,text,uuid,uuid,uuid,jsonb),
- public.rw_label_claim_rehearsal(uuid,uuid,text,uuid,text),
+ public.rw_label_claim_rehearsal(uuid,uuid,text,uuid,text,uuid,uuid),
  public.rw_label_finish_rehearsal(uuid,uuid,text,uuid,uuid,uuid,boolean) from public,anon,authenticated;
 grant execute on function public.rw_label_registry_rehearsal(uuid,uuid,text),
  public.rw_label_enqueue_rehearsal(uuid,uuid,text,uuid,uuid,uuid,jsonb),
- public.rw_label_claim_rehearsal(uuid,uuid,text,uuid,text),
+ public.rw_label_claim_rehearsal(uuid,uuid,text,uuid,text,uuid,uuid),
  public.rw_label_finish_rehearsal(uuid,uuid,text,uuid,uuid,uuid,boolean) to service_role;
 -- A settings operator may register a draft only. Capability enrollment and
 -- enablement require separate trusted physical verification, never this RPC.
@@ -285,4 +286,22 @@ begin
 end $body$;
 revoke all on function public.rw_label_recover_ack_rehearsal(uuid,uuid,text,uuid,uuid) from public,anon,authenticated;
 grant execute on function public.rw_label_recover_ack_rehearsal(uuid,uuid,text,uuid,uuid) to service_role;
+-- Refresh only a previously enabled and trusted capability for an exact binding.
+-- A native agent cannot create, enable, change DPI, or change media via heartbeat.
+create function public.rw_label_heartbeat_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_agent uuid,p_printer uuid,p_media uuid)
+returns boolean language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+declare changed integer;
+begin
+ if p_tenant is null or p_branch is null or p_device is null or p_agent is null or p_printer is null or p_media is null then return false;end if;
+ update rw_label_candidate.capabilities c set last_seen_at=now()
+ from rw_label_candidate.bindings b
+ where c.binding_id=b.id and c.agent_id=p_agent and c.active and c.protocol='rw_label_sheet_v1'
+ and b.enabled and b.tenant_id=p_tenant and b.branch_id=p_branch and b.device_code=p_device
+ and b.agent_id=p_agent and b.printer_id=p_printer and b.media_id=p_media
+ and b.runtime='windows_native' and b.transport='windows_spool_custom_v1';
+ get diagnostics changed=row_count;
+ return changed=1;
+end $body$;
+revoke all on function public.rw_label_heartbeat_rehearsal(uuid,uuid,text,uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.rw_label_heartbeat_rehearsal(uuid,uuid,text,uuid,uuid,uuid) to service_role;
 commit;

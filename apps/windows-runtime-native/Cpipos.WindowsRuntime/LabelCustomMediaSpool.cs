@@ -8,8 +8,7 @@ namespace Cpipos.WindowsRuntime;
 /// Not wired into receipt bridge or queue polling; no fallback and no automatic retry.</summary>
 internal static class LabelCustomMediaSpool
 {
-    internal static CoreWebView2PrintSettings CreateSettings(
-        CoreWebView2Environment environment, string enrolledPrinterName,
+    internal static void ValidateDriver(string enrolledPrinterName,
         double widthMm, double heightMm, int dpi)
     {
         if (string.IsNullOrWhiteSpace(enrolledPrinterName) ||
@@ -31,6 +30,18 @@ internal static class LabelCustomMediaSpool
         var resolutions = driver.PrinterResolutions.Cast<PrinterResolution>();
         if (!resolutions.Any(p => p.X == dpi && p.Y == dpi))
             throw new InvalidOperationException("label_dpi_not_in_driver");
+        // WebView2 does not expose a DPI override. Fail closed unless the driver's
+        // effective default resolution already matches the enrolled profile.
+        var effective = driver.DefaultPageSettings.PrinterResolution;
+        if (effective.X != dpi || effective.Y != dpi)
+            throw new InvalidOperationException("label_driver_default_dpi_mismatch");
+    }
+
+    internal static CoreWebView2PrintSettings CreateSettings(
+        CoreWebView2Environment environment, string enrolledPrinterName,
+        double widthMm, double heightMm, int dpi)
+    {
+        ValidateDriver(enrolledPrinterName, widthMm, heightMm, dpi);
         var settings = environment.CreatePrintSettings();
         settings.PrinterName = enrolledPrinterName;
         settings.MediaSize = CoreWebView2PrintMediaSize.Custom;

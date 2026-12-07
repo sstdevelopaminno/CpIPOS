@@ -21,9 +21,14 @@ internal sealed class LabelStationJournal : IDisposable
             FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
-    internal void BeginClaim()
+    internal void AssertCanClaim()
     {
         if (File.Exists(Pending) || File.Exists(PendingJob)) throw new InvalidOperationException("label_station_review_required");
+    }
+
+    internal void BeginClaim()
+    {
+        AssertCanClaim();
         WriteNew(Pending, JsonSerializer.Serialize(new { state = "claim_started", utc = DateTimeOffset.UtcNow }));
     }
 
