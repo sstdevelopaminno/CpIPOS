@@ -160,6 +160,19 @@ export async function POST(request: Request) {
           message:"ไม่สามารถยืนยันประเภทกะที่เปิดอยู่ได้"}},{status:503});
       }
       const activeMode = (identity.data.metadata as Record<string,unknown>|null)?.business_shift_mode;
+      // The unique-index loser reaches this same guard, not just the initial lookup.
+      if (opticalShift.enabled) {
+        if (activeMode !== "optical_daily" || !opticalShift.country || !opticalShift.timeZone) {
+          return NextResponse.json({data:null,error:{code:"optical_existing_legacy_shift_requires_review",
+            message:"Existing shift requires store manager reconciliation before Optical entry."}},{status:409});
+        }
+        const day = resolveOpticalDailyShift({openedAt:existingOpenShift.opened_at,
+          country:opticalShift.country,approvedTimeZone:opticalShift.timeZone});
+        if (!day || Date.now() >= day.cutoffAt.getTime()) {
+          return NextResponse.json({data:null,error:{code:"optical_existing_overdue_shift_requires_close",
+            message:"Previous Optical business day is overdue; close/reconcile before opening."}},{status:409});
+        }
+      }
       if ((recyclingRequested && activeMode !== "recycling_daily") ||
           (!recyclingRequested && activeMode === "recycling_daily")) {
         return NextResponse.json({data:null,error:{code:"recycling_shift_mode_conflict",
