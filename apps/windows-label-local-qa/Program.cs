@@ -10,6 +10,7 @@ internal static class Program
         if (args.SequenceEqual(new[] { "--self-test" }))
         {
             JournalTest();
+            EndpointTest();
             return 0;
         }
         if (args.Length != 0 || Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_QA") != "1")
@@ -66,6 +67,25 @@ internal static class Program
         };
         Application.Run(form);
         return 0;
+    }
+
+    private static void EndpointTest()
+    {
+        const string remote = "https://pos.cuttingpointinnovation.com/api/print-agent/v1/labels";
+        const string local = "http://127.0.0.1:3000/api/print-agent/v1/labels";
+        if (!LocalLabelPoller.EndpointAllowed(new Uri(remote), false, true) ||
+            !LocalLabelPoller.EndpointAllowed(new Uri(local), true, false))
+            throw new Exception("Expected exact endpoint.");
+        foreach (var url in new[] { remote, local })
+            if (LocalLabelPoller.EndpointAllowed(new Uri(url), false, false) ||
+                LocalLabelPoller.EndpointAllowed(new Uri(url), true, true))
+                throw new Exception("Endpoint enabled without a single mode.");
+        foreach (var url in new[] { remote + "?x=1", remote + "#x", "http://pos.cuttingpointinnovation.com/api/print-agent/v1/labels",
+            "https://pos.cuttingpointinnovation.com.example.org/api/print-agent/v1/labels",
+            "https://pos.cuttingpointinnovation.com:8443/api/print-agent/v1/labels",
+            "https://pos.cuttingpointinnovation.com/api/print-agent/v1/jobs/claim" })
+            if (LocalLabelPoller.EndpointAllowed(new Uri(url), false, true))
+                throw new Exception("Unexpected remote endpoint allowed.");
     }
 
     private static void JournalTest()

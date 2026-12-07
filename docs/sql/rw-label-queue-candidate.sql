@@ -304,4 +304,38 @@ begin
 end $body$;
 revoke all on function public.rw_label_heartbeat_rehearsal(uuid,uuid,text,uuid,uuid,uuid) from public,anon,authenticated;
 grant execute on function public.rw_label_heartbeat_rehearsal(uuid,uuid,text,uuid,uuid,uuid) to service_role;
+-- Trusted enrollment is an explicit service-side operation, never an agent heartbeat
+-- or a customer settings action. Rehearsal only; no production migration.
+create table rw_label_candidate.enrollment_audit(
+ binding_id uuid primary key references rw_label_candidate.bindings(id),
+ approved_by uuid not null,
+ evidence text not null check(length(btrim(evidence)) between 20 and 500),
+ approved_at timestamptz not null default now()
+);
+alter table rw_label_candidate.enrollment_audit enable row level security;
+revoke all on rw_label_candidate.enrollment_audit from public,anon,authenticated,service_role;
+create function public.rw_label_activate_windows_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_binding uuid,p_agent uuid,p_printer uuid,p_media uuid,p_approver uuid,p_evidence text)
+returns boolean language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+declare b rw_label_candidate.bindings%rowtype; previous rw_label_candidate.enrollment_audit%rowtype;
+begin
+ if p_tenant is null or p_branch is null or p_device is null or p_binding is null or p_agent is null or p_printer is null or p_media is null or p_approver is null or p_evidence is null or length(btrim(p_evidence)) not between 20 and 500 then return false;end if;
+ -- Same station lock as claim; serializes activation with new claims.
+ perform pg_advisory_xact_lock(hashtextextended(concat_ws(':','rw-label-agent',p_tenant,p_branch,p_device,p_agent),0));
+ select * into b from rw_label_candidate.bindings where id=p_binding and tenant_id=p_tenant and branch_id=p_branch and device_code=p_device and agent_id=p_agent and printer_id=p_printer and media_id=p_media and runtime='windows_native' and transport='windows_spool_custom_v1' for update;
+ if not found then return false;end if;
+ if exists(select 1 from rw_label_candidate.sheets s join rw_label_candidate.batches q on q.id=s.batch_id
+ where q.tenant_id=p_tenant and q.branch_id=p_branch and q.device_code=p_device and s.payload->>'agentId'=p_agent::text and s.status in('printing','manual_review')) then return false;end if;
+ select * into previous from rw_label_candidate.enrollment_audit where binding_id=b.id;
+ if found then return b.enabled and previous.approved_by=p_approver and previous.evidence=btrim(p_evidence);end if;
+ if b.enabled or exists(select 1 from rw_label_candidate.capabilities where binding_id=b.id) or
+ exists(select 1 from rw_label_candidate.bindings x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.device_code=p_device and x.agent_id=p_agent and x.id<>b.id and x.enabled) then return false;end if;
+ insert into rw_label_candidate.enrollment_audit(binding_id,approved_by,evidence) values(b.id,p_approver,btrim(p_evidence));
+ update rw_label_candidate.bindings set enabled=true where id=b.id;
+ -- An approved station is not online until its authenticated heartbeat.
+ insert into rw_label_candidate.capabilities(binding_id,agent_id,protocol,active,last_seen_at)
+ values(b.id,p_agent,'rw_label_sheet_v1',true,'-infinity'::timestamptz);
+ return true;
+end $body$;
+revoke all on function public.rw_label_activate_windows_rehearsal(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,text) from public,anon,authenticated;
+grant execute on function public.rw_label_activate_windows_rehearsal(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,text) to service_role;
 commit;

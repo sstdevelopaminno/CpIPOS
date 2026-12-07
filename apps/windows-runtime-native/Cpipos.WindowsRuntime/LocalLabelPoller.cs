@@ -19,16 +19,27 @@ internal sealed class LocalLabelPoller : IDisposable
     internal LocalLabelPoller(Uri endpoint, string agentKey,
         LabelStationJournal journal, DedicatedLabelExecution.Binding binding)
     {
-        if (Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_QA") != "1" ||
-            endpoint.Scheme != "http" || !endpoint.IsLoopback ||
-            endpoint.AbsolutePath != "/api/print-agent/v1/labels" ||
-            endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
-            endpoint.UserInfo.Length != 0 || string.IsNullOrWhiteSpace(agentKey))
-            throw new InvalidOperationException("label_local_qa_only");
+        if (!EndpointAllowed(endpoint,
+            Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_QA") == "1",
+            Environment.GetEnvironmentVariable("CPIPOS_LABEL_RELEASE_ENABLED") == "1") ||
+            string.IsNullOrWhiteSpace(agentKey))
+            throw new InvalidOperationException("label_endpoint_not_authorized");
         _endpoint = endpoint; _journal = journal; _binding = binding;
         _http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false, UseCookies = false })
             { Timeout = TimeSpan.FromSeconds(20) };
         _http.DefaultRequestHeaders.Add("x-print-agent-key", agentKey);
+    }
+
+    internal static bool EndpointAllowed(Uri endpoint, bool localQa, bool releaseEnabled)
+    {
+        if (!endpoint.IsAbsoluteUri || endpoint.AbsolutePath != "/api/print-agent/v1/labels" ||
+            endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.UserInfo.Length != 0)
+            return false;
+        // Modes are mutually exclusive; no arbitrary remote origin or redirect.
+        if (localQa && !releaseEnabled)
+            return endpoint.Scheme == "http" && endpoint.Host == "127.0.0.1";
+        return releaseEnabled && !localQa && endpoint.Scheme == "https" &&
+            endpoint.Host == "pos.cuttingpointinnovation.com" && endpoint.IsDefaultPort;
     }
 
     internal async Task<bool> PollOnceAsync(Func<string, CancellationToken, Task<CoreWebView2>> render, CancellationToken token)

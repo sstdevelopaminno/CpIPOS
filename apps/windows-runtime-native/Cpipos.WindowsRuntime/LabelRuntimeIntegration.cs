@@ -5,14 +5,14 @@ namespace Cpipos.WindowsRuntime;
 
 // Integrates the same label executor into the existing Windows web POS host.
 // No receipt handler, external print window, or new production startup path.
-// Local-only until migration, enrollment, native acceptance and security close.
+// Release client is opt-in and exact HTTPS origin only. Server remains local-only until release approval.
 internal sealed class LabelRuntimeIntegration : IDisposable
 {
     private readonly Form _form;
     private readonly LabelStationJournal _journal;
     private readonly LocalLabelPoller _poller;
     private readonly DedicatedLabelExecution.Binding _binding;
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 5000 };
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 10000 };
     private bool _busy, _halted, _closing;
 
     private LabelRuntimeIntegration(Form form, LabelStationJournal journal, LocalLabelPoller poller,
@@ -26,20 +26,24 @@ internal sealed class LabelRuntimeIntegration : IDisposable
 
     internal static LabelRuntimeIntegration? AttachIfLocalQa(Form form, RuntimeOptions options)
     {
-        if (Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_QA") != "1" ||
-            !options.UseLegacyWebPos || !options.AllowCustomAppUrl ||
-            !Uri.TryCreate(options.AppUrl, UriKind.Absolute, out var app) ||
-            app.Scheme != "http" || app.Host != "127.0.0.1") return null;
+        bool local = Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_QA") == "1";
+        bool release = Environment.GetEnvironmentVariable("CPIPOS_LABEL_RELEASE_ENABLED") == "1";
+        if (local == release || !options.UseLegacyWebPos ||
+            !Uri.TryCreate(options.AppUrl, UriKind.Absolute, out var app)) return null;
+        if (local && (!options.AllowCustomAppUrl || app.Scheme != "http" || app.Host != "127.0.0.1")) return null;
+        if (release && (app.Scheme != "https" || app.Host != "pos.cuttingpointinnovation.com" || !app.IsDefaultPort)) return null;
         LabelStationJournal? journal = null;
         LocalLabelPoller? poller = null;
         try
         {
-            var endpoint = new Uri(Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_ENDPOINT") ?? "");
+            var endpoint = local
+                ? new Uri(Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_ENDPOINT") ?? "")
+                : new Uri("https://pos.cuttingpointinnovation.com/api/print-agent/v1/labels");
             if (endpoint.GetLeftPart(UriPartial.Authority) != app.GetLeftPart(UriPartial.Authority))
                 throw new InvalidOperationException("label_endpoint_origin_mismatch");
-            var key = Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_AGENT_KEY") ?? "";
+            var key = Environment.GetEnvironmentVariable(local ? "CPIPOS_LABEL_LOCAL_AGENT_KEY" : "CPIPOS_LABEL_RELEASE_AGENT_KEY") ?? "";
             var binding = JsonSerializer.Deserialize<DedicatedLabelExecution.Binding>(
-                File.ReadAllText(Environment.GetEnvironmentVariable("CPIPOS_LABEL_LOCAL_BINDING_FILE") ?? ""))
+                File.ReadAllText(Environment.GetEnvironmentVariable(local ? "CPIPOS_LABEL_LOCAL_BINDING_FILE" : "CPIPOS_LABEL_RELEASE_BINDING_FILE") ?? ""))
                 ?? throw new InvalidOperationException("label_binding_missing");
             // Require an explicitly configured separate receipt printer; never
             // assume the OS default is a safe distinct printer.
@@ -49,11 +53,13 @@ internal sealed class LabelRuntimeIntegration : IDisposable
             if (binding.AgentId == Guid.Empty || binding.PrinterId == Guid.Empty || binding.MediaId == Guid.Empty)
                 throw new InvalidOperationException("label_binding_invalid");
             var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CpIPOS", "LabelLocalQA", "StationJournal", binding.AgentId.ToString("N"));
+                "CpIPOS", local ? "LabelLocalQA" : "LabelRelease", "StationJournal", binding.AgentId.ToString("N"));
             journal = new LabelStationJournal(dir);
-            journal.AssertCanClaim();
             poller = new LocalLabelPoller(endpoint, key, journal, binding);
-            return new LabelRuntimeIntegration(form, journal, poller, binding);
+            var integration = new LabelRuntimeIntegration(form, journal, poller, binding);
+            try { journal.AssertCanClaim(); }
+            catch (InvalidOperationException) { integration._halted = true; }
+            return integration;
         }
         catch
         {
@@ -63,10 +69,22 @@ internal sealed class LabelRuntimeIntegration : IDisposable
         }
     }
 
-    private void OnShown(object? sender, EventArgs e)
+    private async void OnShown(object? sender, EventArgs e)
     {
-        _form.Text += " | Label Local QA";
-        _timer.Start();
+        _form.Text += " | Dedicated Label";
+        if (!_halted) { _timer.Start(); return; }
+        _form.Text += " | Label halted - inspect journal";
+        if (_journal.RecoverableJob() == null) return;
+        if (MessageBox.Show(_form, "Verify previously recorded server ACK without printing?\nNo unknown claim will be released.",
+            "Label recovery", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        _busy = true;
+        try
+        {
+            await _poller.RecoverConfirmedAckAsync(CancellationToken.None);
+            MessageBox.Show(_form, "Confirmed ACK recovered. Restart POS deliberately. No label was reprinted.");
+        }
+        catch { MessageBox.Show(_form, "Recovery denied or unconfirmed. Station remains halted. Do not reprint."); }
+        finally { _busy = false; }
     }
 
     private async void OnTick(object? sender, EventArgs e)

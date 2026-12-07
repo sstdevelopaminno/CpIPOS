@@ -6,7 +6,7 @@ declare t uuid:='11111111-1111-4111-8111-111111111111'; br uuid:='22222222-2222-
  m uuid:='55555555-5555-4555-8555-555555555555'; b uuid:='66666666-6666-4666-8666-666666666666';
  actor uuid:='77777777-7777-4777-8777-777777777777'; req uuid:='88888888-8888-4888-8888-888888888888';
  req2 uuid:='99999999-9999-4999-8999-999999999999'; other uuid:='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
- payload jsonb; sheets jsonb; batch uuid; job record; count_rows integer;
+ payload jsonb; sheets jsonb; batch uuid; job record; count_rows integer; draft uuid; draft_media uuid;
 begin
  if has_schema_privilege('anon','rw_label_candidate','USAGE') or has_schema_privilege('authenticated','rw_label_candidate','USAGE') then raise exception 'ACL schema leak';end if;
  if has_function_privilege('authenticated','rw_label_candidate.enqueue(uuid,uuid,text,uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('anon','rw_label_candidate.claim(uuid,uuid,text,uuid,text,uuid,uuid)','EXECUTE') then raise exception 'ACL execute leak';end if;
@@ -19,6 +19,18 @@ begin
  if (select count(*) from rw_label_candidate.bindings where not enabled)<>1 or (select count(*) from public.rw_label_registry_rehearsal(t,br,'POS-1'))<>1 then raise exception 'draft exposed as active';end if;
  if has_function_privilege('anon','public.rw_label_status_rehearsal(uuid,uuid,text,uuid,uuid)','EXECUTE') or has_function_privilege('authenticated','public.rw_label_status_rehearsal(uuid,uuid,text,uuid,uuid)','EXECUTE') then raise exception 'status ACL leak';end if;
  if public.rw_label_status_rehearsal(t,br,'POS-1',actor,req) is not null then raise exception 'unknown request found';end if;
+ -- Separate synthetic station: activation must not imply online readiness.
+ draft:=public.rw_label_register_draft_rehearsal(t,br,'POS-2',pr,other,'windows_native','windows_spool_custom_v1',50,30,203,'gap');
+ select media_id into draft_media from rw_label_candidate.bindings where id=draft;
+ if has_function_privilege('anon','public.rw_label_activate_windows_rehearsal(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_label_activate_windows_rehearsal(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,text)','EXECUTE') then raise exception 'activation ACL leak';end if;
+ if public.rw_label_heartbeat_rehearsal(t,br,'POS-2',other,pr,draft_media) then raise exception 'draft self-enrolled';end if;
+ if public.rw_label_activate_windows_rehearsal(other,br,'POS-2',draft,other,pr,draft_media,actor,'synthetic driver and media evidence') then raise exception 'cross tenant activation';end if;
+ if not public.rw_label_activate_windows_rehearsal(t,br,'POS-2',draft,other,pr,draft_media,actor,'synthetic driver and media evidence') then raise exception 'trusted activation failed';end if;
+ if not public.rw_label_activate_windows_rehearsal(t,br,'POS-2',draft,other,pr,draft_media,actor,'synthetic driver and media evidence') or public.rw_label_activate_windows_rehearsal(t,br,'POS-2',draft,other,pr,draft_media,actor,'different synthetic approval evidence') then raise exception 'activation replay conflict';end if;
+ if (select count(*) from rw_label_candidate.enrollment_audit)<>1 then raise exception 'activation audit duplicate';end if;
+ if exists(select 1 from public.rw_label_registry_rehearsal(t,br,'POS-2') where ready) then raise exception 'activation falsely online';end if;
+ if not public.rw_label_heartbeat_rehearsal(t,br,'POS-2',other,pr,draft_media) then raise exception 'enrolled heartbeat failed';end if;
+ if not exists(select 1 from public.rw_label_registry_rehearsal(t,br,'POS-2') where ready) then raise exception 'enrolled station not ready';end if;
  payload:=jsonb_build_object('protocol','rw_label_sheet_v1','printerId',pr,'agentId',a,'mediaId',m,'runtime','windows_native','transport','windows_spool_custom_v1','mediaKind','gap','paperWidthMm',104,'paperHeightMm',30,'dpi',203,'pageNumber',1,'pageCount',2,'labelCount',2,'html','<html>synthetic</html>');
  sheets:=jsonb_build_array(payload,payload||'{"pageNumber":2,"labelCount":1}'::jsonb);
  begin perform rw_label_candidate.enqueue(other,br,'POS-1',actor,req,b,sheets);raise exception 'EXPECTED_DENY';
