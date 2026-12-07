@@ -9,3 +9,7 @@ export function isMobileStockWorkspace(path:string|null, search:Search|null):boo
  return (path==="/preview/pos/stock/count"&&views.length===0)||
   (path==="/preview/pos/stock"&&views.length===1&&views[0]==="mobile-count");
 }
+
+export function shouldBlockPosViewport(path:string|null,search:Search|null,viewport:{hasSize:boolean;supported:boolean}):boolean {
+ return viewport.hasSize&&!viewport.supported&&!isMobileStockWorkspace(path,search);
+}
