@@ -6,7 +6,7 @@ import { mapDeviceStatus, type DeviceCandidate, type DeviceSessionOccupancy } fr
 import { hasFlowStage, readPreEntryFlowState } from "@/lib/server/pre-entry-state";
 import { resolveStoreLoginMode } from "@/lib/server/store-login-mode";
 import {evaluatePosEntryAccess} from "@/lib/server/pos-entry-access-service";
-import { blocksTerminalOccupancy } from "@/lib/server/pos-device-session-rules";
+import { blocksTerminalOccupancy, pickBlockingTerminalSession } from "@/lib/server/pos-device-session-rules";
 import { readOpticalTerminalOccupancyContext } from "@/lib/server/optical-terminal-occupancy";
 
 type SessionRow = {
@@ -21,6 +21,7 @@ type SessionRow = {
 
 type QueryResult<T> = {
   data: T[] | null;
+  count: number | null;
   error: { message?: string | null } | null;
 };
 
@@ -32,7 +33,7 @@ function withTimingHeaders<T extends NextResponse>(response: T, startedAt: numbe
 }
 
 function emptySessionResult(): QueryResult<SessionRow> {
-  return { data: [], error: null };
+  return { data: [], error: null, count: 0 };
 }
 
 async function safeResolveStoreMode(tenantId: string) {
@@ -118,7 +119,7 @@ export async function GET() {
           deviceIds.length > 0
             ? supabase
                 .from("pos_sessions")
-                .select("id,device_id,device_code,user_id,role,shift_id,users_profiles(full_name)")
+                .select("id,device_id,device_code,user_id,role,shift_id,users_profiles(full_name)", { count: "exact" })
                 .eq("tenant_id", flow.tenantId)
                 .eq("branch_id", flow.branchId)
                 .eq("status", "active")
@@ -128,7 +129,7 @@ export async function GET() {
           deviceCodes.length > 0
             ? supabase
                 .from("pos_sessions")
-                .select("id,device_id,device_code,user_id,role,shift_id,users_profiles(full_name)")
+                .select("id,device_id,device_code,user_id,role,shift_id,users_profiles(full_name)", { count: "exact" })
                 .eq("tenant_id", flow.tenantId)
                 .eq("branch_id", flow.branchId)
                 .eq("status", "active")
@@ -140,22 +141,19 @@ export async function GET() {
         5000
       );
     } catch (error) {
-      console.warn("[auth/devices] session occupancy lookup degraded", {
-        tenantId: flow.tenantId,
-        branchId: flow.branchId,
+      console.warn("[auth/devices] session occupancy lookup unavailable", {
+        tenantId: flow.tenantId, branchId: flow.branchId,
         error: error instanceof Error ? error.message : "Unknown error"
       });
+      throw error;
     }
 
-    if (sessionsById.error || sessionsByCode.error) {
-      console.warn("[auth/devices] session occupancy query failed; returning devices without occupancy", {
-        tenantId: flow.tenantId,
-        branchId: flow.branchId,
-        idError: sessionsById.error?.message ?? null,
-        codeError: sessionsByCode.error?.message ?? null
-      });
-      sessionsById = emptySessionResult();
-      sessionsByCode = emptySessionResult();
+    if (sessionsById.error || sessionsByCode.error ||
+        sessionsById.count !== sessionsById.data?.length ||
+        sessionsByCode.count !== sessionsByCode.data?.length) {
+      return withTimingHeaders(NextResponse.json({
+        data: null, error: { code: "device_query_failed", message: "ไม่สามารถตรวจสอบสถานะเครื่องแคชเชียร์ได้" }
+      }, { status: 503 }), startedAt);
     }
 
     const activeSessionRows = new Map<string, SessionRow>();
@@ -198,11 +196,11 @@ export async function GET() {
       loadOpenSubscriptionPaymentReview(supabase, flow.tenantId).catch(() => null)
     ]);
     const devicesWithStatus = devices.map((device) => {
-      const blocking = occupancies.filter(item => blocksTerminalOccupancy(item, device.device_code, opticalContext));
-      const occupancy =
-        blocking.find((item) => item.device_id && item.device_id === device.id) ??
-        blocking.find((item) => item.device_code && item.device_code === device.device_code) ??
-        null;
+      const blocking = occupancies.filter(item =>
+        (item.device_id === device.id || item.device_code === device.device_code) &&
+        blocksTerminalOccupancy(item, device.device_code, opticalContext)
+      );
+      const occupancy = pickBlockingTerminalSession(blocking, flow.userId ?? "");
       const publicStatus = mapDeviceStatus(device, occupancy);
       const counterName = typeof device.metadata?.counter_name === "string" ? device.metadata.counter_name : null;
       const location = typeof device.metadata?.location === "string" ? device.metadata.location : null;
