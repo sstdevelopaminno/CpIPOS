@@ -59,6 +59,7 @@ import { beginPosActionTrace, clearPosTraceEvents, endPosActionTrace, readPosTra
 import { naturalCompareTableCode } from "@/lib/table-management";
 import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-snapshot";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
+import { createPaymentNoticeQrLoader } from "@/lib/printing/payment-notice-qr-loader";
 import { isCashBillConflict, canRecoverCashBill } from "./features/cash-payment-recovery";
 import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
 
@@ -8420,12 +8421,9 @@ export function PosSalesModule({
     }
   }
 
-  const paymentNoticeQrDataUriCacheRef = useRef(new Map<string, string>());
+  const paymentNoticeQrLoaderRef = useRef<ReturnType<typeof createPaymentNoticeQrLoader> | null>(null);
 
-  async function imageSourceToDataUri(source: string): Promise<string> {
-    if (source.startsWith("data:image/")) return source;
-    const cached = paymentNoticeQrDataUriCacheRef.current.get(source);
-    if (cached) return cached;
+  async function loadPaymentNoticeQr(source: string): Promise<string> {
     const response = await fetch(source, { cache: "force-cache", signal: AbortSignal.timeout(5_000) });
     if (!response.ok) throw new Error("payment_notice_qr_fetch_failed");
     const blob = await response.blob();
@@ -8435,7 +8433,7 @@ export function PosSalesModule({
       const reader = new FileReader();
       reader.onload = () => {
         const dataUri = String(reader.result ?? "");
-        if (dataUri.startsWith("data:image/")) paymentNoticeQrDataUriCacheRef.current.set(source, dataUri);
+        if (!dataUri.startsWith("data:image/")) { reject(new Error("payment_notice_qr_not_image")); return; }
         resolve(dataUri);
       };
       reader.onerror = () => reject(new Error("payment_notice_qr_read_failed"));
@@ -8443,9 +8441,14 @@ export function PosSalesModule({
     });
   }
 
+  function imageSourceToDataUri(source: string): Promise<string> {
+    paymentNoticeQrLoaderRef.current ??= createPaymentNoticeQrLoader(loadPaymentNoticeQr);
+    return paymentNoticeQrLoaderRef.current(source);
+  }
+
   useEffect(() => {
     const source = visibleTransferPaymentMode === "inet_nops" ? inetQrUrl : promptPayQrUrl;
-    if (!source || source.startsWith("data:image/") || paymentNoticeQrDataUriCacheRef.current.has(source)) return;
+    if (!source || source.startsWith("data:image/")) return;
     void imageSourceToDataUri(source).catch(() => undefined);
   }, [inetQrUrl, promptPayQrUrl, visibleTransferPaymentMode]);
 

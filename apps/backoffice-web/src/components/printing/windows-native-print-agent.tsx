@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { checkoutWakeBurstDeadline } from "@/lib/printing/checkout-print-wake-policy";
 import { withWindowsAgentDeadline } from "@/lib/printing/windows-agent-request";
 import type { WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 import { confirmWindowsSpoolAck } from "@/lib/printing/windows-spool-ack-recovery";
@@ -74,6 +75,7 @@ export function WindowsNativePrintAgent() {
     let priorityPollUntil = 0;
     let immediateBurstUntil = 0;
     let urgentWakePending = false;
+    let checkoutWakePendingUntil = 0;
     let warmRequested = false;
     // Only an authenticated Windows POS profile opted into fast HTML or
     // fast wake gets a shorter *idle* safety poll. Other tenants retain the
@@ -108,6 +110,18 @@ export function WindowsNativePrintAgent() {
         setCoreWindowsPrintAcceleration(authenticatedCoreWarmRenderer,response.core_receipt_profile);
         if(authenticatedCoreWarmRenderer)prepareCoreWindowsReceiptLogo();
         authenticatedFastIdlePollMs = response.fast_idle_poll_ms === 5000 ? 5000 : null;
+        // A checkout wake can arrive before the first authenticated claim, or
+        // while a slow empty claim is in flight. Consume it once, only after
+        // the server confirms the assigned fast printer. Never extend the
+        // original bounded checkout window or accelerate ordinary idle polls.
+        if (checkoutWakePendingUntil > 0) {
+          immediateBurstUntil = Math.max(immediateBurstUntil, checkoutWakeBurstDeadline({
+            now: Date.now(), pendingUntil: checkoutWakePendingUntil,
+            enrolled: enrolledFastPrinter || authenticatedCoreWarmRenderer,
+            visible: document.visibilityState === "visible"
+          }));
+          checkoutWakePendingUntil = 0;
+        }
         // Only prewarm when the authenticated claim identifies a printer
         // enrolled in fast HTML mode for this exact Windows POS session.
         if (response.prewarm_fast_html !== true && warmRequested) {
@@ -230,6 +244,8 @@ export function WindowsNativePrintAgent() {
         }
         priorityPollUntil = 0;
         immediateBurstUntil = 0;
+        checkoutWakePendingUntil = 0;
+        urgentWakePending = false;
         authenticatedClaimReady = false;
         nextMs = 15_000;
       } finally {
@@ -286,6 +302,9 @@ export function WindowsNativePrintAgent() {
     function wakeCommittedSale() {
       // Checkout responses may precede durable receipt enqueue. Retain the
       // existing single-flight 250ms burst a little longer for enrolled printers only.
+      // Preserve a bounded checkout wake until the next successful claim.
+      // Enrollment remains server-authoritative; this is a scheduling hint only.
+      if (document.visibilityState === "visible") checkoutWakePendingUntil = Date.now() + 16_000;
       wake(new Event("cpi-windows-print-agent-wake"));
       if (authenticatedClaimReady && enrolledFastPrinter && document.visibilityState==="visible")
         immediateBurstUntil=Math.max(immediateBurstUntil,Date.now()+5_000);
