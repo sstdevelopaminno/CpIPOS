@@ -54,7 +54,7 @@ export async function lookupDbdJuristic(id: string): Promise<LookupResult> {
         const {done,value} = await reader.read();
         if (done) break;
         bytes += value.byteLength;
-        if (bytes > 128000) { void reader.cancel(); return { status: "unavailable" }; }
+        if (bytes > 128000) { void reader.cancel().catch(() => undefined); return { status: "unavailable" }; }
         chunks.push(value);
       }
     } finally { reader.releaseLock(); }

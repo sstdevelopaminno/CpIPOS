@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Language } from "@/lib/i18n";
 
 type TaxEntityType = "company" | "limited_partnership" | "shop" | "individual";
@@ -15,6 +15,7 @@ type TaxProfile = {
   district: string;
   province: string;
   postal_code: string;
+  is_active: boolean;
   invoice_count: number;
   last_issued_at: string | null;
 };
@@ -161,6 +162,7 @@ function entityLabel(value: TaxEntityType, lang: Language) {
 
 export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { lang: Language; role: string; registryOnly?: boolean }) {
   const [profiles, setProfiles] = useState<TaxProfile[]>([]);
+  const profileLoadSequence = useRef(0);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -191,13 +193,15 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
   const [printing, setPrinting] = useState(false);
 
   const canManageSeller = role === "owner" || role === "manager";
-  const totalPages = Math.max(1, Math.ceil(profiles.length / PAGE_SIZE));
+  const matchingProfiles = useMemo(() => profiles.filter(profile => profile.is_active === !archived), [profiles, archived]);
+  const totalPages = Math.max(1, Math.ceil(matchingProfiles.length / PAGE_SIZE));
   const visibleProfiles = useMemo(
-    () => profiles.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
-    [profiles, page]
+    () => matchingProfiles.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
+    [matchingProfiles, page]
   );
 
   async function loadProfiles(query = search, showArchived = archived) {
+    const sequence = ++profileLoadSequence.current;
     setLoading(true);
     setError(null);
     try {
@@ -206,20 +210,22 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
       const response = await fetch(showArchived ? "/api/pos/tax-invoices/profiles" : `/api/pos/tax-invoices?${params}`, { cache: "no-store", credentials: "include", signal: AbortSignal.timeout(12000) });
       const body = (await response.json().catch(() => null)) as ApiBody<{ profiles?: TaxProfile[] }> | null;
       if (!response.ok || body?.error) throw new Error(body?.error?.message ?? "Unable to load tax profiles.");
+      if (sequence !== profileLoadSequence.current) return;
       const rows = Array.isArray(body?.data?.profiles) ? body!.data!.profiles! : [];
       setProfiles(showArchived && query.trim() ? rows.filter(row => row.display_name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) || row.tax_id.includes(query.trim())) : rows);
       setPage(1);
     } catch (caught) {
+      if (sequence !== profileLoadSequence.current) return;
       setProfiles([]);
       setError(caught instanceof Error ? caught.message : "โหลดข้อมูลไม่สำเร็จ");
     } finally {
-      setLoading(false);
+      if (sequence === profileLoadSequence.current) setLoading(false);
     }
   }
 
   async function changeProfileStatus(profile: TaxProfile) {
     const restore = archived;
-    if (profileMutation || !canManageSeller) return;
+    if (profileMutation || !canManageSeller || profile.is_active !== !archived) return;
     if (!window.confirm(restore ? "คืนทะเบียน " + profile.display_name + " ?" :
       "ลบ " + profile.display_name + " ออกจากรายการที่ใช้งาน? ประวัติใบกำกับภาษีเดิมจะไม่ถูกลบ และสามารถคืนทะเบียนได้")) return;
     setProfileMutation(profile.id);
@@ -598,7 +604,7 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
                       </td>
                     </tr>
                   ))}
-                  {!loading && profiles.length === 0 ? (
+                  {!loading && matchingProfiles.length === 0 ? (
                     <tr><td colSpan={7} className="px-4 py-10 text-center text-sm font-semibold text-slate-400">{lang === "th" ? "ยังไม่มีทะเบียนผู้เสียภาษี" : "No tax profiles yet."}</td></tr>
                   ) : null}
                   {loading ? (
@@ -609,7 +615,7 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
             </div>
           </div>
 
-          {profiles.length > PAGE_SIZE ? (
+          {matchingProfiles.length > PAGE_SIZE ? (
             <div className="mt-4 flex items-center justify-end gap-3 text-sm font-bold text-slate-600">
               <button type="button" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} className="rounded-lg border border-slate-300 px-3 py-2 disabled:opacity-40">ก่อนหน้า</button>
               <span>หน้า {page} / {totalPages}</span>
