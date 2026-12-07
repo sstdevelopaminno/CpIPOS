@@ -26,7 +26,7 @@ create table rw_label_candidate.batches(
 create table rw_label_candidate.sheets(
  id uuid primary key default gen_random_uuid(),batch_id uuid not null references rw_label_candidate.batches(id),
  page_number integer not null check(page_number between 1 and 500),payload jsonb not null,
- status text not null default 'pending' check(status in('pending','printing','printed','manual_review')),
+ status text not null default 'pending' check(status in('pending','printing','printed','manual_review','cancelled')),
  claim_token uuid,claimed_at timestamptz, completed_at timestamptz,
  unique(batch_id,page_number)
 );
@@ -173,6 +173,7 @@ returns jsonb language sql security definer set search_path=pg_catalog,rw_label_
  select jsonb_build_object('batch_id',q.id,'request_id',q.request_id,
  'total_sheets',count(s.id),'total_labels',sum((s.payload->>'labelCount')::integer),
  'pending',count(*) filter(where s.status='pending'),
+ 'cancelled',count(*) filter(where s.status='cancelled'),
  'spool_accepted',count(*) filter(where s.status='printed'),
  'in_flight',count(*) filter(where s.status='printing' and s.claimed_at>now()-interval '2 minutes'),
  'review_required',count(*) filter(where s.status='manual_review' or (s.status='printing' and s.claimed_at<=now()-interval '2 minutes')),
@@ -222,4 +223,42 @@ returns boolean language sql security definer set search_path=pg_catalog,rw_labe
 $body$;
 revoke all on function public.rw_label_attestation_status_rehearsal(uuid,uuid,text,uuid,uuid) from public,anon,authenticated;
 grant execute on function public.rw_label_attestation_status_rehearsal(uuid,uuid,text,uuid,uuid) to service_role;
+-- Audited abandonment only. Unknown physical results remain quarantined.
+-- Never convert unknown to printed, reset a lease, or authorize a reprint.
+create table rw_label_candidate.abandonments(
+ batch_id uuid primary key references rw_label_candidate.batches(id),
+ actor_id uuid not null, evidence text not null check(length(btrim(evidence)) between 20 and 500),
+ cancelled_sheets integer not null check(cancelled_sheets>=0),
+ created_at timestamptz not null default now()
+);
+alter table rw_label_candidate.abandonments enable row level security;
+revoke all on rw_label_candidate.abandonments from public,anon,authenticated,service_role;
+create function public.rw_label_abandon_rehearsal(p_tenant uuid,p_branch uuid,p_device text,p_actor uuid,p_request uuid,p_evidence text)
+returns jsonb language plpgsql security definer set search_path=pg_catalog,rw_label_candidate as $body$
+declare q rw_label_candidate.batches%rowtype; prev rw_label_candidate.abandonments%rowtype; aid uuid; cancelled integer;
+begin
+ if p_actor is null or p_evidence is null or length(btrim(p_evidence)) not between 20 and 500 then raise exception 'RW_LABEL_ABANDON_INVALID';end if;
+ select * into q from rw_label_candidate.batches where tenant_id=p_tenant and branch_id=p_branch and device_code=p_device and actor_id=p_actor and request_id=p_request;
+ if not found then raise exception 'RW_LABEL_REQUEST_NOT_FOUND';end if;
+ select (snapshot->0->>'agentId')::uuid into aid from rw_label_candidate.batches where id=q.id;
+ perform pg_advisory_xact_lock(hashtextextended(concat_ws(':','rw-label-agent',p_tenant,p_branch,p_device,aid),0));
+ perform 1 from rw_label_candidate.batches where id=q.id for update;
+ select * into prev from rw_label_candidate.abandonments where batch_id=q.id;
+ if found then
+  if prev.actor_id is distinct from p_actor or prev.evidence is distinct from btrim(p_evidence) then raise exception 'RW_LABEL_ABANDON_CONFLICT';end if;
+  return jsonb_build_object('batch_id',q.id,'abandoned',true,'cancelled_sheets',prev.cancelled_sheets,'station_quarantined',true,'duplicate',true);
+ end if;
+ -- Lock the sheet rows against concurrent ACK. Reject a live claim.
+ perform 1 from rw_label_candidate.sheets where batch_id=q.id for update;
+ if exists(select 1 from rw_label_candidate.sheets where batch_id=q.id and status='printing' and claimed_at>now()-interval '2 minutes') or
+ not exists(select 1 from rw_label_candidate.sheets where batch_id=q.id and (status='manual_review' or (status='printing' and claimed_at<=now()-interval '2 minutes'))) then raise exception 'RW_LABEL_ABANDON_NOT_READY';end if;
+ -- Convert stale claimed sheets to quarantine, never to pending or printed.
+ update rw_label_candidate.sheets set status='manual_review',completed_at=now() where batch_id=q.id and status='printing';
+ update rw_label_candidate.sheets set status='cancelled',completed_at=now() where batch_id=q.id and status='pending';
+ get diagnostics cancelled=row_count;
+ insert into rw_label_candidate.abandonments(batch_id,actor_id,evidence,cancelled_sheets) values(q.id,p_actor,btrim(p_evidence),cancelled);
+ return jsonb_build_object('batch_id',q.id,'abandoned',true,'cancelled_sheets',cancelled,'station_quarantined',true,'duplicate',false);
+end $body$;
+revoke all on function public.rw_label_abandon_rehearsal(uuid,uuid,text,uuid,uuid,text) from public,anon,authenticated;
+grant execute on function public.rw_label_abandon_rehearsal(uuid,uuid,text,uuid,uuid,text) to service_role;
 commit;
