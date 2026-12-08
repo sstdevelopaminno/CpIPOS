@@ -1,3 +1,4 @@
+import {formatRwStockQuantity,parseRwCsvStockCell} from "@/lib/retail-wholesale/product-units";
 import {labelBarcode,LABEL_PRESETS} from "@/lib/retail-wholesale/label-print";
 import {MAX_RW_BULK_ROWS, RwBulkCatalogError, type RwBulkRow} from "@/lib/retail-wholesale/bulk-catalog-command";
 
@@ -13,7 +14,7 @@ function documentHeaders(th:boolean|undefined,tracked=false):readonly string[]{
  const labels=th===undefined?RW_CSV_HEADERS:th?RW_CSV_HEADERS_TH:RW_CSV_HEADERS_EN;
  return tracked?[...labels,th===undefined?"batch_no":th?"เลขชุดเอกสาร":"Batch number"]:labels;
 }
-export type CatalogReportRow={id:string;sku:string|null;name:string;category:string|null;price:number;stock_on_hand_units?:number|null;rw_cost?:number|null;rw_reference_cost?:number|null;rw_online_price?:number|null;special_price?:number|null;rw_wholesale_price?:number|null;is_recommended?:boolean;is_active:boolean};
+export type CatalogReportRow={sell_unit?:string|null;id:string;sku:string|null;name:string;category:string|null;price:number;stock_on_hand_units?:number|null;rw_cost?:number|null;rw_reference_cost?:number|null;rw_online_price?:number|null;special_price?:number|null;rw_wholesale_price?:number|null;is_recommended?:boolean;is_active:boolean};
 const cell=(value:string,sku=false)=>{
  const safe=/^[\s\u0000-\u001f]*[=+@-]/.test(value)||/^[\t\r\n]/.test(value)||sku&&/^\d+$/.test(value)?"'"+value:value;
  return '"'+safe.replace(/"/g,'""')+'"';
@@ -21,7 +22,7 @@ const cell=(value:string,sku=false)=>{
 const unprotect=(v:string,sku=false)=>v.startsWith("'")&&(/^[\s\u0000-\u001f]*[=+@-]/.test(v.slice(1))||/^[\t\r\n]/.test(v.slice(1))||sku&&/^\d+$/.test(v.slice(1)))?v.slice(1):v;
 const number=(v:number|null|undefined)=>typeof v==="number"&&Number.isFinite(v)?String(v):"";
 export function catalogReportCells(row:CatalogReportRow,th?:boolean):string[]{
- return [row.sku??"",row.name,row.category??"",number(row.stock_on_hand_units),number(row.rw_reference_cost??row.rw_cost),number(row.price),number(row.rw_online_price),number(row.special_price),number(row.rw_wholesale_price),th===undefined?(row.is_recommended?"true":"false"):th?(row.is_recommended?"แนะนำ":"ไม่แนะนำ"):(row.is_recommended?"Yes":"No"),th===undefined?(row.is_active?"active":"inactive"):th?(row.is_active?"เปิดใช้งาน":"ปิดใช้งาน"):(row.is_active?"Active":"Inactive")];
+ return [row.sku??"",row.name,row.category??"",(row.stock_on_hand_units==null?"":formatRwStockQuantity(row.stock_on_hand_units,row.sell_unit)),number(row.rw_reference_cost??row.rw_cost),number(row.price),number(row.rw_online_price),number(row.special_price),number(row.rw_wholesale_price),th===undefined?(row.is_recommended?"true":"false"):th?(row.is_recommended?"แนะนำ":"ไม่แนะนำ"):(row.is_recommended?"Yes":"No"),th===undefined?(row.is_active?"active":"inactive"):th?(row.is_active?"เปิดใช้งาน":"ปิดใช้งาน"):(row.is_active?"Active":"Inactive")];
 }
 export function catalogCsv(rows:readonly CatalogReportRow[],batchNo?:string,th?:boolean):string{
  if(batchNo&&!RW_BATCH_PATTERN.test(batchNo))throw Error("RW_BATCH_INVALID");
@@ -47,7 +48,7 @@ function parseRecords(raw:string):string[][]{
  if(value||row.length||closed)endRow();
  return records;
 }
-export function parseCatalogCsvDocument(raw:string):{rows:RwBulkRow[];batchNo:string|null}{
+export function parseCatalogCsvDocument(raw:string,allowOpening=false):{rows:RwBulkRow[];batchNo:string|null}{
  const [header,...records]=parseRecords(raw);
  const tracked=header?.length===BATCH_HEADERS.length;
  const expected=tracked?BATCH_HEADERS:RW_CSV_HEADERS;
@@ -70,11 +71,15 @@ export function parseCatalogCsvDocument(raw:string):{rows:RwBulkRow[];batchNo:st
   if(r.length!==expected.length)return invalid("RW_CSV_FORMAT");
   const [sku,name,category,stock,cost,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended,status]=r.map((v,j)=>unprotect(v,j===0).trim());
   // Never interpret a count or cost snapshot as a stock movement or cost update.
-  if((stock!==""&&!/^0(?:\.0+)?$/.test(stock))||(cost!==""&&!/^0(?:\.0+)?$/.test(cost)))return invalid("RW_CSV_STOCK_COST_READONLY");
+  const stockCell=parseRwCsvStockCell(stock);
+  if(!stockCell)return invalid("RW_CSV_STOCK_COST_READONLY");
+  const opening=stockCell.quantity!==null&&stockCell.quantity>0;
+  if(opening){if(!allowOpening)return invalid("RW_CSV_STOCK_COST_READONLY");if(!stockCell.unit||stockCell.quantity!>999999999||!/^\d{1,10}(?:\.\d{1,2})?$/.test(cost)||Number(cost)<=0)return invalid("RW_INVALID_OPENING_STOCK");}
+  else if(cost!==""&&!/^0(?:\.0+)?$/.test(cost))return invalid("RW_CSV_STOCK_COST_READONLY");
   if(status&&!["active","เปิดใช้งาน"].includes(status.toLowerCase()))return invalid("RW_CSV_STATUS_READONLY");
   const yes=["true","1","yes","แนะนำ","ใช่"],no=["false","0","no","ไม่แนะนำ","ไม่ใช่"];
   if(recommended&&![...yes,...no].includes(recommended.toLowerCase()))return invalid("RW_CSV_FORMAT");
-  return {skuMode:sku?"manual":"auto",sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended:yes.includes(recommended.toLowerCase())};
+  return {skuMode:sku?"manual":"auto",sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended:yes.includes(recommended.toLowerCase()),...(stockCell.unit?{sellUnit:stockCell.unit}:{}),...(opening?{openingQuantity:stockCell.quantity!,openingUnitCost:cost}:{})};
  });
  return {rows:parsed,batchNo};
 }

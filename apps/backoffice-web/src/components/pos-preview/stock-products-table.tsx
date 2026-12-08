@@ -12,6 +12,8 @@ import { RwBranchStockAdjustment } from "@/components/pos-preview/rw-branch-stoc
 import { RwReferenceCost } from "@/components/pos-preview/rw-reference-cost";
 import { RwCatalogArchive } from "@/components/pos-preview/rw-catalog-archive";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
+import { formatRwStockQuantity } from "@/lib/retail-wholesale/product-units";
+import { RwProductUnitManager } from "@/components/pos-preview/rw-product-unit-manager";
 import { StockSkuReveal } from "@/components/pos-preview/stock-sku-reveal";
 import { RwBarcodePrint } from "@/components/pos-preview/rw-barcode-print";
 import { UnitStockPopupButton } from "@/components/pos-preview/unit-stock-popup-button";
@@ -51,6 +53,7 @@ type BranchOption = {
 };
 
 type ProductRow = {
+  sell_unit?: string | null;
   id: string;
   sku: string | null;
   name: string;
@@ -98,6 +101,7 @@ type Props = {
   retailWholesale?: boolean;
   rwAtomicUat?: boolean;
   rwCatalogEnabled?: boolean;
+  rwUnitOptions?: string[] | null;
   rwBatchEnabled?: boolean;
   rwDataIncomplete?: boolean;
   rwBranchStockEnabled?: boolean;
@@ -184,6 +188,7 @@ export function StockProductsTable({
   retailWholesale = false,
   rwAtomicUat = false,
   rwCatalogEnabled = false,
+  rwUnitOptions = null,
   rwBatchEnabled = false,
   rwDataIncomplete = false,
   rwBranchStockEnabled = false,
@@ -940,6 +945,7 @@ const headerTools = (
         {th ? `ค้นหา/กรอง${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}` : `Search/Filter${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}`}
       </button>}
 
+      {retailWholesale&&canManageCatalog&&rwCatalogEnabled&&rwUnitOptions&&<RwProductUnitManager key={branchId} th={th} branchId={branchId} units={rwUnitOptions}/>}
       {(!retailWholesale || (canManageCatalog && rwCatalogEnabled)) && <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <CategoryManagePopupButton th={th} categories={categoryList} branchId={branchId} />
       </div>}
@@ -1135,7 +1141,7 @@ const headerTools = (
                   <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-700">{retailWholesale?<RwBarcodePrint th={th} products={[item]} compact/>:<StockSkuReveal sku={item.sku} th={th} name={item.name} />}</td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-700">{retailWholesale ? (item.rw_thumbnail ? <img src={item.rw_thumbnail} alt={item.name} loading="lazy" className="h-12 w-12 rounded border border-slate-200 object-contain"/> : <span className="grid h-12 w-12 place-items-center rounded bg-slate-100 text-[10px] text-slate-500">{th?"ไม่มีรูป":"No image"}</span>) : item.category ?? (th ? "ไม่ระบุหมวดหมู่" : "Uncategorized")}</td>
                   <td className="border-b border-slate-100 px-3 py-3"><p className="text-sm font-bold text-slate-900">{item.name}</p>{retailWholesale&&item.category?<p className="text-xs text-slate-500">{item.category}</p>:null}</td>
-                  <td className="border-b border-slate-100 px-3 py-3">{item.stock_on_hand_units === null ? <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-600">-</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div> : <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-900">{item.stock_on_hand_units}</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div>}</td>
+                  <td className="border-b border-slate-100 px-3 py-3">{item.stock_on_hand_units === null ? <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-600">-</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div> : <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-900">{retailWholesale?formatRwStockQuantity(item.stock_on_hand_units,item.sell_unit):item.stock_on_hand_units}</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div>}</td>
                   {retailWholesale&&canManageCatalog?<td className="border-b border-slate-100 px-3 py-3 text-right text-sm tabular-nums"><div>{item.rw_reference_cost==null?(item.rw_cost==null?"—":formatMoney(item.rw_cost)):formatMoney(item.rw_reference_cost)}</div>{item.rw_reference_cost!=null&&<div className="text-[10px] text-slate-500">{th?"เฉลี่ยสต๊อก":"Avg. stock"}: {item.rw_cost==null?"—":formatMoney(item.rw_cost)}</div>}</td>:null}
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-slate-800">{formatMoney(item.price)}</td>
                   {retailWholesale?<td className="border-b border-slate-100 px-3 py-3 text-right text-sm tabular-nums">{item.rw_online_price==null?"—":formatMoney(item.rw_online_price)}</td>:null}
@@ -1145,7 +1151,7 @@ const headerTools = (
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-orange-600">{retailWholesale?(item.rw_wholesale_price==null?"—":formatMoney(item.rw_wholesale_price)):formatMoney(item.delivery_price_preview ?? item.price)}</td>
                   <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = retailWholesale&&item.stock_on_hand_units==null&&item.is_active?{label:th?"รอตรวจสอบ":"Unverified",className:"border-slate-300 bg-slate-100 text-slate-700"}:getSellableStockStatus(item.stock_on_hand_units, item.is_active, th); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
                   <td className="sticky right-0 z-10 min-w-[132px] border-b border-l border-slate-100 bg-white px-3 py-3 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"><div className="flex flex-nowrap items-center gap-1.5">
-                    {retailWholesale?<RwProductPopup th={th} branchId={branchId} categories={categoryList} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
+                    {retailWholesale?<RwProductPopup th={th} branchId={branchId} categories={categoryList} unitOptions={rwUnitOptions} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
                     {!retailWholesale||rwAtomicUat?<StockRowActionIcons th={th} busy={busyProductId === item.id} onDelete={() => openDeactivateProductPopup(item)} onStock={() => openStockPopup(item)} disabled={!canManageCatalog}/>:canManageCatalog?<RwCatalogArchive th={th} branchId={branchId} items={[item]} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?"ลบสินค้า":"Delete"}/>:null}
                   </div></td>
                 </tr>

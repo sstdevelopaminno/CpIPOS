@@ -1,0 +1,8 @@
+# RW product unit release (candidate 2026-12-08)
+- Scope: CUSTOM retail wholesale, branch stock table, product popup, bulk entry, CSV/A4. Read live 3 RW products, all currently ชิ้น. No production writes.
+- Display stored unit rather than guessing from name. Default units ชิ้น/ลัง/กล่อง/แพ็ค/ถุง/ขวด/ชุด; custom units editable/deletable when no products reference them. No pack conversion or changes to stock totals.
+- Feature RW_PRODUCT_UNITS_ENABLED defaults off. Unit writes go through authenticated owner/manager, stock_management and exact branch gates; new service-role-only RPCs and RLS table in docs/sql/rw-product-units-candidate.sql. Legacy RPCs preserved.
+- CSV retains old headers; accepts 0 กล่อง, 0ลัง, 0 ชิ้น as zero-opening catalog units, rejects nonzero stock/cost snapshot. Nonzero opening stock requires separate audited movement/import design and user-approved scope (never silently discard or overwrite counts).
+- Before enabling: isolated PostgreSQL install and privilege, tenant/branch actor and concurrency tests, duplicate/unknown/referenced unit test, atomic rollback/replay tests, exact CI/Auth, UI UAT, explicit migration approval and production verification. Existing tracked batch with no unit retains v1 replay behavior. No live migration applied.
+
+- Added separate default-off RW_CSV_OPENING_STOCK_ENABLED path. New tracked template only, explicit user confirmation, positive integer stock with registered unit and positive unit cost, current owner/manager session and existing branch-stock gate. Existing stock writer posts audit movement in same transaction as product and batch registration. Replays compare original full rows. No direct stock overwrite, no fake PIN claim. Disposable PostgreSQL assertions added; CI not yet confirmed.
