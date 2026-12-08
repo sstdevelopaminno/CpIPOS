@@ -154,9 +154,9 @@ begin
 end $unit$;
 reset role;
 \ir ../rw-catalog-master-append-candidate.sql
-do $begin
+do $master_acl$begin
  if has_table_privilege('authenticated','public.rw_catalog_master_appends_v1','SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('anon','public.rw_catalog_master_appends_v1','SELECT') or has_function_privilege('authenticated','public.rw_catalog_master_append_v1(uuid,uuid,uuid,text,uuid,jsonb)','EXECUTE') then raise exception 'RW_MASTER_ACL';end if;
-end$;
+end $master_acl$;
 set local role service_role;
 do $master$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';n text;r uuid;v jsonb;rows jsonb;prev jsonb;j integer; x jsonb:='{"sku":"MASTER-LEGACY","name":"Master legacy","category":"Master batch fixture","storePrice":10,"onlinePrice":null,"specialPrice":null,"wholesalePrice":null,"recommended":false}';
