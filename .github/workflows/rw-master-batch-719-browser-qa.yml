@@ -1,0 +1,119 @@
+name: RW Master Batch #719 isolated browser regression
+on:
+  push:
+    branches: [qa/rw-master-batch-ui-719-v2-20261208]
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install locked dependencies
+        run: |
+          corepack enable
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm exec playwright install chromium
+      - name: Exact-head isolated browser fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor f8793829d52bbc87c395f77dad2f60022fdbd8cf HEAD
+          test "$(git diff --name-only f8793829d52bbc87c395f77dad2f60022fdbd8cf HEAD)" = ".github/workflows/rw-master-batch-719-browser-qa.yml"
+          echo "RW_BROWSER_SOURCE_HEAD=f8793829d52bbc87c395f77dad2f60022fdbd8cf"
+          mkdir -p apps/backoffice-web/.rw-ui-fixture
+          cat > apps/backoffice-web/.rw-ui-fixture/index.html <<'HTML'
+          <!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="./entry.tsx"></script></body></html>
+          HTML
+          cat > apps/backoffice-web/.rw-ui-fixture/router.ts <<'TS'
+          export function useRouter(){return {push(){},replace(){},refresh(){}}}
+          TS
+          cat > apps/backoffice-web/.rw-ui-fixture/entry.tsx <<'TS'
+          import React from "react";
+          import {createRoot} from "react-dom/client";
+          import "../src/app/globals.css";
+          import {RwBulkCatalogEntry} from "../src/components/pos-preview/rw-bulk-catalog-entry";
+          const branch="00000000-0000-4000-8000-000000000011";
+          const query=new URLSearchParams(location.search);
+          createRoot(document.getElementById("root")!).render(<div className="pos-app-content-area" style={{width:"100%",height:"100dvh",display:"flex",minWidth:0}}><RwBulkCatalogEntry th={true} branchId={branch} branchName="Synthetic QA" branchOptions={[{id:branch,name:"Synthetic QA",code:null}]} canSelectBranch={true} sessionBranchId={query.has("wrongBranch")?"wrong":branch} categories={[{name:"ทดสอบ",productCount:0}]} unitOptions={["ชิ้น","กล่อง","แพ็ค"]} openingEnabled={true} enabled={true} canManage={!query.has("denied")} batchEnabled={true} masterEnabled={true} recoveryScope="synthetic:owner"/></div>);
+          TS
+          cat > apps/backoffice-web/.rw-ui-fixture/vite.config.mjs <<'JS'
+          import {defineConfig} from "vite";
+          import path from "node:path";
+          export default defineConfig({root:process.cwd(),esbuild:{jsx:"automatic"},resolve:{alias:{"next/navigation":path.resolve(".rw-ui-fixture/router.ts"),"@":path.resolve("src")}},server:{host:"127.0.0.1",port:4173,strictPort:true}});
+          JS
+          cat > .rw-browser-719.mjs <<'JS'
+          import {chromium} from "playwright";
+          import assert from "node:assert/strict";
+          const origin="http://127.0.0.1:4173";
+          const browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+          const context=await browser.newContext({viewport:{width:1366,height:768}});
+          const page=await context.newPage();
+          const errors=[];const requests=[];let mode="zero",total=0;
+          page.on("pageerror",e=>errors.push(e.message));
+          await context.route("**/*",async route=>{
+            const req=route.request(),u=new URL(req.url());
+            if(u.origin!==origin){await route.abort();return;}
+            if(u.pathname!=="/api/backoffice/rw-catalog/batches"){await route.continue();return;}
+            requests.push({method:req.method(),url:u.href,body:req.postData()});
+            assert.equal(req.method(),"GET","fixture must not write");
+            assert.equal(u.searchParams.get("branchId"),"00000000-0000-4000-8000-000000000011");
+            assert.equal(u.searchParams.get("master"),"1");
+            if(mode==="timeout"){return;}
+            if(mode==="delay"){await new Promise(r=>setTimeout(r,700));}
+            const fail=mode==="missing"||mode==="forbidden";
+            await route.fulfill({status:mode==="missing"?404:mode==="forbidden"?403:200,contentType:"application/json",body:JSON.stringify(fail?{data:null,error:{code:mode==="missing"?"RW_BATCH_NOT_FOUND":"RW_FORBIDDEN"}}:{data:{batchNo:u.searchParams.get("batchNo"),kind:"template",createdAt:"2026-12-08T07:00:00Z",totalRows:total},error:null})});
+          });
+          const goto=async(q="")=>{await page.goto(origin+"/.rw-ui-fixture/index.html"+q);await page.getByRole("heading",{name:"เพิ่มสินค้าหลายรายการ · ค้าปลีก–ค้าส่ง"}).waitFor();};
+          const input=()=>page.getByRole("textbox",{name:"เลขชุด / สแกนบาร์โค้ดเอกสาร"});
+          const open=()=>page.getByRole("button",{name:"เปิดชุดเดิม",exact:true});
+          const visible=async(text)=>page.getByText(text,{exact:false}).first().waitFor({state:"visible",timeout:16000});
+          const batch="RWB-000000000004";
+          try{
+            await goto();await input().fill(batch);await open().click();await visible("เปิดชุดสำเร็จ");await visible("ยอดสะสม: 0");assert.equal(requests.length,1);
+            console.log("RW_BROWSER_ZERO_LOOKUP_PASS");
+            await page.getByRole("textbox",{name:"ชื่อสินค้าแถว 1",exact:true}).fill("Synthetic draft");
+            total=1200;await input().fill("RWB-000000000005");await input().press("Enter");await visible("เปิดชุดสำเร็จ");await visible("ยอดสะสม: 1200");
+            assert.equal(await page.getByRole("textbox",{name:"ชื่อสินค้าแถว 1",exact:true}).inputValue(),"Synthetic draft");
+            console.log("RW_BROWSER_SCANNER_ENTER_DRAFT_PASS");
+            mode="delay";await open().click();await visible("กำลังตรวจสอบเลขชุด");assert.equal(await input().isDisabled(),true);await visible("เปิดชุดสำเร็จ");
+            console.log("RW_BROWSER_PENDING_LOCK_PASS");
+            mode="missing";await open().click();await visible("ไม่พบเลขชุดของสาขานี้");assert.equal(await page.getByText("เปิดชุดสำเร็จ",{exact:false}).count(),0);
+            mode="forbidden";await open().click();await visible("ไม่มีสิทธิ์บันทึกสินค้า");
+            mode="timeout";await open().click();await visible("การเชื่อมต่อเกินเวลา");assert.equal(await open().isEnabled(),true);
+            mode="zero";total=0;await open().click();await visible("เปิดชุดสำเร็จ");
+            console.log("RW_BROWSER_ERROR_TIMEOUT_RETRY_PASS");
+            page.on("dialog",d=>d.accept());
+          const header="sku,name,category,stock_on_hand,cost_price,store_price,online_price,special_price,wholesale_price,recommended,status,batch_no";
+          const csv=(row)=>Buffer.from(header+"\n"+row.join(",")+"\n","utf8");
+          const oldBatch=await input().inputValue(),oldRequests=requests.length;
+          const file=page.locator('input[type="file"]');
+          total=98;await file.setInputFiles({name:"invalid.csv",mimeType:"text/csv",buffer:csv(["","", "ทดสอบ","","","100","","","","false","active","RWB-000000000006"])});
+          await visible("กรุณาตรวจสอบชื่อ หมวดหมู่ SKU และราคา");
+          assert.equal(await input().inputValue(),oldBatch);await visible("ยอดสะสม: 0");assert.equal(requests.length,oldRequests);
+          console.log("RW_BROWSER_INVALID_CSV_PRESERVES_MASTER_PASS");
+          await file.setInputFiles({name:"valid.csv",mimeType:"text/csv",buffer:csv(["","Synthetic CSV","ทดสอบ","","","100","","","","false","active","RWB-000000000006"])});
+          await visible("ยอดสะสม: 98");await visible("เปิดชุดสำเร็จ: RWB-000000000006");assert.equal(await input().inputValue(),"RWB-000000000006");
+          assert.equal(await page.getByRole("textbox",{name:"ชื่อสินค้าแถว 1",exact:true}).inputValue(),"Synthetic CSV");
+          console.log("RW_BROWSER_VALID_CSV_MASTER_BINDING_PASS");
+          const stock=page.locator("table thead th").filter({hasText:/^สต๊อก$/}),unit=page.locator("table thead th").filter({hasText:/^หน่วย$/}),select=page.getByRole("combobox",{name:"หน่วยแถว 1",exact:true});
+          console.log("RW_BROWSER_HEADERS "+JSON.stringify(await page.locator("table thead th").allTextContents()));
+            for(const width of [1920,1366,1024,768]){
+              await page.setViewportSize({width,height:768});await select.scrollIntoViewIfNeeded();assert.equal(await stock.count(),1);assert.equal(await unit.count(),1);const a=await stock.boundingBox(),b=await unit.boundingBox(),c=await select.boundingBox();assert.ok(a&&b&&c);assert.ok(b.x>=a.x+a.width-1);assert.ok(c.width>=103);assert.ok(c.x>=b.x-1&&c.x+c.width<=b.x+b.width+1);assert.ok(await page.locator("table").evaluate(e=>e.parentElement.scrollWidth>=e.parentElement.clientWidth));await select.selectOption("กล่อง");assert.equal(await select.inputValue(),"กล่อง");console.log("RW_BROWSER_LAYOUT_PASS width="+width+" unit="+c.width);
+            }
+            const before=requests.length;await goto("?denied");assert.equal(await open().isDisabled(),true);assert.equal(await input().isDisabled(),true);await goto("?wrongBranch");assert.equal(await open().isDisabled(),true);assert.equal(requests.length,before);
+            console.log("RW_BROWSER_SCOPE_LOCK_PASS");
+            assert.deepEqual(errors,[]);console.log("RW_BROWSER_719_ALL_PASS");
+          }finally{await browser.close();}
+          JS
+          corepack pnpm --filter backoffice-web exec vite --config .rw-ui-fixture/vite.config.mjs > "$RUNNER_TEMP/rw-vite.log" 2>&1 &
+          trap 'kill $! 2>/dev/null || true; cat "$RUNNER_TEMP/rw-vite.log" | tail -30' EXIT
+          for i in $(seq 1 60); do if curl --fail --silent http://127.0.0.1:4173/.rw-ui-fixture/index.html >/dev/null; then break; fi; sleep 1; done
+          node .rw-browser-719.mjs
