@@ -278,9 +278,10 @@ export function buildTaxInvoicePrintHtml(args: {
   tax: TaxInvoiceTaxSnapshot;
 }) {
   const width = args.paperWidthMm === 80 ? 80 : 58;
-  // Match conservative thermal-safe widths used by the existing receipt layout.
-  // Center inside the actual viewport, not a fixed nominal paper-wide body.
-  const printable = width === 80 ? 56 : 45;
+  // Separate physical media from usable ink width. Use the existing core
+  // receipt safe default of 68mm for 80mm media; retain 45mm for 58mm.
+  // Keep an inset when the driver exposes a narrower viewport.
+  const printable = width === 80 ? 68 : 45;
   const fontSize = width === 80 ? 11.5 : 10.5;
   const itemRows = args.items
     .map(
@@ -301,7 +302,7 @@ export function buildTaxInvoicePrintHtml(args: {
     timeStyle: "short"
   }).format(new Date(args.issuedAt));
   return `<!doctype html><html lang="th"><head><meta charset="utf-8"><title>${escapeHtml(args.invoiceNo)}</title><style>
-@page{size:${width}mm auto;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;max-width:${width}mm;background:#fff;color:#000;font-family:"Noto Sans Thai",Tahoma,"Segoe UI",sans-serif}.doc{width:100%;max-width:${printable}mm;margin:0 auto;padding:2mm .8mm 3mm;font-size:${fontSize}px;line-height:1.32;overflow-wrap:anywhere;word-break:normal}.center{text-align:center}.right{text-align:right}.title{font-size:${width === 80 ? 18 : 16}px;font-weight:900}.bold{font-weight:900}.muted{color:#222}.line{border-top:1px dashed #000;margin:1.7mm 0}.meta,.sum{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,45%);gap:1mm;align-items:start}.meta>b,.sum>b{text-align:right;min-width:0;overflow-wrap:anywhere}.meta>span,.sum>span{min-width:0;overflow-wrap:anywhere}.box{border:1px solid #000;border-radius:1mm;padding:1mm;margin:1.5mm 0}.box div{margin:.5mm 0}table{width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse}td{padding:1mm 0;vertical-align:top;border-bottom:1px dotted #aaa;overflow-wrap:anywhere}td.right{width:40%;padding-left:.5mm}.sum{margin:.8mm 0}.grand{font-size:${width === 80 ? 15 : 13}px}.warning{border:1px solid #000;padding:1mm;margin-top:1mm;font-weight:700}</style></head><body><main class="doc">
+@page{size:${width}mm auto;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;max-width:${width}mm;background:#fff;color:#000;font-family:"Noto Sans Thai",Tahoma,"Segoe UI",sans-serif}.doc{width:calc(100% - 2mm);max-width:${printable}mm;margin:0 auto;padding:2mm .8mm 3mm;font-size:${fontSize}px;line-height:1.32;overflow-wrap:anywhere;word-break:normal}.center{text-align:center}.right{text-align:right}.title{font-size:${width === 80 ? 18 : 16}px;font-weight:900}.bold{font-weight:900}.muted{color:#222}.line{border-top:1px dashed #000;margin:1.7mm 0}.meta,.sum{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,45%);gap:1mm;align-items:start}.meta>b,.sum>b{text-align:right;min-width:0;overflow-wrap:anywhere}.meta>span,.sum>span{min-width:0;overflow-wrap:anywhere}.box{border:1px solid #000;border-radius:1mm;padding:1mm;margin:1.5mm 0}.box div{margin:.5mm 0}table{width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse}td{padding:1mm 0;vertical-align:top;border-bottom:1px dotted #aaa;overflow-wrap:anywhere}td.right{width:40%;padding-left:.5mm}.sum{margin:.8mm 0}.grand{font-size:${width === 80 ? 15 : 13}px}.warning{border:1px solid #000;padding:1mm;margin-top:1mm;font-weight:700}</style></head><body><main class="doc" data-paper-width-mm="${width}">
 <div class="center title">ใบกำกับภาษี</div><div class="center bold">TAX INVOICE</div><div class="center">เลขที่ ${escapeHtml(args.invoiceNo)}</div>
 <div class="line"></div><div class="center bold">${escapeHtml(args.seller.display_name)}</div><div class="center">เลขผู้เสียภาษี ${escapeHtml(args.seller.tax_id)}</div>${args.seller.branch_no ? `<div class="center">สาขา ${escapeHtml(args.seller.branch_no)}</div>` : ""}<div class="center">${escapeHtml(args.seller.address)}</div>${args.seller.phone ? `<div class="center">โทร. ${escapeHtml(args.seller.phone)}</div>` : ""}
 <div class="line"></div><div class="box"><div class="bold">ผู้ซื้อ / ผู้รับใบกำกับภาษี</div><div>${escapeHtml(entityTypeLabel(args.buyer.entity_type))}: <b>${escapeHtml(args.buyer.display_name)}</b></div><div>เลขผู้เสียภาษี: ${escapeHtml(args.buyer.tax_id)}</div><div>${escapeHtml(buyerAddress)}</div></div>

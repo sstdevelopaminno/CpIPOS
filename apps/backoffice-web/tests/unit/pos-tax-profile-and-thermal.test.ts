@@ -54,7 +54,10 @@ describe("tax invoice thermal layout",()=>{
     const buyer:TaxBuyerSnapshot={entity_type:"company",display_name:"บริษัท ทดสอบ <ยาวมาก> จำกัด",tax_id:taxId,address_line:"ที่อยู่".repeat(80),subdistrict:"ลาดพร้าว",district:"ลาดพร้าว",province:"กรุงเทพมหานคร",postal_code:"10230"};
     const html=buildTaxInvoicePrintHtml({invoiceNo:"TAX-00001",issuedAt:"2026-12-07T00:00:00Z",paperWidthMm:width,seller:{display_name:"ผู้ขาย",tax_id:taxId,branch_no:"00000",address:"ที่อยู่ผู้ขาย",phone:""},buyer,order:{order_id:"o1",order_no:"00001",created_at:"2026-12-07T00:00:00Z",paid_at:null,subtotal:100,discount_amount:0,tax_total:7,grand_total:107,paid_total:107,customer_name:null},items:[{name:"สินค้า".repeat(50),quantity:1,unit_price:100,line_total:100}],tax:{source:"order_snapshot",tax_total:7,lines:[],warning:null}});
     expect(html).toContain("@page{size:"+width+"mm auto;margin:0}");
-    expect(html).toContain("max-width:"+(width===80?56:45)+"mm;margin:0 auto");
+    expect(html).toContain("max-width:"+(width===80?68:45)+"mm;margin:0 auto");
+    expect(html).toContain(".doc{width:calc(100% - 2mm)");
+    expect(html).toContain(`data-paper-width-mm="${width}"`);
+    expect(html).not.toContain(`@page{size:${width === 80 ? 58 : 80}mm`);
     expect(html).toContain("*{box-sizing:border-box}");
     expect(html).toContain("table-layout:fixed");
     expect(html).toContain("overflow-wrap:anywhere");
