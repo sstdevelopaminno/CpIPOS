@@ -18,7 +18,7 @@ function dbError(e:{message?:string;details?:string}){
  if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED","RW_LIFECYCLE_NOT_ELIGIBLE","RW_BATCH_SCOPE"].includes(code))return error("RW_FORBIDDEN",403);
  if(code==="RW_BATCH_NOT_FOUND")return error(code,404);
  if(["RW_BATCH_CONFLICT","RW_DUPLICATE_SKU","RW_DUPLICATE_NAME"].includes(code))return error(code,409,row);
- if(["RW_BATCH_INVALID","RW_INVALID_CATALOG"].includes(code))return error(code,422,row);
+ if(["RW_BATCH_INVALID","RW_INVALID_CATALOG","RW_UNIT_UNKNOWN"].includes(code))return error(code,422,row);
  return error(code==="RW_CATALOG_NOT_ENABLED"?code:"RW_BATCH_UNAVAILABLE",503);
 }
 async function scope(){
@@ -59,8 +59,10 @@ export async function POST(req:Request){
    // Stable automatic SKU on retry; the batch registry compares the normalized payload.
    let c;try{c=parseRwBulkCatalog({branchId:x.branchId,rows:x.rows},()=>String(BigInt("0x"+createHash("sha256").update(a.tenant+":"+a.branch+":"+batch+":"+String(++i)).digest("hex").slice(0,12))%100000000000000n).padStart(14,"0"));}
    catch(e){return e instanceof RwBulkCatalogError?error(e.code,422,e.row):error("RW_INVALID_CATALOG",422);}
-   const rows=c.rows.map(({sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended})=>({sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended}));
-   const r=await db.rpc("rw_catalog_batch_import_v1",{t:a.tenant,b:a.branch,a:a.actor,n:batch,rows});
+   const rows=c.rows.map(({sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended,sellUnit})=>({sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended,...(sellUnit?{sellUnit}:{})}));
+   const withUnit=rows.some(r=>r.sellUnit);
+   if(withUnit&&process.env.RW_PRODUCT_UNITS_ENABLED!=="true")return error("RW_UNIT_UNAVAILABLE",503);
+   const r=await db.rpc(withUnit?"rw_catalog_batch_import_with_unit_v1":"rw_catalog_batch_import_v1",{t:a.tenant,b:a.branch,a:a.actor,n:batch,rows});
    return r.error?dbError(r.error):nc(ok(r.data));
   }
   return error("RW_BATCH_INVALID",422);

@@ -1,4 +1,4 @@
-import {formatRwStockQuantity} from "@/lib/retail-wholesale/product-units";
+import {formatRwStockQuantity,parseRwCsvStockCell} from "@/lib/retail-wholesale/product-units";
 import {labelBarcode,LABEL_PRESETS} from "@/lib/retail-wholesale/label-print";
 import {MAX_RW_BULK_ROWS, RwBulkCatalogError, type RwBulkRow} from "@/lib/retail-wholesale/bulk-catalog-command";
 
@@ -71,11 +71,12 @@ export function parseCatalogCsvDocument(raw:string):{rows:RwBulkRow[];batchNo:st
   if(r.length!==expected.length)return invalid("RW_CSV_FORMAT");
   const [sku,name,category,stock,cost,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended,status]=r.map((v,j)=>unprotect(v,j===0).trim());
   // Never interpret a count or cost snapshot as a stock movement or cost update.
-  if((stock!==""&&!/^0(?:\.0+)?$/.test(stock))||(cost!==""&&!/^0(?:\.0+)?$/.test(cost)))return invalid("RW_CSV_STOCK_COST_READONLY");
+  const stockCell=parseRwCsvStockCell(stock);
+  if(!stockCell||(stockCell.quantity!==null&&stockCell.quantity!==0)||(cost!==""&&!/^0(?:\.0+)?$/.test(cost)))return invalid("RW_CSV_STOCK_COST_READONLY");
   if(status&&!["active","เปิดใช้งาน"].includes(status.toLowerCase()))return invalid("RW_CSV_STATUS_READONLY");
   const yes=["true","1","yes","แนะนำ","ใช่"],no=["false","0","no","ไม่แนะนำ","ไม่ใช่"];
   if(recommended&&![...yes,...no].includes(recommended.toLowerCase()))return invalid("RW_CSV_FORMAT");
-  return {skuMode:sku?"manual":"auto",sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended:yes.includes(recommended.toLowerCase())};
+  return {skuMode:sku?"manual":"auto",sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended:yes.includes(recommended.toLowerCase()),...(stockCell.unit?{sellUnit:stockCell.unit}:{})};
  });
  return {rows:parsed,batchNo};
 }

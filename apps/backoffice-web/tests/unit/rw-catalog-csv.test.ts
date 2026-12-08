@@ -28,6 +28,8 @@ describe("RW catalog CSV and print",()=>{
 describe("RW stock unit report",()=>{
  it("exports actual stock and its stored unit without changing existing import fences",()=>{
   expect(catalogCsv([{...row,sell_unit:"กล่อง",stock_on_hand_units:89}])).toContain('"89 กล่อง"');
+  expect(parseCatalogCsv(catalogCsv([{...row,sell_unit:"กล่อง"}]))[0].sellUnit).toBe("กล่อง");
+  expect(parseCatalogCsv(catalogCsv([{...row,sell_unit:"ลัง"}]))[0].sellUnit).toBe("ลัง");
   expect(()=>parseCatalogCsv(catalogCsv([{...row,sell_unit:"กล่อง",stock_on_hand_units:89}]))).toThrow("RW_CSV_STOCK_COST_READONLY");
  });
 });

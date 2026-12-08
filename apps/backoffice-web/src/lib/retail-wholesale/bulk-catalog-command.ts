@@ -3,7 +3,7 @@ export const MAX_RW_BULK_ROWS=50;
 export class RwBulkCatalogError extends Error {
  constructor(public readonly row:number,public readonly code:string){super(code);}
 }
-export type RwBulkRow={skuMode:"auto"|"manual"|"both";sku:string;name:string;category:string;storePrice:string;onlinePrice:string;specialPrice:string;wholesalePrice:string;recommended:boolean};
+export type RwBulkRow={skuMode:"auto"|"manual"|"both";sku:string;name:string;category:string;storePrice:string;onlinePrice:string;specialPrice:string;wholesalePrice:string;recommended:boolean;sellUnit?:string};
 export function parseRwBulkCatalog(input:unknown,generate:()=>string):{branchId:string;rows:RwCatalogCommand[]}{
  if(!input||typeof input!=="object"||Array.isArray(input))throw new RwBulkCatalogError(0,"RW_INVALID_CATALOG");
  const r=input as Record<string,unknown>;
@@ -13,7 +13,7 @@ export function parseRwBulkCatalog(input:unknown,generate:()=>string):{branchId:
   if(!raw||typeof raw!=="object"||Array.isArray(raw))throw new RwBulkCatalogError(i+1,"RW_INVALID_CATALOG");
   const item=raw as Record<string,unknown>;
   const keys=["skuMode","sku","name","category","storePrice","onlinePrice","specialPrice","wholesalePrice","recommended"];
-  if(Object.keys(item).length!==keys.length||keys.some(k=>!(k in item)))throw new RwBulkCatalogError(i+1,"RW_INVALID_CATALOG");
+  if(Object.keys(item).some(k=>k!=="sellUnit"&&!keys.includes(k))||keys.some(k=>!(k in item)))throw new RwBulkCatalogError(i+1,"RW_INVALID_CATALOG");
   let parsed:RwCatalogCommand;
   try{parsed=parseRwCatalogCommand({...item,action:"create",branchId,productId:null,expectedUpdatedAt:null},generate);}catch{throw new RwBulkCatalogError(i+1,"RW_INVALID_CATALOG");}
   const name=parsed.name.normalize("NFC").toLowerCase();

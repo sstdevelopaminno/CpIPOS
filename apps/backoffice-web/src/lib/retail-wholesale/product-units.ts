@@ -1,3 +1,4 @@
+export const RW_DEFAULT_PRODUCT_UNITS = ["ชิ้น","ลัง","กล่อง","แพ็ค","ถุง","ขวด","ชุด"] as const;
 export function formatRwStockQuantity(quantity:number|null|undefined,unit?:string|null):string {
  if(typeof quantity!=="number"||!Number.isFinite(quantity))return "—";
  const label=typeof unit==="string"?unit.trim():"";
