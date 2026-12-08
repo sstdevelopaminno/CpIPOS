@@ -491,7 +491,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/tax-invoice-print-service.ts",
-      "blob": "de10f0a6204da1e5117afd5152c56cef568db5c8"
+      "blob": "0c34195269c3d6c11c214279d2a7f2840fc406e1"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/windows-agent-request.ts",
