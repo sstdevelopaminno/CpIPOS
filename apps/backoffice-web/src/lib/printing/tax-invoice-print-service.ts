@@ -15,6 +15,14 @@ import {
 
 type JsonRecord = Record<string, unknown>;
 
+function exactWindowsTaxGeometry(route: ResolvedPrinterRoute, paper: 58 | 80) {
+  const m = asRecord(route.printer.metadata);
+  if (m.target_runtime !== "windows_native" || !route.runtimeDeviceCode || m.windows_device_code !== route.runtimeDeviceCode) return undefined;
+  const width = m.windows_receipt_printable_mm, offset = m.windows_receipt_offset_mm;
+  if (typeof width !== "number" || !Number.isFinite(width) || width < (paper === 80 ? 56 : 40) || width > (paper === 80 ? 72 : 48) || typeof offset !== "number" || !Number.isFinite(offset) || Math.abs(offset) > 6) return undefined;
+  return {width, left: Math.max(0, Math.min(paper - width, (paper - width) / 2 + offset))};
+}
+
 function asRecord(value: unknown): JsonRecord {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonRecord) : {};
 }
@@ -74,6 +82,7 @@ export async function queueRoutedTaxInvoice(args: {
       invoiceNo: args.invoiceNo,
       issuedAt: args.issuedAt,
       paperWidthMm,
+      thermalGeometry: exactWindowsTaxGeometry(route, paperWidthMm),
       seller: args.seller,
       buyer: args.buyer,
       order: args.order,
