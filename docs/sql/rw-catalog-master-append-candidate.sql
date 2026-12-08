@@ -1,6 +1,14 @@
 -- Review-only candidate; disposable PostgreSQL fixture only until migration approval.
 -- A master keeps its existing RWB barcode. Each submission has a durable request ID;
 -- printed pages have no identity and do not limit cumulative rows.
+-- Match the existing normalized duplicate predicates exactly; non-unique so
+-- legacy duplicates are not rewritten and application validation is unchanged.
+-- Production release must build and verify these indexes CONCURRENTLY separately.
+create index if not exists rw_catalog_master_name_lookup_idx on public.products
+ (tenant_id,branch_id,lower(btrim(name))) where is_active and deleted_at is null;
+create index if not exists rw_catalog_master_sku_lookup_idx on public.products
+ (tenant_id,branch_id,upper(sku));
+
 create table public.rw_catalog_master_appends_v1(
  master_id bigint not null references public.rw_catalog_batches_v1(id),
  request_id uuid not null,
