@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { withWindowsAgentDeadline } from "@/lib/printing/windows-agent-request";
 import type { WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 import { confirmWindowsSpoolAck } from "@/lib/printing/windows-spool-ack-recovery";
+import { RW_WINDOWS_DOCUMENT_RESULT_EVENT } from "@/lib/printing/rw-checkout-print-progress";
 import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup, setCoreWindowsPrintAcceleration, prepareCoreWindowsReceiptLogo, prepareRwWindowsReceiptLogo, primeCoreSaleReceiptLogo } from "@/lib/printing/windows-local-printer-test";
 
 type Job = {
@@ -188,6 +189,7 @@ export function WindowsNativePrintAgent() {
               // queued job (often the receipt following a drawer kick), across packages.
               // Failed/unknown and empty claims keep the existing backoff.
               nextMs = 0;
+              if(job.kind==="html"&&job.reprint!==true)window.dispatchEvent(new CustomEvent(RW_WINDOWS_DOCUMENT_RESULT_EVENT,{detail:{jobId:job.id,orderNo:job.order_no,receipt:job.sale_receipt===true,status:"spooled"}}));
               if (job.kind === "html" && job.sale_receipt && job.order_no) {
                 window.dispatchEvent(new CustomEvent("cpi-windows-print-agent-result", {
                   detail: { orderNo: job.order_no, status: "spooled" }
@@ -202,6 +204,7 @@ export function WindowsNativePrintAgent() {
                 error_code: "windows_spool_failed_or_unknown",
                 error_message: error instanceof Error ? error.message.slice(0, 190) : "unknown spool error"
               }, abort.signal);
+              if(job.kind==="html"&&job.reprint!==true)window.dispatchEvent(new CustomEvent(RW_WINDOWS_DOCUMENT_RESULT_EVENT,{detail:{jobId:job.id,orderNo:job.order_no,receipt:job.sale_receipt===true,status:"failed"}}));
               if (job.kind === "html" && job.sale_receipt && job.order_no) {
                 window.dispatchEvent(new CustomEvent("cpi-windows-print-agent-result", {
                   detail: { orderNo: job.order_no, status: "failed" }
