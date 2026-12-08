@@ -18,7 +18,7 @@ grant insert on public.products,public.ingredients to service_role;
 \i docs/sql/rw-bulk-catalog-save-candidate.sql
 \i supabase/migrations/20261201035250_rw_live_branch_stock_adjust_v1_default_off.sql
 grant insert on public.rw_warehouse_commands to service_role;
-\i docs/sql/rw-multi-tier-pricing-candidate.sql
+-- Master append uses the base catalog writers, not the isolated price-tier candidate.
 do $$begin if has_function_privilege('authenticated','public.rw_catalog_save_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean)','EXECUTE') or has_function_privilege('anon','public.rw_catalog_save_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean)','EXECUTE') then raise exception 'RW_CATALOG_PUBLIC_GRANT';end if;end$$;
 insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','readiness','00000000-0000-0000-0000-000000000031','synthetic catalog gate');
 update public.rw_live_branch_release set catalog_enabled=true,branch_stock_adjustment_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001';
