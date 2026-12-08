@@ -196,6 +196,7 @@ export default async function PosStockPage({
   let bulkView = false;
   let canSelectBranch = false;
   let rwCatalogEnabled = false;
+  let rwUnitOptions: string[] | null = null;
   let rwBranchStockEnabled = false;
 
   try {
@@ -279,6 +280,10 @@ export default async function PosStockPage({
         rwBranchStockEnabled=!adjustmentGate.error&&rwBranchStockReleaseAllowed(adjustmentGate.data);
       }
     }
+    if (rwCatalogEnabled && process.env.RW_PRODUCT_UNITS_ENABLED === "true") {
+      const units=await supabase.rpc("rw_product_units_manage_v1",{t:auth.tenantId,b:auth.branchId,a:auth.userId,op:"list",old_name:null,new_name:null});
+      if(!units.error&&Array.isArray(units.data)&&units.data.every((x:unknown)=>typeof x==="string"))rwUnitOptions=units.data as string[];
+    }
     // Bulk entry uses the same authenticated branch scope, but needs only category data.
     if(bulkView){
       const registry=await supabase.from("product_categories").select("name").eq("tenant_id",auth.tenantId!).eq("branch_id",selectedBranchId).order("name").limit(1000);
@@ -287,7 +292,7 @@ export default async function PosStockPage({
       const manage=canManageCatalog&&selectedBranchId===auth.branchId&&(!requestedBranchId||requestedBranchId===selectedBranchId);
       // A branch change remounts the draft; never carry rows or new categories to another branch.
       const bulkBranchOptions=allBranches.filter(branch=>(membershipRows??[]).some(row=>row.branch_id===branch.id&&(row.role==="owner"||row.role==="manager")));
-      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} canManage={manage} batchEnabled={manage&&rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
+      return <RwBulkCatalogEntry key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} unitOptions={rwUnitOptions} canManage={manage} batchEnabled={manage&&rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
     }
     // The inactive warehouse workspace has no branch stock query or branch totals.
     let liveWarehouseGate:{stage:string;master_data_enabled:boolean;purchasing_enabled:boolean;goods_receipt_enabled:boolean;transfer_draft_enabled:boolean}|null=null;
@@ -681,7 +686,7 @@ export default async function PosStockPage({
             </details>
             {!warehouseView&&retailWholesale&&canManageCatalog&&<RwMobileCountQr branchId={selectedBranchId} branchName={selectedBranchName} th={th} unavailableReason={selectedBranchId!==scope.session.branch_id?(th?"เลือกสาขาที่เข้าสู่ระบบอยู่":"Select your signed-in branch"):rwDataWarning?(th?"ข้อมูลสินค้าไม่ครบ กรุณาลองใหม่":"Product data incomplete. Retry."):!mobileEnabled?(th?"ระบบจัดการสต๊อกผ่านมือถือยังไม่เปิดใช้งาน":"Mobile stock management is not enabled yet"):!rwBranchStockEnabled?(th?"สาขานี้ยังไม่ผ่านเงื่อนไขเปิดใช้การปรับสต๊อก":"Stock adjustment is unavailable for this branch"):undefined}/>}
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}</Link>}
-            {!warehouseView ? retailWholesale ? <RwProductPopup th={th} branchId={selectedBranchId} categories={categoryList} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
+            {!warehouseView ? retailWholesale ? <RwProductPopup th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
               th={th}
               categories={categoryList}
               ingredients={ingredientList}
@@ -723,6 +728,7 @@ export default async function PosStockPage({
             retailWholesale={retailWholesale}
             rwAtomicUat={rwAtomicUat}
             rwCatalogEnabled={rwCatalogEnabled}
+            rwUnitOptions={rwUnitOptions}
             rwBatchEnabled={rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"}
             rwDataIncomplete={!!rwDataWarning}
             rwBranchStockEnabled={rwBranchStockEnabled&&!rwDataWarning}

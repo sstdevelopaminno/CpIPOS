@@ -6,13 +6,14 @@ import {optimizeProductImage,productImageFormData,type OptimizedImage} from "@/l
 import {useRouter} from "next/navigation";
 import {type ProductSkuMode} from "@/lib/product-sku";
 import {parseRwCatalogCommand} from "@/lib/retail-wholesale/catalog-command";
-type Item={id:string;sku:string|null;name:string;category:string|null;price:number;updated_at?:string;special_price?:number|null;rw_online_price?:number|null;rw_wholesale_price?:number|null;rw_cost?:number|null;stock_on_hand_units?:number|null;is_recommended?:boolean;rw_thumbnail?:string|null};
-type Props={th:boolean;branchId:string;categories:{name:string;productCount:number}[];product?:Item;disabled?:boolean;enabled:boolean;buttonLabel?:string};
+type Item={sell_unit?:string|null;id:string;sku:string|null;name:string;category:string|null;price:number;updated_at?:string;special_price?:number|null;rw_online_price?:number|null;rw_wholesale_price?:number|null;rw_cost?:number|null;stock_on_hand_units?:number|null;is_recommended?:boolean;rw_thumbnail?:string|null};
+type Props={unitOptions?:string[]|null;th:boolean;branchId:string;categories:{name:string;productCount:number}[];product?:Item;disabled?:boolean;enabled:boolean;buttonLabel?:string};
 const field="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900";
-export function RwProductPopup({th,branchId,categories,product,disabled=false,enabled,buttonLabel}:Props){
+export function RwProductPopup({th,branchId,categories,unitOptions=null,product,disabled=false,enabled,buttonLabel}:Props){
  const router=useRouter(),t=(a:string,b:string)=>th?a:b;
  const dialogId=useId(),formRef=useRef<HTMLFormElement|null>(null),triggerRef=useRef<HTMLButtonElement|null>(null);
  const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const [sellUnit,setSellUnit]=useState("ชิ้น");
  const [name,setName]=useState(""),[category,setCategory]=useState(""),[sku,setSku]=useState(""),[mode,setMode]=useState<ProductSkuMode>("auto");
  const [store,setStore]=useState("0"),[online,setOnline]=useState(""),[special,setSpecial]=useState(""),[wholesale,setWholesale]=useState(""),[recommended,setRecommended]=useState(false);
  const [addedCategories,setAddedCategories]=useState<string[]>([]),[addingCategory,setAddingCategory]=useState(false),[newCategory,setNewCategory]=useState("");
@@ -45,12 +46,12 @@ export function RwProductPopup({th,branchId,categories,product,disabled=false,en
   const r=await fetch("/api/pos/product-media/"+encodeURIComponent(id),{method:"POST",credentials:"include",body:productImageFormData(branchId,optimized)});
   const j=await r.json();if(!r.ok||j.error||!j.data?.asset)throw Error(j.error?.message??t("อัปโหลดรูปไม่สำเร็จ","Image upload failed."));
  }
- const reset=()=>{setAddedCategories([]);setAddingCategory(false);setNewCategory("");setImage(null);setSavedId(null);setName(product?.name??"");setCategory(product?.category??"");setSku(product?.sku??"");setMode(product?"manual":"auto");setStore(String(product?.price??0));setOnline(String(product?.rw_online_price??""));setSpecial(String(product?.special_price??""));setWholesale(String(product?.rw_wholesale_price??""));setRecommended(product?.is_recommended===true);setError("");setOpen(true);};
+ const reset=()=>{setAddedCategories([]);setAddingCategory(false);setNewCategory("");setImage(null);setSavedId(null);setName(product?.name??"");setSellUnit(product?.sell_unit?.trim()||"ชิ้น");setCategory(product?.category??"");setSku(product?.sku??"");setMode(product?"manual":"auto");setStore(String(product?.price??0));setOnline(String(product?.rw_online_price??""));setSpecial(String(product?.special_price??""));setWholesale(String(product?.rw_wholesale_price??""));setRecommended(product?.is_recommended===true);setError("");setOpen(true);};
  async function save(e:React.FormEvent){e.preventDefault();if(running.current||imageRunning.current||categoryRunning.current||addingCategory||!enabled||disabled)return;running.current=true;setBusy(true);setError("");
  let id=savedId;
  try{
   if(!id){
-   const input={action:product?"edit":"create",branchId,productId:product?.id??null,expectedUpdatedAt:product?.updated_at??null,skuMode:mode,sku,name,category:selectedCategory,storePrice:store,onlinePrice:online,specialPrice:special,wholesalePrice:wholesale,recommended};
+   const input={action:product?"edit":"create",branchId,productId:product?.id??null,expectedUpdatedAt:product?.updated_at??null,skuMode:mode,sku,name,category:selectedCategory,storePrice:store,onlinePrice:online,specialPrice:special,wholesalePrice:wholesale,recommended,...(unitOptions&&(!product||sellUnit!==product.sell_unit)?{sellUnit}: {})};
    parseRwCatalogCommand(input,()=>"VALIDATION-ONLY");
    const r=await fetch("/api/backoffice/rw-catalog",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});const j=await r.json();if(!r.ok||j.error||typeof j.data?.id!=="string")throw Error(j.error?.code??"RW_CATALOG_UNAVAILABLE");
    id=j.data.id as string;setSavedId(id);
@@ -71,7 +72,8 @@ export function RwProductPopup({th,branchId,categories,product,disabled=false,en
  </div>
  <label className="grid content-start gap-1 text-sm font-semibold">{t("ชื่อสินค้า","Product name")}<input disabled={locked} required maxLength={120} className={field} value={name} onChange={e=>setName(e.target.value)}/></label>
  <fieldset disabled={locked} className="rounded-lg border border-blue-200 bg-blue-50 p-3"><legend className="px-1 text-sm font-bold text-blue-900">SKU / {t("บาร์โค้ดสินค้า","Barcode")}</legend><div className="flex flex-wrap gap-2 text-xs">{(["auto","manual","both"] as const).map((m,i)=><label key={m} className="flex items-center gap-1"><input type="radio" name="rw-sku-mode" checked={mode===m} disabled={!!product} onChange={()=>setMode(m)}/>{[t("รันอัตโนมัติ","Auto"),t("ใส่เอง","Manual"),t("ทั้ง 2 แบบ","Both")][i]}</label>)}</div>{mode!=="auto"&&<input aria-label="SKU" required={mode==="manual"} readOnly={!!product} maxLength={40} className={field+" mt-2"} value={sku} onChange={e=>setSku(e.target.value)}/>}<p className="mt-2 text-xs text-slate-600">{t("รองรับ Code128 และเลขศูนย์นำหน้า • SKU เดิมคงไว้เพื่อรักษาประวัติ","Code128, leading zeros preserved • existing SKU locked to preserve history")}</p></fieldset>
- <label className="grid gap-1 text-sm font-semibold">{t("จำนวนสต๊อก (ชิ้น)","Stock quantity (pieces)")}<input readOnly value={product?String(product.stock_on_hand_units??"—"):"0"} className={field+" bg-slate-100"}/></label>
+ <label className="grid gap-1 text-sm font-semibold">{t("จำนวนสต๊อก","Stock quantity")} ({sellUnit})<input readOnly value={product?String(product.stock_on_hand_units??"—"):"0"} className={field+" bg-slate-100"}/></label>
+ {unitOptions&&<label className="grid gap-1 text-sm font-semibold">{t("หน่วยนับสินค้า","Product unit")}<select className={field} value={sellUnit} disabled={locked} onChange={e=>setSellUnit(e.target.value)}>{Array.from(new Set([...unitOptions,sellUnit])).map(u=><option key={u} value={u}>{u}</option>)}</select><span className="text-xs text-slate-500">{t("เปลี่ยนชื่อหน่วย ไม่แปลงจำนวนสต๊อกหรือราคา","Unit label only; no stock or price conversion.")}</span></label>}
  <label className="grid gap-1 text-sm font-semibold">{t("ราคาต้นทุน","Unit cost")}<input readOnly value={product?.rw_cost==null?"—":String(product.rw_cost)} className={field+" bg-slate-100"}/></label>
  <label className="grid gap-1 text-sm font-semibold">{t("ราคาขายหน้าร้าน","Store price")}<input disabled={locked} required inputMode="decimal" className={field} value={store} onChange={e=>setStore(e.target.value)}/></label>
  <label className="grid gap-1 text-sm font-semibold">{t("ราคาขายออนไลน์","Online price")}<input disabled={locked} inputMode="decimal" className={field} value={online} onChange={e=>setOnline(e.target.value)} placeholder="—"/></label>
