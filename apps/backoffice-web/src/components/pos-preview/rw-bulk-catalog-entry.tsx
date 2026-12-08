@@ -4,7 +4,7 @@ import {useRouter} from "next/navigation";
 import {MAX_RW_BULK_ROWS,parseRwBulkCatalog,RwBulkCatalogError,type RwBulkRow} from "@/lib/retail-wholesale/bulk-catalog-command";
 import {mergeCategoryNames,normalizeCategoryKey,normalizeCategoryName} from "@/lib/pos/category-normalization";
 import {catalogTemplateCsv,parseCatalogCsvDocument,catalogPrintHtml,RW_CSV_MAX_BYTES,RW_BATCH_PATTERN} from "@/lib/retail-wholesale/catalog-csv";
-import {issueCatalogBatch,lookupCatalogBatch,lookupCatalogMaster,fetchCatalogJson} from "@/lib/retail-wholesale/catalog-batch-client";
+import {issueCatalogBatch,lookupCatalogBatch,lookupCatalogMaster,fetchCatalogJson,isDefinitiveMasterAppendRejection} from "@/lib/retail-wholesale/catalog-batch-client";
 type Draft=RwBulkRow&{key:number};
 type Saved={id:string;sku:string;updated_at:string};
 const blank=(key:number):Draft=>({key,skuMode:"auto",sku:"",name:"",category:"",storePrice:"",onlinePrice:"",specialPrice:"",wholesalePrice:"",recommended:false});
@@ -128,8 +128,9 @@ export function RwBulkCatalogEntry({th,branchId,branchName,branchOptions,canSele
    sent=true;
    const {res,body}=await fetchCatalogJson(n?"/api/backoffice/rw-catalog/batches":"/api/backoffice/rw-catalog/bulk",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(n?append?{action:"append",batchNo:n,requestId:appendRequest.current,...payload}:{action:"import",batchNo:n,...payload}:payload)});
    if(!res.ok||body?.error){
-    if(recoveryBatch||!body?.error?.code||res.status>=500){unconfirmed();return;}
-    if(append&&recoveryPrefix&&appendRequest.current){localStorage.removeItem(recoveryPrefix+appendRequest.current);appendRequest.current=null;}
+    const definitive=append&&isDefinitiveMasterAppendRejection(res.status,body?.error?.code);
+    if((recoveryBatch&&!definitive)||!body?.error?.code||res.status>=500){unconfirmed();return;}
+    if(append&&recoveryPrefix&&appendRequest.current){localStorage.removeItem(recoveryPrefix+appendRequest.current);appendRequest.current=null;setRecoveryBatch(null);}
     setErrorRow(Number.isSafeInteger(body.error.row)?body.error.row:0);setError(message(body.error.code));return;
    }
    const results=n?body?.data?.products:body?.data;
