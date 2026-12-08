@@ -59,6 +59,7 @@ import { beginPosActionTrace, clearPosTraceEvents, endPosActionTrace, readPosTra
 import { naturalCompareTableCode } from "@/lib/table-management";
 import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-snapshot";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
+import type { RwReceiptAttempt, RwNoticeAttempt } from "@/lib/printing/rw-checkout-print-progress";
 import { isCashBillConflict, canRecoverCashBill } from "./features/cash-payment-recovery";
 import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
 
@@ -2427,6 +2428,9 @@ export function PosSalesModule({
   const [cashDrawerReady, setCashDrawerReady] = useState(false);
   const [cashDrawerModal, setCashDrawerModal] = useState<{ open: boolean; status: "opening" | "success" | "error"; message: string }>({ open: false, status: "opening", message: "" });
   const [paymentNoticeSubmitting, setPaymentNoticeSubmitting] = useState(false);
+  const [rwReceiptAttempt,setRwReceiptAttempt]=useState<RwReceiptAttempt|null>(null);
+  const [rwNoticeAttempt,setRwNoticeAttempt]=useState<RwNoticeAttempt|null>(null);
+  const paymentNoticeRequestInFlightRef=useRef(false);
   const [paymentNoticeError, setPaymentNoticeError] = useState<string | null>(null);
   const [receiptSession, setReceiptSession] = useState<ReceiptSession | null>(null);
   const [receiptSaving, setReceiptSaving] = useState(false);
@@ -7736,7 +7740,8 @@ export function PosSalesModule({
   }
 
   function closeTransferPaymentPopup() {
-    if (transferSubmitting || transferSlipChecking) return;
+    if (transferSubmitting || transferSlipChecking || paymentNoticeRequestInFlightRef.current) return;
+    setRwNoticeAttempt(null);
     const order = transferReviewOrder;
     setTransferReviewOrder(null);
     if (order) void setTablePaymentLock(order, false);
@@ -8115,6 +8120,7 @@ export function PosSalesModule({
   }
 
   function closeReceiptPopup() {
+    setRwReceiptAttempt(null);
     if (receiptAutoCloseTimerRef.current !== null) {
       window.clearTimeout(receiptAutoCloseTimerRef.current);
       receiptAutoCloseTimerRef.current = null;
@@ -8300,6 +8306,7 @@ export function PosSalesModule({
 
     receiptModalClosedRef.current = false;
     receiptModalOpenedAtRef.current = Date.now();
+    setRwReceiptAttempt(retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:cashReviewOrder.order_no,startedAt:receiptModalOpenedAtRef.current}:null);
     receiptErrorRef.current = null;
     setCashSubmitting(true);
     setCashReviewOrder(null);
@@ -8421,11 +8428,16 @@ export function PosSalesModule({
   }
 
   const paymentNoticeQrDataUriCacheRef = useRef(new Map<string, string>());
+  const paymentNoticeQrInFlightRef=useRef(new Map<string,Promise<string>>());
 
   async function imageSourceToDataUri(source: string): Promise<string> {
     if (source.startsWith("data:image/")) return source;
     const cached = paymentNoticeQrDataUriCacheRef.current.get(source);
     if (cached) return cached;
+    const inFlight=paymentNoticeQrInFlightRef.current;
+    const existing=inFlight.get(source);
+    if(existing)return await existing;
+    const request=(async()=>{
     const response = await fetch(source, { cache: "force-cache", signal: AbortSignal.timeout(5_000) });
     if (!response.ok) throw new Error("payment_notice_qr_fetch_failed");
     const blob = await response.blob();
@@ -8435,12 +8447,19 @@ export function PosSalesModule({
       const reader = new FileReader();
       reader.onload = () => {
         const dataUri = String(reader.result ?? "");
-        if (dataUri.startsWith("data:image/")) paymentNoticeQrDataUriCacheRef.current.set(source, dataUri);
+        if (dataUri.startsWith("data:image/")) {
+          const cache=paymentNoticeQrDataUriCacheRef.current;
+          cache.set(source,dataUri);
+          while(cache.size>8){const first=cache.keys().next().value;if(first===undefined)break;cache.delete(first);}
+        }
         resolve(dataUri);
       };
       reader.onerror = () => reject(new Error("payment_notice_qr_read_failed"));
       reader.readAsDataURL(blob);
     });
+    })();
+    inFlight.set(source,request);
+    try{return await request;}finally{if(inFlight.get(source)===request)inFlight.delete(source);}
   }
 
   useEffect(() => {
@@ -8450,7 +8469,10 @@ export function PosSalesModule({
   }, [inetQrUrl, promptPayQrUrl, visibleTransferPaymentMode]);
 
   async function printTransferPaymentNotice() {
-    if (!transferReviewOrder || paymentNoticeSubmitting || transferSubmitting) return;
+    if (!transferReviewOrder || paymentNoticeSubmitting || transferSubmitting || paymentNoticeRequestInFlightRef.current) return;
+    paymentNoticeRequestInFlightRef.current=true;
+    const noticeAttempt=retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:transferReviewOrder.order_no,startedAt:Date.now(),jobIds:[] as string[]}:null;
+    setRwNoticeAttempt(noticeAttempt);
     primeWindowsCheckoutPrint();
     // Outstanding-balance notices are valid for any sale, including tables
     // without PromptPay/INET configured. A missing/blocked QR must never
@@ -8469,7 +8491,7 @@ export function PosSalesModule({
           // instead. The printed slip clearly says to ask the cashier.
         }
       }
-      const { response, body } = await fetchJsonWithTimeout<ApiErrorBody & { data?: { print_jobs_queued?: number } }>(
+      const { response, body } = await fetchJsonWithTimeout<ApiErrorBody & { data?: { print_jobs_queued?: number; job_ids?: string[] } }>(
         "/api/pos/payment-notice",
         {
           method: "POST",
@@ -8500,6 +8522,7 @@ export function PosSalesModule({
       );
       if (!response.ok || body.error) throw new Error(body.error?.message ?? "payment_notice_print_failed");
       if (Number(body.data?.print_jobs_queued ?? 0) <= 0) throw new Error("payment_notice_printer_not_configured");
+      if(noticeAttempt)setRwNoticeAttempt({...noticeAttempt,jobIds:Array.isArray(body.data?.job_ids)?body.data!.job_ids.filter(id=>typeof id==="string"&&id.length>0):[]});
       // Windows Web POS uses its own local print bridge; native Android wake
       // alone does not trigger the Windows agent after an explicit notice.
       if (hasLocalWindowsPrintBridge()) {
@@ -8511,13 +8534,15 @@ export function PosSalesModule({
     } catch (error) {
       const message = error instanceof Error ? error.message : "payment_notice_print_failed";
       setPaymentNoticeError(message);
+      setRwNoticeAttempt(null);
       pushSubmitMessage(message);
     } finally {
+      paymentNoticeRequestInFlightRef.current=false;
       setPaymentNoticeSubmitting(false);
     }
   }
   async function confirmTransferPayment() {
-    if (!transferReviewOrder || transferSubmitting || transferSlipChecking || receiptSaving) return;
+    if (!transferReviewOrder || transferSubmitting || transferSlipChecking || receiptSaving || paymentNoticeRequestInFlightRef.current) return;
     if (!promptPayQrUrl) {
       setTransferError(text.transferPaymentSettingsRequiredBody);
       return;
@@ -8578,6 +8603,8 @@ export function PosSalesModule({
     try {
       enqueuePendingPayment(pendingPaymentEntry);
       receiptModalOpenedAtRef.current = Date.now();
+      setRwNoticeAttempt(null);
+      setRwReceiptAttempt(retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:paidTransferOrder.order_no,startedAt:receiptModalOpenedAtRef.current}:null);
       receiptErrorRef.current = null;
       await submitTransferPayment(pendingPaymentEntry, true);
       runPostPaymentSideEffects({
@@ -10451,6 +10478,10 @@ export function PosSalesModule({
           receiptAutoPrinted={receiptAutoPrinted}
           receiptError={receiptError}
           windowsNativeReceipt={windowsPrintRuntimeDetected}
+          rwTransferAmount={retailWholesale}
+          rwCheckoutPrint={retailWholesale&&windowsPrintRuntimeDetected}
+          rwReceiptAttempt={rwReceiptAttempt}
+          rwNoticeAttempt={rwNoticeAttempt}
           cashSubmitting={cashSubmitting}
           transferSubmitting={transferSubmitting}
           transferSlipChecking={transferSlipChecking}

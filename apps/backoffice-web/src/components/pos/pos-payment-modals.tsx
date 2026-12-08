@@ -1,7 +1,9 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { RwCheckoutPrintProgress, useRwDocumentResults, useRwPrintDeadline } from "./rw-checkout-print-progress";
+import { rwNoticeProgress, rwReceiptProgress, type RwReceiptAttempt, type RwNoticeAttempt } from "@/lib/printing/rw-checkout-print-progress";
 import type { ReactNode, RefObject } from "react";
 import { parsePosItemNotes } from "@/lib/pos-item-notes";
 
@@ -136,6 +138,10 @@ type Props = {
   receiptAutoPrinted: boolean;
   receiptError: string | null;
   windowsNativeReceipt?: boolean;
+  rwTransferAmount?:boolean;
+  rwCheckoutPrint?:boolean;
+  rwReceiptAttempt?:RwReceiptAttempt|null;
+  rwNoticeAttempt?:RwNoticeAttempt|null;
   cashSubmitting: boolean;
   transferSubmitting: boolean;
   transferSlipChecking: boolean;
@@ -226,6 +232,10 @@ export function PosPaymentModals({
   receiptAutoPrinted,
   receiptError,
   windowsNativeReceipt = false,
+  rwTransferAmount=false,
+  rwCheckoutPrint=false,
+  rwReceiptAttempt=null,
+  rwNoticeAttempt=null,
   cashSubmitting,
   transferSubmitting,
   transferError,
@@ -269,6 +279,24 @@ export function PosPaymentModals({
   onCloseReceipt,
   onOpenOfficeReceipt
 }: Props) {
+  const printResults=useRwDocumentResults(rwCheckoutPrint);
+  const receiptAttempt=rwCheckoutPrint&&receiptSession&&rwReceiptAttempt?.orderNo===receiptSession.order_no?rwReceiptAttempt:null;
+  const receiptKey=receiptAttempt&&receiptSaved&&!receiptSaving?`receipt:${receiptAttempt.orderNo}:${receiptAttempt.startedAt}`:null;
+  const noticeAttempt=rwCheckoutPrint&&transferReviewOrder&&rwNoticeAttempt?.orderNo===transferReviewOrder.order_no?rwNoticeAttempt:null;
+  const noticeKey=noticeAttempt&&!paymentNoticeSubmitting?`notice:${noticeAttempt.orderNo}:${noticeAttempt.startedAt}`:null;
+  const receiptExpired=useRwPrintDeadline(receiptKey);
+  const noticeExpired=useRwPrintDeadline(noticeKey);
+  const receiptProgress=receiptAttempt?rwReceiptProgress(receiptAttempt,printResults,receiptExpired):null;
+  const noticeProgress=noticeAttempt?rwNoticeProgress(noticeAttempt,printResults,noticeExpired):null;
+  const receiptWaiting=Boolean(receiptAttempt&&!receiptError&&(receiptSaving||receiptSaved&&receiptProgress==="pending"));
+  const noticeWaiting=Boolean(noticeAttempt&&!paymentNoticeError&&(paymentNoticeSubmitting||noticeProgress==="pending"));
+  const closedReceiptRef=useRef<string|null>(null);
+  useEffect(()=>{
+    if(!receiptKey||receiptProgress!=="spooled"||receiptError||closedReceiptRef.current===receiptKey)return;
+    closedReceiptRef.current=receiptKey;
+    onCloseReceipt();
+  },[receiptKey,receiptProgress,receiptError,onCloseReceipt]);
+  const printUnconfirmed=lang==="th"?"ยังไม่ยืนยันผลจากคิวพิมพ์ กรุณาตรวจเครื่องพิมพ์ก่อนสั่งซ้ำ":lang==="lo"?"ຍັງບໍ່ຢືນຢັນຜົນການພິມ ກວດເຄື່ອງພິມກ່ອນສັ່ງຊ້ຳ":"Print not confirmed. Check the printer before requesting another print.";
   function resolveReceiptDiscountAmount(session: ReceiptSession): number {
     const explicitDiscount = Number(session.discount_amount ?? 0);
     if (Number.isFinite(explicitDiscount) && explicitDiscount > 0) {
@@ -520,7 +548,7 @@ export function PosPaymentModals({
                 type="button"
                 className="posui-transfer-modal__close"
                 onClick={onCloseTransfer}
-                disabled={transferSubmitting}
+                disabled={transferSubmitting||noticeWaiting}
                 aria-label={text.close}
               >
                 <span aria-hidden="true">x</span>
@@ -528,11 +556,20 @@ export function PosPaymentModals({
             </header>
             <div className="posui-transfer-layout">
               <section className="posui-transfer-qr-panel">
-                <div className="posui-transfer-amount-card">
+                {rwTransferAmount?(
+                  <div className="rounded-2xl border border-blue-100 bg-gradient-to-b from-blue-50 to-white px-4 py-3 text-center" data-rw-transfer-amount>
+                    <p className="text-sm font-semibold text-slate-600">{lang==="th"?"ยอดชำระสุทธิ":lang==="lo"?"ຍອດຊຳລະສຸດທິ":"Total amount due"}</p>
+                    <p className="my-1 break-words text-[clamp(1.75rem,7vw,2.75rem)] font-extrabold leading-tight tracking-tight tabular-nums text-blue-700">{formatMoney(transferReviewOrder.total_amount)}</p>
+                    {resolveTaxLines(transferReviewOrder).length>0?<div className="mt-2 border-t border-blue-100 pt-2 text-left text-sm text-slate-600">
+                      <p className="mb-1 text-xs">{lang==="th"?"รายละเอียดภาษี (รวมในยอดชำระแล้ว)":lang==="lo"?"ລາຍລະອຽດພາສີ (ລວມໃນຍອດແລ້ວ)":"Tax details (already included in amount due)"}</p>
+                      {resolveTaxLines(transferReviewOrder).map(line=><div key={line.id} className="flex items-center justify-between gap-3"><span>{line.label}</span><span className="font-semibold tabular-nums text-slate-800">{line.amount<0?"-":""}{formatMoney(Math.abs(line.amount))}</span></div>)}
+                    </div>:null}
+                  </div>
+                ):<div className="posui-transfer-amount-card">
                   <span>{text.transferPromptPayAmountLabel}</span>
                   <strong>{formatMoney(transferReviewOrder.total_amount)}</strong>
                   {renderTaxSummaryRows(transferReviewOrder, "posui-transfer-tax-row")}
-                </div>
+                </div>}
                 <h4 className="posui-transfer-section-title">{text.transferQrTitle}</h4>
                 {inetQrEnabled ? (
                   <div className="posui-transfer-provider-toggle">
@@ -608,9 +645,10 @@ export function PosPaymentModals({
                 ) : null}
                 {transferError ? <p className="posui-payment-modal__error posui-payment-modal__error--transfer">{transferError}</p> : null}
                 {paymentNoticeError ? <p className="posui-payment-modal__error posui-payment-modal__error--transfer">{paymentNoticeError}</p> : null}
+                {noticeProgress==="failed"||noticeProgress==="unknown"?<p className="posui-payment-modal__error posui-payment-modal__error--transfer" role="alert">{printUnconfirmed}</p>:null}
                 <div className="posui-payment-modal__actions posui-payment-modal__actions--transfer">
                   {onPrintPaymentNotice ? (
-                    <button type="button" className="posui-btn posui-btn--payment-notice" onClick={() => void onPrintPaymentNotice()} disabled={transferSubmitting || paymentNoticeSubmitting}>
+                    <button type="button" className="posui-btn posui-btn--payment-notice" onClick={() => {if((noticeProgress==="failed"||noticeProgress==="unknown")&&!window.confirm(printUnconfirmed))return;void onPrintPaymentNotice();}} disabled={transferSubmitting || paymentNoticeSubmitting || noticeWaiting}>
                       {paymentNoticeSubmitting ? text.submitting : (text.printPaymentNotice ?? "พิมพ์ใบแจ้งชำระเงิน")}
                     </button>
                   ) : null}
@@ -619,13 +657,13 @@ export function PosPaymentModals({
                       type="button"
                       className="posui-btn posui-btn--primary"
                       onClick={() => void onCreateInetQrPayment()}
-                      disabled={transferSubmitting || inetQrStatus === "creating" || inetQrStatus === "pending" || inetQrStatus === "paid"}
+                      disabled={transferSubmitting || noticeWaiting || inetQrStatus === "creating" || inetQrStatus === "pending" || inetQrStatus === "paid"}
                     >
                       {inetQrStatus === "creating" ? text.submitting : inetQrUrl ? text.transferInetRetryQr : text.transferInetCreateQr}
                     </button>
                   ) : (
                     promptPayQrUrl ? (
-                      <button type="button" className="posui-btn posui-btn--primary posui-btn--transfer-confirm" onClick={() => void onConfirmTransfer()} disabled={transferSubmitting}>
+                      <button type="button" className="posui-btn posui-btn--primary posui-btn--transfer-confirm" onClick={() => void onConfirmTransfer()} disabled={transferSubmitting||noticeWaiting}>
                         {transferSubmitting ? text.submitting : text.transferConfirm}
                       </button>
                     ) : (
@@ -648,15 +686,16 @@ export function PosPaymentModals({
               <div className="posui-payment-modal__title-wrap">
                 <h3>{receiptSession.payment_method === "cash" ? (lang === "th" ? "สรุปชำระเงินสดสำเร็จ" : "Cash payment complete") : text.receiptTitle}</h3>
                 <p className={receiptError ? "posui-payment-modal__subtitle posui-payment-modal__subtitle--error" : "posui-payment-modal__subtitle"} aria-live="polite">{receiptStatusText}</p>
+                {receiptProgress==="failed"||receiptProgress==="unknown"?<p role="alert" className="text-sm font-semibold text-amber-800">{printUnconfirmed}</p>:null}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {receiptSaved && onOpenOfficeReceipt ? (
                   <button type="button" className="posui-btn posui-btn--ghost"
-                    onClick={onOpenOfficeReceipt}>
+                    onClick={onOpenOfficeReceipt} disabled={receiptWaiting}>
                     {lang === "th" ? "ออกสำเนา A5 / A4" : "A5 / A4 copy"}
                   </button>
                 ) : null}
-              <button type="button" className="posui-btn" onClick={onCloseReceipt}>
+              <button type="button" className="posui-btn" onClick={onCloseReceipt} disabled={receiptWaiting}>
                 {text.receiptClose}
               </button>
               </div>
@@ -730,6 +769,7 @@ export function PosPaymentModals({
           </section>
         </div>
       ) : null}
+      {receiptWaiting?<RwCheckoutPrintProgress lang={lang} document="receipt" saving={receiptSaving}/>:noticeWaiting?<RwCheckoutPrintProgress lang={lang} document="notice"/>:null}
     </>
   );
 }
