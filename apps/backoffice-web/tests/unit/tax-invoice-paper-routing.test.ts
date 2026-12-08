@@ -44,6 +44,18 @@ describe("tax invoice paper width binding at queue boundary", () => {
     }
     expect(processJob).not.toHaveBeenCalled();
   });
+  it("uses only the exact assigned Windows device calibration, not another station or Android", async () => {
+    const calibrated = (runtime: "windows_native" | "android_native", device: string) => {
+      const r = route(80, runtime);
+      return {...r, printer:{...r.printer,metadata:{...r.printer.metadata,windows_device_code:device,windows_receipt_printable_mm:62,windows_receipt_offset_mm:-3.5}}};
+    };
+    resolveRoutes.mockResolvedValue([calibrated("windows_native","POS001"),calibrated("windows_native","OTHER"),calibrated("android_native","POS001")]);
+    await queueRoutedTaxInvoice(input);
+    const [a,b,c] = enqueue.mock.calls.map(call=>call[0].metadata.payload_html);
+    expect(a).toContain("max-width:62mm");
+    expect(a).toContain("margin-left:min(5.5mm,max(0mm,calc(100% - 62mm - 1mm)))");
+    for (const html of [b,c]) { expect(html).toContain("max-width:68mm"); expect(html).not.toContain("margin-left:min("); }
+  });
   it("does not enqueue to a guessed printer when no scoped route exists", async () => {
     resolveRoutes.mockResolvedValue([]);
     await expect(queueRoutedTaxInvoice(input)).rejects.toThrow("receipt_printer_not_configured");
