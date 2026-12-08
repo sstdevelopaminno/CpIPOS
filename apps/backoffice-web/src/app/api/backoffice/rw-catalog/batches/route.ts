@@ -29,14 +29,16 @@ async function scope(){
  return {tenant:a.tenantId,branch:a.branchId,actor:a.userId};
 }
 function enabled(){return process.env.RW_CATALOG_BATCH_ENABLED==="true"&&process.env.RW_CATALOG_ENABLED==="true";}
+function masterEnabled(){return enabled()&&process.env.RW_CATALOG_MASTER_APPEND_ENABLED==="true";}
 function caught(e:unknown){return e instanceof PosGuardError?nc(fail(e.code,"Access denied.",e.status)):nc(featureGateFail(e)??fail("RW_BATCH_UNAVAILABLE","Batch unavailable.",503));}
 export async function GET(req:Request){
  try{
   const a=await scope();if(!a)return error("RW_FORBIDDEN",403);if(!enabled())return error("RW_BATCH_UNAVAILABLE",503);
-  const q=new URL(req.url).searchParams,n=q.get("batchNo")??"",b=q.get("branchId");
-  if([...q.keys()].some(k=>k!=="batchNo"&&k!=="branchId")||q.getAll("batchNo").length!==1||q.getAll("branchId").length!==1||!BATCH.test(n))return error("RW_BATCH_INVALID",422);
+  const q=new URL(req.url).searchParams,n=q.get("batchNo")??"",b=q.get("branchId"),master=q.get("master")==="1";
+  if([...q.keys()].some(k=>k!=="batchNo"&&k!=="branchId"&&k!=="master")||q.getAll("batchNo").length!==1||q.getAll("branchId").length!==1||q.getAll("master").length>1||(q.has("master")&&!master)||!BATCH.test(n))return error("RW_BATCH_INVALID",422);
   if(b!==a.branch)return error("RW_BRANCH_SESSION_REQUIRED",403);
-  const r=await getPrimarySupabaseServiceClient().rpc("rw_catalog_batch_lookup_v1",{t:a.tenant,b:a.branch,a:a.actor,n});
+  if(master&&!masterEnabled())return error("RW_BATCH_UNAVAILABLE",503);
+  const r=await getPrimarySupabaseServiceClient().rpc(master?"rw_catalog_master_lookup_v1":"rw_catalog_batch_lookup_v1",{t:a.tenant,b:a.branch,a:a.actor,n});
   return r.error?dbError(r.error):nc(ok(r.data));
  }catch(e){return caught(e);}
 }
@@ -53,13 +55,15 @@ export async function POST(req:Request){
    const r=await db.rpc("rw_catalog_batch_issue_v1",{t:a.tenant,b:a.branch,a:a.actor,r:x.requestId,k:x.kind,ids:x.productIds});
    return r.error?dbError(r.error):nc(ok(r.data));
   }
-  if(x.action==="import"){
+  if(x.action==="import"||x.action==="append"){
+   const append=x.action==="append";
+   if(append&&!masterEnabled())return error("RW_BATCH_UNAVAILABLE",503);
    if(process.env.RW_BULK_CATALOG_ENABLED!=="true")return error("RW_CATALOG_NOT_ENABLED",503);
-   if(Object.keys(x).length!==4||typeof x.batchNo!=="string"||!BATCH.test(x.batchNo))return error("RW_BATCH_INVALID",422);
-   const batch=x.batchNo;let i=0;
+   if(Object.keys(x).length!==(append?5:4)||(append&&(typeof x.requestId!=="string"||!UUID.test(x.requestId)))||typeof x.batchNo!=="string"||!BATCH.test(x.batchNo))return error("RW_BATCH_INVALID",422);
+   const batch=x.batchNo;const requestId=append?String(x.requestId).toLowerCase():null;let i=0;
    const allowOpening=process.env.RW_CSV_OPENING_STOCK_ENABLED==="true"&&process.env.RW_PRODUCT_UNITS_ENABLED==="true";
    // Stable automatic SKU on retry; the batch registry compares the normalized payload.
-   let c;try{c=parseRwBulkCatalog({branchId:x.branchId,rows:x.rows},()=>String(BigInt("0x"+createHash("sha256").update(a.tenant+":"+a.branch+":"+batch+":"+String(++i)).digest("hex").slice(0,12))%100000000000000n).padStart(14,"0"),allowOpening);}
+   let c;try{c=parseRwBulkCatalog({branchId:x.branchId,rows:x.rows},()=>String(BigInt("0x"+createHash("sha256").update(a.tenant+":"+a.branch+":"+batch+":"+(requestId?requestId+":":"")+String(++i)).digest("hex").slice(0,12))%100000000000000n).padStart(14,"0"),allowOpening);}
    catch(e){return e instanceof RwBulkCatalogError?error(e.code,422,e.row):error("RW_INVALID_CATALOG",422);}
    const rows=c.rows.map(({sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended,sellUnit,openingQuantity,openingUnitCost})=>({sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended,...(sellUnit?{sellUnit}:{}),...(openingQuantity?{openingQuantity,openingUnitCost}:{})}));
    const withOpening=rows.some(r=>r.openingQuantity);
@@ -70,7 +74,7 @@ export async function POST(req:Request){
    }
    const withUnit=rows.some(r=>r.sellUnit);
    if(withUnit&&process.env.RW_PRODUCT_UNITS_ENABLED!=="true")return error("RW_UNIT_UNAVAILABLE",503);
-   const r=await db.rpc(withOpening?"rw_catalog_batch_import_opening_v1":withUnit?"rw_catalog_batch_import_with_unit_v1":"rw_catalog_batch_import_v1",{t:a.tenant,b:a.branch,a:a.actor,n:batch,rows});
+   const r=await db.rpc(append?"rw_catalog_master_append_v1":withOpening?"rw_catalog_batch_import_opening_v1":withUnit?"rw_catalog_batch_import_with_unit_v1":"rw_catalog_batch_import_v1",{t:a.tenant,b:a.branch,a:a.actor,n:batch,rows,...(requestId?{r:requestId}:{})});
    return r.error?dbError(r.error):nc(ok(r.data));
   }
   return error("RW_BATCH_INVALID",422);

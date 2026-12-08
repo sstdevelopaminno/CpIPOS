@@ -15,6 +15,7 @@ bash docs/sql/tests/run-rw-transaction-lock-concurrency.sh
 "${PSQL[@]}" -f docs/sql/tests/rw-live-master-command-assertions.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-retention-lifecycle-assertions.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-catalog-save-assertions.sql
+bash docs/sql/tests/run-rw-master-batch-concurrency.sh
 "${PSQL[@]}" -f docs/sql/tests/rw-live-branch-stock-adjustment-assertions.sql
 bash docs/sql/tests/run-rw-archive-concurrency.sh
 "${PSQL[@]}" -f docs/sql/tests/rw-live-inventory-write-fence-assertions.sql

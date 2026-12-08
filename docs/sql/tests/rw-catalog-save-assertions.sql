@@ -153,6 +153,45 @@ begin
  raise notice 'RW_UNIT_OPENING_ATOMIC_REPLAY_ACL_PASS';
 end $unit$;
 reset role;
+\ir ../rw-catalog-master-append-candidate.sql
+do $master_acl$begin
+ if has_table_privilege('authenticated','public.rw_catalog_master_appends_v1','SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('anon','public.rw_catalog_master_appends_v1','SELECT') or has_function_privilege('authenticated','public.rw_catalog_master_append_v1(uuid,uuid,uuid,text,uuid,jsonb)','EXECUTE') then raise exception 'RW_MASTER_ACL';end if;
+end $master_acl$;
+set local role service_role;
+do $master$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';n text;r uuid;v jsonb;rows jsonb;prev jsonb;j integer; x jsonb:='{"sku":"MASTER-LEGACY","name":"Master legacy","category":"Master batch fixture","storePrice":10,"onlinePrice":null,"specialPrice":null,"wholesalePrice":null,"recommended":false}';
+begin
+ n:=public.rw_catalog_batch_issue_v1(t,b,a,gen_random_uuid(),'template','{}')->>'batchNo';
+ perform public.rw_catalog_batch_import_v1(t,b,a,n,jsonb_build_array(x));
+ r:=gen_random_uuid();
+ v:=public.rw_catalog_master_append_v1(t,b,a,n,r,jsonb_build_array(x||'{"sku":"MASTER-OPEN","name":"Master opening","sellUnit":"ชิ้น","openingQuantity":2,"openingUnitCost":3}'));
+ if (v->>'firstNo')::integer<>2 or (v->>'lastNo')::integer<>2 then raise exception 'RW_MASTER_LEGACY_OFFSET';end if;
+ if v is distinct from public.rw_catalog_master_append_v1(t,b,a,n,r,jsonb_build_array(x||'{"sku":"MASTER-OPEN","name":"Master opening","sellUnit":"ชิ้น","openingQuantity":2,"openingUnitCost":3}')) then raise exception 'RW_MASTER_OPENING_REPLAY';end if;
+ if (select count(*) from public.stock_movements where ref_id=(v->'products'->0->>'id')::uuid)<>1 then raise exception 'RW_MASTER_OPENING_DUPLICATE';end if;
+ begin perform public.rw_catalog_master_append_v1(t,b,a,n,r,jsonb_build_array(x));raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_BATCH_CONFLICT' then raise;end if;end;
+ n:=public.rw_catalog_batch_issue_v1(t,b,a,gen_random_uuid(),'template','{}')->>'batchNo';
+ for j in 0..0 loop
+  select jsonb_agg(x||jsonb_build_object('sku','MASTER-STRESS-'||g,'name','Master stress '||g) order by g) into rows from generate_series(j*50+1,(j+1)*50) g;
+  r:=gen_random_uuid();
+  v:=public.rw_catalog_master_append_v1(t,b,a,n,r,rows);
+  if (v->>'firstNo')::integer<>j*50+1 or (v->>'lastNo')::integer<>(j+1)*50 or jsonb_array_length(v->'products')<>50 then raise exception 'RW_MASTER_SEQUENCE';end if;
+  if j=0 then
+   if v is distinct from public.rw_catalog_master_append_v1(t,b,a,n,r,rows) then raise exception 'RW_MASTER_REPLAY';end if;
+   if (public.rw_catalog_master_lookup_v1(t,b,a,n)->>'totalRows')::integer<>(j+1)*50 then raise exception 'RW_MASTER_TOTAL';end if;
+   raise notice 'RW_MASTER_ROWS_%_PASS',(j+1)*50;
+  end if;
+  if j=0 then
+   begin perform public.rw_catalog_master_append_v1(t,b,a,n,gen_random_uuid(),jsonb_build_array(x||'{"sku":"MASTER-ROLLBACK","name":"Master rollback"}',rows->0));raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_DUPLICATE_SKU' then raise;end if;end;
+   if exists(select 1 from public.products where sku='MASTER-ROLLBACK') then raise exception 'RW_MASTER_PARTIAL';end if;
+   begin perform public.rw_catalog_batch_import_v1(t,b,a,n,jsonb_build_array(x||'{"sku":"MASTER-FENCE","name":"Master fence"}'));raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_BATCH_CONFLICT' then raise;end if;end;
+   if exists(select 1 from public.products where sku='MASTER-FENCE') then raise exception 'RW_MASTER_FENCE_PARTIAL';end if;
+   begin perform public.rw_catalog_master_append_v1(t,b,'00000000-0000-0000-0000-000000000032',n,gen_random_uuid(),rows);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+  end if;
+ end loop;
+ if (select count(*) from public.products where tenant_id=t and branch_id=b and sku like 'MASTER-STRESS-%')<>50 then raise exception 'RW_MASTER_PRODUCT_COUNT';end if;
+ raise notice 'RW_MASTER_50_PRODUCTS_ATOMIC_REPLAY_ACL_PASS';
+end $master$;
+reset role;
 \ir rw-promotion-persistence-assertions.sql
 \ir rw-quotation-sales-order-assertions.sql
 rollback;

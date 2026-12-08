@@ -45,3 +45,18 @@ export async function lookupCatalogBatch(branchId:string,batchNo:string,signal?:
  if(batch.batchNo!==batchNo||!Array.isArray(data.productIds)||data.productIds.length>1000||data.productIds.some((id:unknown)=>typeof id!=="string")||(data.importedAt!==null&&typeof data.importedAt!=="string"))throw Error("RW_BATCH_UNAVAILABLE");
  return {...batch,importedAt:data.importedAt,productIds:data.productIds};
 }
+
+export type CatalogMasterLookup=CatalogBatch&{totalRows:number};
+export async function lookupCatalogMaster(branchId:string,batchNo:string,signal?:AbortSignal):Promise<CatalogMasterLookup>{
+ const data=await request("/api/backoffice/rw-catalog/batches?"+new URLSearchParams({branchId,batchNo,master:"1"}),{signal});
+ const batch=parseBatch(data);
+ if(batch.batchNo!==batchNo||batch.kind!=="template"||!Number.isSafeInteger(data.totalRows)||data.totalRows<0)throw Error("RW_BATCH_UNAVAILABLE");
+ return {...batch,totalRows:data.totalRows};
+}
+
+/** Only a rollback from the scoped append writer is definitive for a restored request.
+ * Auth/gate failures, mismatched request IDs, malformed responses and 5xx are not proof of non-commit.
+ */
+export function isDefinitiveMasterAppendRejection(status:number,code:unknown):boolean{
+ return status===409&&(code==="RW_DUPLICATE_SKU"||code==="RW_DUPLICATE_NAME");
+}
