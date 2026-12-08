@@ -16,7 +16,7 @@ grant select,insert on public.product_categories,public.recipes to service_role;
 grant insert on public.products,public.ingredients to service_role;
 \i docs/sql/rw-catalog-save-candidate.sql
 \i docs/sql/rw-bulk-catalog-save-candidate.sql
-\i docs/sql/../../supabase/migrations/20261201035250_rw_live_branch_stock_adjust_v1_default_off.sql
+\i supabase/migrations/20261201035250_rw_live_branch_stock_adjust_v1_default_off.sql
 grant insert on public.rw_warehouse_commands to service_role;
 \i docs/sql/rw-multi-tier-pricing-candidate.sql
 do $$begin if has_function_privilege('authenticated','public.rw_catalog_save_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean)','EXECUTE') or has_function_privilege('anon','public.rw_catalog_save_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean)','EXECUTE') then raise exception 'RW_CATALOG_PUBLIC_GRANT';end if;end$$;
@@ -93,4 +93,35 @@ begin
  if (public.rw_catalog_master_lookup_v1(t,b,m,n)->>'totalRows')::bigint<>2 or (select count(*) from public.products where tenant_id=t and branch_id=b and sku in ('CONCUR-A','CONCUR-B'))<>2 then raise exception 'RW_MASTER_CONCURRENT_DUPLICATE';end if;
 end $assert$;
 select 'RW_MASTER_CONCURRENT_OWNER_MANAGER_LOCK_REPLAY_PASS';
+SQL
+
+# Each append is independently committed; never put all 10k rows in one DO.
+"${PSQL[@]}" <<'SQL'
+\set AUTOCOMMIT on
+set statement_timeout='12s';
+set role service_role;
+select public.rw_catalog_batch_issue_v1('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000031',gen_random_uuid(),'template','{}')->>'batchNo' as batch_no \gset
+select set_config('rwtest.volume_batch', :'batch_no', false);
+select format($cmd$do $volume$
+declare t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000031'; n text:=current_setting('rwtest.volume_batch'); j integer:=%s; r uuid:=gen_random_uuid(); rows jsonb; v jsonb;
+begin
+ select jsonb_agg(jsonb_build_object('sku','MASTER-VOLUME-'||g,'name','Master volume '||g,'category','Master','storePrice',10,'onlinePrice',null,'specialPrice',null,'wholesalePrice',null,'recommended',false) order by g) into rows from generate_series(j*50+1,(j+1)*50) g;
+ v:=public.rw_catalog_master_append_v1(t,b,a,n,r,rows);
+ if (v->>'firstNo')::bigint<>j*50+1 or (v->>'lastNo')::bigint<>(j+1)*50 or jsonb_array_length(v->'products')<>50 then raise exception 'RW_MASTER_VOLUME_SEQUENCE';end if;
+ if j in (19,99,199) then
+  if v is distinct from public.rw_catalog_master_append_v1(t,b,a,n,r,rows) then raise exception 'RW_MASTER_VOLUME_REPLAY';end if;
+ end if;
+end $volume$;
+$cmd$,j) from generate_series(0,199) j order by j \gexec
+do $volume_final$
+declare n text:=current_setting('rwtest.volume_batch'); t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000031'; m bigint; target integer;
+begin
+ select id into m from public.rw_catalog_batches_v1 where tenant_id=t and branch_id=b and batch_no=n;
+ foreach target in array array[1000,5000,10000] loop
+  if (select count(*) from public.rw_catalog_master_appends_v1 where master_id=m and last_no<=target)<>target/50 or (select sum(last_no-first_no+1) from public.rw_catalog_master_appends_v1 where master_id=m and last_no<=target)<>target then raise exception 'RW_MASTER_VOLUME_MILESTONE';end if;
+  raise notice 'RW_MASTER_ROWS_%_COMMITTED_PASS',target;
+ end loop;
+ if (public.rw_catalog_master_lookup_v1(t,b,a,n)->>'totalRows')::bigint<>10000 or (select count(*) from public.products where tenant_id=t and branch_id=b and sku like 'MASTER-VOLUME-%')<>10000 then raise exception 'RW_MASTER_VOLUME_COUNT';end if;
+end $volume_final$;
+select 'RW_MASTER_10000_PRODUCTS_COMMITTED_REPLAY_PASS';
 SQL
