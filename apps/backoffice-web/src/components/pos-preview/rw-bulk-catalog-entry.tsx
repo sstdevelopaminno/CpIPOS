@@ -95,9 +95,11 @@ export function RwBulkCatalogEntry({th,branchId,branchName,branchOptions,canSele
    const parsed=doc.rows;
    if(parsed.some(r=>r.sellUnit&&(!unitOptions||!unitOptions.includes(r.sellUnit))))throw Error("RW_UNIT_UNKNOWN");
    const selected=doc.batchNo??(batchEnabled?batchNo.trim().toUpperCase():"");
-   if(selected){if(!batchEnabled)throw Error("RW_BATCH_UNAVAILABLE");if(!RW_BATCH_PATTERN.test(selected))throw Error("RW_BATCH_INVALID");if(masterEnabled){const found=await lookupCatalogMaster(branchId,selected);setTotalRows(found.totalRows);}else{const found=await lookupCatalogBatch(branchId,selected);if(found.kind!=="template"||found.importedAt)throw Error("RW_BATCH_CONFLICT");}}
    let index=0;parseRwBulkCatalog({branchId,rows:parsed},()=>("VALIDATION-"+String(++index)),openingEnabled&&batchEnabled);
-   setBatchNo(selected);setOpenedMaster(null);setMasterError("");templateRequest.current=null;
+   let selectedTotalRows:number|null=null;
+   if(selected){if(!batchEnabled)throw Error("RW_BATCH_UNAVAILABLE");if(!RW_BATCH_PATTERN.test(selected))throw Error("RW_BATCH_INVALID");if(masterEnabled){const found=await lookupCatalogMaster(branchId,selected);selectedTotalRows=found.totalRows;}else{const found=await lookupCatalogBatch(branchId,selected);if(found.kind!=="template"||found.importedAt)throw Error("RW_BATCH_CONFLICT");}}
+   // Publish the batch identity and count together only after the entire CSV validates.
+   setBatchNo(selected);setTotalRows(selectedTotalRows);setOpenedMaster(masterEnabled&&selected?selected:null);setMasterError("");templateRequest.current=null;
    setRows(parsed.map(r=>({...r,key:next.current++})));setLocalCategories(mergeCategoryNames(parsed.map(r=>r.category),th?"th":"en"));setNewCategory("");
   }catch(e){const x=e instanceof RwBulkCatalogError?e:null;setErrorRow(x?.row??0);setError(message(x?.code??(e instanceof Error?e.message:"RW_CSV_FORMAT")));}
   finally{running.current=false;setBusy(false);}
