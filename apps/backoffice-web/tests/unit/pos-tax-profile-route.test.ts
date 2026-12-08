@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const st = vi.hoisted(() => ({
   role:"owner", tenant:"tenant-a", branch:"branch-a", sessionTenant:"tenant-a", sessionBranch:"branch-a",
   row:{id:"00000000-0000-4000-8000-000000000001",tax_id:"0125561003169",entity_type:"company",is_active:true} as Record<string,unknown>|null,
@@ -26,7 +26,9 @@ vi.mock("@/lib/supabase-admin",()=>({getSupabaseServiceClient:()=>({
 import { GET, POST } from "@/app/api/pos/tax-invoices/profiles/route";
 const id="00000000-0000-4000-8000-000000000001";
 const request=(body:unknown,origin="https://pos.example")=>new Request("https://pos.example/api/pos/tax-invoices/profiles",{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
+afterEach(()=>{ vi.unstubAllEnvs(); });
 beforeEach(()=>{
+  vi.stubEnv("POS_TAX_DBD_LOOKUP_ENABLED", undefined);
   Object.assign(st,{role:"owner",tenant:"tenant-a",branch:"branch-a",sessionTenant:"tenant-a",sessionBranch:"branch-a",row:{id,tax_id:"0125561003169",entity_type:"company",is_active:true},error:null,calls:[],archivedRows:[],archivedCount:0});
   st.audit.mockReset().mockResolvedValue({inserted:true});
   st.lookup.mockReset().mockResolvedValue({status:"found"});
@@ -74,7 +76,7 @@ describe("tax registry mutations",()=>{
   });
 });
 describe("juristic lookup",()=>{
-  it("returns existing or archived status in local scope without contacting DBD",async()=>{
+  it("returns existing or archived status in local scope with DBD disabled by default",async()=>{
     const body={action:"lookup",tax_id:"0125561003169",entity_type:"company"};
     expect((await (await POST(request(body))).json()).data.status).toBe("existing");
     st.row={...st.row,is_active:false};
@@ -82,7 +84,23 @@ describe("juristic lookup",()=>{
     expect(st.lookup).not.toHaveBeenCalled();
     expect(st.rateLimit).not.toHaveBeenCalled();
   });
-  it("calls DBD only when scoped registry has no matching ID; denies individual lookup",async()=>{
+  it.each([undefined, "", "false", "1", "TRUE", "invalid"])("does not contact DBD or consume quota unless explicitly enabled: %s",async(value)=>{
+    vi.stubEnv("POS_TAX_DBD_LOOKUP_ENABLED", value);
+    st.row=null;
+    const body={action:"lookup",tax_id:"0125561003169",entity_type:"company"};
+    const res=await POST(request(body));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect((await res.json()).data).toEqual({status:"disabled"});
+    expect(st.lookup).not.toHaveBeenCalled();
+    expect(st.rateLimit).not.toHaveBeenCalled();
+    expect(st.calls).toContainEqual(["eq","tenant_id","tenant-a"]);
+    expect(st.calls).toContainEqual(["eq","branch_id","branch-a"]);
+    expect((await POST(request({...body,dbd_enabled:true}))).status).toBe(422);
+    expect(st.lookup).not.toHaveBeenCalled();
+  });
+  it("calls DBD only when explicitly enabled and scoped registry has no matching ID; denies individual lookup",async()=>{
+    vi.stubEnv("POS_TAX_DBD_LOOKUP_ENABLED", "true");
     st.row=null;
     const body={action:"lookup",tax_id:"0125561003169",entity_type:"company"};
     expect((await POST(request({...body,entity_type:"individual"}))).status).toBe(422);
@@ -125,6 +143,7 @@ describe("archived registry server pagination",()=>{
 });
 
 describe("DBD external lookup quotas",()=>{
+  beforeEach(()=>{ vi.stubEnv("POS_TAX_DBD_LOOKUP_ENABLED", "true"); });
   const body={action:"lookup",tax_id:"0125561003169",entity_type:"company"};
   it("blocks a limited actor before consuming the tenant quota or contacting DBD",async()=>{
     st.row=null;

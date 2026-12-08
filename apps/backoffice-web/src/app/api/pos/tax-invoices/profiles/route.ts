@@ -72,6 +72,9 @@ export async function POST(request: Request) {
         .order("is_active", { ascending: false }).limit(1).maybeSingle();
       if (local.error) return nc(fail("tax_profile_query_failed", "ตรวจสอบทะเบียนเดิมไม่สำเร็จ", 503));
       if (local.data) return nc(ok({ status: local.data.is_active ? "existing" : "archived" }));
+      // External DBD is opt-in only after separate live acceptance. Keep local
+      // duplicate/archived checks available and do not consume quota while disabled.
+      if (process.env.POS_TAX_DBD_LOOKUP_ENABLED !== "true") return nc(ok({ status: "disabled" }));
       // Only external registry misses consume this dedicated quota. Never use a
       // client-provided scope, tax ID or IP as the limiter key.
       for (const quota of [

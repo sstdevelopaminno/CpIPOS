@@ -173,7 +173,7 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
 
   const [archived, setArchived] = useState(false);
   const [profileMutation, setProfileMutation] = useState<string | null>(null);
-  const [lookupState, setLookupState] = useState<"idle"|"loading"|"found"|"partial"|"not_found"|"unavailable"|"existing"|"archived">("idle");
+  const [lookupState, setLookupState] = useState<"idle"|"loading"|"found"|"partial"|"not_found"|"unavailable"|"disabled"|"existing"|"archived">("idle");
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileForm, setProfileForm] = useState<ProfileForm>(EMPTY_PROFILE);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -355,7 +355,7 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
         if (cancelled) return;
         if (!response.ok || !body?.data || body.error) { setLookupState("unavailable"); return; }
         const result = body.data;
-        if (result.status === "existing" || result.status === "archived" || result.status === "not_found" || result.status === "unavailable") {
+        if (result.status === "existing" || result.status === "archived" || result.status === "not_found" || result.status === "unavailable" || result.status === "disabled") {
           setLookupState(result.status); return;
         }
         if (result.status !== "found" || result.profile?.tax_id !== id) { setLookupState("unavailable"); return; }
@@ -665,9 +665,9 @@ export function PosTaxInvoiceWorkspace({ lang, role, registryOnly = false }: { l
                 <input value={profileForm.postal_code} maxLength={5} inputMode="numeric" onChange={(event) => setProfileForm(current => ({ ...current, postal_code: digits(event.target.value).slice(0, 5), subdistrict: "", district: "", province: "" }))} className="h-11 rounded-lg border border-slate-300 px-3 font-mono" />
               </label>
               {lookupState !== "idle" ? <p role="status" className="sm:col-span-2 rounded-lg bg-blue-50 p-3 text-sm font-semibold text-blue-900">{
-                ({loading:"กำลังค้นหาข้อมูลนิติบุคคล...", found:"พบข้อมูล DBD — ตรวจสอบชื่อและที่อยู่สำหรับออกภาษีก่อนบันทึก ระบบไม่แทนที่ข้อมูลที่กรอกเอง",
+                ({loading:"กำลังตรวจสอบทะเบียนผู้ซื้อ...", found:"พบข้อมูล DBD — ตรวจสอบชื่อและที่อยู่สำหรับออกภาษีก่อนบันทึก ระบบไม่แทนที่ข้อมูลที่กรอกเอง",
                 partial:"พบข้อมูล DBD บางส่วน กรุณาตรวจสอบและกรอกรหัสไปรษณีย์/เลือกพื้นที่ให้ครบ", not_found:"ไม่พบข้อมูลนิติบุคคล กรุณากรอกเอง",
-                unavailable:"ระบบค้นหาไม่พร้อมใช้งาน กรุณากรอกเอง", existing:"มีทะเบียนเลขนี้แล้ว กรุณาเลือกรายการเดิม", archived:"พบทะเบียนที่ถูกลบ กรุณาให้ Owner/Manager คืนทะเบียนเดิม"})[lookupState]
+                unavailable:"ระบบค้นหาไม่พร้อมใช้งาน กรุณากรอกเอง", disabled:"ปิดการค้นหา DBD ชั่วคราว กรุณากรอกชื่อและที่อยู่ด้วยตนเอง", existing:"มีทะเบียนเลขนี้แล้ว กรุณาเลือกรายการเดิม", archived:"พบทะเบียนที่ถูกลบ กรุณาให้ Owner/Manager คืนทะเบียนเดิม"})[lookupState]
               }</p> : null}
               <label className="sm:col-span-2 grid gap-1.5 text-sm font-bold text-slate-700">ที่อยู่ผู้เสียภาษี (บ้านเลขที่ / หมู่ / ถนน / อาคาร)
                 <input value={profileForm.address_line} onChange={(event) => setProfileForm({ ...profileForm, address_line: event.target.value })} className="h-11 rounded-lg border border-slate-300 px-3" />
