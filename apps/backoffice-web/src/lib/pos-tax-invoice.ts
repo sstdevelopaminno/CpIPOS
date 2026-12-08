@@ -116,7 +116,8 @@ async function loadThaiGeography(): Promise<GeographyRow[]> {
   if (cached && cached.expiresAt > Date.now()) return cached.rows;
   const response = await fetch(THAI_ADDRESS_DATA_URL, {
     headers: { Accept: "application/json", "User-Agent": "CpIPOS/1.0 tax-address-lookup" },
-    next: { revalidate: 86400 }
+    next: { revalidate: 86400 },
+    signal: AbortSignal.timeout(6000)
   });
   if (!response.ok) throw new Error(`thai_address_source_unavailable:${response.status}`);
   const rows = (await response.json().catch(() => null)) as GeographyRow[] | null;
@@ -153,6 +154,28 @@ export async function lookupThaiAddressByPostalCode(postalCodeInput: unknown): P
   return options.sort((a, b) =>
     `${a.province}${a.district}${a.subdistrict}`.localeCompare(`${b.province}${b.district}${b.subdistrict}`, "th")
   );
+}
+
+// Resolve a registered office area to a postal code only when the dataset
+// identifies exactly one complete address. Never guess an ambiguous postcode.
+export async function lookupThaiAddressByArea(area: { subdistrict: string; district: string; province: string }): Promise<ThaiAddressOption | null> {
+  const clean = (value: string) => value.trim().replace(/^(?:แขวง|ตำบล|เขต|อำเภอ|จังหวัด)\s*/, "");
+  if (!area.subdistrict || !area.district || !area.province) return null;
+  const rows = await loadThaiGeography();
+  const matches = new Map<string, ThaiAddressOption>();
+  for (const row of rows) {
+    const subdistrict = String(row.subdistrictNameTh ?? "").trim();
+    const district = String(row.districtNameTh ?? "").trim();
+    const province = String(row.provinceNameTh ?? "").trim();
+    const postal_code = String(row.postalCode ?? "");
+    if (!/^\d{5}$/.test(postal_code) || !subdistrict || !district || !province ||
+        clean(subdistrict) !== clean(area.subdistrict) || clean(district) !== clean(area.district) ||
+        clean(province) !== clean(area.province)) continue;
+    const option = { postal_code, subdistrict, district, province,
+      subdistrict_code: String(row.subdistrictCode ?? ""), district_code: String(row.districtCode ?? ""), province_code: String(row.provinceCode ?? "") };
+    matches.set([postal_code, subdistrict, district, province].join("|"), option);
+  }
+  return matches.size === 1 ? [...matches.values()][0] : null;
 }
 
 export async function assertThaiAddressOption(input: {
@@ -255,7 +278,9 @@ export function buildTaxInvoicePrintHtml(args: {
   tax: TaxInvoiceTaxSnapshot;
 }) {
   const width = args.paperWidthMm === 80 ? 80 : 58;
-  const printable = width === 80 ? 72 : 50;
+  // Match conservative thermal-safe widths used by the existing receipt layout.
+  // Center inside the actual viewport, not a fixed nominal paper-wide body.
+  const printable = width === 80 ? 56 : 45;
   const fontSize = width === 80 ? 11.5 : 10.5;
   const itemRows = args.items
     .map(
@@ -276,7 +301,7 @@ export function buildTaxInvoicePrintHtml(args: {
     timeStyle: "short"
   }).format(new Date(args.issuedAt));
   return `<!doctype html><html lang="th"><head><meta charset="utf-8"><title>${escapeHtml(args.invoiceNo)}</title><style>
-@page{size:${width}mm auto;margin:0}html,body{margin:0;padding:0;width:${width}mm;background:#fff;color:#000;font-family:"Noto Sans Thai",Tahoma,"Segoe UI",sans-serif}.doc{width:${printable}mm;margin:0 auto;padding:2mm 0 3mm;font-size:${fontSize}px;line-height:1.32}.center{text-align:center}.right{text-align:right}.title{font-size:${width === 80 ? 18 : 16}px;font-weight:900}.bold{font-weight:900}.muted{color:#222}.line{border-top:1px dashed #000;margin:1.7mm 0}.meta{display:flex;justify-content:space-between;gap:2mm}.box{border:1px solid #000;border-radius:1mm;padding:1.5mm;margin:1.5mm 0}.box div{margin:.5mm 0}table{width:100%;border-collapse:collapse}td{padding:1mm 0;vertical-align:top;border-bottom:1px dotted #aaa}.sum{display:flex;justify-content:space-between;gap:2mm;margin:.8mm 0}.grand{font-size:${width === 80 ? 15 : 13}px}.warning{border:1px solid #000;padding:1mm;margin-top:1mm;font-weight:700}</style></head><body><main class="doc">
+@page{size:${width}mm auto;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;max-width:${width}mm;background:#fff;color:#000;font-family:"Noto Sans Thai",Tahoma,"Segoe UI",sans-serif}.doc{width:100%;max-width:${printable}mm;margin:0 auto;padding:2mm .8mm 3mm;font-size:${fontSize}px;line-height:1.32;overflow-wrap:anywhere;word-break:normal}.center{text-align:center}.right{text-align:right}.title{font-size:${width === 80 ? 18 : 16}px;font-weight:900}.bold{font-weight:900}.muted{color:#222}.line{border-top:1px dashed #000;margin:1.7mm 0}.meta,.sum{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,45%);gap:1mm;align-items:start}.meta>b,.sum>b{text-align:right;min-width:0;overflow-wrap:anywhere}.meta>span,.sum>span{min-width:0;overflow-wrap:anywhere}.box{border:1px solid #000;border-radius:1mm;padding:1mm;margin:1.5mm 0}.box div{margin:.5mm 0}table{width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse}td{padding:1mm 0;vertical-align:top;border-bottom:1px dotted #aaa;overflow-wrap:anywhere}td.right{width:40%;padding-left:.5mm}.sum{margin:.8mm 0}.grand{font-size:${width === 80 ? 15 : 13}px}.warning{border:1px solid #000;padding:1mm;margin-top:1mm;font-weight:700}</style></head><body><main class="doc">
 <div class="center title">ใบกำกับภาษี</div><div class="center bold">TAX INVOICE</div><div class="center">เลขที่ ${escapeHtml(args.invoiceNo)}</div>
 <div class="line"></div><div class="center bold">${escapeHtml(args.seller.display_name)}</div><div class="center">เลขผู้เสียภาษี ${escapeHtml(args.seller.tax_id)}</div>${args.seller.branch_no ? `<div class="center">สาขา ${escapeHtml(args.seller.branch_no)}</div>` : ""}<div class="center">${escapeHtml(args.seller.address)}</div>${args.seller.phone ? `<div class="center">โทร. ${escapeHtml(args.seller.phone)}</div>` : ""}
 <div class="line"></div><div class="box"><div class="bold">ผู้ซื้อ / ผู้รับใบกำกับภาษี</div><div>${escapeHtml(entityTypeLabel(args.buyer.entity_type))}: <b>${escapeHtml(args.buyer.display_name)}</b></div><div>เลขผู้เสียภาษี: ${escapeHtml(args.buyer.tax_id)}</div><div>${escapeHtml(buyerAddress)}</div></div>
