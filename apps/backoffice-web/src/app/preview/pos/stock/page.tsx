@@ -39,6 +39,7 @@ const FALLBACK_INGREDIENT_PREFIX = "STOCK:";
 const POS_ALLOW_NEGATIVE_STOCK_COOKIE = "pos_allow_negative_stock";
 
 type ProductRow = {
+  sell_unit?: string | null;
   id: string;
   sku: string | null;
   name: string;
@@ -313,7 +314,7 @@ export default async function PosStockPage({
     const queryActiveProducts = () =>
       supabase
         .from("products")
-        .select("id,sku,name,category,price,is_active,updated_at,stock_deduction_mode,metadata", { count: "exact" })
+        .select("id,sku,name,category,price,is_active,updated_at,stock_deduction_mode,metadata,sell_unit", { count: "exact" })
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", selectedBranchId)
         .eq("is_active", true)
