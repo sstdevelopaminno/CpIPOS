@@ -1,6 +1,6 @@
 -- SOURCE CANDIDATE ONLY. Install only after isolated PostgreSQL and privilege review.
 -- No changes to inventory amounts, stock mappings, or legacy RPC signatures.
-begin;
+-- Run inside a single transaction (CI fixture rolls back).
 set local lock_timeout='3s';
 create table public.rw_product_units_v1 (
  tenant_id uuid not null references public.tenants(id),
@@ -112,4 +112,48 @@ end $import$;
 
 revoke all on function public.rw_product_unit_allowed_v1(uuid,uuid,text),public.rw_product_units_manage_v1(uuid,uuid,uuid,text,text,text),public.rw_catalog_save_with_unit_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean,text),public.rw_bulk_catalog_save_with_unit_v1(uuid,uuid,uuid,jsonb),public.rw_catalog_batch_import_with_unit_v1(uuid,uuid,uuid,text,jsonb) from public,anon,authenticated,service_role;
 grant execute on function public.rw_product_unit_allowed_v1(uuid,uuid,text),public.rw_product_units_manage_v1(uuid,uuid,uuid,text,text,text),public.rw_catalog_save_with_unit_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean,text),public.rw_bulk_catalog_save_with_unit_v1(uuid,uuid,uuid,jsonb),public.rw_catalog_batch_import_with_unit_v1(uuid,uuid,uuid,text,jsonb) to service_role;
-commit;
+
+-- Atomic tracked opening import: session-authorized owner/manager only.
+-- Never claim a PIN verification; the existing stock writer records the exact movement.
+create function public.rw_catalog_batch_import_opening_v1(t uuid,b uuid,a uuid,n text,rows jsonb)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $open$
+declare v public.rw_catalog_batches_v1%rowtype; result jsonb; ids uuid[]; x jsonb; i integer:=0; q numeric; c numeric; movement jsonb; catalog_rows jsonb;
+begin
+ if current_user<>'service_role' then raise exception 'RW_FORBIDDEN';end if;
+ perform public.rw_catalog_batch_scope_v1(t,b,a);
+ perform public.rw_require_live_actor_v1(t,b,a,false);
+ if not exists(select 1 from public.rw_live_branch_release where tenant_id=t and branch_id=b and stage='readiness' and catalog_enabled and branch_stock_adjustment_enabled) then raise exception 'RW_BRANCH_STOCK_NOT_ENABLED';end if;
+ if n is null or n !~ '^RWB-[0-9]{12}$' or rows is null or jsonb_typeof(rows)<>'array' or jsonb_array_length(rows) not between 1 and 50 then raise exception 'RW_BATCH_INVALID';end if;
+ select * into v from public.rw_catalog_batches_v1 where tenant_id=t and branch_id=b and batch_no=n for update;
+ if not found or v.kind<>'template' or v.created_by<>a then raise exception 'RW_BATCH_SCOPE';end if;
+ if v.import_result is not null then
+  if v.import_rows is distinct from rows then raise exception 'RW_BATCH_CONFLICT';end if;
+  return jsonb_build_object('batchNo',n,'products',v.import_result);
+ end if;
+ if not exists(select 1 from jsonb_array_elements(rows) e where e.value?'openingQuantity') then raise exception 'RW_INVALID_OPENING_STOCK';end if;
+ for x in select value from jsonb_array_elements(rows) loop
+  i:=i+1;
+  if jsonb_typeof(x)<>'object' then raise exception using message='RW_INVALID_OPENING_STOCK',detail=i::text;end if;
+  if x?'openingQuantity' or x?'openingUnitCost' then
+   if jsonb_typeof(x->'openingQuantity') is distinct from 'number' or jsonb_typeof(x->'openingUnitCost') is distinct from 'number' or jsonb_typeof(x->'sellUnit') is distinct from 'string' then raise exception using message='RW_INVALID_OPENING_STOCK',detail=i::text;end if;
+   q:=(x->>'openingQuantity')::numeric;c:=(x->>'openingUnitCost')::numeric;
+   if q<1 or q>999999999 or q<>trunc(q) or c<=0 or c>9999999999.99 or c<>round(c,2) then raise exception using message='RW_INVALID_OPENING_STOCK',detail=i::text;end if;
+  end if;
+ end loop;
+ select jsonb_agg(e.value-'openingQuantity'-'openingUnitCost' order by e.ordinality) into catalog_rows from jsonb_array_elements(rows) with ordinality e(value,ordinality);
+ result:=public.rw_bulk_catalog_save_with_unit_v1(t,b,a,catalog_rows);
+ select array_agg((e.value->>'id')::uuid order by e.ordinality) into ids from jsonb_array_elements(result) with ordinality e(value,ordinality);
+ if cardinality(ids) is distinct from jsonb_array_length(rows) or array_position(ids,null) is not null then raise exception 'RW_BATCH_RESULT';end if;
+ i:=0;
+ for x in select value from jsonb_array_elements(rows) loop
+  i:=i+1;
+  if x?'openingQuantity' then
+   movement:=public.rw_live_branch_stock_adjust_v1(t,b,ids[i],a,gen_random_uuid(),a,'opening_balance',(x->>'openingQuantity')::integer,(x->>'openingUnitCost')::numeric,'SESSION_AUTHORIZED_CSV_OPENING_BALANCE','catalog-template:'||n||':row:'||i::text);
+   result:=jsonb_set(result,array[(i-1)::text,'openingMovement'],movement,true);
+  end if;
+ end loop;
+ update public.rw_catalog_batches_v1 set product_ids=ids,import_rows=rows,import_result=result,imported_at=clock_timestamp() where id=v.id;
+ return jsonb_build_object('batchNo',n,'products',result);
+end $open$;
+revoke all on function public.rw_catalog_batch_import_opening_v1(uuid,uuid,uuid,text,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.rw_catalog_batch_import_opening_v1(uuid,uuid,uuid,text,jsonb) to service_role;

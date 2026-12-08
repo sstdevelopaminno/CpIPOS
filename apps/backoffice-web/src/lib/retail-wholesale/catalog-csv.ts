@@ -48,7 +48,7 @@ function parseRecords(raw:string):string[][]{
  if(value||row.length||closed)endRow();
  return records;
 }
-export function parseCatalogCsvDocument(raw:string):{rows:RwBulkRow[];batchNo:string|null}{
+export function parseCatalogCsvDocument(raw:string,allowOpening=false):{rows:RwBulkRow[];batchNo:string|null}{
  const [header,...records]=parseRecords(raw);
  const tracked=header?.length===BATCH_HEADERS.length;
  const expected=tracked?BATCH_HEADERS:RW_CSV_HEADERS;
@@ -72,11 +72,14 @@ export function parseCatalogCsvDocument(raw:string):{rows:RwBulkRow[];batchNo:st
   const [sku,name,category,stock,cost,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended,status]=r.map((v,j)=>unprotect(v,j===0).trim());
   // Never interpret a count or cost snapshot as a stock movement or cost update.
   const stockCell=parseRwCsvStockCell(stock);
-  if(!stockCell||(stockCell.quantity!==null&&stockCell.quantity!==0)||(cost!==""&&!/^0(?:\.0+)?$/.test(cost)))return invalid("RW_CSV_STOCK_COST_READONLY");
+  if(!stockCell)return invalid("RW_CSV_STOCK_COST_READONLY");
+  const opening=stockCell.quantity!==null&&stockCell.quantity>0;
+  if(opening){if(!allowOpening)return invalid("RW_CSV_STOCK_COST_READONLY");if(!stockCell.unit||stockCell.quantity!>999999999||!/^\d{1,10}(?:\.\d{1,2})?$/.test(cost)||Number(cost)<=0)return invalid("RW_INVALID_OPENING_STOCK");}
+  else if(cost!==""&&!/^0(?:\.0+)?$/.test(cost))return invalid("RW_CSV_STOCK_COST_READONLY");
   if(status&&!["active","เปิดใช้งาน"].includes(status.toLowerCase()))return invalid("RW_CSV_STATUS_READONLY");
   const yes=["true","1","yes","แนะนำ","ใช่"],no=["false","0","no","ไม่แนะนำ","ไม่ใช่"];
   if(recommended&&![...yes,...no].includes(recommended.toLowerCase()))return invalid("RW_CSV_FORMAT");
-  return {skuMode:sku?"manual":"auto",sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended:yes.includes(recommended.toLowerCase()),...(stockCell.unit?{sellUnit:stockCell.unit}:{})};
+  return {skuMode:sku?"manual":"auto",sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended:yes.includes(recommended.toLowerCase()),...(stockCell.unit?{sellUnit:stockCell.unit}:{}),...(opening?{openingQuantity:stockCell.quantity!,openingUnitCost:cost}:{})};
  });
  return {rows:parsed,batchNo};
 }

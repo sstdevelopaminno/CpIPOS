@@ -25,6 +25,15 @@ describe("RW catalog CSV and print",()=>{
  });
 });
 
+describe("RW audited opening stock CSV",()=>{
+ it("requires explicit opening mode, unit and positive cost",()=>{
+  const source=catalogCsv([{...row,sell_unit:"ลัง",stock_on_hand_units:12,rw_cost:35}]);
+  expect(()=>parseCatalogCsvDocument(source)).toThrow("RW_CSV_STOCK_COST_READONLY");
+  expect(parseCatalogCsvDocument(source,true).rows[0]).toMatchObject({sellUnit:"ลัง",openingQuantity:12,openingUnitCost:"35"});
+  expect(()=>parseCatalogCsvDocument(catalogCsv([{...row,sell_unit:"ลัง",stock_on_hand_units:12}]),true)).toThrow("RW_INVALID_OPENING_STOCK");
+  expect(()=>parseCatalogCsvDocument(catalogCsv([{...row,stock_on_hand_units:12,rw_cost:35}]),true)).toThrow("RW_INVALID_OPENING_STOCK");
+ });
+});
 describe("RW stock unit report",()=>{
  it("exports actual stock and its stored unit without changing existing import fences",()=>{
   expect(catalogCsv([{...row,sell_unit:"กล่อง",stock_on_hand_units:89}])).toContain('"89 กล่อง"');
