@@ -53,3 +53,10 @@ export async function lookupCatalogMaster(branchId:string,batchNo:string,signal?
  if(batch.batchNo!==batchNo||batch.kind!=="template"||!Number.isSafeInteger(data.totalRows)||data.totalRows<0)throw Error("RW_BATCH_UNAVAILABLE");
  return {...batch,totalRows:data.totalRows};
 }
+
+/** Only a rollback from the scoped append writer is definitive for a restored request.
+ * Auth/gate failures, mismatched request IDs, malformed responses and 5xx are not proof of non-commit.
+ */
+export function isDefinitiveMasterAppendRejection(status:number,code:unknown):boolean{
+ return status===409&&(code==="RW_DUPLICATE_SKU"||code==="RW_DUPLICATE_NAME");
+}
