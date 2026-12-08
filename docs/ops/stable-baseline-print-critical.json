@@ -222,6 +222,10 @@
       "blob": "3e1c27d86a39b017c63f2b94760756192904ff07"
     },
     {
+      "path": "apps/backoffice-web/src/components/pos/rw-checkout-print-progress.tsx",
+      "blob": "aab19c2bfd6d1e0b00391b5868740991b0c5e40e"
+    },
+    {
       "path": "apps/backoffice-web/src/components/pos/table-qr-order-modal.tsx",
       "blob": "99ddfaea555927db0236ef55c3a5cd7914418639"
     },
