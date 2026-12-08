@@ -49,6 +49,13 @@ describe("RW master lookup feedback and bulk catalog layout",()=>{
   expect(source).toContain('if(!masterEnabled||locked||running.current||nextBranchId!==branchId)return;');
   expect(source).toContain('if(running.current||saveLocked||!enabled||branchId!==sessionBranchId||nextBranchId!==branchId)return;');
  });
+ it("validates the entire CSV before publishing its master identity and cumulative count",()=>{
+  const csv=source.slice(source.indexOf("async function loadCsv"),source.indexOf("async function save"));
+  expect(csv.indexOf("parseRwBulkCatalog({branchId,rows:parsed}")).toBeLessThan(csv.indexOf("await lookupCatalogMaster"));
+  expect(csv).toContain("selectedTotalRows=found.totalRows");
+  expect(csv).toContain("setBatchNo(selected);setTotalRows(selectedTotalRows);setOpenedMaster(masterEnabled&&selected?selected:null)");
+  expect(csv).not.toContain("setTotalRows(found.totalRows)");
+ });
  it("uses separate fixed-width stock and unit columns without changing opening quantity or unit value",()=>{
   expect(source).toContain('table-fixed');
   expect(source).toContain('t("สต๊อก","Stock"),t("หน่วย","Unit"),t("ต้นทุน","Cost")');
