@@ -111,7 +111,7 @@ close="update public.finance_accounting_periods set locked_at=clock_timestamp(),
 # Explicit rollback must leave neither a document nor a journal.
 "${PSQL[@]}" -c "begin;set local role service_role;$post;rollback"
 "${PSQL[@]}" <<'SQL'
-do $begin if exists(select 1 from public.finance_accounting_documents) or exists(select 1 from public.finance_accounting_journals) then raise exception 'RW_GL_ROLLBACK_EFFECT';end if;end$;
+do $$begin if exists(select 1 from public.finance_accounting_documents) or exists(select 1 from public.finance_accounting_journals) then raise exception 'RW_GL_ROLLBACK_EFFECT';end if;end$$;
 SQL
 # Close wins: the writer waits on the existing period row and must recheck it.
 PGAPPNAME=rw_gl_close_first "${PSQL[@]}" -c "begin;$close;select pg_sleep(2);commit" >"$tmp/gl-close-first" 2>&1 &
@@ -125,7 +125,7 @@ if wait "$second"; then cat "$tmp/gl-post-second";exit 1;fi
 second=""
 grep -q RW_OPENING_GL_PERIOD_REQUIRED "$tmp/gl-post-second"
 "${PSQL[@]}" <<'SQL'
-do $begin if exists(select 1 from public.finance_accounting_journals) or exists(select 1 from public.finance_accounting_documents) then raise exception 'RW_GL_CLOSED_EFFECT';end if;end$;
+do $$begin if exists(select 1 from public.finance_accounting_journals) or exists(select 1 from public.finance_accounting_documents) then raise exception 'RW_GL_CLOSED_EFFECT';end if;end$$;
 update public.finance_accounting_periods set locked_at=null,locked_by=null;
 SQL
 # Post wins: period closer waits, as does another identical posting request.
@@ -144,7 +144,7 @@ wait "$second";second=""
 wait "$third";third=""
 grep -q '"duplicate_request": true' "$tmp/gl-replay"
 "${PSQL[@]}" <<'SQL'
-do $begin
+do $$begin
  if (select count(*) from public.finance_accounting_documents)<>1
  or (select count(*) from public.finance_accounting_journals)<>1
  or (select count(*) from public.finance_accounting_journal_lines)<>2
@@ -154,7 +154,7 @@ do $begin
  or (select count(*) from public.stock_movements)<>1
  or not exists(select 1 from public.ingredients where id='00000000-0000-0000-0000-000000000052' and quantity_on_hand=8 and avg_unit_cost=2.50)
  then raise exception 'RW_GL_CONCURRENT_EFFECT';end if;
-end$;
+end$$;
 select 'RW OPENING GL CONCURRENT REPLAY / PERIOD BOTH ORDERINGS / ROLLBACK / STOCK CONSERVATION PASSED (DISPOSABLE)';
 SQL
 
