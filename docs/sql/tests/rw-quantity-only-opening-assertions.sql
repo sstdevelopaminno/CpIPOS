@@ -243,3 +243,5 @@ end $bulk$;
 reset role;
 select 'RW QUANTITY ONLY OPENING AND COST RESOLUTION CANDIDATE ASSERTIONS PASSED';
 select 'RW OPENING ACCOUNTING EVIDENCE / EXACT MINOR UNITS / NO FALSE GL CLOSURE PASSED';
+
+\ir rw-opening-gl-reconciliation-assertions.sql

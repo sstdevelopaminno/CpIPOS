@@ -16,3 +16,7 @@ Quantity-only opening establishes physical stock, not a purchase or accounting e
 ## Current reconciliation status
 
 The candidate returns exact minor-unit strings for known and complete recorded opening values. It always returns opening_gl_reconciled=false because the canonical GL linkage is not implemented. Empty or partially valued ledgers must never appear financially closed. The existing opening_valuation_complete signal refers only to recorded openings, not all intended stock or canonical GL.
+
+## Disposable canonical journal matcher
+
+A read-only candidate checks an individual recorded opening against a dedicated canonical document and journal with exact approved account IDs, opening/resolution IDs, cutover date, evidence reference, prior amount and signed delta. Its synthetic fixture uses the Finance V2 tables. A match is not independent verification of the supplied prior GL baseline, and does not authorize posting, release sales quarantine or set branch accounting closure. Zero-difference evidence and the canonical writer remain open.
