@@ -26,6 +26,7 @@ internal sealed class NativePosForm : Form
     private bool _checkoutInProgress;
     private bool _loginInProgress;
     private NativeCheckoutScope? _catalogScope;
+    private NativeCheckoutScope? _cartScope;
     private System.Windows.Forms.Timer? _heartbeatTimer;
 
     public NativePosForm(RuntimeOptions options, LocalPrintBridge bridge)
@@ -206,6 +207,8 @@ internal sealed class NativePosForm : Form
     {
         if (_checkoutInProgress || _loginInProgress) return;
         if (!_serverValidatedSession || _catalogScope is null) { SetStatus("Verify the online catalog and session before adding products."); return; }
+        if (_cartItems.Count == 0) _cartScope = _catalogScope;
+        if (_cartScope != _catalogScope) { SetStatus("Cart belongs to another session or shift; reconcile before continuing."); return; }
         _cartItems.TryGetValue(product.Id, out var current);
         _cartItems[product.Id] = (product.Name, product.Price, current.Qty + 1);
         RenderCart();
@@ -239,7 +242,7 @@ internal sealed class NativePosForm : Form
             if (_offlineStore.HasUnresolvedCheckout() || _offlineStore.LoadPendingOrders().Count > 0)
                 throw new InvalidOperationException("Unresolved checkout evidence exists. Reconcile with an authorized operator; do not collect cash again.");
             var scope = await _api.CurrentCheckoutScopeAsync();
-            if (scope != _catalogScope || !Guid.TryParse(scope.ShiftId, out _)) throw new InvalidOperationException("Session, shift or catalog scope changed. Reconcile the cart before checkout.");
+            if (scope != _catalogScope || scope != _cartScope || !Guid.TryParse(scope.ShiftId, out _)) throw new InvalidOperationException("Session, shift or catalog scope changed. Reconcile the cart before checkout.");
             var cart = _cartItems.ToDictionary(x => x.Key, x => x.Value.Qty);
             var items = _cartItems.Select(x => new NativePosOfflineOrderItem(x.Key, x.Value.Name, x.Value.Qty, x.Value.Price)).ToList();
             var intent = new NativeCheckoutIntent(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, scope, items, "prepared");
@@ -251,6 +254,9 @@ internal sealed class NativePosForm : Form
                     throw new InvalidOperationException("Order response is incomplete; reconcile before payment.");
                 intent = intent with { State = "order_observed", CloudOrderId = order.Id, Amount = order.Total };
                 _offlineStore.SaveCheckoutIntent(intent);
+                // A server repricing/tax discrepancy requires explicit operator review, not silent cash collection.
+                if (order.Total != items.Sum(item => item.UnitPrice * item.Quantity))
+                    throw new InvalidOperationException("Server total differs from the displayed cart.");
                 if (await _api.CurrentCheckoutScopeAsync() != scope)
                     throw new InvalidOperationException("Session changed before payment.");
                 intent = intent with { State = "payment_dispatched" };
@@ -258,6 +264,7 @@ internal sealed class NativePosForm : Form
                 await _api.PayCashAsync(order.Id, order.Total, "windows-intent-payment:" + intent.Id);
                 _offlineStore.SaveCheckoutIntent(intent with { State = "paid_observed" });
                 _cartItems.Clear();
+                _cartScope = null;
                 RenderCart();
                 RenderOfflineQueue();
                 SetStatus($"Paid {order.OrderNo}");
@@ -541,11 +548,13 @@ internal sealed class NativePosOfflineStore
     public int CountUnresolvedCheckouts()
     {
         if (!Directory.Exists(IntentsDir)) return 0;
+        if (Directory.EnumerateFiles(IntentsDir, "*.tmp").Any()) throw new InvalidDataException("Interrupted checkout evidence update requires review.");
         return Directory.EnumerateFiles(IntentsDir, "*.json").Count(path =>
         {
             var intent = JsonSerializer.Deserialize<NativeCheckoutIntent>(File.ReadAllText(path))
                 ?? throw new InvalidDataException("Checkout evidence is unreadable.");
-            if (intent.Id + ".json" != Path.GetFileName(path)) throw new InvalidDataException("Checkout identity mismatch.");
+            if (intent.Id + ".json" != Path.GetFileName(path) || intent.Scope is null || intent.Items is null || intent.Items.Count == 0) throw new InvalidDataException("Checkout identity mismatch.");
+            if (intent.State == "paid_observed" && (!Guid.TryParse(intent.CloudOrderId, out _) || intent.Amount is null or <= 0)) throw new InvalidDataException("Paid evidence is incomplete.");
             return intent.State != "paid_observed";
         });
     }
