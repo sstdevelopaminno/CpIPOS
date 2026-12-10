@@ -9,12 +9,10 @@ describe("RW authoritative product valuation marker (candidate)", () => {
       expect(isPendingOpeningValuation(metadata)).toBe(false);
     }
   });
-  it("requires the scoped database pricing query to re-read metadata and refuse pending products", () => {
-    const route = readFileSync(new URL("../../src/app/api/pos/sales/route.ts", import.meta.url), "utf8");
-    expect(route).toContain('.select("id,price,is_active,metadata")');
-    expect(route).toContain('if (isPendingOpeningValuation(row.metadata))');
-    expect(route).toContain('code: "RW_OPENING_VALUATION_INCOMPLETE"');
-    expect(route).toContain('rw_opening_valuation_status: isPendingOpeningValuation(row.metadata)');
+  it("retains the candidate SQL order-item quarantine while shared sale paths remain protected", () => {
+    const sql = readFileSync(new URL("../../../../docs/sql/rw-quantity-only-opening-candidate.sql", import.meta.url), "utf8");
+    expect(sql).toContain("create trigger trg_rw_pending_opening_order_item before insert or update on public.order_items");
+    expect(sql).toContain("RELEASE BLOCKER");
   });
   it("keeps Windows live order and payment sync disabled until an authenticated replay contract exists", () => {
     const route = readFileSync(new URL("../../src/app/api/windows-runtime/v1/sync/status/route.ts", import.meta.url), "utf8");

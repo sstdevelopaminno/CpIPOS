@@ -15,7 +15,6 @@ import {
 import { fail, ok } from "@/lib/http";
 import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
 import { getProductSpecialPrice, isProductRecommended } from "@/lib/pos/product-metadata";
-import { isPendingOpeningValuation } from "@/lib/retail-wholesale/opening-valuation-guard";
 import { POS_GUARDS } from "@/lib/pos-resilience";
 import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-list-service";
 import { dispatchOrderToKitchen, queueMissingKitchenPrintJobsForOrder } from "@/lib/services/kitchen-routing-service";
@@ -385,7 +384,7 @@ async function resolveOrderPricing(args: {
   const productIds = [...new Set(normalizedItems.map((item) => item.product_id))];
   const { data: productRows, error: productError } = await supabase
     .from("products")
-    .select("id,price,is_active,metadata")
+    .select("id,price,is_active")
     .eq("tenant_id", auth.tenantId!)
     .eq("branch_id", auth.branchId!)
     .in("id", productIds);
@@ -395,9 +394,6 @@ async function resolveOrderPricing(args: {
 
   const productMap = new Map<string, { price: number; is_active: boolean }>();
   for (const row of productRows ?? []) {
-    if (isPendingOpeningValuation(row.metadata)) {
-      return { ok: false, code: "RW_OPENING_VALUATION_INCOMPLETE", status: 409, message: "Opening stock cost must be resolved before sale." };
-    }
     productMap.set(String(row.id), { price: Number(row.price), is_active: Boolean(row.is_active) });
   }
   for (const productId of productIds) {
@@ -1032,7 +1028,6 @@ export async function GET(request: Request) {
         name: String(row.name ?? ""),
         category: String(row.category ?? ""),
         price: Number(row.price ?? 0),
-        rw_opening_valuation_status: isPendingOpeningValuation(row.metadata) ? "pending_cost" : "not_pending",
         special_price: getProductSpecialPrice(row.metadata),
         is_recommended: isProductRecommended(row.metadata),
         is_active: Boolean(row.is_active),
