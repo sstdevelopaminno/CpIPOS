@@ -17,18 +17,18 @@ async function context(){
   RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED,RW_CATALOG_ENABLED:process.env.RW_CATALOG_ENABLED,
   RW_LIVE_BRANCH_STOCK_ENABLED:process.env.RW_LIVE_BRANCH_STOCK_ENABLED,RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED:process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED,RATE_LIMIT_BACKEND:process.env.RATE_LIMIT_BACKEND,
   rateLimitConfigured:!!(process.env.UPSTASH_REDIS_REST_URL?.trim()&&process.env.UPSTASH_REDIS_REST_TOKEN?.trim())
- }))return {error:disabled()} as const;
+ }))return {allowed:false,error:disabled()} as const;
  const a=await getPosApiAuthContext({requiredPermissions:["inventory:view"]});
- if(!a.tenantId||!a.branchId||!a.userId||!["owner","manager"].includes(a.branchRole??"")||await getCustomPosStockUiMode(a.tenantId,{strictWrite:true})!=="retail_wholesale")return {error:deny()} as const;
+ if(!a.tenantId||!a.branchId||!a.userId||!["owner","manager"].includes(a.branchRole??"")||await getCustomPosStockUiMode(a.tenantId,{strictWrite:true})!=="retail_wholesale")return {allowed:false,error:deny()} as const;
  await requirePosApiFeature(a,"stock_management");
  const db=getPrimarySupabaseServiceClient(),common={p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId};
  const actor=await db.rpc("rw_require_live_actor_v1",{...common,p_owner:false});
- if(actor.error)return {error:deny()} as const;
+ if(actor.error)return {allowed:false,error:deny()} as const;
  const gate=await db.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled,quantity_only_opening_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
- if(gate.error||!rwBranchStockReleaseAllowed(gate.data)||gate.data?.quantity_only_opening_enabled!==true)return {error:disabled()} as const;
- return {db,common} as const;
+ if(gate.error||!rwBranchStockReleaseAllowed(gate.data)||gate.data?.quantity_only_opening_enabled!==true)return {allowed:false,error:disabled()} as const;
+ return {allowed:true,db,common} as const;
 }
-type Scope=Exclude<Awaited<ReturnType<typeof context>>,{error:Response}>;
+type Scope=Extract<Awaited<ReturnType<typeof context>>,{allowed:true}>;
 async function product(s:Scope,id:string){
  return s.db.from("products").select("id,sku,name,sell_unit,metadata,updated_at")
  .eq("tenant_id",s.common.p_tenant).eq("branch_id",s.common.p_branch).eq("id",id)
@@ -45,7 +45,7 @@ function rpcError(message:string|undefined){
 }
 export async function GET(req:Request){
  try{
-  const scope=await context();if("error" in scope&&scope.error)return scope.error;
+  const scope=await context();if(!scope.allowed)return scope.error;
   const id=new URL(req.url).searchParams.get("productId");
   if(!isRwOpeningProductId(id))return nc(fail("RW_INVALID_QUANTITY_ONLY_COMMAND","Invalid product.",422));
   const item=await product(scope,id);
@@ -64,7 +64,7 @@ export async function GET(req:Request){
 export async function POST(req:Request){
  try{
   if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return nc(fail("RW_ORIGIN_FORBIDDEN","Same-origin JSON required.",403));
-  const scope=await context();if("error" in scope&&scope.error)return scope.error;
+  const scope=await context();if(!scope.allowed)return scope.error;
   let c;try{const raw=await req.text();if(raw.length>8192)throw Error();c=parseRwQuantityOnlyCommand(JSON.parse(raw));}catch{return nc(fail("RW_INVALID_QUANTITY_ONLY_COMMAND","Invalid opening recovery.",422));}
   const {common,db}=scope;
   if(c.branchId!==common.p_branch)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session.",403));
