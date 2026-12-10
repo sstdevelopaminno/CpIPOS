@@ -6,6 +6,7 @@ create table if not exists public.audit_logs(
  metadata jsonb not null default '{}'::jsonb,before_data jsonb not null default '{}'::jsonb,after_data jsonb not null default '{}'::jsonb
 );
 grant select,insert on public.audit_logs to service_role;
+alter table public.products add column if not exists sell_unit text not null default 'unit';
 -- Synthetic product and separate-tenant product; never use customer records.
 insert into public.products(id,tenant_id,branch_id,sku,stock_deduction_mode) values
  ('00000000-0000-0000-0000-000000000043','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','PENDING','recipe_deduction'),
@@ -88,4 +89,39 @@ do $quarantine$begin
  begin update public.ingredients set quantity_on_hand=0 where id='00000000-0000-0000-0000-000000000053';raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
 end $quarantine$;
 reset role;
-select 'RW QUANTITY ONLY OPENING CANDIDATE ASSERTIONS PASSED';
+-- Restore gate in fixture only; cost must be positive, scoped, evidenced and idempotent.
+update public.rw_live_branch_release set quantity_only_opening_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001';
+set local role service_role;
+do $cost$
+declare
+ t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
+ a uuid:='00000000-0000-0000-0000-000000000031'; staff uuid:='00000000-0000-0000-0000-000000000032';
+ p uuid:='00000000-0000-0000-0000-000000000043'; i uuid:='00000000-0000-0000-0000-000000000053';
+ v timestamptz; fresh timestamptz; req uuid:=gen_random_uuid(); res jsonb; retry jsonb;
+begin
+ if has_function_privilege('authenticated','public.rw_quantity_only_resolve_cost_v1(uuid,uuid,uuid,uuid,uuid,timestamptz,numeric,text)','EXECUTE')
+ or has_function_privilege('anon','public.rw_quantity_only_resolve_cost_v1(uuid,uuid,uuid,uuid,uuid,timestamptz,numeric,text)','EXECUTE')
+ or has_table_privilege('authenticated','public.rw_quantity_only_resolutions_v1','SELECT')
+ or has_table_privilege('service_role','public.rw_quantity_only_resolutions_v1','DELETE')
+ or has_table_privilege('service_role','public.rw_quantity_only_resolutions_v1','UPDATE')
+ then raise exception 'RW_COST_PRIVILEGE';end if;
+ select updated_at into v from public.products where id=p;
+ begin perform public.rw_quantity_only_resolve_cost_v1(t,b,p,staff,gen_random_uuid(),v,2.50,'fixture:invoice');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ begin perform public.rw_quantity_only_resolve_cost_v1(t,b,p,a,gen_random_uuid(),v,0,'fixture:invoice');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_QUANTITY_ONLY_COST' then raise;end if;end;
+ begin perform public.rw_quantity_only_resolve_cost_v1(t,b,'00000000-0000-0000-0000-000000000044',a,gen_random_uuid(),v,2.50,'fixture:invoice');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_STOCK_PRODUCT_NOT_FOUND' then raise;end if;end;
+ res:=public.rw_quantity_only_resolve_cost_v1(t,b,p,a,req,v,2.50,'fixture:invoice');
+ if res->>'valuation_status'<>'valued' or (res->>'quantity_after')::numeric<>8 or (res->>'value_after')::numeric<>20
+ or not exists(select 1 from public.ingredients where id=i and quantity_on_hand=8 and avg_unit_cost=2.50)
+ or (select count(*) from public.stock_movements where ingredient_id=i)<>1
+ or (select count(*) from public.audit_logs where target_id=p and action='rw_quantity_only_cost_resolution')<>1
+ then raise exception 'RW_COST_RESOLUTION';end if;
+ retry:=public.rw_quantity_only_resolve_cost_v1(t,b,p,a,req,v,2.50,'fixture:invoice');
+ if retry->>'duplicate_request'<>'true' or retry->>'movement_id'<>res->>'movement_id' then raise exception 'RW_COST_REPLAY';end if;
+ select updated_at into fresh from public.products where id=p;
+ begin perform public.rw_quantity_only_resolve_cost_v1(t,b,p,a,gen_random_uuid(),fresh,3,'fixture:invoice');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_NOT_PENDING' then raise;end if;end;
+ -- A resolved item is released from quarantine; existing adjustment rules still apply.
+ perform public.rw_live_branch_stock_adjust_v1(t,b,p,a,gen_random_uuid(),a,'count_adjustment',1,null,'fixture count','fixture:resolved');
+ if not exists(select 1 from public.ingredients where id=i and quantity_on_hand=9 and avg_unit_cost=2.50) then raise exception 'RW_COST_RELEASE';end if;
+end $cost$;
+reset role;
+select 'RW QUANTITY ONLY OPENING AND COST RESOLUTION CANDIDATE ASSERTIONS PASSED';
