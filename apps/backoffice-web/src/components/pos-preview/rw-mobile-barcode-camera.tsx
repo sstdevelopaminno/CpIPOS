@@ -28,9 +28,7 @@ export function RwMobileBarcodeCamera({th,disabled,onScan}:{th:boolean;disabled:
     if(Ctor){try{detector=new Ctor({formats:["ean_13","ean_8","upc_a","upc_e","code_128","code_39","itf","qr_code"]});}catch{/* native format support differs; use fallback */}}
     let fallback:((source:HTMLVideoElement)=>string[])|undefined;
     const loadFallback=async()=>{
-     const z=await import("@zxing/library");
-     const reader=new z.MultiFormatReader();
-     reader.setHints(new Map([[z.DecodeHintType.POSSIBLE_FORMATS,[z.BarcodeFormat.EAN_13,z.BarcodeFormat.EAN_8,z.BarcodeFormat.UPC_A,z.BarcodeFormat.UPC_E,z.BarcodeFormat.CODE_128,z.BarcodeFormat.CODE_39,z.BarcodeFormat.ITF,z.BarcodeFormat.QR_CODE]]]));
+     const {decodeBarcodeFrame}=await import("@/lib/retail-wholesale/barcode-frame-decoder");
      const canvas=document.createElement("canvas");
      const ctx=canvas.getContext("2d",{willReadFrequently:true});
      if(!ctx)throw Error("canvas unavailable");
@@ -40,11 +38,7 @@ export function RwMobileBarcodeCamera({th,disabled,onScan}:{th:boolean;disabled:
       canvas.height=Math.max(1,Math.round(source.videoHeight*scale));
       ctx.drawImage(source,0,0,canvas.width,canvas.height);
       const rgba=ctx.getImageData(0,0,canvas.width,canvas.height).data;
-      const gray=new Uint8ClampedArray(canvas.width*canvas.height);
-      for(let p=0,j=0;p<gray.length;p++,j+=4)gray[p]=(rgba[j]+2*rgba[j+1]+rgba[j+2])>>2;
-      try{return [reader.decodeWithState(new z.BinaryBitmap(new z.HybridBinarizer(new z.RGBLuminanceSource(gray,canvas.width,canvas.height)))).getText()];}
-      catch(e){if(e instanceof z.NotFoundException||e instanceof z.ChecksumException||e instanceof z.FormatException)return [];throw e;}
-      finally{reader.reset();}
+      return decodeBarcodeFrame(rgba,canvas.width,canvas.height);
      };
     };
     let prior="";
