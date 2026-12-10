@@ -24,7 +24,7 @@ jobs:
           test "$(git hash-object pnpm-lock.yaml)" = "22fa277e93d4512b258145fae10db118e496ea51"
           corepack enable
           cat >> pnpm-workspace.yaml <<'YAML'
-            "minimatch@>=7.0.0 <11.0.8": "11.0.8"
+            "minimatch@>=7.0.0 <11.0.10": "11.0.10"
             "glob@13.0.7": "14.0.6"
             "terser@5.46.0": "5.51.3"
             "fast-xml-parser@5.7.3": "5.12.1"
