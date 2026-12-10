@@ -113,6 +113,20 @@ reset role;
 do $recipe$begin
  begin delete from public.recipes where product_id='00000000-0000-0000-0000-000000000043';raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
 end $recipe$;
+-- A mismatched supplied scope must not bypass quarantine on either referenced row.
+-- These sequential assertions do not prove inter-session locking.
+do $actual_scope$
+declare foreign_t uuid:='00000000-0000-0000-0000-000000000002'; foreign_b uuid:='00000000-0000-0000-0000-000000000012';
+ pending_p uuid:='00000000-0000-0000-0000-000000000043'; pending_i uuid:='00000000-0000-0000-0000-000000000053';
+ foreign_p uuid:='00000000-0000-0000-0000-000000000044'; foreign_i uuid:='00000000-0000-0000-0000-000000000054';
+begin
+ begin insert into public.recipes(tenant_id,branch_id,product_id,ingredient_id,quantity_per_item)
+ values(foreign_t,foreign_b,pending_p,foreign_i,1);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin update public.recipes set ingredient_id=pending_i where product_id=foreign_p;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,created_by)
+ values(foreign_t,foreign_b,pending_i,'purchase',1,'fixture mismatched scope','00000000-0000-0000-0000-000000000031');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ if not exists(select 1 from public.recipes where product_id=foreign_p and ingredient_id=foreign_i) then raise exception 'RW_FOREIGN_RECIPE_CHANGED';end if;
+end $actual_scope$;
 -- The quarantine remains effective when rollout is switched off.
 update public.rw_live_branch_release set quantity_only_opening_enabled=false where tenant_id='00000000-0000-0000-0000-000000000001';
 set local role service_role;

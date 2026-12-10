@@ -376,23 +376,31 @@ create trigger trg_rw_pending_opening_product before update or delete on public.
 
 create function app.rw_guard_pending_opening_recipe_v1() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public as $guard$
+declare v_products uuid[]:=array[]::uuid[]; v_ingredients uuid[]:=array[]::uuid[];
 begin
+ -- Lock the actual referenced rows, not caller-supplied recipe scope.
+ -- For updates, lock both sides in deterministic product-then-ingredient order.
  if tg_op<>'INSERT' then
-  if exists(select 1 from public.rw_live_branch_release where tenant_id=old.tenant_id
-     and branch_id=old.branch_id and quantity_only_opening_enabled) then
-   perform 1 from public.products where id=old.product_id for share;
-   perform 1 from public.ingredients where id=old.ingredient_id for share;
-  end if;
+  v_products:=array_append(v_products,old.product_id);
+  v_ingredients:=array_append(v_ingredients,old.ingredient_id);
+ end if;
+ if tg_op<>'DELETE' then
+  v_products:=array_append(v_products,new.product_id);
+  v_ingredients:=array_append(v_ingredients,new.ingredient_id);
+ end if;
+ perform 1 from public.products p where p.id=any(v_products)
+  and exists(select 1 from public.rw_live_branch_release r where r.tenant_id=p.tenant_id
+   and r.branch_id=p.branch_id and r.quantity_only_opening_enabled)
+  order by p.id for share of p;
+ perform 1 from public.ingredients i where i.id=any(v_ingredients)
+  and exists(select 1 from public.rw_live_branch_release r where r.tenant_id=i.tenant_id
+   and r.branch_id=i.branch_id and r.quantity_only_opening_enabled)
+  order by i.id for share of i;
+ if tg_op<>'INSERT' then
   if exists(select 1 from public.rw_quantity_only_openings_v1 o where (o.product_id=old.product_id or o.ingredient_id=old.ingredient_id) and not exists(select 1 from public.rw_quantity_only_resolutions_v1 z where z.product_id=o.product_id and z.ingredient_id=o.ingredient_id and z.tenant_id=o.tenant_id and z.branch_id=o.branch_id))
    then raise exception 'RW_OPENING_COST_PENDING';end if;
  end if;
  if tg_op<>'DELETE' then
-  -- Serialize against the opening operation for an enrolled branch.
-  if exists(select 1 from public.rw_live_branch_release where tenant_id=new.tenant_id
-     and branch_id=new.branch_id and quantity_only_opening_enabled) then
-   perform 1 from public.products where id=new.product_id for share;
-   perform 1 from public.ingredients where id=new.ingredient_id for share;
-  end if;
   if exists(select 1 from public.rw_quantity_only_openings_v1 o where (o.product_id=new.product_id or o.ingredient_id=new.ingredient_id) and not exists(select 1 from public.rw_quantity_only_resolutions_v1 z where z.product_id=o.product_id and z.ingredient_id=o.ingredient_id and z.tenant_id=o.tenant_id and z.branch_id=o.branch_id))
    then raise exception 'RW_OPENING_COST_PENDING';end if;
   return new;
@@ -426,21 +434,21 @@ create trigger trg_rw_pending_opening_order_item before insert or update on publ
 -- after verified resolution; all unrelated movements keep their existing behavior.
 create function app.rw_guard_pending_opening_movement_v1() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public as $guard$
+declare v_ingredients uuid[]:=array[]::uuid[];
 begin
+ -- Lock old and new actual ingredient scope, independent of supplied movement scope.
+ if tg_op<>'INSERT' then v_ingredients:=array_append(v_ingredients,old.ingredient_id);end if;
+ if tg_op<>'DELETE' then v_ingredients:=array_append(v_ingredients,new.ingredient_id);end if;
+ perform 1 from public.ingredients i where i.id=any(v_ingredients)
+  and exists(select 1 from public.rw_live_branch_release r where r.tenant_id=i.tenant_id
+   and r.branch_id=i.branch_id and r.quantity_only_opening_enabled)
+  order by i.id for share of i;
  if tg_op in ('UPDATE','DELETE') then
-  if exists(select 1 from public.rw_live_branch_release where tenant_id=old.tenant_id
-      and branch_id=old.branch_id and quantity_only_opening_enabled) then
-   perform 1 from public.ingredients where id=old.ingredient_id for share;
-  end if;
   if exists(select 1 from public.rw_quantity_only_openings_v1 o where (o.ingredient_id=old.ingredient_id) and not exists(select 1 from public.rw_quantity_only_resolutions_v1 z where z.product_id=o.product_id and z.ingredient_id=o.ingredient_id and z.tenant_id=o.tenant_id and z.branch_id=o.branch_id)) then
    raise exception 'RW_OPENING_COST_PENDING';
   end if;
  end if;
  if tg_op='DELETE' then return old;end if;
- if exists(select 1 from public.rw_live_branch_release where tenant_id=new.tenant_id
-     and branch_id=new.branch_id and quantity_only_opening_enabled) then
-  perform 1 from public.ingredients where id=new.ingredient_id for share;
- end if;
  if exists(select 1 from public.rw_quantity_only_openings_v1 o where (o.ingredient_id=new.ingredient_id) and not exists(select 1 from public.rw_quantity_only_resolutions_v1 z where z.product_id=o.product_id and z.ingredient_id=o.ingredient_id and z.tenant_id=o.tenant_id and z.branch_id=o.branch_id)) then
   raise exception 'RW_OPENING_COST_PENDING';
  end if;
