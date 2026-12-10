@@ -7,6 +7,10 @@ declare result jsonb;
 begin
  if current_database()<>'rw_warehouse_test' or inet_server_addr() is null or current_user<>'service_role' then raise exception 'RW_FORBIDDEN';end if;
  perform public.rw_require_procurement_actor_candidate(t,b,a,true);
+ -- Match credit/executive reporting: do not present a complete branch profit
+ -- while opening valuation is unresolved, even when rollout is disabled.
+ if exists(select 1 from public.products p where p.tenant_id=t and p.branch_id=b and p.metadata->>'rw_opening_valuation_status'='pending_cost')
+ then raise exception 'RW_OPENING_VALUATION_INCOMPLETE';end if;
  if p_from is null or p_to is null or p_to<p_from or p_to-p_from>366 then raise exception 'RW_PROFIT_DATE_INVALID';end if;
  with checked as (
  select q.net_minor,q.vat_minor,q.payable_minor,
