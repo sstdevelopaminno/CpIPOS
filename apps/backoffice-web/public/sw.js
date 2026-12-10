@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "cpipos-shell-";
-const CACHE_NAME = "cpipos-shell-v7";
+const CACHE_NAME = "cpipos-shell-v8";
 const OFFLINE_POS_URL = "/offline-pos.html";
 const ASSETS_TO_CACHE = [
   OFFLINE_POS_URL,
