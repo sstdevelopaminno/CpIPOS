@@ -43,7 +43,7 @@ export function RwMobileBarcodeCamera({th,disabled,onScan}:{th:boolean;disabled:
   return()=>{clearTimeout(deadline);stop();};
  },[active,disabled,th]);
  return <div className="space-y-2">
- <button type="button" disabled={disabled} onClick={()=>{setError("");setActive(v=>!v);}} className="min-h-11 w-full rounded-lg border border-blue-300 bg-blue-50 px-3 font-bold text-blue-800 disabled:opacity-50">{active&&!disabled?(th?"หยุดกล้อง":"Stop camera"):(th?"สแกนบาร์โค้ดด้วยกล้อง":"Scan barcode with camera")}</button>
+ <button type="button" disabled={disabled} onClick={()=>{setError("");setActive(v=>!v);}} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-blue-300 bg-blue-50 px-3 font-bold text-blue-800 disabled:opacity-50"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d="M4 6h4l2-3h4l2 3h4a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg><span>{active&&!disabled?(th?"หยุดกล้อง":"Stop camera"):(th?"สแกนบาร์โค้ดด้วยกล้อง":"Scan barcode with camera")}</span></button>
  {active&&!disabled&&<video ref={video} muted playsInline className="aspect-video w-full rounded-lg bg-black" aria-label={th?"กล้องสแกนสินค้า":"Product scanner camera"}/>}
  {error&&<p role="status" className="text-xs text-amber-800">{error}</p>}
  </div>;
