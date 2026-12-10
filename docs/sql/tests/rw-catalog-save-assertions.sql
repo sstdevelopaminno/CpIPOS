@@ -200,6 +200,8 @@ create table if not exists public.audit_logs(id uuid primary key default gen_ran
 create table if not exists public.order_items(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,order_id uuid not null,product_id uuid not null);
 grant select,insert on public.audit_logs to service_role;
 grant select on public.order_items to service_role;
+create table if not exists public.desktop_sales_orders(id uuid primary key,tenant_id uuid not null,branch_id uuid not null);
+grant select on public.desktop_sales_orders to service_role;
 \ir ../rw-catalog-barcode-edit-candidate.sql
 do $barcode_acl$ begin
  if has_function_privilege('anon','public.rw_catalog_edit_barcode_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_catalog_edit_barcode_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean,text)','EXECUTE') then raise exception 'RW_BARCODE_PUBLIC_GRANT';end if;
@@ -216,6 +218,10 @@ begin
  begin perform public.rw_catalog_edit_barcode_v1(t,b,a,p,rev,'000123','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_DUPLICATE_SKU' then raise;end if;end;
  begin perform public.rw_catalog_edit_barcode_v1(t,b,a,p,rev-interval '1 second','0000001234567','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CATALOG_CONFLICT' then raise;end if;end;
  begin perform public.rw_catalog_edit_barcode_v1(t,b,'00000000-0000-0000-0000-000000000032',p,rev,'0000001234567','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ -- A nonzero balance with no movement (e.g. after retention) cannot be re-keyed.
+ update public.ingredients set quantity_on_hand=1 where id=i;
+ begin perform public.rw_catalog_edit_barcode_v1(t,b,a,p,rev,'0000001234567','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_BARCODE_HISTORY_REVIEW' then raise;end if;end;
+ update public.ingredients set quantity_on_hand=0 where id=i;
  r:=public.rw_catalog_edit_barcode_v1(t,b,a,p,rev,'0000001234567','Barcode edit fixture','Catalog',10,null,null,8,false,null);
  fresh:=(r->>'updated_at')::timestamptz;
  if r->>'id'<>p::text or r->>'sku'<>'0000001234567' or not exists(select 1 from public.products where id=p and sku='0000001234567' and metadata->'catalog_count_source'->>'counted_quantity'='9' and price=10 and sell_unit='ชิ้น') or not exists(select 1 from public.recipes where product_id=p and ingredient_id=i) or not exists(select 1 from public.ingredients where id=i and quantity_on_hand=0 and avg_unit_cost=0) or exists(select 1 from public.stock_movements where ingredient_id=i) or (select count(*) from public.audit_logs where target_id=p and action='rw_catalog_barcode_edit' and before_data->>'sku'='BARCODE-OLD' and after_data->>'sku'='0000001234567')<>1 then raise exception 'RW_BARCODE_IDENTITY';end if;
