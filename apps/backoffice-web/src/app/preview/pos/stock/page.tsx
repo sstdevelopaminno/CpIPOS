@@ -57,6 +57,7 @@ type ProductRow = {
   stock_on_hand_note?: string;
   has_ingredient_recipe?: boolean;
   rw_cost?: number | null;
+  rw_opening_cost_pending?: boolean;
   rw_reference_cost?: number | null;
   rw_online_price?: number | null;
   rw_wholesale_price?: number | null;
@@ -538,7 +539,8 @@ export default async function PosStockPage({
         ...(retailWholesale&&!canManageCatalog ? {metadata:null} : {}),
         price: basePrice,
         ...(retailWholesale ? {
-          rw_cost: canManageCatalog && verifiedRwProducts.has(row.id) ? estimateRetailStockCost(rwCostLines.get(row.id) ?? []) : null,
+          rw_opening_cost_pending: row.metadata?.rw_opening_valuation_status === "pending_cost",
+          rw_cost: canManageCatalog && verifiedRwProducts.has(row.id) && row.metadata?.rw_opening_valuation_status !== "pending_cost" ? estimateRetailStockCost(rwCostLines.get(row.id) ?? []) : null,
           rw_reference_cost: canManageCatalog ? explicitRetailPrice(row.metadata?.rw_reference_unit_cost) : null,
           rw_online_price: explicitRetailPrice(row.metadata?.rw_online_price),
           rw_wholesale_price: explicitRetailPrice(row.metadata?.rw_wholesale_price),
