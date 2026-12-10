@@ -95,6 +95,17 @@ export async function POST(req:Request){
    ?await db.rpc("rw_quantity_only_opening_v1",{...args,p_quantity:c.quantity,p_approver:common.p_actor})
    :await db.rpc("rw_quantity_only_resolve_cost_v1",{...args,p_unit_cost:c.unitCost});
   if(result.error)return rpcError(result.error.message);
-  return nc(ok(result.data));
+  // An ambiguous/malformed RPC result is not a confirmed stock or cost posting.
+  // Preserve the original request ID on client retry; never report a false success.
+  const d=result.data;
+  if(!d||typeof d!=="object"||Array.isArray(d)||d.product_id!==c.productId||
+   !isRwOpeningProductId(d.movement_id)||typeof d.duplicate_request!=="boolean"||
+   !Number.isSafeInteger(d.quantity_after)||d.quantity_after<1)return unavailable();
+  if(c.operation==="open"){
+   if(d.valuation_status!=="pending_cost"||d.quantity_before!==0||d.quantity_after!==c.quantity||
+    d.unit_cost_after!==null||d.value_after!==null)return unavailable();
+  }else if(d.valuation_status!=="valued"||d.quantity_before!==d.quantity_after||
+   d.unit_cost_after!==c.unitCost||typeof d.value_after!=="number"||!Number.isFinite(d.value_after)||d.value_after<=0)return unavailable();
+  return nc(ok(d));
  }catch(e){if(e instanceof PosGuardError)return nc(fail(e.code,"Access denied.",e.status));return nc(featureGateFail(e)??unavailable());}
 }
