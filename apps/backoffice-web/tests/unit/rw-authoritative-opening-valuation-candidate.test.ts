@@ -14,6 +14,12 @@ describe("RW authoritative product valuation marker (candidate)", () => {
     expect(sql).toContain("create trigger trg_rw_pending_opening_order_item before insert or update on public.order_items");
     expect(sql).toContain("RELEASE BLOCKER");
   });
+  it("shows pending-cost physical stock as not sellable for every inventory viewer", () => {
+    const ui = readFileSync(new URL("../../src/components/pos-preview/stock-products-table.tsx", import.meta.url), "utf8");
+    expect(ui).toContain('retailWholesale&&item.rw_opening_cost_pending?{label:th?"รอต้นทุน · ยังไม่พร้อมขาย":"Pending cost · not sellable"');
+    expect(ui).toContain("stock is branch on-hand quantity");
+    expect(ui).not.toContain("stock is branch sellable quantity");
+  });
   it("keeps Windows live order and payment sync disabled until an authenticated replay contract exists", () => {
     const route = readFileSync(new URL("../../src/app/api/windows-runtime/v1/sync/status/route.ts", import.meta.url), "utf8");
     expect(route).toContain('live_order_sync: "not_enabled_yet"');
