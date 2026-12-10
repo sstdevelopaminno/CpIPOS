@@ -32,3 +32,7 @@ The separate loopback-only opening concurrency fixture now exercises the actual 
 ## Docker fixture identity
 
 PostgreSQL behind the local Docker port mapping may report a container address rather than the client's loopback endpoint. The shell runners retain their loopback client-target checks. The posting candidate additionally requires one of the two explicit disposable database names, a non-null server address, and the exact database-owner-installed disposable marker at both installation and invocation. The marker is not installed by a migration or a runtime API. This replaces the incompatible server-IP equality test; it does not authorize production or weaken actor/accounting checks.
+
+## Dedicated existing-journal zero-difference candidate
+
+A fixture-approved source can now attest zero difference only for a dedicated canonical prior journal with exact scoped document, opening/resolution IDs, amount, accounts, cutover, independent accountant and evidence. A source journal is unique across attestations. The writer records immutable verification, not a new journal or stock movement; replays recheck the source. Unverified, conflicting, pooled or partial prior sources remain blocked. The fixture is not a real-world prior-balance verification or production approval workflow, and branch closure remains false until manifest and all accounting evidence are independently reconciled.
