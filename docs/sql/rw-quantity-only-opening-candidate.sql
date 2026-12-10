@@ -156,6 +156,11 @@ create function app.rw_guard_pending_opening_recipe_v1() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public as $guard$
 begin
  if tg_op<>'INSERT' then
+  if exists(select 1 from public.rw_live_branch_release where tenant_id=old.tenant_id
+     and branch_id=old.branch_id and quantity_only_opening_enabled) then
+   perform 1 from public.products where id=old.product_id for share;
+   perform 1 from public.ingredients where id=old.ingredient_id for share;
+  end if;
   if exists(select 1 from public.rw_quantity_only_openings_v1 where product_id=old.product_id or ingredient_id=old.ingredient_id)
    then raise exception 'RW_OPENING_COST_PENDING';end if;
  end if;
@@ -191,6 +196,34 @@ end $guard$;
 revoke all on function app.rw_guard_pending_opening_order_item_v1() from public,anon,authenticated,service_role;
 create trigger trg_rw_pending_opening_order_item before insert or update on public.order_items
  for each row execute function app.rw_guard_pending_opening_order_item_v1();
+
+-- Prevent alternate movement writers from appending or editing movements while
+-- cost is pending. Retention DELETE is intentionally not changed: the durable
+-- command and quarantine registries survive any permitted historical purge.
+create function app.rw_guard_pending_opening_movement_v1() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public as $guard$
+begin
+ if tg_op='UPDATE' then
+  if exists(select 1 from public.rw_live_branch_release where tenant_id=old.tenant_id
+      and branch_id=old.branch_id and quantity_only_opening_enabled) then
+   perform 1 from public.ingredients where id=old.ingredient_id for share;
+  end if;
+  if exists(select 1 from public.rw_quantity_only_openings_v1 where ingredient_id=old.ingredient_id) then
+   raise exception 'RW_OPENING_COST_PENDING';
+  end if;
+ end if;
+ if exists(select 1 from public.rw_live_branch_release where tenant_id=new.tenant_id
+     and branch_id=new.branch_id and quantity_only_opening_enabled) then
+  perform 1 from public.ingredients where id=new.ingredient_id for share;
+ end if;
+ if exists(select 1 from public.rw_quantity_only_openings_v1 where ingredient_id=new.ingredient_id) then
+  raise exception 'RW_OPENING_COST_PENDING';
+ end if;
+ return new;
+end $guard$;
+revoke all on function app.rw_guard_pending_opening_movement_v1() from public,anon,authenticated,service_role;
+create trigger trg_rw_pending_opening_movement before insert or update on public.stock_movements
+ for each row execute function app.rw_guard_pending_opening_movement_v1();
 
 -- RELEASE BLOCKER: cost resolution, report/UI presentation, alternate sale/return/transfer
 -- writers, concurrent recipe changes, retention and grant inventory must be completed and
