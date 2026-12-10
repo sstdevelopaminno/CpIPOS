@@ -59,3 +59,5 @@ begin
  reset role;
 end $test$;
 select 'RW OPENING CANONICAL GL EXACT JOURNAL MATCH / WRONG ACCOUNT / SCOPE / NO WRITE PASSED (DISPOSABLE)';
+
+\ir rw-opening-gl-posting-assertions.sql

@@ -20,3 +20,7 @@ The candidate returns exact minor-unit strings for known and complete recorded o
 ## Disposable canonical journal matcher
 
 A read-only candidate checks an individual recorded opening against a dedicated canonical document and journal with exact approved account IDs, opening/resolution IDs, cutover date, evidence reference, prior amount and signed delta. Its synthetic fixture uses the Finance V2 tables. A match is not independent verification of the supplied prior GL baseline, and does not authorize posting, release sales quarantine or set branch accounting closure. Zero-difference evidence and the canonical writer remain open.
+
+## Disposable posting writer candidate
+
+The writer consumes an immutable, fixture-owner-installed approved baseline, not arbitrary browser-supplied account IDs or prior amounts. It requires a scoped accountant distinct from the opening/cost actor, locks the catalog and existing open period row, posts only the signed difference, and verifies exact journal evidence before returning. A zero-difference baseline remains blocked. This candidate has no production approval ingestion, source-hash verification, period-close concurrency evidence, or branch accounting closure. Do not apply to live databases or release inventory quarantine on this basis.
