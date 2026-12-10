@@ -19,7 +19,8 @@ create table public.rw_quantity_only_openings_v1(
  actor_id uuid not null,
  approver_id uuid not null,
  created_at timestamptz not null default clock_timestamp(),
- unique(tenant_id,request_id)
+ unique(tenant_id,request_id),
+ unique(product_id,ingredient_id,tenant_id,branch_id)
 );
 alter table public.rw_quantity_only_openings_v1 enable row level security;
 revoke all on public.rw_quantity_only_openings_v1 from public,anon,authenticated,service_role;
@@ -35,7 +36,8 @@ create table public.rw_quantity_only_resolutions_v1(
  evidence text not null check(length(btrim(evidence)) between 3 and 120),
  actor_id uuid not null,
  created_at timestamptz not null default clock_timestamp(),
- unique(tenant_id,request_id)
+ unique(tenant_id,request_id),
+ foreign key(product_id,ingredient_id,tenant_id,branch_id) references public.rw_quantity_only_openings_v1(product_id,ingredient_id,tenant_id,branch_id)
 );
 alter table public.rw_quantity_only_resolutions_v1 enable row level security;
 revoke all on public.rw_quantity_only_resolutions_v1 from public,anon,authenticated,service_role;
@@ -155,14 +157,15 @@ begin
  values(v_movement,p_tenant,p_branch,v_ingredient.id,'manual_adjustment',p_quantity,
    'RW_QUANTITY_ONLY_OPENING_PENDING_COST','products',p_product,v_approval,p_actor,v_request);
  update public.manager_pin_approvals set consumed_at=clock_timestamp() where id=v_approval;
- insert into public.rw_quantity_only_openings_v1(product_id,ingredient_id,tenant_id,branch_id,request_id,movement_id,quantity,evidence,actor_id,approver_id)
- values(p_product,v_ingredient.id,p_tenant,p_branch,p_request,v_movement,p_quantity,btrim(p_evidence),p_actor,p_approver);
+
  insert into public.rw_warehouse_commands(tenant_id,request_id,actor_id,payload,result)
  values(p_tenant,p_request,p_actor,v_payload,v_result);
  insert into public.audit_logs(tenant_id,branch_id,actor_user_id,actor_role,action,target_table,target_id,metadata,before_data,after_data)
  values(p_tenant,p_branch,p_actor,v_role,'rw_quantity_only_opening','products',p_product,
    jsonb_build_object('request_id',p_request,'evidence',btrim(p_evidence),'approver',p_approver),
    jsonb_build_object('quantity',0,'valuation_status','uninitialized'),v_result);
+ insert into public.rw_quantity_only_openings_v1(product_id,ingredient_id,tenant_id,branch_id,request_id,movement_id,quantity,evidence,actor_id,approver_id)
+ values(p_product,v_ingredient.id,p_tenant,p_branch,p_request,v_movement,p_quantity,btrim(p_evidence),p_actor,p_approver);
  return v_result;
 end $opening$;
 revoke all on function public.rw_quantity_only_opening_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,timestamptz,text) from public,anon,authenticated,service_role;
@@ -226,11 +229,7 @@ begin
  select role::text into v_role from public.user_branch_roles where tenant_id=p_tenant and branch_id=p_branch
    and user_id=p_actor and role in ('owner','manager') order by case when role='owner' then 0 else 1 end limit 1;
  if v_role is null then raise exception 'RW_FORBIDDEN';end if;
- -- The resolution marker and valuation update commit together or neither does.
- insert into public.rw_quantity_only_resolutions_v1(product_id,ingredient_id,tenant_id,branch_id,request_id,unit_cost,evidence,actor_id)
- values(p_product,v_open.ingredient_id,p_tenant,p_branch,p_request,p_unit_cost,btrim(p_evidence),p_actor);
- update public.ingredients set avg_unit_cost=p_unit_cost where id=v_open.ingredient_id and tenant_id=p_tenant and branch_id=p_branch;
- update public.products set updated_at=clock_timestamp(),metadata=metadata-'rw_opening_valuation_status' where id=p_product and tenant_id=p_tenant and branch_id=p_branch;
+
  v_result:=jsonb_build_object('product_id',p_product,'movement_id',v_open.movement_id,
    'quantity_before',v_open.quantity,'quantity_after',v_open.quantity,'unit_cost_before',null,'unit_cost_after',p_unit_cost,
    'value_before',null,'value_after',v_open.quantity*p_unit_cost,'valuation_status','valued','duplicate_request',false);
@@ -240,10 +239,58 @@ begin
  values(p_tenant,p_branch,p_actor,v_role,'rw_quantity_only_cost_resolution','products',p_product,
    jsonb_build_object('request_id',p_request,'evidence',btrim(p_evidence),'opening_request_id',v_open.request_id),
    jsonb_build_object('quantity',v_open.quantity,'valuation_status','pending_cost'),v_result);
+ -- The resolution marker and valuation update commit together or neither does.
+ insert into public.rw_quantity_only_resolutions_v1(product_id,ingredient_id,tenant_id,branch_id,request_id,unit_cost,evidence,actor_id)
+ values(p_product,v_open.ingredient_id,p_tenant,p_branch,p_request,p_unit_cost,btrim(p_evidence),p_actor);
+ update public.ingredients set avg_unit_cost=p_unit_cost where id=v_open.ingredient_id and tenant_id=p_tenant and branch_id=p_branch;
+ update public.products set updated_at=clock_timestamp(),metadata=metadata-'rw_opening_valuation_status' where id=p_product and tenant_id=p_tenant and branch_id=p_branch;
  return v_result;
 end $resolve$;
 revoke all on function public.rw_quantity_only_resolve_cost_v1(uuid,uuid,uuid,uuid,uuid,timestamptz,numeric,text) from public,anon,authenticated,service_role;
 grant execute on function public.rw_quantity_only_resolve_cost_v1(uuid,uuid,uuid,uuid,uuid,timestamptz,numeric,text) to service_role;
+
+-- Ledger inserts are accepted only with matching scoped financial/stock evidence.
+-- SECURITY INVOKER, no extra privileges. The service role remains trusted for
+-- underlying writes; these invariants prevent partial or accidental direct inserts,
+-- not a malicious database administrator forging every supporting record.
+create function app.rw_validate_opening_ledger_insert_v1() returns trigger
+language plpgsql security invoker set search_path=pg_catalog,public as $ledger$
+declare v_open public.rw_quantity_only_openings_v1%rowtype;
+begin
+ perform public.rw_require_live_actor_v1(new.tenant_id,new.branch_id,new.actor_id,false);
+ if not exists(select 1 from public.rw_live_branch_release s where s.tenant_id=new.tenant_id and s.branch_id=new.branch_id and s.stage='readiness' and s.catalog_enabled and s.branch_stock_adjustment_enabled and s.quantity_only_opening_enabled) then raise exception 'RW_QUANTITY_ONLY_OPENING_NOT_ENABLED';end if;
+ if not exists(select 1 from public.products p join public.recipes r on r.product_id=p.id and r.tenant_id=p.tenant_id and r.branch_id=p.branch_id join public.ingredients i on i.id=r.ingredient_id and i.tenant_id=r.tenant_id and i.branch_id=r.branch_id where p.id=new.product_id and p.tenant_id=new.tenant_id and p.branch_id=new.branch_id and p.is_active and p.deleted_at is null and p.stock_deduction_mode='recipe_deduction' and p.metadata->>'rw_opening_valuation_status'='pending_cost' and i.id=new.ingredient_id and i.avg_unit_cost=0 and i.base_unit='piece' and r.quantity_per_item=1 and not r.applies_when_takeaway_only) then raise exception 'RW_OPENING_LEDGER_EVIDENCE_REQUIRED';end if;
+ if tg_table_name='rw_quantity_only_openings_v1' then
+  perform public.rw_require_live_actor_v1(new.tenant_id,new.branch_id,new.approver_id,false);
+  if not exists(select 1 from public.products p join public.ingredients i on i.id=new.ingredient_id where p.id=new.product_id and i.quantity_on_hand=new.quantity and public.rw_recovered_opening_quantity_v1(p.metadata,p.sell_unit)=new.quantity)
+   or not exists(select 1 from public.stock_movements m join public.manager_pin_approvals a on a.id=m.approval_id where m.id=new.movement_id and m.tenant_id=new.tenant_id and m.branch_id=new.branch_id and m.ingredient_id=new.ingredient_id and m.quantity_delta=new.quantity and m.ref_table='products' and m.ref_id=new.product_id and m.request_id='rw-live-adjust:'||new.request_id::text and m.created_by=new.actor_id and m.movement_type='manual_adjustment' and a.tenant_id=new.tenant_id and a.branch_id=new.branch_id and a.target_id=m.id and a.target_table='stock_movements' and a.action='stock_adjustment' and a.requested_by=new.actor_id and a.approved_by=new.approver_id and a.consumed_at is not null)
+   or not exists(select 1 from public.rw_warehouse_commands c join public.audit_logs a on a.tenant_id=c.tenant_id and a.metadata->>'request_id'=c.request_id::text where c.tenant_id=new.tenant_id and c.request_id=new.request_id and c.actor_id=new.actor_id and c.payload->>'kind'='quantity_only_opening' and c.payload->>'branch'=new.branch_id::text and c.payload->>'product'=new.product_id::text and c.payload->>'delta'=new.quantity::text and c.payload->>'evidence'=new.evidence and c.result->>'movement_id'=new.movement_id::text and c.result->>'valuation_status'='pending_cost' and a.branch_id=new.branch_id and a.actor_user_id=new.actor_id and a.target_table='products' and a.target_id=new.product_id and a.action='rw_quantity_only_opening' and a.after_data=c.result)
+  then raise exception 'RW_OPENING_LEDGER_EVIDENCE_REQUIRED';end if;
+ else
+  select * into v_open from public.rw_quantity_only_openings_v1 where product_id=new.product_id and ingredient_id=new.ingredient_id and tenant_id=new.tenant_id and branch_id=new.branch_id;
+  if not found or not exists(select 1 from public.ingredients i where i.id=new.ingredient_id and i.quantity_on_hand=v_open.quantity)
+   or not exists(select 1 from public.stock_movements m where m.id=v_open.movement_id and m.tenant_id=new.tenant_id and m.branch_id=new.branch_id and m.ingredient_id=new.ingredient_id and m.quantity_delta=v_open.quantity)
+   or not exists(select 1 from public.rw_warehouse_commands c join public.audit_logs a on a.tenant_id=c.tenant_id and a.metadata->>'request_id'=c.request_id::text where c.tenant_id=new.tenant_id and c.request_id=new.request_id and c.actor_id=new.actor_id and c.payload->>'operation'='quantity_only_cost_resolution' and c.payload->>'branch'=new.branch_id::text and c.payload->>'product'=new.product_id::text and (c.payload->'unit_cost')=to_jsonb(new.unit_cost) and c.payload->>'evidence'=new.evidence and c.result->>'movement_id'=v_open.movement_id::text and c.result->>'valuation_status'='valued' and a.branch_id=new.branch_id and a.actor_user_id=new.actor_id and a.target_table='products' and a.target_id=new.product_id and a.action='rw_quantity_only_cost_resolution' and a.metadata->>'opening_request_id'=v_open.request_id::text and a.after_data=c.result)
+  then raise exception 'RW_OPENING_LEDGER_EVIDENCE_REQUIRED';end if;
+ end if;
+ return new;
+end $ledger$;
+revoke all on function app.rw_validate_opening_ledger_insert_v1() from public,anon,authenticated,service_role;
+create trigger trg_rw_opening_ledger_evidence before insert on public.rw_quantity_only_openings_v1 for each row execute function app.rw_validate_opening_ledger_insert_v1();
+create trigger trg_rw_resolution_ledger_evidence before insert on public.rw_quantity_only_resolutions_v1 for each row execute function app.rw_validate_opening_ledger_insert_v1();
+
+-- Resolution may be inserted before the cost UPDATE solely inside the atomic RPC.
+-- Reject COMMIT unless the quantity is unchanged, the actual cost is posted, the
+-- product marker is cleared and the original movement remains intact.
+create function app.rw_assert_resolution_committed_v1() returns trigger
+language plpgsql security invoker set search_path=pg_catalog,public as $commit$
+begin
+ if not exists(select 1 from public.rw_quantity_only_openings_v1 o join public.ingredients i on i.id=o.ingredient_id and i.tenant_id=o.tenant_id and i.branch_id=o.branch_id join public.products p on p.id=o.product_id and p.tenant_id=o.tenant_id and p.branch_id=o.branch_id join public.stock_movements m on m.id=o.movement_id and m.tenant_id=o.tenant_id and m.branch_id=o.branch_id and m.ingredient_id=o.ingredient_id and m.quantity_delta=o.quantity where o.product_id=new.product_id and o.ingredient_id=new.ingredient_id and o.tenant_id=new.tenant_id and o.branch_id=new.branch_id and i.quantity_on_hand=o.quantity and i.avg_unit_cost=new.unit_cost and not (p.metadata ? 'rw_opening_valuation_status') and not exists(select 1 from public.stock_movements m2 where m2.ingredient_id=o.ingredient_id and m2.id<>o.movement_id) and not exists(select 1 from public.order_items oi where oi.product_id=o.product_id))
+ then raise exception 'RW_OPENING_RESOLUTION_INCOMPLETE';end if;
+ return null;
+end $commit$;
+revoke all on function app.rw_assert_resolution_committed_v1() from public,anon,authenticated,service_role;
+create constraint trigger trg_rw_resolution_commit after insert on public.rw_quantity_only_resolutions_v1 deferrable initially deferred for each row execute function app.rw_assert_resolution_committed_v1();
 
 -- Quarantine is independent of the enable flag so disabling the feature never releases pending stock.
 -- These private trigger functions read the restricted ledger and perform no privileged writes.
@@ -325,13 +372,13 @@ revoke all on function app.rw_guard_pending_opening_order_item_v1() from public,
 create trigger trg_rw_pending_opening_order_item before insert or update on public.order_items
  for each row execute function app.rw_guard_pending_opening_order_item_v1();
 
--- Prevent alternate movement writers from appending or editing movements while
--- cost is pending. Retention DELETE is intentionally not changed: the durable
--- command and quarantine registries survive any permitted historical purge.
+-- Prevent alternate movement writers and retention from changing or deleting
+-- original opening evidence while valuation is pending. Normal retention resumes
+-- after verified resolution; all unrelated movements keep their existing behavior.
 create function app.rw_guard_pending_opening_movement_v1() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public as $guard$
 begin
- if tg_op='UPDATE' then
+ if tg_op in ('UPDATE','DELETE') then
   if exists(select 1 from public.rw_live_branch_release where tenant_id=old.tenant_id
       and branch_id=old.branch_id and quantity_only_opening_enabled) then
    perform 1 from public.ingredients where id=old.ingredient_id for share;
@@ -340,6 +387,7 @@ begin
    raise exception 'RW_OPENING_COST_PENDING';
   end if;
  end if;
+ if tg_op='DELETE' then return old;end if;
  if exists(select 1 from public.rw_live_branch_release where tenant_id=new.tenant_id
      and branch_id=new.branch_id and quantity_only_opening_enabled) then
   perform 1 from public.ingredients where id=new.ingredient_id for share;
@@ -350,7 +398,7 @@ begin
  return new;
 end $guard$;
 revoke all on function app.rw_guard_pending_opening_movement_v1() from public,anon,authenticated,service_role;
-create trigger trg_rw_pending_opening_movement before insert or update on public.stock_movements
+create trigger trg_rw_pending_opening_movement before insert or update or delete on public.stock_movements
  for each row execute function app.rw_guard_pending_opening_movement_v1();
 
 -- Atomic bounded bulk opening; ordered request locks before the branch lock.
