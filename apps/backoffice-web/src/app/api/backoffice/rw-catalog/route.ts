@@ -11,19 +11,19 @@ export async function POST(req:Request){
  try{
   if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return nc(fail("RW_ORIGIN_FORBIDDEN","Same-origin JSON required.",403));
   const a=await getPosApiAuthContext({requiredPermissions:["inventory:view"]});
-  if(!a.tenantId||!a.branchId||!a.userId||!["owner","manager"].includes(a.branchRole??"")||await getCustomPosStockUiMode(a.tenantId)!=="retail_wholesale")return nc(fail("RW_FORBIDDEN","CUSTOM RW owner or manager required.",403));
+  if(!a.tenantId||!a.branchId||!a.userId||!["owner","manager"].includes(a.branchRole??"")||await getCustomPosStockUiMode(a.tenantId,{strictWrite:true})!=="retail_wholesale")return nc(fail("RW_FORBIDDEN","CUSTOM RW owner or manager required.",403));
   await requirePosApiFeature(a,"stock_management");
   if(process.env.RW_CATALOG_ENABLED!=="true")return nc(fail("RW_CATALOG_NOT_ENABLED","RW catalog is not yet enabled.",503));
   let c;try{const raw=await req.text();if(raw.length>8192)throw Error();c=parseRwCatalogCommand(JSON.parse(raw),()=>String(crypto.getRandomValues(new Uint8Array(6)).reduce((n,b)=>n*256+b,0)%100000000000000).padStart(14,"0"));}catch{return nc(fail("RW_INVALID_CATALOG","Invalid product details.",422));}
   if(c.branchId!==a.branchId)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session first.",403));
   if(c.sellUnit&&process.env.RW_PRODUCT_UNITS_ENABLED!=="true")return nc(fail("RW_UNIT_UNAVAILABLE","Product units are not enabled.",503));
   const db=getPrimarySupabaseServiceClient();
-  const r=await db.rpc(c.sellUnit?"rw_catalog_save_with_unit_v1":"rw_catalog_save_v1",{p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId,p_product:c.productId,p_expected_updated_at:c.expectedUpdatedAt,p_sku:c.sku,p_name:c.name,p_category:c.category,p_store_price:c.storePrice,p_online_price:c.onlinePrice,p_special_price:c.specialPrice,p_wholesale_price:c.wholesalePrice,p_recommended:c.recommended,...(c.sellUnit?{p_unit:c.sellUnit}:{})});
+  const r=await db.rpc(c.skuEdit?"rw_catalog_edit_barcode_v1":c.sellUnit?"rw_catalog_save_with_unit_v1":"rw_catalog_save_v1",{p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId,p_product:c.productId,p_expected_updated_at:c.expectedUpdatedAt,p_sku:c.sku,p_name:c.name,p_category:c.category,p_store_price:c.storePrice,p_online_price:c.onlinePrice,p_special_price:c.specialPrice,p_wholesale_price:c.wholesalePrice,p_recommended:c.recommended,...(c.sellUnit?{p_unit:c.sellUnit}:{})});
   if(r.error){const code=r.error.message?.split("\n")[0]??"";
    if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED"].includes(code))return nc(fail("RW_FORBIDDEN","Access denied.",403));
    if(code==="RW_CATALOG_NOT_ENABLED")return nc(fail(code,"Branch catalog is not enabled.",503));
    if(code==="RW_INVALID_CATALOG"||code==="RW_UNIT_UNKNOWN")return nc(fail(code,"Invalid product details.",422));
-   if(r.error.code==="23505"||["RW_CATALOG_CONFLICT","RW_MAPPING_REVIEW","RW_DUPLICATE_SKU","RW_DUPLICATE_NAME"].includes(code))return nc(fail(r.error.code==="23505"?"RW_DUPLICATE_SKU":code,"Reload or review the product before saving.",409));
+   if(r.error.code==="23505"||["RW_CATALOG_CONFLICT","RW_MAPPING_REVIEW","RW_DUPLICATE_SKU","RW_DUPLICATE_NAME","RW_BARCODE_HISTORY_REVIEW","RW_OPENING_COST_PENDING"].includes(code))return nc(fail(r.error.code==="23505"?"RW_DUPLICATE_SKU":code,"Reload or review the product before saving.",409));
    return nc(fail("RW_CATALOG_UNAVAILABLE","Product save unavailable.",503));
   }
   return nc(ok(r.data));
