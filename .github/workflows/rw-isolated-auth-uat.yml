@@ -306,9 +306,23 @@ jobs:
               assert result.get("message")==message,"Unexpected refund denial"
           def pending_clean(request_id):
               return sql(f"select not exists(select 1 from public.rw_fiscal_approval_consumption_fixture_v1 where request_id='{request_id}') and not exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id='{request_id}') and not exists(select 1 from public.rw_auth_uat_gl where request_id='{request_id}') and (select quantity=0 from public.rw_auth_uat_stock where request_id='{request_id}');")=="t"
-          request(consume,data=payload,expected=(401,403))
-          request(consume,key=service,data=payload,expected=(401,403))
+          # PostgREST schema reload is asynchronous and inaccessible RPCs may be hidden.
+          # Prove exact ACL and authorized-role route readiness without executing a refund.
+          consume_sig="public.rw_auth_uat_consume_refund(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text)"
+          assert sql(f"select has_function_privilege('authenticated','{consume_sig}','execute') and not has_function_privilege('anon','{consume_sig}','execute') and not has_function_privilege('service_role','{consume_sig}','execute');")=="t"
+          for attempt in range(30):
+              response=request(consume,token=token,data=payload,expected=(400,403,404))
+              if response.get("message")=="RW_AUTH_UAT_OWNER_REQUIRED":
+                  break
+              assert response.get("code")=="PGRST202","Unexpected readiness rejection"
+              time.sleep(.5)
+          else:
+              raise AssertionError("Authorized consumption RPC did not enter PostgREST schema cache")
+          for key in (anon,service):
+              response=request(consume,key=key,data=payload,expected=(401,403,404))
+              assert response.get("code") in ("42501","PGRST202"),"Unexpected unauthorized RPC response"
           reject_refund(payload,"RW_AUTH_UAT_OWNER_REQUIRED",token)
+          assert pending_clean(req) and pending_clean(pending_req), "RPC readiness or denial produced refund effects"
           reject_refund(payload,"RW_COMPENSATION_PERIOD_CLOSED")
           assert pending_clean(req), "Consumption leaked after period rejection"
           sql(f"update public.rw_auth_uat_period set is_open=true where tenant_id='{tenant}' and branch_id='{branch}';")
