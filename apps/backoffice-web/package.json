@@ -19,6 +19,7 @@
     "@pos/pos-domain": "workspace:*",
     "@pos/shared-types": "workspace:*",
     "@pos/ui": "workspace:*",
+    "@zxing/library": "0.21.3",
     "@supabase/ssr": "^0.5.2",
     "@supabase/supabase-js": "^2.49.4",
     "bcryptjs": "^3.0.2",

@@ -13,28 +13,48 @@ export function RwMobileBarcodeCamera({th,disabled,onScan}:{th:boolean;disabled:
   let stopped=false,stream:MediaStream|undefined,timer:ReturnType<typeof setTimeout>|undefined;
   const stop=()=>{stopped=true;clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());if(video.current)video.current.srcObject=null;};
   const fail=(message:string)=>{if(stopped)return;stop();setError(message);setActive(false);};
-  const unsupported=th?"เบราว์เซอร์นี้ยังไม่รองรับการสแกนด้วยกล้อง ใช้เครื่องอ่านบาร์โค้ดหรือพิมพ์รหัสได้":"Camera barcode scanning is not supported here. Use a scanner or type the code.";
-  const Ctor=(window as BarcodeWindow).BarcodeDetector;
-  if(!Ctor||!navigator.mediaDevices?.getUserMedia){fail(unsupported);return stop;}
-  const deadline=setTimeout(()=>fail(th?"หมดเวลาสแกน กรุณาลองใหม่หรือพิมพ์รหัส":"Scan timed out. Retry or type the code."),30000);
+  const unsupported=th?"อุปกรณ์นี้เปิดกล้องไม่ได้ กรุณาอนุญาตสิทธิ์กล้องหรือใช้เครื่องสแกนภายนอก":"Camera access is unavailable. Allow camera access or use an external scanner.";
+  if(!navigator.mediaDevices?.getUserMedia){fail(unsupported);return stop;}
+  const deadline=setTimeout(()=>fail(th?"หมดเวลาสแกน กรุณาลองใหม่หรือพิมพ์รหัส":"Scan timed out. Retry or type the code."),45000);
   void (async()=>{
    try{
-    const detector=new Ctor({formats:["ean_13","ean_8","upc_a","upc_e","code_128","code_39","itf","qr_code"]});
     const media=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"}}});
     if(stopped){media.getTracks().forEach(t=>t.stop());return;}
     stream=media;
     const el=video.current;if(!el){stop();return;}
     el.srcObject=media;await el.play();
+    let detector:Detector|undefined;
+    const Ctor=(window as BarcodeWindow).BarcodeDetector;
+    if(Ctor){try{detector=new Ctor({formats:["ean_13","ean_8","upc_a","upc_e","code_128","code_39","itf","qr_code"]});}catch{/* native format support differs; use fallback */}}
+    let fallback:((source:HTMLVideoElement)=>string[])|undefined;
+    const loadFallback=async()=>{
+     const {decodeBarcodeFrame}=await import("@/lib/retail-wholesale/barcode-frame-decoder");
+     const canvas=document.createElement("canvas");
+     const ctx=canvas.getContext("2d",{willReadFrequently:true});
+     if(!ctx)throw Error("canvas unavailable");
+     return (source:HTMLVideoElement)=>{
+      const scale=Math.min(1,960/Math.max(source.videoWidth,source.videoHeight));
+      canvas.width=Math.max(1,Math.round(source.videoWidth*scale));
+      canvas.height=Math.max(1,Math.round(source.videoHeight*scale));
+      ctx.drawImage(source,0,0,canvas.width,canvas.height);
+      const rgba=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+      return decodeBarcodeFrame(rgba,canvas.width,canvas.height);
+     };
+    };
+    let prior="";
     const detect=async()=>{
      if(stopped)return;
      try{
-      if(el.readyState>=2){
-       const results=await detector.detect(el);
+      if(el.readyState>=2&&el.videoWidth>0&&el.videoHeight>0){
+       let values:string[]=[];
+       if(detector){try{values=(await detector.detect(el)).map(r=>r.rawValue);}catch{detector=undefined;}}
+       if(!detector){fallback??=await loadFallback();if(stopped)return;values=fallback(el);}
        if(stopped)return;
-       const codes=[...new Set(results.map(r=>r.rawValue.trim()).filter(v=>v.length>0&&v.length<=128))];
-       if(codes.length===1){stop();setActive(false);scan.current(codes[0]);return;}
+       const codes=[...new Set(values.map(v=>v.trim()).filter(v=>v.length>0&&v.length<=128))];
+       if(codes.length===1&&codes[0]===prior){stop();setActive(false);scan.current(codes[0]);return;}
+       prior=codes.length===1?codes[0]:"";
       }
-     }catch{fail(unsupported);return;}
+     }catch{fail(th?"ระบบอ่านบาร์โค้ดขัดข้อง ลองใหม่หรือพิมพ์รหัส":"Barcode decoder failed. Retry or type the code.");return;}
      if(!stopped)timer=setTimeout(()=>void detect(),250);
     };
     void detect();

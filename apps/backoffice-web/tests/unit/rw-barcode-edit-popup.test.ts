@@ -26,3 +26,12 @@ describe("RW edit barcode popup",()=>{
   for(const marker of ['getUserMedia','facingMode:{ideal:"environment"}','getTracks().forEach(t=>t.stop())','permission denied','<svg aria-hidden="true"','playsInline'])expect(s).toContain(marker);
  });
 });
+
+
+describe("camera decoder compatibility",()=>{
+ it("opens camera independently of native detector and bundles a local fallback",()=>{
+  const s=read("components/pos-preview/rw-mobile-barcode-camera.tsx");
+  for(const marker of ['import("@/lib/retail-wholesale/barcode-frame-decoder")','if(!navigator.mediaDevices?.getUserMedia)','if(!detector){fallback??=await loadFallback()','codes[0]===prior','getImageData','decodeBarcodeFrame(rgba,canvas.width,canvas.height)'])expect(s).toContain(marker);
+  expect(s).not.toContain("if(!Ctor||");
+ });
+});
