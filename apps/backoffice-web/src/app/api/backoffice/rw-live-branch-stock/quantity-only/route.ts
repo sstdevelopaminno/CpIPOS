@@ -1,0 +1,85 @@
+import {getPosApiAuthContext} from "@/lib/pos-api-auth";
+import {PosGuardError} from "@/lib/pos-session-guard";
+import {requirePosApiFeature,featureGateFail} from "@/lib/pos-api-feature-guard";
+import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
+import {getCustomPosStockUiMode} from "@/lib/server/custom-stock-ui-policy";
+import {rwBranchStockEnvironmentAllowed,rwBranchStockReleaseAllowed} from "@/lib/retail-wholesale/branch-stock-adjustment";
+import {isRwOpeningProductId,parseRwQuantityOnlyCommand,recoveredOpeningQuantity} from "@/lib/retail-wholesale/quantity-only-opening";
+import {ok,fail} from "@/lib/http";
+export const dynamic="force-dynamic";
+const nc=(r:Response)=>{r.headers.set("Cache-Control","private, no-store, max-age=0");return r;};
+const disabled=()=>nc(fail("RW_QUANTITY_ONLY_OPENING_NOT_ENABLED","Quantity-only opening is not enabled.",503));
+const deny=()=>nc(fail("RW_FORBIDDEN","Access denied.",403));
+const unavailable=()=>nc(fail("RW_QUANTITY_ONLY_UNAVAILABLE","Opening recovery is unavailable.",503));
+async function context(){
+ if(process.env.RW_QUANTITY_ONLY_OPENING_ENABLED!=="true"||!rwBranchStockEnvironmentAllowed({
+  VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,
+  RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED,RW_CATALOG_ENABLED:process.env.RW_CATALOG_ENABLED,
+  RW_LIVE_BRANCH_STOCK_ENABLED:process.env.RW_LIVE_BRANCH_STOCK_ENABLED,RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED:process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED,RATE_LIMIT_BACKEND:process.env.RATE_LIMIT_BACKEND,
+  rateLimitConfigured:!!(process.env.UPSTASH_REDIS_REST_URL?.trim()&&process.env.UPSTASH_REDIS_REST_TOKEN?.trim())
+ }))return {error:disabled()} as const;
+ const a=await getPosApiAuthContext({requiredPermissions:["inventory:view"]});
+ if(!a.tenantId||!a.branchId||!a.userId||!["owner","manager"].includes(a.branchRole??"")||await getCustomPosStockUiMode(a.tenantId,{strictWrite:true})!=="retail_wholesale")return {error:deny()} as const;
+ await requirePosApiFeature(a,"stock_management");
+ const db=getPrimarySupabaseServiceClient(),common={p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId};
+ const actor=await db.rpc("rw_require_live_actor_v1",{...common,p_owner:false});
+ if(actor.error)return {error:deny()} as const;
+ const gate=await db.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled,quantity_only_opening_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
+ if(gate.error||!rwBranchStockReleaseAllowed(gate.data)||gate.data?.quantity_only_opening_enabled!==true)return {error:disabled()} as const;
+ return {db,common} as const;
+}
+type Scope=Exclude<Awaited<ReturnType<typeof context>>,{error:Response}>;
+async function product(s:Scope,id:string){
+ return s.db.from("products").select("id,sku,name,sell_unit,metadata,updated_at")
+ .eq("tenant_id",s.common.p_tenant).eq("branch_id",s.common.p_branch).eq("id",id)
+ .eq("is_active",true).is("deleted_at",null).maybeSingle();
+}
+const rejected=new Set(["RW_STOCK_REQUEST_CONFLICT","RW_STOCK_PRODUCT_NOT_FOUND","RW_STOCK_PRODUCT_CONFLICT","RW_STOCK_MAPPING_REVIEW","RW_STOCK_VALUATION_REVIEW","RW_OPENING_BALANCE_NOT_ALLOWED","RW_OPENING_NOT_PENDING"]);
+function rpcError(message:string|undefined){
+ const code=message?.split("\n")[0]??"";
+ if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED"].includes(code))return deny();
+ if(code==="RW_QUANTITY_ONLY_OPENING_NOT_ENABLED")return disabled();
+ if(["RW_INVALID_QUANTITY_ONLY_COST","RW_INVALID_QUANTITY_ONLY_OPENING"].includes(code))return nc(fail(code,"Invalid opening recovery.",422));
+ if(rejected.has(code))return nc(fail(code,"Opening recovery rejected.",409));
+ return unavailable();
+}
+export async function GET(req:Request){
+ try{
+  const scope=await context();if("error" in scope&&scope.error)return scope.error;
+  const id=new URL(req.url).searchParams.get("productId");
+  if(!isRwOpeningProductId(id))return nc(fail("RW_INVALID_QUANTITY_ONLY_COMMAND","Invalid product.",422));
+  const item=await product(scope,id);
+  if(item.error)return unavailable();
+  if(!item.data)return nc(fail("RW_STOCK_PRODUCT_NOT_FOUND","Product not found in this branch.",404));
+  const common=scope.common,db=scope.db;
+  const opened=await db.from("rw_quantity_only_openings_v1").select("quantity").eq("tenant_id",common.p_tenant).eq("branch_id",common.p_branch).eq("product_id",id).maybeSingle();
+  const resolved=await db.from("rw_quantity_only_resolutions_v1").select("unit_cost").eq("tenant_id",common.p_tenant).eq("branch_id",common.p_branch).eq("product_id",id).maybeSingle();
+  if(opened.error||resolved.error||(resolved.data&&!opened.data))return unavailable();
+  const row=item.data;
+  return nc(ok({productId:row.id,sku:row.sku,name:row.name,sellUnit:row.sell_unit,expectedUpdatedAt:row.updated_at,
+   recoveredQuantity:recoveredOpeningQuantity(row.metadata,row.sell_unit),openingQuantity:opened.data?.quantity??null,
+   valuationStatus:resolved.data?"valued":opened.data?"pending_cost":"not_opened",unitCost:resolved.data?.unit_cost??null}));
+ }catch(e){if(e instanceof PosGuardError)return nc(fail(e.code,"Access denied.",e.status));return nc(featureGateFail(e)??unavailable());}
+}
+export async function POST(req:Request){
+ try{
+  if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return nc(fail("RW_ORIGIN_FORBIDDEN","Same-origin JSON required.",403));
+  const scope=await context();if("error" in scope&&scope.error)return scope.error;
+  let c;try{const raw=await req.text();if(raw.length>8192)throw Error();c=parseRwQuantityOnlyCommand(JSON.parse(raw));}catch{return nc(fail("RW_INVALID_QUANTITY_ONLY_COMMAND","Invalid opening recovery.",422));}
+  const {common,db}=scope;
+  if(c.branchId!==common.p_branch)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session.",403));
+  const item=await product(scope,c.productId);
+  if(item.error)return unavailable();
+  if(!item.data)return nc(fail("RW_STOCK_PRODUCT_NOT_FOUND","Product not found in this branch.",404));
+  if(item.data.sell_unit!==c.sellUnit)return nc(fail("RW_STOCK_PRODUCT_CONFLICT","Selling unit changed.",409));
+  if(c.operation==="open"&&recoveredOpeningQuantity(item.data.metadata,c.sellUnit)!==c.quantity)return nc(fail("RW_OPENING_EVIDENCE_MISMATCH","Recovered count does not match.",409));
+  // Never accept tenant, actor or approver from browser. Source reference is explicitly
+  // an operator attestation, not a fabricated PIN or invoice verification.
+  const args={...common,p_product:c.productId,p_request:c.requestId,p_expected_updated_at:c.expectedUpdatedAt,p_evidence:c.evidence};
+  const result=c.operation==="open"
+   ?await db.rpc("rw_quantity_only_opening_v1",{...args,p_quantity:c.quantity,p_approver:common.p_actor})
+   :await db.rpc("rw_quantity_only_resolve_cost_v1",{...args,p_unit_cost:c.unitCost});
+  if(result.error)return rpcError(result.error.message);
+  return nc(ok(result.data));
+ }catch(e){if(e instanceof PosGuardError)return nc(fail(e.code,"Access denied.",e.status));return nc(featureGateFail(e)??unavailable());}
+}
