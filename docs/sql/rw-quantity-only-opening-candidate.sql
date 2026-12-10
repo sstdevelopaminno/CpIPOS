@@ -7,6 +7,27 @@ set local statement_timeout='30s';
 alter table public.rw_live_branch_release
  add column quantity_only_opening_enabled boolean not null default false;
 
+-- Existing enrolled scope only. Administrative flag/stage changes share the
+-- catalog transaction lock; fail fast rather than wait while holding a row lock.
+-- Registry insertion/deletion or scope migration still requires an independently
+-- verified maintenance boundary before rollout.
+create function app.rw_guard_opening_gate_transition_v1() returns trigger
+language plpgsql security invoker set search_path=pg_catalog,public as $gate_change$
+begin
+ if new.quantity_only_opening_enabled is distinct from old.quantity_only_opening_enabled
+ or new.stage is distinct from old.stage or new.catalog_enabled is distinct from old.catalog_enabled
+ or new.branch_stock_adjustment_enabled is distinct from old.branch_stock_adjustment_enabled then
+  if not pg_try_advisory_xact_lock(hashtextextended('rw_catalog:'||old.tenant_id::text||':'||old.branch_id::text,0)) then
+   raise exception 'RW_OPENING_GATE_BUSY';
+  end if;
+ end if;
+ return new;
+end $gate_change$;
+revoke all on function app.rw_guard_opening_gate_transition_v1() from public,anon,authenticated,service_role;
+create trigger trg_rw_opening_gate_transition before update of quantity_only_opening_enabled,stage,catalog_enabled,branch_stock_adjustment_enabled
+on public.rw_live_branch_release for each row execute function app.rw_guard_opening_gate_transition_v1();
+
+
 create table public.rw_quantity_only_openings_v1(
  product_id uuid primary key references public.products(id),
  ingredient_id uuid not null unique references public.ingredients(id),
@@ -162,6 +183,13 @@ begin
   return v_prior.result||jsonb_build_object('duplicate_request',true);
  end if;
  perform pg_advisory_xact_lock(hashtextextended('rw_catalog:'||p_tenant::text||':'||p_branch::text,0));
+ -- Fresh READ COMMITTED observation after acquiring the same lock as transitions.
+ if current_setting('transaction_isolation')<>'read committed' then raise exception 'RW_OPENING_ISOLATION_REQUIRED';end if;
+ if not exists(select 1 from public.rw_live_branch_release where tenant_id=p_tenant
+   and branch_id=p_branch and stage='readiness' and catalog_enabled
+   and branch_stock_adjustment_enabled and quantity_only_opening_enabled) then
+  raise exception 'RW_QUANTITY_ONLY_OPENING_NOT_ENABLED';
+ end if;
  select * into v_product from public.products where id=p_product and tenant_id=p_tenant
    and branch_id=p_branch and is_active and deleted_at is null
    and stock_deduction_mode='recipe_deduction' for update;
@@ -251,6 +279,13 @@ begin
   return v_prior.result||jsonb_build_object('duplicate_request',true);
  end if;
  perform pg_advisory_xact_lock(hashtextextended('rw_catalog:'||p_tenant::text||':'||p_branch::text,0));
+ -- Fresh READ COMMITTED observation after acquiring the same lock as transitions.
+ if current_setting('transaction_isolation')<>'read committed' then raise exception 'RW_OPENING_ISOLATION_REQUIRED';end if;
+ if not exists(select 1 from public.rw_live_branch_release where tenant_id=p_tenant
+   and branch_id=p_branch and stage='readiness' and catalog_enabled
+   and branch_stock_adjustment_enabled and quantity_only_opening_enabled) then
+  raise exception 'RW_QUANTITY_ONLY_OPENING_NOT_ENABLED';
+ end if;
  select * into v_product from public.products where id=p_product and tenant_id=p_tenant
    and branch_id=p_branch and is_active and deleted_at is null and stock_deduction_mode='recipe_deduction' for update;
  if not found then raise exception 'RW_STOCK_PRODUCT_NOT_FOUND';end if;
@@ -378,7 +413,8 @@ create function app.rw_guard_pending_opening_recipe_v1() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public as $guard$
 declare v_products uuid[]:=array[]::uuid[]; v_ingredients uuid[]:=array[]::uuid[];
 begin
- -- Lock the actual referenced rows, not caller-supplied recipe scope.
+ -- Lock the actual referenced rows in existing enrolled branches even while the flag is off,
+ -- so a later activation cannot race a writer that previously saw an off flag.
  -- For updates, lock both sides in deterministic product-then-ingredient order.
  if tg_op<>'INSERT' then
   v_products:=array_append(v_products,old.product_id);
@@ -390,11 +426,11 @@ begin
  end if;
  perform 1 from public.products p where p.id=any(v_products)
   and exists(select 1 from public.rw_live_branch_release r where r.tenant_id=p.tenant_id
-   and r.branch_id=p.branch_id and r.quantity_only_opening_enabled)
+   and r.branch_id=p.branch_id)
   order by p.id for share of p;
  perform 1 from public.ingredients i where i.id=any(v_ingredients)
   and exists(select 1 from public.rw_live_branch_release r where r.tenant_id=i.tenant_id
-   and r.branch_id=i.branch_id and r.quantity_only_opening_enabled)
+   and r.branch_id=i.branch_id)
   order by i.id for share of i;
  if tg_op<>'INSERT' then
   if exists(select 1 from public.rw_quantity_only_openings_v1 o where (o.product_id=old.product_id or o.ingredient_id=old.ingredient_id) and not exists(select 1 from public.rw_quantity_only_resolutions_v1 z where z.product_id=o.product_id and z.ingredient_id=o.ingredient_id and z.tenant_id=o.tenant_id and z.branch_id=o.branch_id))
@@ -414,12 +450,11 @@ create trigger trg_rw_pending_opening_recipe before insert or update or delete o
 create function app.rw_guard_pending_opening_order_item_v1() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public as $guard$
 begin
- -- Derive lock eligibility from the referenced product's actual scope, not
- -- the order-item writer's supplied tenant/branch. The subsequent ledger
- -- lookup still rejects pending openings even after the flag is disabled.
+ -- Derive lock eligibility from the referenced product's actual enrolled scope,
+ -- regardless of flag state. Quarantine is also independent of the flag.
  perform 1 from public.products p where p.id=new.product_id
    and exists(select 1 from public.rw_live_branch_release r where r.tenant_id=p.tenant_id
-     and r.branch_id=p.branch_id and r.quantity_only_opening_enabled) for share of p;
+     and r.branch_id=p.branch_id) for share of p;
  if exists(select 1 from public.rw_quantity_only_openings_v1 o where (o.product_id=new.product_id) and not exists(select 1 from public.rw_quantity_only_resolutions_v1 z where z.product_id=o.product_id and z.ingredient_id=o.ingredient_id and z.tenant_id=o.tenant_id and z.branch_id=o.branch_id)) then
   raise exception 'RW_OPENING_COST_PENDING';
  end if;
@@ -436,12 +471,12 @@ create function app.rw_guard_pending_opening_movement_v1() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public as $guard$
 declare v_ingredients uuid[]:=array[]::uuid[];
 begin
- -- Lock old and new actual ingredient scope, independent of supplied movement scope.
+ -- Lock old/new actual ingredient scope independent of supplied scope and flag.
  if tg_op<>'INSERT' then v_ingredients:=array_append(v_ingredients,old.ingredient_id);end if;
  if tg_op<>'DELETE' then v_ingredients:=array_append(v_ingredients,new.ingredient_id);end if;
  perform 1 from public.ingredients i where i.id=any(v_ingredients)
   and exists(select 1 from public.rw_live_branch_release r where r.tenant_id=i.tenant_id
-   and r.branch_id=i.branch_id and r.quantity_only_opening_enabled)
+   and r.branch_id=i.branch_id)
   order by i.id for share of i;
  if tg_op in ('UPDATE','DELETE') then
   if exists(select 1 from public.rw_quantity_only_openings_v1 o where (o.ingredient_id=old.ingredient_id) and not exists(select 1 from public.rw_quantity_only_resolutions_v1 z where z.product_id=o.product_id and z.ingredient_id=o.ingredient_id and z.tenant_id=o.tenant_id and z.branch_id=o.branch_id)) then
@@ -483,6 +518,13 @@ begin
   perform pg_advisory_xact_lock(hashtextextended(p_tenant::text||':'||v_request::text,0));
  end loop;
  perform pg_advisory_xact_lock(hashtextextended('rw_catalog:'||p_tenant::text||':'||p_branch::text,0));
+ -- Fresh READ COMMITTED observation after acquiring the same lock as transitions.
+ if current_setting('transaction_isolation')<>'read committed' then raise exception 'RW_OPENING_ISOLATION_REQUIRED';end if;
+ if not exists(select 1 from public.rw_live_branch_release where tenant_id=p_tenant
+   and branch_id=p_branch and stage='readiness' and catalog_enabled
+   and branch_stock_adjustment_enabled and quantity_only_opening_enabled) then
+  raise exception 'RW_QUANTITY_ONLY_OPENING_NOT_ENABLED';
+ end if;
  for v_row in select value from jsonb_array_elements(p_rows) order by (value->>'productId')::uuid loop
   select * into v_product from public.products where id=(v_row->>'productId')::uuid and tenant_id=p_tenant and branch_id=p_branch and deleted_at is null and is_active for update;
   if not found then raise exception 'RW_STOCK_PRODUCT_NOT_FOUND';end if;
