@@ -36,3 +36,23 @@ export function recoveredOpeningQuantity(metadata:unknown,sellUnit:string):numbe
  }
  return sum===row.counted_quantity?row.counted_quantity:null;
 }
+
+/** Bulk request retains independent row request IDs; no server-generated replacement IDs. */
+export function parseRwQuantityOnlyBulk(input:unknown){
+ const invalid=():never=>{throw Error("RW_INVALID_QUANTITY_ONLY_BULK");};
+ if(!input||typeof input!=="object"||Array.isArray(input))return invalid();
+ const x=input as Record<string,unknown>;
+ if(Object.keys(x).length!==3||x.operation!=="bulk_open"||!isRwOpeningProductId(x.branchId)||!Array.isArray(x.rows)||x.rows.length<1||x.rows.length>25)return invalid();
+ const products=new Set<string>(),requests=new Set<string>();
+ const rows=x.rows.map((row:unknown)=>{
+  if(!row||typeof row!=="object"||Array.isArray(row))return invalid();
+  const r=row as Record<string,unknown>;
+  if(Object.keys(r).length!==6||!["productId","requestId","expectedUpdatedAt","sellUnit","quantity","evidence"].every(k=>Object.hasOwn(r,k)))return invalid();
+  const c=parseRwQuantityOnlyCommand({...r,operation:"open",branchId:x.branchId});
+  if(c.operation!=="open"||products.has(c.productId)||requests.has(c.requestId))return invalid();
+  products.add(c.productId);requests.add(c.requestId);
+  const {productId,requestId,expectedUpdatedAt,sellUnit,quantity,evidence}=c;
+  return {productId,requestId,expectedUpdatedAt,sellUnit,quantity,evidence};
+ });
+ return {branchId:x.branchId,rows};
+}
