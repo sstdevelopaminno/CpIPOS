@@ -24,7 +24,7 @@ create table public.rw_quantity_only_openings_v1(
 );
 alter table public.rw_quantity_only_openings_v1 enable row level security;
 revoke all on public.rw_quantity_only_openings_v1 from public,anon,authenticated,service_role;
-grant select,insert on public.rw_quantity_only_openings_v1 to service_role;
+grant select on public.rw_quantity_only_openings_v1 to service_role;
 -- Immutable opening and resolution ledgers. No UPDATE/DELETE or browser access.
 create table public.rw_quantity_only_resolutions_v1(
  product_id uuid primary key references public.rw_quantity_only_openings_v1(product_id),
@@ -41,7 +41,55 @@ create table public.rw_quantity_only_resolutions_v1(
 );
 alter table public.rw_quantity_only_resolutions_v1 enable row level security;
 revoke all on public.rw_quantity_only_resolutions_v1 from public,anon,authenticated,service_role;
-grant select,insert on public.rw_quantity_only_resolutions_v1 to service_role;
+grant select on public.rw_quantity_only_resolutions_v1 to service_role;
+
+-- Dedicated non-login writer: no service-role membership, no direct table INSERT.
+-- Private helpers execute only the narrow ledger INSERT. Existing evidence and
+-- deferred validation triggers remain the authoritative invariant checks.
+create role cpi_rw_opening_ledger_writer nologin noinherit nosuperuser nocreatedb nocreaterole nobypassrls noreplication;
+grant cpi_rw_opening_ledger_writer to current_user;
+grant usage on schema public,app to cpi_rw_opening_ledger_writer;
+grant usage on schema app to service_role;
+grant create on schema app to cpi_rw_opening_ledger_writer;
+grant insert on public.rw_quantity_only_openings_v1,public.rw_quantity_only_resolutions_v1 to cpi_rw_opening_ledger_writer;
+create policy rw_opening_private_insert on public.rw_quantity_only_openings_v1 for insert to cpi_rw_opening_ledger_writer with check (true);
+create policy rw_resolution_private_insert on public.rw_quantity_only_resolutions_v1 for insert to cpi_rw_opening_ledger_writer with check (true);
+-- Supabase service clients have no end-user sub; a present auth.uid must match
+-- the server-derived actor. The disposable PostgreSQL fixture has no auth schema.
+do $acl$
+begin
+ if to_regprocedure('auth.uid()') is not null then
+  execute 'grant usage on schema auth to cpi_rw_opening_ledger_writer';
+  execute 'grant execute on function auth.uid() to cpi_rw_opening_ledger_writer';
+ end if;
+end $acl$;
+create function app.rw_insert_opening_ledger_v1(p_product uuid,p_ingredient uuid,p_tenant uuid,p_branch uuid,p_request uuid,p_movement uuid,p_quantity integer,p_evidence text,p_actor uuid,p_approver uuid)
+returns void language plpgsql security definer set search_path=pg_catalog,public as $private_open$
+begin
+ if current_setting('role',true) is distinct from 'service_role' then raise exception 'RW_FORBIDDEN';end if;
+ if to_regprocedure('auth.uid()') is not null then
+  if auth.uid() is not null and auth.uid() is distinct from p_actor then raise exception 'RW_FORBIDDEN';end if;
+ end if;
+ insert into public.rw_quantity_only_openings_v1(product_id,ingredient_id,tenant_id,branch_id,request_id,movement_id,quantity,evidence,actor_id,approver_id)
+ values(p_product,p_ingredient,p_tenant,p_branch,p_request,p_movement,p_quantity,p_evidence,p_actor,p_approver);
+end $private_open$;
+create function app.rw_insert_resolution_ledger_v1(p_product uuid,p_ingredient uuid,p_tenant uuid,p_branch uuid,p_request uuid,p_unit_cost numeric,p_evidence text,p_actor uuid)
+returns void language plpgsql security definer set search_path=pg_catalog,public as $private_resolve$
+begin
+ if current_setting('role',true) is distinct from 'service_role' then raise exception 'RW_FORBIDDEN';end if;
+ if to_regprocedure('auth.uid()') is not null then
+  if auth.uid() is not null and auth.uid() is distinct from p_actor then raise exception 'RW_FORBIDDEN';end if;
+ end if;
+ insert into public.rw_quantity_only_resolutions_v1(product_id,ingredient_id,tenant_id,branch_id,request_id,unit_cost,evidence,actor_id)
+ values(p_product,p_ingredient,p_tenant,p_branch,p_request,p_unit_cost,p_evidence,p_actor);
+end $private_resolve$;
+alter function app.rw_insert_opening_ledger_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,text,uuid,uuid) owner to cpi_rw_opening_ledger_writer;
+alter function app.rw_insert_resolution_ledger_v1(uuid,uuid,uuid,uuid,uuid,numeric,text,uuid) owner to cpi_rw_opening_ledger_writer;
+revoke create on schema app from cpi_rw_opening_ledger_writer;
+revoke all on function app.rw_insert_opening_ledger_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,text,uuid,uuid) from public,anon,authenticated,service_role;
+revoke all on function app.rw_insert_resolution_ledger_v1(uuid,uuid,uuid,uuid,uuid,numeric,text,uuid) from public,anon,authenticated,service_role;
+grant execute on function app.rw_insert_opening_ledger_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,text,uuid,uuid) to service_role;
+grant execute on function app.rw_insert_resolution_ledger_v1(uuid,uuid,uuid,uuid,uuid,numeric,text,uuid) to service_role;
 
 -- Validate persisted count evidence inside the transaction.
 create function public.rw_recovered_opening_quantity_v1(p_metadata jsonb,p_unit text)
@@ -164,8 +212,7 @@ begin
  values(p_tenant,p_branch,p_actor,v_role,'rw_quantity_only_opening','products',p_product,
    jsonb_build_object('request_id',p_request,'evidence',btrim(p_evidence),'approver',p_approver),
    jsonb_build_object('quantity',0,'valuation_status','uninitialized'),v_result);
- insert into public.rw_quantity_only_openings_v1(product_id,ingredient_id,tenant_id,branch_id,request_id,movement_id,quantity,evidence,actor_id,approver_id)
- values(p_product,v_ingredient.id,p_tenant,p_branch,p_request,v_movement,p_quantity,btrim(p_evidence),p_actor,p_approver);
+ perform app.rw_insert_opening_ledger_v1(p_product,v_ingredient.id,p_tenant,p_branch,p_request,v_movement,p_quantity,btrim(p_evidence),p_actor,p_approver);
  return v_result;
 end $opening$;
 revoke all on function public.rw_quantity_only_opening_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,timestamptz,text) from public,anon,authenticated,service_role;
@@ -240,8 +287,7 @@ begin
    jsonb_build_object('request_id',p_request,'evidence',btrim(p_evidence),'opening_request_id',v_open.request_id),
    jsonb_build_object('quantity',v_open.quantity,'valuation_status','pending_cost'),v_result);
  -- The resolution marker and valuation update commit together or neither does.
- insert into public.rw_quantity_only_resolutions_v1(product_id,ingredient_id,tenant_id,branch_id,request_id,unit_cost,evidence,actor_id)
- values(p_product,v_open.ingredient_id,p_tenant,p_branch,p_request,p_unit_cost,btrim(p_evidence),p_actor);
+ perform app.rw_insert_resolution_ledger_v1(p_product,v_open.ingredient_id,p_tenant,p_branch,p_request,p_unit_cost,btrim(p_evidence),p_actor);
  update public.ingredients set avg_unit_cost=p_unit_cost where id=v_open.ingredient_id and tenant_id=p_tenant and branch_id=p_branch;
  update public.products set updated_at=clock_timestamp(),metadata=metadata-'rw_opening_valuation_status' where id=p_product and tenant_id=p_tenant and branch_id=p_branch;
  return v_result;
@@ -250,11 +296,12 @@ revoke all on function public.rw_quantity_only_resolve_cost_v1(uuid,uuid,uuid,uu
 grant execute on function public.rw_quantity_only_resolve_cost_v1(uuid,uuid,uuid,uuid,uuid,timestamptz,numeric,text) to service_role;
 
 -- Ledger inserts are accepted only with matching scoped financial/stock evidence.
--- SECURITY INVOKER, no extra privileges. The service role remains trusted for
--- underlying writes; these invariants prevent partial or accidental direct inserts,
--- not a malicious database administrator forging every supporting record.
+-- Read-only SECURITY DEFINER validation is required because the private writer
+-- cannot read business tables. It checks actor/scope and exact prior evidence.
+-- The service role remains trusted for underlying writes; a database admin
+-- capable of forging every supporting record is outside this integrity boundary.
 create function app.rw_validate_opening_ledger_insert_v1() returns trigger
-language plpgsql security invoker set search_path=pg_catalog,public as $ledger$
+language plpgsql security definer set search_path=pg_catalog,public as $ledger$
 declare v_open public.rw_quantity_only_openings_v1%rowtype;
 begin
  perform public.rw_require_live_actor_v1(new.tenant_id,new.branch_id,new.actor_id,false);
@@ -283,7 +330,7 @@ create trigger trg_rw_resolution_ledger_evidence before insert on public.rw_quan
 -- Reject COMMIT unless the quantity is unchanged, the actual cost is posted, the
 -- product marker is cleared and the original movement remains intact.
 create function app.rw_assert_resolution_committed_v1() returns trigger
-language plpgsql security invoker set search_path=pg_catalog,public as $commit$
+language plpgsql security definer set search_path=pg_catalog,public as $commit$
 begin
  if not exists(select 1 from public.rw_quantity_only_openings_v1 o join public.ingredients i on i.id=o.ingredient_id and i.tenant_id=o.tenant_id and i.branch_id=o.branch_id join public.products p on p.id=o.product_id and p.tenant_id=o.tenant_id and p.branch_id=o.branch_id join public.stock_movements m on m.id=o.movement_id and m.tenant_id=o.tenant_id and m.branch_id=o.branch_id and m.ingredient_id=o.ingredient_id and m.quantity_delta=o.quantity where o.product_id=new.product_id and o.ingredient_id=new.ingredient_id and o.tenant_id=new.tenant_id and o.branch_id=new.branch_id and i.quantity_on_hand=o.quantity and i.avg_unit_cost=new.unit_cost and not (p.metadata ? 'rw_opening_valuation_status') and not exists(select 1 from public.stock_movements m2 where m2.ingredient_id=o.ingredient_id and m2.id<>o.movement_id) and not exists(select 1 from public.order_items oi where oi.product_id=o.product_id))
  then raise exception 'RW_OPENING_RESOLUTION_INCOMPLETE';end if;
