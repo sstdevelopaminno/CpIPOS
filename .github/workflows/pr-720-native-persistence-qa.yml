@@ -1,0 +1,99 @@
+name: PR 720 native persistence and physical QA artifact
+on:
+  push:
+    branches: [audit/pr-720-protected-queue-20261210]
+    paths: ['.github/workflows/pr-720-native-persistence-qa.yml']
+permissions:
+  contents: read
+jobs:
+  persistence:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 0111634359cffa1f84d9fd25c844baa69d87d097
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Verify exact candidate and exercise actual persistence classes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne '0111634359cffa1f84d9fd25c844baa69d87d097') { throw 'Exact HEAD mismatch' }
+          if ((git hash-object apps/windows-runtime-native/Cpipos.WindowsRuntime/NativePosForm.cs) -ne '7a3cea255a09cf80fb173da1c4fab0c4590633e3') { throw 'Source blob mismatch' }
+          $source = Get-Content apps/windows-runtime-native/Cpipos.WindowsRuntime/NativePosForm.cs -Raw
+          $start = $source.IndexOf('internal sealed record ProductRow(')
+          if ($start -lt 0) { throw 'Persistence source marker missing' }
+          $harness = Join-Path $env:RUNNER_TEMP 'cpi-native-persistence-qa'
+          dotnet new console --framework net8.0 --output $harness --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ('using System.Text.Json;' + [Environment]::NewLine + $source.Substring($start)) | Set-Content (Join-Path $harness 'ActualStore.cs') -Encoding utf8
+          @'
+          using System.Text.Json;
+          static void Check(bool condition, string label) {
+              if (!condition) throw new Exception(label);
+              Console.WriteLine("PASS " + label);
+          }
+          static void Reject<T>(Action action, string label) where T : Exception {
+              try { action(); } catch (T) { Console.WriteLine("PASS " + label); return; }
+              throw new Exception("Expected rejection: " + label);
+          }
+          var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CpIPOS", "WindowsRuntime", "NativePos");
+          if (Directory.Exists(root)) throw new Exception("Disposable runner required");
+          var store = new NativePosOfflineStore();
+          var id = Guid.NewGuid().ToString("N");
+          var scope = new NativeCheckoutScope("https://fixture.invalid", Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Guid.NewGuid().ToString());
+          var items = new List<NativePosOfflineOrderItem> { new("fixture-product", "Fixture", 2, 50m) };
+          var intent = new NativeCheckoutIntent(id, DateTimeOffset.UtcNow, scope, items, "prepared");
+          using (var lease = store.AcquireCheckoutLease()) {
+              Reject<IOException>(() => { using var second = new NativePosOfflineStore().AcquireCheckoutLease(); }, "exclusive file lease");
+              Check(!store.HasUnresolvedCheckout(), "empty evidence");
+              store.CreateCheckoutIntent(intent);
+              Check(new NativePosOfflineStore().HasUnresolvedCheckout(), "restart sees prepared intent");
+              Reject<IOException>(() => store.CreateCheckoutIntent(intent), "duplicate identity cannot overwrite");
+              intent = intent with { State = "order_observed", CloudOrderId = Guid.NewGuid().ToString(), Amount = 100m };
+              store.SaveCheckoutIntent(intent);
+              Check(new NativePosOfflineStore().HasUnresolvedCheckout(), "order observed remains held");
+              intent = intent with { State = "payment_dispatched" };
+              store.SaveCheckoutIntent(intent);
+              Check(new NativePosOfflineStore().HasUnresolvedCheckout(), "ambiguous payment remains held");
+              store.SaveCheckoutIntent(intent with { State = "paid_observed" });
+              Check(!new NativePosOfflineStore().HasUnresolvedCheckout(), "confirmed observation survives restart");
+              var file = Path.Combine(root, "checkout-intents-v1", id + ".json");
+              var persisted = JsonSerializer.Deserialize<NativeCheckoutIntent>(File.ReadAllText(file));
+              Check(persisted?.Scope == scope && persisted?.Amount == 100m && persisted?.Items.Count == 1, "scope and tender evidence preserved");
+              var tmp = file + ".interrupted.tmp";
+              File.WriteAllText(tmp, "incomplete");
+              Reject<InvalidDataException>(() => store.HasUnresolvedCheckout(), "interrupted write fails closed");
+              Check(File.Exists(tmp), "interrupted evidence preserved");
+              File.Delete(tmp); // disposable fixture only
+              File.WriteAllText(file, "{");
+              Reject<JsonException>(() => store.HasUnresolvedCheckout(), "corrupt intent fails closed");
+              Check(File.ReadAllText(file) == "{", "corrupt evidence not erased");
+              var legacy = Path.Combine(root, "offline-orders.json");
+              File.WriteAllText(legacy, "{");
+              Reject<JsonException>(() => store.LoadPendingOrders(), "corrupt legacy queue fails closed");
+              Check(File.ReadAllText(legacy) == "{", "legacy evidence not erased");
+              var old = new NativePosOfflineOrder("legacy-fixture", DateTimeOffset.UtcNow, "pending", 100m, items);
+              File.WriteAllText(legacy, JsonSerializer.Serialize(new[] { old }));
+              Check(new NativePosOfflineStore().LoadPendingOrders().Count == 1, "legacy queue retained");
+          }
+          using (var recovered = store.AcquireCheckoutLease()) { Check(true, "lease released"); }
+          Console.WriteLine("NATIVE PERSISTENCE FIXTURE PASS (no network or customer data)");
+          '@ | Set-Content (Join-Path $harness 'Program.cs') -Encoding utf8
+          dotnet run --project $harness --configuration Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build portable QA artifact only (no installer publication)
+        shell: pwsh
+        run: |
+          dotnet publish apps/windows-runtime-native/Cpipos.WindowsRuntime/Cpipos.WindowsRuntime.csproj -c Release -r win-x64 --self-contained false -o "$env:RUNNER_TEMP/cpi-native-qa"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem "$env:RUNNER_TEMP/cpi-native-qa" -File -Recurse | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-720-native-qa-0111634
+          path: ${{ runner.temp }}/cpi-native-qa
+          if-no-files-found: error
+          retention-days: 7
