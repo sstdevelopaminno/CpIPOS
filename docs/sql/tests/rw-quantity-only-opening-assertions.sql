@@ -41,6 +41,7 @@ begin
  or has_table_privilege('service_role','public.rw_quantity_only_openings_v1','UPDATE')
  or has_table_privilege('service_role','public.rw_quantity_only_openings_v1','DELETE')
  or has_column_privilege('service_role','public.rw_live_branch_release','quantity_only_opening_enabled','UPDATE')
+ or has_column_privilege('service_role','public.rw_live_branch_release','quantity_only_cost_resolution_enabled','UPDATE')
  then raise exception 'RW_QUANTITY_ONLY_PRIVILEGE';end if;
 end $priv$;
 set local role service_role;
@@ -103,7 +104,8 @@ begin
   values(p,i,t,b,gen_random_uuid(),2.50,'fixture:forged',a);
   raise exception 'EXPECTED_FAILURE';
  exception when insufficient_privilege then null;end;
- begin perform app.rw_insert_resolution_ledger_v1(p,i,t,b,gen_random_uuid(),2.50,'fixture:forged',a);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_LEDGER_EVIDENCE_REQUIRED' then raise;end if;end;
+ begin perform app.rw_insert_resolution_ledger_v1(p,i,t,b,gen_random_uuid(),2.50,'fixture:forged',a);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_QUANTITY_ONLY_COST_NOT_ENABLED' then raise;end if;end;
+ begin perform public.rw_quantity_only_resolve_cost_v1(t,b,p,a,gen_random_uuid(),fresh,2.50,'fixture:cost must remain off');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_QUANTITY_ONLY_COST_NOT_ENABLED' then raise;end if;end;
  begin delete from public.stock_movements where id=(res->>'movement_id')::uuid;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
  begin update public.ingredients set quantity_on_hand=7 where id=i;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
  begin update public.ingredients set avg_unit_cost=2 where id=i;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
@@ -147,8 +149,8 @@ do $quarantine$begin
  if exists(select 1 from public.order_items where product_id='00000000-0000-0000-0000-000000000043') then raise exception 'RW_PENDING_ORDER_SIDE_EFFECT';end if;
 end $quarantine$;
 reset role;
--- Restore gate in fixture only; cost must be positive, scoped, evidenced and idempotent.
-update public.rw_live_branch_release set quantity_only_opening_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001';
+-- Restore both gates in fixture only; cost must be positive, scoped, evidenced and idempotent.
+update public.rw_live_branch_release set quantity_only_opening_enabled=true,quantity_only_cost_resolution_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001';
 set local role service_role;
 do $cost$
 declare

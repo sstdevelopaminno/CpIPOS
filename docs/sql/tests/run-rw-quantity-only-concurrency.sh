@@ -88,7 +88,7 @@ alter table public.finance_accounting_documents drop constraint finance_accounti
 alter table public.finance_accounting_documents add constraint finance_accounting_documents_document_kind_check check(document_kind in (
  'sales_quote','sales_order','delivery_note','sales_invoice','purchase_request','purchase_order','goods_receipt','supplier_bill',
  'expense_voucher','receipt_voucher','payment_voucher','other_income','bank_transfer','inventory_opening'));
-update public.rw_live_branch_release set quantity_only_opening_enabled=true;
+update public.rw_live_branch_release set quantity_only_opening_enabled=true,quantity_only_cost_resolution_enabled=true;
 set role service_role;
 select public.rw_quantity_only_resolve_cost_v1(
  '00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011',

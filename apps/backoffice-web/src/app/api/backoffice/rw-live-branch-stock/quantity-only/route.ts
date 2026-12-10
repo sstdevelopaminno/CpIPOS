@@ -24,9 +24,9 @@ async function context(){
  const db=getPrimarySupabaseServiceClient(),common={p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId};
  const actor=await db.rpc("rw_require_live_actor_v1",{...common,p_owner:false});
  if(actor.error)return {allowed:false,error:deny()} as const;
- const gate=await db.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled,quantity_only_opening_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
+ const gate=await db.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled,quantity_only_opening_enabled,quantity_only_cost_resolution_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
  if(gate.error||!rwBranchStockReleaseAllowed(gate.data)||gate.data?.quantity_only_opening_enabled!==true)return {allowed:false,error:disabled()} as const;
- return {allowed:true,db,common} as const;
+ return {allowed:true,db,common,costResolutionEnabled:gate.data?.quantity_only_cost_resolution_enabled===true} as const;
 }
 type Scope=Extract<Awaited<ReturnType<typeof context>>,{allowed:true}>;
 async function product(s:Scope,id:string){
@@ -39,6 +39,7 @@ function rpcError(message:string|undefined){
  const code=message?.split("\n")[0]??"";
  if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED"].includes(code))return deny();
  if(code==="RW_QUANTITY_ONLY_OPENING_NOT_ENABLED")return disabled();
+ if(code==="RW_QUANTITY_ONLY_COST_NOT_ENABLED")return nc(fail(code,"Opening cost resolution is not enabled.",503));
  if(["RW_INVALID_QUANTITY_ONLY_COST","RW_INVALID_QUANTITY_ONLY_OPENING","RW_INVALID_QUANTITY_ONLY_BULK"].includes(code))return nc(fail(code,"Invalid opening recovery.",422));
  if(rejected.has(code))return nc(fail(code,"Opening recovery rejected.",409));
  return unavailable();
@@ -64,7 +65,7 @@ export async function GET(req:Request){
   const row=item.data;
   return nc(ok({productId:row.id,sku:row.sku,name:row.name,sellUnit:row.sell_unit,expectedUpdatedAt:row.updated_at,
    recoveredQuantity:recoveredOpeningQuantity(row.metadata,row.sell_unit),openingQuantity:opened.data?.quantity??null,
-   valuationStatus:resolved.data?"valued":opened.data?"pending_cost":"not_opened",unitCost:resolved.data?.unit_cost??null}));
+   valuationStatus:resolved.data?"valued":opened.data?"pending_cost":"not_opened",unitCost:resolved.data?.unit_cost??null,costResolutionEnabled:scope.costResolutionEnabled}));
  }catch(e){if(e instanceof PosGuardError)return nc(fail(e.code,"Access denied.",e.status));return nc(featureGateFail(e)??unavailable());}
 }
 // Reject inconsistent success evidence without inventing a confirmed posting.
@@ -106,6 +107,7 @@ export async function POST(req:Request){
   }
   let c;try{c=parseRwQuantityOnlyCommand(input);}catch{return nc(fail("RW_INVALID_QUANTITY_ONLY_COMMAND","Invalid opening recovery.",422));}
   if(c.branchId!==common.p_branch)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session.",403));
+  if(c.operation==="resolve"&&!scope.costResolutionEnabled)return rpcError("RW_QUANTITY_ONLY_COST_NOT_ENABLED");
   const item=await product(scope,c.productId);
   if(item.error)return unavailable();
   if(!item.data)return nc(fail("RW_STOCK_PRODUCT_NOT_FOUND","Product not found in this branch.",404));

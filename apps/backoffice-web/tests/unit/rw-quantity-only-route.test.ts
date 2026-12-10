@@ -22,7 +22,7 @@ beforeEach(()=>{
  m.mode.mockResolvedValue("retail_wholesale");m.feature.mockResolvedValue(undefined);
  const builder={select:m.select,eq:m.eq,is:m.is,maybeSingle:m.maybeSingle};
  m.from.mockReturnValue(builder);m.select.mockReturnValue(builder);m.eq.mockReturnValue(builder);m.is.mockReturnValue(builder);
- m.maybeSingle.mockResolvedValue({data:{stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:true,quantity_only_opening_enabled:true,sell_unit:sellUnit,metadata:{catalog_count_source:{unit:sellUnit,counted_quantity:8,sources:[{batch:1,line:1,qty:8}]}}},error:null});
+ m.maybeSingle.mockResolvedValue({data:{stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:true,quantity_only_opening_enabled:true,quantity_only_cost_resolution_enabled:true,sell_unit:sellUnit,metadata:{catalog_count_source:{unit:sellUnit,counted_quantity:8,sources:[{batch:1,line:1,qty:8}]}}},error:null});
  m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:{data:name==="rw_quantity_only_opening_v1"?pending:valued,error:null});
 });
 afterEach(()=>vi.unstubAllEnvs());
@@ -40,6 +40,11 @@ describe("RW quantity-only cost resolution actual handler (mocked server depende
   m.auth.mockResolvedValue({tenantId,branchId,userId,branchRole:"staff"});expect((await POST(req())).status).toBe(403);
   m.auth.mockResolvedValue({tenantId,branchId,userId,branchRole:"manager"});m.mode.mockResolvedValue("optical");expect((await POST(req())).status).toBe(403);
   m.mode.mockResolvedValue("retail_wholesale");vi.stubEnv("RW_QUANTITY_ONLY_OPENING_ENABLED","false");expect((await POST(req())).status).toBe(503);expect(writes()).toHaveLength(0);
+ });
+ it("allows quantity-only opening while the separate cost gate is off",async()=>{
+  m.maybeSingle.mockResolvedValue({data:{stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:true,quantity_only_opening_enabled:true,quantity_only_cost_resolution_enabled:false,sell_unit:sellUnit,metadata:{catalog_count_source:{unit:sellUnit,counted_quantity:8,sources:[{batch:1,line:1,qty:8}]}}},error:null});
+  expect((await POST(req(resolve))).status).toBe(503);expect(writes()).toHaveLength(0);
+  expect((await POST(req(open))).status).toBe(200);expect(writes().map(([name])=>name)).toEqual(["rw_quantity_only_opening_v1"]);
  });
  it("returns conflict for stale version and incomplete valuation without inventing success",async()=>{
   for(const message of ["RW_STOCK_PRODUCT_CONFLICT","RW_STOCK_VALUATION_REVIEW","RW_OPENING_NOT_PENDING"]){

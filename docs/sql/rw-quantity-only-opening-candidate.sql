@@ -5,7 +5,8 @@
 set local lock_timeout='3s';
 set local statement_timeout='30s';
 alter table public.rw_live_branch_release
- add column quantity_only_opening_enabled boolean not null default false;
+ add column quantity_only_opening_enabled boolean not null default false,
+ add column quantity_only_cost_resolution_enabled boolean not null default false;
 
 -- Existing enrolled scope only. Administrative flag/stage changes share the
 -- catalog transaction lock; fail fast rather than wait while holding a row lock.
@@ -15,6 +16,7 @@ create function app.rw_guard_opening_gate_transition_v1() returns trigger
 language plpgsql security invoker set search_path=pg_catalog,public as $gate_change$
 begin
  if new.quantity_only_opening_enabled is distinct from old.quantity_only_opening_enabled
+ or new.quantity_only_cost_resolution_enabled is distinct from old.quantity_only_cost_resolution_enabled
  or new.stage is distinct from old.stage or new.catalog_enabled is distinct from old.catalog_enabled
  or new.branch_stock_adjustment_enabled is distinct from old.branch_stock_adjustment_enabled then
   if not pg_try_advisory_xact_lock(hashtextextended('rw_catalog:'||old.tenant_id::text||':'||old.branch_id::text,0)) then
@@ -24,7 +26,7 @@ begin
  return new;
 end $gate_change$;
 revoke all on function app.rw_guard_opening_gate_transition_v1() from public,anon,authenticated,service_role;
-create trigger trg_rw_opening_gate_transition before update of quantity_only_opening_enabled,stage,catalog_enabled,branch_stock_adjustment_enabled
+create trigger trg_rw_opening_gate_transition before update of quantity_only_opening_enabled,quantity_only_cost_resolution_enabled,stage,catalog_enabled,branch_stock_adjustment_enabled
 on public.rw_live_branch_release for each row execute function app.rw_guard_opening_gate_transition_v1();
 
 
@@ -265,6 +267,7 @@ begin
  if not exists(select 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch
    and stage='readiness' and catalog_enabled and branch_stock_adjustment_enabled and quantity_only_opening_enabled)
  then raise exception 'RW_QUANTITY_ONLY_OPENING_NOT_ENABLED';end if;
+ if not exists(select 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch and quantity_only_cost_resolution_enabled) then raise exception 'RW_QUANTITY_ONLY_COST_NOT_ENABLED';end if;
  if p_product is null or p_request is null or p_expected_updated_at is null or p_unit_cost is null
    or p_unit_cost<=0 or p_unit_cost>9999999999.99 or p_unit_cost<>round(p_unit_cost,2)
    or p_evidence is null or length(btrim(p_evidence)) not between 3 and 120
@@ -286,6 +289,7 @@ begin
    and branch_stock_adjustment_enabled and quantity_only_opening_enabled) then
   raise exception 'RW_QUANTITY_ONLY_OPENING_NOT_ENABLED';
  end if;
+ if not exists(select 1 from public.rw_live_branch_release where tenant_id=p_tenant and branch_id=p_branch and quantity_only_cost_resolution_enabled) then raise exception 'RW_QUANTITY_ONLY_COST_NOT_ENABLED';end if;
  select * into v_product from public.products where id=p_product and tenant_id=p_tenant
    and branch_id=p_branch and is_active and deleted_at is null and stock_deduction_mode='recipe_deduction' for update;
  if not found then raise exception 'RW_STOCK_PRODUCT_NOT_FOUND';end if;
@@ -312,6 +316,7 @@ begin
    and user_id=p_actor and role in ('owner','manager') order by case when role='owner' then 0 else 1 end limit 1;
  if v_role is null then raise exception 'RW_FORBIDDEN';end if;
 
+ if v_open.quantity*p_unit_cost*100>9007199254740991 then raise exception 'RW_INVALID_QUANTITY_ONLY_COST';end if;
  v_result:=jsonb_build_object('product_id',p_product,'movement_id',v_open.movement_id,
    'quantity_before',v_open.quantity,'quantity_after',v_open.quantity,'unit_cost_before',null,'unit_cost_after',p_unit_cost,
    'value_before',null,'value_after',v_open.quantity*p_unit_cost,'valuation_status','valued','duplicate_request',false);
@@ -349,6 +354,8 @@ begin
    or not exists(select 1 from public.rw_warehouse_commands c join public.audit_logs a on a.tenant_id=c.tenant_id and a.metadata->>'request_id'=c.request_id::text where c.tenant_id=new.tenant_id and c.request_id=new.request_id and c.actor_id=new.actor_id and c.payload->>'kind'='quantity_only_opening' and c.payload->>'branch'=new.branch_id::text and c.payload->>'product'=new.product_id::text and c.payload->>'delta'=new.quantity::text and c.payload->>'evidence'=new.evidence and c.result->>'movement_id'=new.movement_id::text and c.result->>'valuation_status'='pending_cost' and a.branch_id=new.branch_id and a.actor_user_id=new.actor_id and a.target_table='products' and a.target_id=new.product_id and a.action='rw_quantity_only_opening' and a.after_data=c.result)
   then raise exception 'RW_OPENING_LEDGER_EVIDENCE_REQUIRED';end if;
  else
+  perform pg_advisory_xact_lock(hashtextextended('rw_catalog:'||new.tenant_id::text||':'||new.branch_id::text,0));
+  if not exists(select 1 from public.rw_live_branch_release where tenant_id=new.tenant_id and branch_id=new.branch_id and quantity_only_cost_resolution_enabled) then raise exception 'RW_QUANTITY_ONLY_COST_NOT_ENABLED';end if;
   select * into v_open from public.rw_quantity_only_openings_v1 where product_id=new.product_id and ingredient_id=new.ingredient_id and tenant_id=new.tenant_id and branch_id=new.branch_id;
   if not found or not exists(select 1 from public.ingredients i where i.id=new.ingredient_id and i.quantity_on_hand=v_open.quantity)
    or not exists(select 1 from public.stock_movements m where m.id=v_open.movement_id and m.tenant_id=new.tenant_id and m.branch_id=new.branch_id and m.ingredient_id=new.ingredient_id and m.quantity_delta=v_open.quantity)

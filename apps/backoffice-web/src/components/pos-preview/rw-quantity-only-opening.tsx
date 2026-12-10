@@ -4,7 +4,7 @@ import {useRouter} from "next/navigation";
 import {fetchCatalogJson} from "@/lib/retail-wholesale/catalog-batch-client";
 import {parseRwQuantityOnlyCommand} from "@/lib/retail-wholesale/quantity-only-opening";
 type Choice={id:string;name:string;sku:string|null};
-type Snapshot={productId:string;sku:string|null;name:string;sellUnit:string;expectedUpdatedAt:string;recoveredQuantity:number|null;openingQuantity:number|null;valuationStatus:"not_opened"|"pending_cost"|"valued";unitCost:number|null};
+type Snapshot={productId:string;sku:string|null;name:string;sellUnit:string;expectedUpdatedAt:string;recoveredQuantity:number|null;openingQuantity:number|null;valuationStatus:"not_opened"|"pending_cost"|"valued";unitCost:number|null;costResolutionEnabled?:boolean};
 type Command=Record<string,unknown>;
 const endpoint="/api/backoffice/rw-live-branch-stock/quantity-only";
 export function RwQuantityOnlyOpening({th,branchId,products}:{th:boolean;branchId:string;products:Choice[]}){
@@ -28,7 +28,7 @@ export function RwQuantityOnlyOpening({th,branchId,products}:{th:boolean;branchI
   if(running.current||!snapshot)return;
   let command=pending.current;
   if(!uncertain){
-   const operation=snapshot.valuationStatus==="not_opened"?"open":snapshot.valuationStatus==="pending_cost"?"resolve":null;
+   const operation=snapshot.valuationStatus==="not_opened"?"open":snapshot.valuationStatus==="pending_cost"&&snapshot.costResolutionEnabled===true?"resolve":null;
    if(!operation)return;
    command={operation,branchId,productId:snapshot.productId,requestId:crypto.randomUUID(),
     expectedUpdatedAt:snapshot.expectedUpdatedAt,sellUnit:snapshot.sellUnit,evidence:evidence.trim(),
@@ -69,7 +69,7 @@ export function RwQuantityOnlyOpening({th,branchId,products}:{th:boolean;branchI
     <p>{t("ยอดตรวจนับอ้างอิง","Recovered count")}: {snapshot.recoveredQuantity??"—"} {snapshot.sellUnit}</p>
     <p>{t("ยอดยกมาที่บันทึก","Posted opening")}: {snapshot.openingQuantity??"—"} {snapshot.sellUnit}</p>
     <p>{snapshot.valuationStatus==="pending_cost"?t("รอกำหนดต้นทุน (ยังไม่พร้อมขาย)","Pending cost (not sellable)"):snapshot.valuationStatus==="valued"?t("กำหนดต้นทุนแล้ว","Cost recorded"):t("ยังไม่ได้ลงยอดยกมา","Opening not posted")}</p>
-    {snapshot.valuationStatus==="valued"?<p>{t("ต้นทุนยกมา","Opening unit cost")}: {snapshot.unitCost??"—"} THB</p>:<>
+    {snapshot.valuationStatus==="valued"?<p>{t("ต้นทุนยกมา","Opening unit cost")}: {snapshot.unitCost??"—"} THB</p>:snapshot.valuationStatus==="pending_cost"&&snapshot.costResolutionEnabled!==true?<p className="text-amber-800">{t("ลงจำนวนแล้ว รอเปิดสิทธิ์กำหนดต้นทุน สินค้ายังไม่พร้อมขาย","Quantity recorded. Cost resolution is disabled; stock is not sellable.")}</p>:<>
      <label>{t("อ้างอิงเอกสารจริง","Actual source document reference")}<input value={evidence} disabled={locked} maxLength={120} onChange={e=>setEvidence(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>
      {snapshot.valuationStatus==="pending_cost"&&<label>{t("ต้นทุนจริงต่อหน่วยขาย (บาท)","Verified cost per sell unit (THB)")}<input value={cost} disabled={locked} inputMode="decimal" onChange={e=>setCost(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>}
      <button type="button" className="rounded bg-blue-700 p-2 font-bold text-white disabled:opacity-50" disabled={busy||(!uncertain&&(!evidence.trim()||(snapshot.valuationStatus==="not_opened"&&snapshot.recoveredQuantity===null)))} onClick={()=>void submit()}>
