@@ -57,6 +57,7 @@ export function RwQuantityOnlyOpening({th,branchId,products}:{th:boolean;branchI
   <summary className="cursor-pointer font-bold">{t("ยอดยกมาจากใบตรวจนับ / รอกำหนดต้นทุน","Recovered opening / pending cost")}</summary>
   <div className="mt-3 grid gap-2">
    <p>{t("ใช้ยอดนับที่ตรวจสอบแล้วเท่านั้น สินค้าที่รอต้นทุนยังไม่พร้อมขาย","Only verified recovered counts are accepted. Pending-cost stock is not sellable.")}</p>
+   <p className="text-amber-800">{t("การกำหนดต้นทุนเป็นการปรับมูลค่าสินค้าคงคลังเท่านั้น ไม่ใช่การลงบัญชี GL หรือการปิดบัญชียอดยกมา","Cost resolution values inventory only. It does not post a GL journal or close opening accounts.")}</p>
    <label>{t("ค้นหาชื่อสินค้า / SKU","Search product / SKU")}<input className="mt-1 w-full rounded border p-2" value={query} disabled={locked} onChange={e=>setQuery(e.target.value)}/></label>
    <label>{t("เลือกสินค้า","Choose product")}<select className="mt-1 w-full rounded border p-2" disabled={locked} value={selected} onChange={e=>{if(e.target.value)void load(e.target.value);else{setSelected("");setSnapshot(null);}}}>
     <option value="">{t("เลือกสินค้า","Choose product")}</option>

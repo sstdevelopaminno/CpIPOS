@@ -48,10 +48,30 @@ describe("RW quantity-only cost resolution actual handler (mocked server depende
   }
  });
  it("fails closed for missing or contradictory successful RPC payloads",async()=>{
-  for(const data of [null,{}, {...valued,valuation_status:"pending_cost"},{...valued,quantity_after:9},{...valued,unit_cost_after:0},{...valued,value_after:null},{...valued,product_id:branchId},{...valued,duplicate_request:"false"}]){
+  for(const data of [null,{}, {...valued,valuation_status:"pending_cost"},{...valued,quantity_after:9},{...valued,unit_cost_after:0},{...valued,value_after:null},{...valued,value_after:19.99},{...valued,value_after:20.01},{...valued,value_before:0},{...valued,unit_cost_before:0},{...valued,product_id:branchId},{...valued,duplicate_request:"false"}]){
    m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:{data,error:null});
    expect((await POST(req())).status).toBe(503);
   }
+ });
+ it("checks fractional minor units and refuses unsafe totals",async()=>{
+  const fractional={...valued,quantity_before:3,quantity_after:3,unit_cost_after:0.1,value_after:0.3};
+  m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:{data:fractional,error:null});
+  expect((await POST(req({...resolve,unitCost:"0.10"}))).status).toBe(200);
+  const unsafe={...valued,quantity_before:999999999,quantity_after:999999999,unit_cost_after:9999999999.99,value_after:999999999*9999999999.99};
+  m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:{data:unsafe,error:null});
+  expect((await POST(req({...resolve,unitCost:"9999999999.99"}))).status).toBe(503);
+ });
+ it("checks every bulk opening result against the original count and identity",async()=>{
+  const secondId="00000000-0000-4000-8000-000000000042",secondRequest="00000000-0000-4000-8000-000000000097";
+  const first={productId,requestId,expectedUpdatedAt,sellUnit,evidence};
+  const bulk={operation:"bulk_open",branchId,rows:[{...first,quantity:8},{...first,productId:secondId,requestId:secondRequest,quantity:9}]};
+  const second={...pending,product_id:secondId,movement_id:secondRequest,quantity_after:9};
+  for(const data of [null,{row_count:1,results:[pending]},{row_count:2,results:[pending,pending]},{row_count:2,results:[pending,{...second,quantity_after:8}]},{row_count:2,results:[pending,{...second,value_after:0}]}]){
+   m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:{data,error:null});
+   expect((await POST(req(bulk))).status).toBe(503);
+  }
+  m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:{data:{row_count:2,results:[second,pending]},error:null});
+  expect((await POST(req(bulk))).status).toBe(200);
  });
  it("accepts an exact idempotent cost replay and keeps the original request ID",async()=>{
   m.rpc.mockImplementation(async(name:string)=>name==="rw_require_live_actor_v1"?{error:null}:{data:{...valued,duplicate_request:true},error:null});

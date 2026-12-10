@@ -67,6 +67,19 @@ export async function GET(req:Request){
    valuationStatus:resolved.data?"valued":opened.data?"pending_cost":"not_opened",unitCost:resolved.data?.unit_cost??null}));
  }catch(e){if(e instanceof PosGuardError)return nc(fail(e.code,"Access denied.",e.status));return nc(featureGateFail(e)??unavailable());}
 }
+// Reject inconsistent success evidence without inventing a confirmed posting.
+function openingResultMatches(value:unknown,productId:string,quantity:number):boolean{
+ if(!value||typeof value!=="object"||Array.isArray(value))return false;
+ const d=value as Record<string,unknown>;
+ return d.product_id===productId&&isRwOpeningProductId(d.movement_id)&&typeof d.duplicate_request==="boolean"&&
+  d.valuation_status==="pending_cost"&&d.quantity_before===0&&d.quantity_after===quantity&&
+  d.unit_cost_before===null&&d.value_before===null&&d.unit_cost_after===null&&d.value_after===null;
+}
+function resolvedValueMatches(quantity:number,unitCost:number,value:unknown):boolean{
+ const cents=Math.round(unitCost*100),total=quantity*cents;
+ return Number.isSafeInteger(cents)&&cents>0&&Number.isSafeInteger(total)&&total>0&&
+  typeof value==="number"&&Number.isFinite(value)&&value===total/100&&Math.round(value*100)===total;
+}
 export async function POST(req:Request){
  try{
   if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return nc(fail("RW_ORIGIN_FORBIDDEN","Same-origin JSON required.",403));
@@ -79,7 +92,17 @@ export async function POST(req:Request){
    if(bulk.branchId!==common.p_branch)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session.",403));
    const result=await db.rpc("rw_quantity_only_open_bulk_v1",{...common,p_rows:bulk.rows});
    if(result.error)return rpcError(result.error.message);
-   return nc(ok(result.data));
+   const d=result.data;
+   if(!d||d.row_count!==bulk.rows.length||!Array.isArray(d.results)||d.results.length!==bulk.rows.length)return unavailable();
+   const expected=new Map(bulk.rows.map(row=>[row.productId,row.quantity]));
+   const seen=new Set<string>();
+   for(const row of d.results){
+    if(!row||typeof row!=="object"||!isRwOpeningProductId(row.product_id)||seen.has(row.product_id))return unavailable();
+    const quantity=expected.get(row.product_id);
+    if(quantity===undefined||!openingResultMatches(row,row.product_id,quantity))return unavailable();
+    seen.add(row.product_id);
+   }
+   return nc(ok(d));
   }
   let c;try{c=parseRwQuantityOnlyCommand(input);}catch{return nc(fail("RW_INVALID_QUANTITY_ONLY_COMMAND","Invalid opening recovery.",422));}
   if(c.branchId!==common.p_branch)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session.",403));
@@ -102,10 +125,10 @@ export async function POST(req:Request){
    !isRwOpeningProductId(d.movement_id)||typeof d.duplicate_request!=="boolean"||
    !Number.isSafeInteger(d.quantity_after)||d.quantity_after<1)return unavailable();
   if(c.operation==="open"){
-   if(d.valuation_status!=="pending_cost"||d.quantity_before!==0||d.quantity_after!==c.quantity||
-    d.unit_cost_after!==null||d.value_after!==null)return unavailable();
+   if(!openingResultMatches(d,c.productId,c.quantity))return unavailable();
   }else if(d.valuation_status!=="valued"||d.quantity_before!==d.quantity_after||
-   d.unit_cost_after!==c.unitCost||typeof d.value_after!=="number"||!Number.isFinite(d.value_after)||d.value_after<=0)return unavailable();
+   d.unit_cost_before!==null||d.value_before!==null||d.unit_cost_after!==c.unitCost||
+   !resolvedValueMatches(d.quantity_after,c.unitCost,d.value_after))return unavailable();
   return nc(ok(d));
  }catch(e){if(e instanceof PosGuardError)return nc(fail(e.code,"Access denied.",e.status));return nc(featureGateFail(e)??unavailable());}
 }
