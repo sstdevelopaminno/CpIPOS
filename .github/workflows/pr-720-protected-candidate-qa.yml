@@ -1,0 +1,50 @@
+name: PR 720 protected candidate QA (isolated)
+on:
+  push:
+    branches: [audit/pr-720-protected-queue-20261210]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 0111634359cffa1f84d9fd25c844baa69d87d097
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Exact candidate and dependency install
+        run: |
+          test "$(git rev-parse HEAD)" = "0111634359cffa1f84d9fd25c844baa69d87d097"
+          corepack enable
+          corepack pnpm install --frozen-lockfile
+      - name: Web regression and build
+        run: |
+          set -euo pipefail
+          corepack pnpm run typecheck
+          corepack pnpm run lint
+          corepack pnpm run test
+          corepack pnpm --filter backoffice-web build
+      - name: Existing protected baseline gate (unchanged; expected to reject unreviewed changes)
+        if: always()
+        run: node --test scripts/tests/*.test.mjs
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 0111634359cffa1f84d9fd25c844baa69d87d097
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Verify candidate and compile Windows runtime without release
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '0111634359cffa1f84d9fd25c844baa69d87d097') { throw 'Exact HEAD mismatch' }
+          dotnet build apps/windows-runtime-native/Cpipos.WindowsRuntime/Cpipos.WindowsRuntime.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
