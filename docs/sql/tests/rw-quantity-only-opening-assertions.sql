@@ -69,12 +69,18 @@ begin
  begin update public.ingredients set avg_unit_cost=2 where id=i;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
  begin update public.products set is_active=false where id=p;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
  begin insert into public.order_items values(gen_random_uuid(),t,b,'00000000-0000-0000-0000-000000000081',p);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,created_by)
+ values(t,b,i,'purchase',1,'fixture alternate writer',a);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin update public.stock_movements set quantity_delta=9 where id=(res->>'movement_id')::uuid;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
  if (select count(*) from public.stock_movements m join public.manager_pin_approvals a1 on a1.id=m.approval_id and a1.target_id=m.id and a1.consumed_at is not null where m.request_id='rw-live-adjust:'||req::text and m.quantity_delta=8)<>1
  or (select count(*) from public.audit_logs where target_id=p and action='rw_quantity_only_opening')<>1
  or (select count(*) from public.rw_warehouse_commands where tenant_id=t and request_id=req)<>1
  then raise exception 'RW_QUANTITY_ONLY_AUDIT';end if;
 end $test$;
 reset role;
+do $recipe$begin
+ begin delete from public.recipes where product_id='00000000-0000-0000-0000-000000000043';raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+end $recipe$;
 -- The quarantine remains effective when rollout is switched off.
 update public.rw_live_branch_release set quantity_only_opening_enabled=false where tenant_id='00000000-0000-0000-0000-000000000001';
 set local role service_role;
