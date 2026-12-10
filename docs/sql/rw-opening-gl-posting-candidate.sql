@@ -1,7 +1,8 @@
 -- Disposable PostgreSQL fixture ONLY. Never apply to a live database.
 -- Approved baseline rows are installed by the fixture owner; no runtime API can
 -- manufacture them. Production baseline verification/approval is NOT implemented.
-do $$begin if current_database() not in ('rw_warehouse_test','rw_opening_concurrency_test') or inet_server_addr() is distinct from '127.0.0.1'::inet then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end$$;
+do $$begin if current_database() not in ('rw_warehouse_test','rw_opening_concurrency_test') or inet_server_addr() is null
+ or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-opening-gl-disposable-v1' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end$$;
 create table public.rw_opening_gl_approved_baseline_candidate(
  resolution_request_id uuid primary key,
  tenant_id uuid not null, branch_id uuid not null, product_id uuid not null,
@@ -31,7 +32,8 @@ declare
  d public.finance_accounting_documents%rowtype; j public.finance_accounting_journals%rowtype;
  expected_snapshot jsonb; debit_id uuid; credit_id uuid;
 begin
- if current_database() not in ('rw_warehouse_test','rw_opening_concurrency_test') or inet_server_addr() is distinct from '127.0.0.1'::inet then raise exception 'RW_FORBIDDEN';end if;
+ if current_database() not in ('rw_warehouse_test','rw_opening_concurrency_test') or inet_server_addr() is null
+ or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-opening-gl-disposable-v1' then raise exception 'RW_FORBIDDEN';end if;
  perform public.finance_accounting_check_actor(p_tenant,p_branch,p_actor);
  if p_product is null or p_inventory is null or p_offset is null or p_inventory=p_offset
  or p_prior_minor is null or p_prior_minor<0 or p_cutover is null
@@ -84,7 +86,8 @@ declare
  result jsonb; snapshot jsonb; delta numeric; amount bigint;
  debit_id uuid; credit_id uuid; doc_id uuid; journal_id_value uuid;
 begin
- if current_database() not in ('rw_warehouse_test','rw_opening_concurrency_test') or inet_server_addr() is distinct from '127.0.0.1'::inet
+ if current_database() not in ('rw_warehouse_test','rw_opening_concurrency_test') or inet_server_addr() is null
+ or (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is distinct from 'rw-opening-gl-disposable-v1'
  or current_setting('role',true) is distinct from 'service_role' then raise exception 'RW_FORBIDDEN';end if;
  perform public.finance_accounting_check_actor(p_tenant,p_branch,p_actor);
  if current_setting('transaction_isolation')<>'read committed' then raise exception 'RW_OPENING_ISOLATION_REQUIRED';end if;

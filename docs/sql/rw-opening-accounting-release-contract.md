@@ -28,3 +28,7 @@ The writer consumes an immutable, fixture-owner-installed approved baseline, not
 ## Concurrent writer rehearsal
 
 The separate loopback-only opening concurrency fixture now exercises the actual posting function with committed synthetic data, explicit rollback, close-first denial, post-first period row blocking, and simultaneous replay. It checks actual blocker PIDs, exact journal totals and unchanged stock. Zero-difference is intentionally rejected even with a pre-existing journal until independently approved prior-balance allocation evidence exists. No canonical zero-difference closure or production period API is implemented.
+
+## Docker fixture identity
+
+PostgreSQL behind the local Docker port mapping may report a container address rather than the client's loopback endpoint. The shell runners retain their loopback client-target checks. The posting candidate additionally requires one of the two explicit disposable database names, a non-null server address, and the exact database-owner-installed disposable marker at both installation and invocation. The marker is not installed by a migration or a runtime API. This replaces the incompatible server-IP equality test; it does not authorize production or weaken actor/accounting checks.

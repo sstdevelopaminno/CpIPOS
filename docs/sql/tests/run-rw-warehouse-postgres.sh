@@ -4,6 +4,9 @@ test "${PGHOST:-}" = "127.0.0.1"
 test "${PGDATABASE:-}" = "rw_warehouse_test"
 bash scripts/audit-rw-stock-movement-consumers.sh
 PSQL=(psql -X -v ON_ERROR_STOP=1)
+# Client endpoint is loopback, but Docker PostgreSQL sees its own container IP.
+# Mark only the named synthetic database after checking the client target.
+"${PSQL[@]}" -c "comment on database rw_warehouse_test is 'rw-opening-gl-disposable-v1'"
 "${PSQL[@]}" -f docs/sql/tests/rw-warehouse-fixture.sql
 "${PSQL[@]}" -f docs/sql/rw-transaction-lock-candidate.sql
 bash docs/sql/tests/run-rw-transaction-lock-concurrency.sh

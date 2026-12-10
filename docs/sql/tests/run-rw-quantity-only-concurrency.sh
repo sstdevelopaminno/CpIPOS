@@ -6,6 +6,7 @@ test "${PGDATABASE:-}" = "rw_warehouse_test"
 PSQL=(psql -X -v ON_ERROR_STOP=1)
 "${PSQL[@]}" -c 'create database rw_opening_concurrency_test'
 export PGDATABASE=rw_opening_concurrency_test
+"${PSQL[@]}" -c "comment on database rw_opening_concurrency_test is 'rw-opening-gl-disposable-v1'"
 sed -e "s/current_database() <> 'rw_warehouse_test'/current_database() <> 'rw_opening_concurrency_test'/" -e '/^create role /d' docs/sql/tests/rw-warehouse-fixture.sql | "${PSQL[@]}"
 "${PSQL[@]}" -f docs/sql/rw-live-branch-release-candidate.sql
 "${PSQL[@]}" <<'SQL'
