@@ -48,3 +48,13 @@ describe("RW quantity-only opening boundary",()=>{
   expect(ui).toContain("Retry identical request");
  });
 });
+
+describe("pending valuation report boundary",()=>{
+ it("checks the selected tenant and branch before profitability RPC, regardless of rollout flag",()=>{
+  const source=readFileSync(new URL("../../src/app/api/backoffice/rw-sales-preview/route.ts",import.meta.url),"utf8");
+  expect(source).toContain('.eq("tenant_id",t).eq("branch_id",b).eq("metadata->>rw_opening_valuation_status","pending_cost")');
+  expect(source).toContain('if(pending.error||typeof pending.count!=="number")');
+  expect(source).toContain('if(pending.count>0)throw new BoundaryError("RW_OPENING_VALUATION_INCOMPLETE",409)');
+  expect(source.match(/await requireCompleteOpeningValuation\(db,t,b\);/g)).toHaveLength(2);
+ });
+});
