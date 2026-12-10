@@ -118,6 +118,9 @@ update public.rw_live_branch_release set quantity_only_opening_enabled=false whe
 set local role service_role;
 do $quarantine$begin
  begin update public.ingredients set quantity_on_hand=0 where id='00000000-0000-0000-0000-000000000053';raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin insert into public.order_items values(gen_random_uuid(),'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000081','00000000-0000-0000-0000-000000000043');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin insert into public.order_items values(gen_random_uuid(),'00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000081','00000000-0000-0000-0000-000000000043');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ if exists(select 1 from public.order_items where product_id='00000000-0000-0000-0000-000000000043') then raise exception 'RW_PENDING_ORDER_SIDE_EFFECT';end if;
 end $quarantine$;
 reset role;
 -- Restore gate in fixture only; cost must be positive, scoped, evidenced and idempotent.

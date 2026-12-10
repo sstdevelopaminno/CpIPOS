@@ -406,10 +406,12 @@ create trigger trg_rw_pending_opening_recipe before insert or update or delete o
 create function app.rw_guard_pending_opening_order_item_v1() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public as $guard$
 begin
- if exists(select 1 from public.rw_live_branch_release where tenant_id=new.tenant_id
-     and branch_id=new.branch_id and quantity_only_opening_enabled) then
-   perform 1 from public.products where id=new.product_id for share;
- end if;
+ -- Derive lock eligibility from the referenced product's actual scope, not
+ -- the order-item writer's supplied tenant/branch. The subsequent ledger
+ -- lookup still rejects pending openings even after the flag is disabled.
+ perform 1 from public.products p where p.id=new.product_id
+   and exists(select 1 from public.rw_live_branch_release r where r.tenant_id=p.tenant_id
+     and r.branch_id=p.branch_id and r.quantity_only_opening_enabled) for share of p;
  if exists(select 1 from public.rw_quantity_only_openings_v1 o where (o.product_id=new.product_id) and not exists(select 1 from public.rw_quantity_only_resolutions_v1 z where z.product_id=o.product_id and z.ingredient_id=o.ingredient_id and z.tenant_id=o.tenant_id and z.branch_id=o.branch_id)) then
   raise exception 'RW_OPENING_COST_PENDING';
  end if;
