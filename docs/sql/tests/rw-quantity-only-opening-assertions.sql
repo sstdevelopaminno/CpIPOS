@@ -45,8 +45,13 @@ begin
 end $priv$;
 set local role service_role;
 do $off$
-declare v timestamptz;
+declare v timestamptz; summary jsonb;
 begin
+ summary:=public.rw_opening_valuation_status_v1('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000031');
+ if summary->>'opening_accounting_status' is distinct from 'no_recorded_openings'
+ or summary->'opening_gl_reconciled' is distinct from 'false'::jsonb
+ or summary->'known_opening_value_minor' is distinct from 'null'::jsonb
+ or summary->'opening_total_value_minor' is distinct from 'null'::jsonb then raise exception 'RW_EMPTY_OPENING_ACCOUNTING';end if;
  select updated_at into v from public.products where id='00000000-0000-0000-0000-000000000043';
  begin perform public.rw_quantity_only_opening_v1('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000043','00000000-0000-0000-0000-000000000031',gen_random_uuid(),'00000000-0000-0000-0000-000000000031',8,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';
  exception when others then if sqlerrm<>'RW_QUANTITY_ONLY_OPENING_NOT_ENABLED' then raise;end if;end;
@@ -76,6 +81,11 @@ begin
  exception when insufficient_privilege then null;end;
  begin perform app.rw_insert_opening_ledger_v1(p,i,t,b,gen_random_uuid(),gen_random_uuid(),8,'fixture:forged',a,a);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_LEDGER_EVIDENCE_REQUIRED' then raise;end if;end;
  res:=public.rw_quantity_only_opening_v1(t,b,p,a,req,a,8,v,'fixture:count:1');
+ retry:=public.rw_opening_valuation_status_v1(t,b,a);
+ if retry->>'opening_accounting_status' is distinct from 'pending_cost'
+ or retry->'known_opening_value_minor' is distinct from 'null'::jsonb
+ or retry->'opening_total_value_minor' is distinct from 'null'::jsonb
+ or retry->'opening_gl_reconciled' is distinct from 'false'::jsonb then raise exception 'RW_PENDING_OPENING_ACCOUNTING';end if;
  if res->>'valuation_status'<>'pending_cost'
  or not exists(select 1 from public.products where id=p and metadata->>'rw_opening_valuation_status'='pending_cost') or res->'unit_cost_after' is distinct from 'null'::jsonb or res->'value_after' is distinct from 'null'::jsonb
  or (res->>'quantity_after')::integer<>8
@@ -190,6 +200,14 @@ begin
  -- A resolved item is released from quarantine; existing adjustment rules still apply.
  perform public.rw_live_branch_stock_adjust_v1(t,b,p,a,gen_random_uuid(),a,'count_adjustment',1,null,'fixture count','fixture:resolved');
  if not exists(select 1 from public.ingredients where id=i and quantity_on_hand=9 and avg_unit_cost=2.50) then raise exception 'RW_COST_RELEASE';end if;
+ -- Opening value remains 8 x 2.50 = 2000 satang even after stock increases to 9.
+ res:=public.rw_opening_valuation_status_v1(t,b,a);
+ if res->'opening_valuation_complete' is distinct from 'true'::jsonb
+ or res->'known_opening_value_minor' is distinct from '"2000"'::jsonb
+ or res->'opening_total_value_minor' is distinct from '"2000"'::jsonb
+ or res->>'opening_accounting_status' is distinct from 'gl_evidence_required'
+ or res->'opening_gl_reconciled' is distinct from 'false'::jsonb then raise exception 'RW_RESOLVED_OPENING_ACCOUNTING';end if;
+ begin perform public.rw_opening_valuation_status_v1(t,b,staff);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
 end $cost$;
 reset role;
 set local role service_role;
@@ -216,7 +234,12 @@ begin
  if (select count(*) from public.stock_movements where ref_id in (p1,p2))<>2 or (select count(*) from public.audit_logs where target_id in (p1,p2) and action='rw_quantity_only_opening')<>2 then raise exception 'RW_BULK_AUDIT';end if;
  summary:=public.rw_opening_valuation_status_v1(t,b,a);
  if summary->>'opening_valuation_complete' is distinct from 'false' or (summary->>'pending_openings')::integer<>2 or (summary->>'resolved_openings')::integer<>1 then raise exception 'RW_PENDING_VALUATION_SIGNAL';end if;
+ if summary->'known_opening_value_minor' is distinct from '"2000"'::jsonb
+ or summary->'opening_total_value_minor' is distinct from 'null'::jsonb
+ or summary->>'opening_accounting_status' is distinct from 'pending_cost'
+ or summary->'opening_gl_reconciled' is distinct from 'false'::jsonb then raise exception 'RW_PARTIAL_OPENING_ACCOUNTING';end if;
  if public.rw_recovered_opening_quantity_v1('{"catalog_count_source":{"unit":"unit","counted_quantity":4,"sources":[{"batch":1,"line":1,"qty":2},{"batch":1,"lines":[1],"qty":2}]}}','unit') is not null then raise exception 'RW_DUPLICATE_SOURCE_ACCEPTED';end if;
 end $bulk$;
 reset role;
 select 'RW QUANTITY ONLY OPENING AND COST RESOLUTION CANDIDATE ASSERTIONS PASSED';
+select 'RW OPENING ACCOUNTING EVIDENCE / EXACT MINOR UNITS / NO FALSE GL CLOSURE PASSED';

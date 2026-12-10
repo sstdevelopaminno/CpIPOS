@@ -537,23 +537,35 @@ end $bulk$;
 revoke all on function public.rw_quantity_only_open_bulk_v1(uuid,uuid,uuid,jsonb) from public,anon,authenticated;
 grant execute on function public.rw_quantity_only_open_bulk_v1(uuid,uuid,uuid,jsonb) to service_role;
 
--- Incomplete valuation signal; no implication that legacy reports are protected.
+-- Read-only opening reconciliation evidence, not canonical GL reconciliation.
+-- Use immutable opening quantity and resolution cost, not current on-hand/average
+-- cost (which may change after legitimate sales or adjustments). No implicit zero
+-- valuation for unresolved items; monetary values are exact minor-unit strings.
+-- No assertion that every intended opening was posted or legacy reports are protected.
 create function public.rw_opening_valuation_status_v1(p_tenant uuid,p_branch uuid,p_actor uuid)
 returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public as $valuation$
-declare v_pending bigint; v_resolved bigint;
+declare v_pending bigint; v_resolved bigint; v_known_minor numeric;
 begin
  if current_user<>'service_role' then raise exception 'RW_FORBIDDEN';end if;
  perform public.rw_require_live_actor_v1(p_tenant,p_branch,p_actor,false);
- select count(*) filter(where z.product_id is null),count(*) filter(where z.product_id is not null) into v_pending,v_resolved
+ select count(*) filter(where z.product_id is null),count(*) filter(where z.product_id is not null),
+        sum(o.quantity::numeric*z.unit_cost*100) into v_pending,v_resolved,v_known_minor
  from public.rw_quantity_only_openings_v1 o left join public.rw_quantity_only_resolutions_v1 z
  on z.product_id=o.product_id and z.ingredient_id=o.ingredient_id and z.tenant_id=o.tenant_id and z.branch_id=o.branch_id
  where o.tenant_id=p_tenant and o.branch_id=p_branch;
  return jsonb_build_object('pending_openings',v_pending,'resolved_openings',v_resolved,
- 'opening_valuation_complete',v_pending=0,'status',case when v_pending>0 then 'pending_cost' else 'no_pending_openings' end);
+ 'opening_valuation_complete',v_pending=0,'status',case when v_pending>0 then 'pending_cost' else 'no_pending_openings' end,
+ 'known_opening_value_minor',case when v_resolved>0 then trunc(v_known_minor)::text else null end,
+ 'opening_total_value_minor',case when v_pending=0 and v_resolved>0 then trunc(v_known_minor)::text else null end,
+ 'opening_gl_reconciled',false,
+ 'opening_accounting_status',case when v_pending>0 then 'pending_cost' when v_resolved>0 then 'gl_evidence_required' else 'no_recorded_openings' end);
 end $valuation$;
 revoke all on function public.rw_opening_valuation_status_v1(uuid,uuid,uuid) from public,anon,authenticated;
 grant execute on function public.rw_opening_valuation_status_v1(uuid,uuid,uuid) to service_role;
 
--- RELEASE BLOCKER: resolution authorization review, report/UI presentation, alternate sale/return/transfer
+-- RELEASE BLOCKER: approved opening GL document type, scoped chart mapping,
+-- accounting period and manifest approval, immutable journal linkage and exact
+-- reconciliation are not implemented; valuation alone cannot close the books.
+-- Also required: resolution authorization review, report/UI presentation, alternate sale/return/transfer
 -- writers, concurrent recipe changes, retention and grant inventory must be completed and
 -- verified before migration packaging. No migration or production flag change in this draft.

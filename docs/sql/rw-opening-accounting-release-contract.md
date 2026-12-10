@@ -1,0 +1,18 @@
+# RW opening accounting release contract — DRAFT, not a migration
+
+## Current boundary
+
+Quantity-only opening establishes physical stock, not a purchase or accounting entry. Cost resolution changes carrying cost and releases the existing valuation quarantine. It does not post an opening GL journal. The read-only status uses immutable opening quantity and cost resolution, not subsequent stock levels. Known value is a partial amount if any recorded opening is pending; a total is absent until all recorded openings are valued. Even a complete valuation is not a complete manifest or reconciled GL.
+
+## Required accounting decisions and implementation
+
+- Obtain an approved cutover date, reconciled opening-count manifest (including any zero-count and excluded items), verified source valuation and branch/accounting approval. Reconcile any inventory balances already carried in the GL; never double post.
+- Finance must approve the actual tenant chart account IDs, accounting period and offset treatment. Do not infer that every opening requires equity, create supplier bills, invent VAT/AP, or use a sales/expense document to force a journal through the current document-kind constraints.
+- Implement a dedicated opening accounting document/event and immutable source-to-journal links via a separately reviewed migration. Bind tenant, branch, opening and resolution request IDs, actor, independent approval, cutover date, account IDs, exact minor units, and source hash. Reject stale/locked period or scope changes. Use a transaction lock shared with period closure and stock valuation transitions.
+- Post only the approved difference after comparing source balances with the existing GL; if no new journal is needed, retain independently verified existing journal evidence. Require exact account, debit/credit, source and amount matching, not just balanced totals. Keep historic sales, COGS, VAT, cash, and stock movements unchanged.
+- Define and test the accounting boundary before enabling sales of newly valued items: if opening GL must precede sale/COGS, cost resolution alone must not release accounting quarantine. Test rollback, concurrent posting/resolution/period lock, replay, mismatched journals, no duplicate GL or stock effects, same-tenant other branch and cross-tenant denial.
+- Require complete manifest reconciliation, authoritative report coverage, independent review, migration readiness and separately controlled branch activation. No live data, chart mapping or production flag is authorized by this candidate.
+
+## Current reconciliation status
+
+The candidate returns exact minor-unit strings for known and complete recorded opening values. It always returns opening_gl_reconciled=false because the canonical GL linkage is not implemented. Empty or partially valued ledgers must never appear financially closed. The existing opening_valuation_complete signal refers only to recorded openings, not all intended stock or canonical GL.
