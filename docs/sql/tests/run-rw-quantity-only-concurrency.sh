@@ -22,8 +22,8 @@ SQL
 "${PSQL[@]}" -1 -f docs/sql/rw-quantity-only-opening-candidate.sql
 "${PSQL[@]}" -c "update public.rw_live_branch_release set quantity_only_opening_enabled=true"
 tmp=$(mktemp -d)
-first=""; second=""
-cleanup(){ for pid in "$first" "$second"; do if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi; done; rm -rf "$tmp"; }
+first=""; second=""; third=""
+cleanup(){ for pid in "$first" "$second" "$third"; do if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi; done; rm -rf "$tmp"; }
 trap cleanup EXIT
 wait_sleep(){ for n in {1..60}; do if [[ "$("${PSQL[@]}" -Atc "select count(*) from pg_stat_activity where application_name='$1' and wait_event='PgSleep'")" == 1 ]]; then return;fi;sleep .1;done;return 1; }
 wait_block(){ for n in {1..60}; do if [[ "$("${PSQL[@]}" -Atc "select count(*) from pg_stat_activity s where s.application_name='$1' and s.wait_event_type='Lock' and exists(select 1 from pg_stat_activity f where f.application_name='$2' and f.pid=any(pg_blocking_pids(s.pid)))")" == 1 ]]; then return;fi;sleep .1;done;return 1; }
@@ -80,6 +80,84 @@ do $$begin
 end$$;
 select 'RW OPENING GATE BOTH ORDERINGS AND CONCURRENT MOVEMENT PASSED';
 SQL
+# Reuse the committed synthetic opening; install canonical Finance V2 only here.
+"${PSQL[@]}" -f supabase/migrations/20261118164343_finance_accounting_v2_documents_journal.sql
+"${PSQL[@]}" <<'SQL'
+alter table public.finance_accounting_documents drop constraint finance_accounting_documents_document_kind_check;
+alter table public.finance_accounting_documents add constraint finance_accounting_documents_document_kind_check check(document_kind in (
+ 'sales_quote','sales_order','delivery_note','sales_invoice','purchase_request','purchase_order','goods_receipt','supplier_bill',
+ 'expense_voucher','receipt_voucher','payment_voucher','other_income','bank_transfer','inventory_opening'));
+update public.rw_live_branch_release set quantity_only_opening_enabled=true;
+set role service_role;
+select public.rw_quantity_only_resolve_cost_v1(
+ '00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011',
+ '00000000-0000-0000-0000-000000000042','00000000-0000-0000-0000-000000000031',
+ '00000000-0000-0000-0000-000000000191',
+ (select updated_at from public.products where id='00000000-0000-0000-0000-000000000042'),2.50,'synthetic GL count cost');
+reset role;
+insert into public.finance_accounting_chart(id,tenant_id,account_code,account_name,account_type,created_by) values
+ ('00000000-0000-0000-0000-000000000201','00000000-0000-0000-0000-000000000001','GL-INV','Synthetic inventory','asset','00000000-0000-0000-0000-000000000032'),
+ ('00000000-0000-0000-0000-000000000202','00000000-0000-0000-0000-000000000001','GL-OFF','Synthetic offset','equity','00000000-0000-0000-0000-000000000032');
+insert into public.finance_accounting_periods(tenant_id,branch_id,period_month) values
+ ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','2026-12-01');
+SQL
+"${PSQL[@]}" -f docs/sql/rw-opening-gl-posting-candidate.sql
+"${PSQL[@]}" <<'SQL'
+insert into public.rw_opening_gl_approved_baseline_candidate(resolution_request_id,tenant_id,branch_id,product_id,inventory_account_id,offset_account_id,prior_minor,cutover,evidence,approved_by)
+ values('00000000-0000-0000-0000-000000000191','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000042','00000000-0000-0000-0000-000000000201','00000000-0000-0000-0000-000000000202',500,'2026-12-01','synthetic GL approved baseline','00000000-0000-0000-0000-000000000032');
+SQL
+post="select public.rw_opening_gl_post_candidate('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000032','00000000-0000-0000-0000-000000000191')"
+close="update public.finance_accounting_periods set locked_at=clock_timestamp(),locked_by='00000000-0000-0000-0000-000000000032' where period_month='2026-12-01'"
+# Explicit rollback must leave neither a document nor a journal.
+"${PSQL[@]}" -c "begin;set local role service_role;$post;rollback"
+"${PSQL[@]}" <<'SQL'
+do $begin if exists(select 1 from public.finance_accounting_documents) or exists(select 1 from public.finance_accounting_journals) then raise exception 'RW_GL_ROLLBACK_EFFECT';end if;end$;
+SQL
+# Close wins: the writer waits on the existing period row and must recheck it.
+PGAPPNAME=rw_gl_close_first "${PSQL[@]}" -c "begin;$close;select pg_sleep(2);commit" >"$tmp/gl-close-first" 2>&1 &
+first=$!
+wait_sleep rw_gl_close_first
+PGAPPNAME=rw_gl_post_second "${PSQL[@]}" -c "set role service_role;$post" >"$tmp/gl-post-second" 2>&1 &
+second=$!
+wait_block rw_gl_post_second rw_gl_close_first
+wait "$first";first=""
+if wait "$second"; then cat "$tmp/gl-post-second";exit 1;fi
+second=""
+grep -q RW_OPENING_GL_PERIOD_REQUIRED "$tmp/gl-post-second"
+"${PSQL[@]}" <<'SQL'
+do $begin if exists(select 1 from public.finance_accounting_journals) or exists(select 1 from public.finance_accounting_documents) then raise exception 'RW_GL_CLOSED_EFFECT';end if;end$;
+update public.finance_accounting_periods set locked_at=null,locked_by=null;
+SQL
+# Post wins: period closer waits, as does another identical posting request.
+# An outer transaction owns the locks until the first writer commits.
+PGAPPNAME=rw_gl_post_first "${PSQL[@]}" -c "begin;set local role service_role;$post;select pg_sleep(2);commit" >"$tmp/gl-post-first" 2>&1 &
+first=$!
+wait_sleep rw_gl_post_first
+PGAPPNAME=rw_gl_close_second "${PSQL[@]}" -c "$close" >"$tmp/gl-close-second" 2>&1 &
+second=$!
+wait_block rw_gl_close_second rw_gl_post_first
+PGAPPNAME=rw_gl_replay_second "${PSQL[@]}" -Atc "set role service_role;$post" >"$tmp/gl-replay" 2>&1 &
+third=$!
+wait_block rw_gl_replay_second rw_gl_post_first
+wait "$first";first=""
+wait "$second";second=""
+wait "$third";third=""
+grep -q '"duplicate_request": true' "$tmp/gl-replay"
+"${PSQL[@]}" <<'SQL'
+do $begin
+ if (select count(*) from public.finance_accounting_documents)<>1
+ or (select count(*) from public.finance_accounting_journals)<>1
+ or (select count(*) from public.finance_accounting_journal_lines)<>2
+ or (select sum(debit_minor) from public.finance_accounting_journal_lines)<>1500
+ or (select sum(credit_minor) from public.finance_accounting_journal_lines)<>1500
+ or not exists(select 1 from public.finance_accounting_periods where locked_at is not null)
+ or (select count(*) from public.stock_movements)<>1
+ or not exists(select 1 from public.ingredients where id='00000000-0000-0000-0000-000000000052' and quantity_on_hand=8 and avg_unit_cost=2.50)
+ then raise exception 'RW_GL_CONCURRENT_EFFECT';end if;
+end$;
+select 'RW OPENING GL CONCURRENT REPLAY / PERIOD BOTH ORDERINGS / ROLLBACK / STOCK CONSERVATION PASSED (DISPOSABLE)';
+SQL
+
 export PGDATABASE=rw_warehouse_test
 "${PSQL[@]}" -c 'drop database rw_opening_concurrency_test'
 "${PSQL[@]}" -c 'drop role cpi_rw_opening_ledger_writer'

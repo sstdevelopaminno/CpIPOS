@@ -46,5 +46,18 @@ begin
  or (select count(*) from public.stock_movements)<>before_movements
  or not exists(select 1 from public.ingredients where id=i and quantity_on_hand=3 and avg_unit_cost=2.50) then raise exception 'RW_OPENING_GL_STOCK_OR_DUPLICATE_EFFECT';end if;
  reset role;
+ -- Zero difference must not be called a successful posting merely because
+ -- a journal already exists for that resolution.
+ reset role;
+ insert into public.rw_opening_gl_approved_baseline_candidate(resolution_request_id,tenant_id,branch_id,product_id,inventory_account_id,offset_account_id,prior_minor,cutover,evidence,approved_by)
+ select request_id,t,b,product_id,inv,off,2000,day,'fixture unverified zero difference',accountant from public.rw_quantity_only_resolutions_v1 where product_id='00000000-0000-0000-0000-000000000043';
+ set local role service_role;
+ begin
+  perform public.rw_opening_gl_post_candidate(t,b,accountant,(select request_id from public.rw_quantity_only_resolutions_v1 where product_id='00000000-0000-0000-0000-000000000043'));
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_OPENING_GL_NOT_POSTABLE' then raise;end if;end;
+ if (select count(*) from public.finance_accounting_journals where tenant_id=t and branch_id=b)<>3 then raise exception 'RW_OPENING_ZERO_DELTA_EFFECT';end if;
+ reset role;
 end $writer$;
+select 'RW OPENING GL ZERO DIFFERENCE WITHOUT VERIFIED PRIOR BASELINE DENIED (DISPOSABLE)';
 select 'RW OPENING GL POSTING / APPROVED BASELINE / LOCKED PERIOD / SIGNED DELTA / REPLAY / NO STOCK EFFECT PASSED (DISPOSABLE)';

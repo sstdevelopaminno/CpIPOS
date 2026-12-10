@@ -24,3 +24,7 @@ A read-only candidate checks an individual recorded opening against a dedicated 
 ## Disposable posting writer candidate
 
 The writer consumes an immutable, fixture-owner-installed approved baseline, not arbitrary browser-supplied account IDs or prior amounts. It requires a scoped accountant distinct from the opening/cost actor, locks the catalog and existing open period row, posts only the signed difference, and verifies exact journal evidence before returning. A zero-difference baseline remains blocked. This candidate has no production approval ingestion, source-hash verification, period-close concurrency evidence, or branch accounting closure. Do not apply to live databases or release inventory quarantine on this basis.
+
+## Concurrent writer rehearsal
+
+The separate loopback-only opening concurrency fixture now exercises the actual posting function with committed synthetic data, explicit rollback, close-first denial, post-first period row blocking, and simultaneous replay. It checks actual blocker PIDs, exact journal totals and unchanged stock. Zero-difference is intentionally rejected even with a pre-existing journal until independently approved prior-balance allocation evidence exists. No canonical zero-difference closure or production period API is implemented.
