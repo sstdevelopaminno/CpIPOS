@@ -9,6 +9,21 @@ export async function checkRwNativeOfflineReplayHold(
   branchId: string | null | undefined
 ): Promise<{code:string;message:string;status:number} | null> {
   if (!/^windows-offline-(order|payment):/i.test(key?.trim() ?? "")) return null;
+  return holdRwReplayScope(tenantId, branchId);
+}
+
+// A duplicate returned by the canonical RPC is server evidence, independent of
+// a caller's key prefix. Do not re-enrich or re-settle the original RW order.
+export async function checkRwDuplicateOrderHold(
+  duplicate: unknown, tenantId: string | null | undefined, branchId: string | null | undefined
+) {
+  if (duplicate === false) return null;
+  return holdRwReplayScope(tenantId, branchId);
+}
+
+async function holdRwReplayScope(
+  tenantId: string | null | undefined, branchId: string | null | undefined
+): Promise<{code:string;message:string;status:number} | null> {
   try {
     if (!tenantId || !branchId) throw new Error("missing scope");
     if (await getCustomPosStockUiMode(tenantId, {strictWrite:true}) !== "retail_wholesale") return null;

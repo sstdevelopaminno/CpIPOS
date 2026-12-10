@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/server/custom-stock-ui-policy",()=>({getCustomPosStockUiMode:vi.fn()}));
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
-import { checkRwNativeOfflineReplayHold } from "@/lib/server/rw-native-offline-replay-hold";
+import { checkRwDuplicateOrderHold, checkRwNativeOfflineReplayHold } from "@/lib/server/rw-native-offline-replay-hold";
 describe("RW identified native offline replay hold",()=>{
   beforeEach(()=>vi.resetAllMocks());
   it("leaves ordinary online payments and orders unchanged",async()=>{
@@ -23,9 +23,22 @@ describe("RW identified native offline replay hold",()=>{
     vi.mocked(getCustomPosStockUiMode).mockRejectedValue(new Error("unavailable"));
     expect(await checkRwNativeOfflineReplayHold("windows-offline-payment:WIN-1","t","b")).toMatchObject({status:503});
   });
+  it("holds canonical duplicate or malformed result for RW without relying on key prefix",async()=>{
+    vi.mocked(getCustomPosStockUiMode).mockResolvedValue("retail_wholesale");
+    for(const duplicate of [true,undefined,null,"true"]) expect(await checkRwDuplicateOrderHold(duplicate,"t","b")).toMatchObject({status:409});
+    expect(await checkRwDuplicateOrderHold(false,"t","b")).toBeNull();
+  });
+  it("preserves non-RW duplicate handling and fails closed when lookup fails",async()=>{
+    vi.mocked(getCustomPosStockUiMode).mockResolvedValue("legacy");
+    expect(await checkRwDuplicateOrderHold(true,"t","b")).toBeNull();
+    vi.mocked(getCustomPosStockUiMode).mockRejectedValue(new Error("unavailable"));
+    expect(await checkRwDuplicateOrderHold(true,"t","b")).toMatchObject({status:503});
+  });
   it("holds before creation and before payment replay or fallback",()=>{
     const orders=readFileSync(new URL("../../src/app/api/pos/orders/route.ts",import.meta.url),"utf8");
     const service=readFileSync(new URL("../../src/lib/services/pos-sales-service.ts",import.meta.url),"utf8").split("export async function executeCompletePosPaymentTransaction")[1];
+    expect(orders.indexOf("const duplicateHold =")).toBeGreaterThan(orders.indexOf('supabase.rpc("create_pos_order_tx"'));
+    expect(orders.indexOf("const duplicateHold =")).toBeLessThan(orders.indexOf("paid_total: 0"));
     expect(orders.indexOf("const replayHold =")).toBeGreaterThan(0);
     expect(orders.indexOf("const replayHold =")).toBeLessThan(orders.indexOf('supabase.rpc("create_pos_order_tx"'));
     expect(service.indexOf("const replayHold =")).toBeGreaterThan(0);

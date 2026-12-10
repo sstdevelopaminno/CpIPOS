@@ -1,4 +1,4 @@
-import { checkRwNativeOfflineReplayHold } from "@/lib/server/rw-native-offline-replay-hold";
+import { checkRwDuplicateOrderHold, checkRwNativeOfflineReplayHold } from "@/lib/server/rw-native-offline-replay-hold";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import crypto from "node:crypto";
@@ -213,6 +213,11 @@ export async function POST(request: Request) {
       await writeOrderFailedAudit("order_id_missing_after_rpc");
       return fail("order_create_failed", "Order creation returned no order ID.", 500);
     }
+
+    // Existing canonical order identity is not authorization to overwrite its
+    // financial/session snapshot or dispatch another checkout.
+    const duplicateHold = await checkRwDuplicateOrderHold(createdRow?.duplicate_request, scope.session.tenant_id, scope.session.branch_id);
+    if (duplicateHold) return fail(duplicateHold.code, duplicateHold.message, duplicateHold.status);
 
     const currencyCode = await getTenantPosCurrencyCode(scope.session.tenant_id);
     await supabase
