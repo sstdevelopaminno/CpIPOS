@@ -1,0 +1,62 @@
+name: PR 722 dependency remediation rehearsal (isolated)
+on:
+  push:
+    branches: [audit/pr-722-exact-head-20261210]
+    paths: ['.github/workflows/pr-722-dependency-remediation.yml']
+permissions:
+  contents: read
+jobs:
+  relock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 01ae002c8d4a2743cab88de784f716d96cfc2350
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify baseline and add targeted dependency overrides
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "01ae002c8d4a2743cab88de784f716d96cfc2350"
+          test "$(git hash-object pnpm-lock.yaml)" = "22fa277e93d4512b258145fae10db118e496ea51"
+          corepack enable
+          cat >> pnpm-workspace.yaml <<'YAML'
+            "minimatch@>=7.0.0 <11.0.8": "11.0.8"
+            "glob@13.0.7": "14.0.6"
+            "terser@5.46.0": "5.51.3"
+            "fast-xml-parser@5.7.3": "5.12.1"
+            "esbuild@0.27.3": "0.28.2"
+          YAML
+          corepack pnpm install --lockfile-only --ignore-scripts --registry=https://registry.npmjs.org
+          git diff --stat
+          git diff --name-only | sort > /tmp/changed-files
+          printf '%s\n' pnpm-lock.yaml pnpm-workspace.yaml > /tmp/expected-files
+          diff -u /tmp/expected-files /tmp/changed-files
+      - name: Audit proposed lockfile
+        run: |
+          set -euo pipefail
+          corepack pnpm audit --prod --registry=https://registry.npmjs.org
+          corepack pnpm audit --registry=https://registry.npmjs.org
+      - name: Frozen installation and regression
+        run: |
+          set -euo pipefail
+          corepack pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+          corepack pnpm run typecheck
+          corepack pnpm run lint
+          corepack pnpm run test
+          node --test scripts/tests/*.test.mjs
+          corepack pnpm --filter backoffice-web build
+      - name: Cloudflare build regression (no deploy)
+        run: corepack pnpm --filter backoffice-web cf:build
+      - name: Export candidate lockfile and workspace only
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-722-reviewed-candidate-inputs
+          path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+          if-no-files-found: error
+          retention-days: 7
