@@ -1,3 +1,4 @@
+import { checkRwNativeOfflineReplayHold } from "@/lib/server/rw-native-offline-replay-hold";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import crypto from "node:crypto";
@@ -138,6 +139,8 @@ export async function POST(request: Request) {
     requirePermission(scope, "sale:create");
     const rwFence=await checkRwLegacyWriteFence(scope.session.tenant_id,scope.session.branch_id);
     if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
+    const replayHold = await checkRwNativeOfflineReplayHold(request.headers.get("x-idempotency-key"), scope.session.tenant_id, scope.session.branch_id);
+    if (replayHold) return fail(replayHold.code, replayHold.message, replayHold.status);
     const { shift } = await requireActiveShift(scope);
     await requireTenantFeature(scope.session.tenant_id, "core_pos_sales", scope.session.branch_id);
     scopeForAudit = {
