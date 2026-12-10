@@ -1,6 +1,6 @@
 import {describe,it,expect} from "vitest";
 import {readFileSync} from "node:fs";
-import {parseRwQuantityOnlyCommand,recoveredOpeningQuantity} from "@/lib/retail-wholesale/quantity-only-opening";
+import {parseRwQuantityOnlyCommand,parseRwQuantityOnlyBulk,recoveredOpeningQuantity} from "@/lib/retail-wholesale/quantity-only-opening";
 const branchId="00000000-0000-4000-8000-000000000011";
 const productId="00000000-0000-4000-8000-000000000041";
 const requestId="00000000-0000-4000-8000-000000000099";
@@ -22,6 +22,14 @@ describe("RW quantity-only opening boundary",()=>{
   expect(recoveredOpeningQuantity(m,"ถุง")).toBeNull();
   expect(recoveredOpeningQuantity({}, "แพ็ค")).toBeNull();
   for(const patch of [{counted_quantity:9},{counted_quantity:0},{counted_quantity:"8"},{sources:[]},{sources:[{qty:8.5}]},{sources:[{qty:-1},{qty:9}]}])expect(recoveredOpeningQuantity({catalog_count_source:{...m.catalog_count_source,...patch}},"แพ็ค")).toBeNull();
+ });
+ it("bounds bulk requests, rejects duplicate products or request IDs and browser actor fields",()=>{
+  const row={productId,requestId,expectedUpdatedAt:base.expectedUpdatedAt,sellUnit:base.sellUnit,quantity:8,evidence:base.evidence};
+  const second={...row,productId:"00000000-0000-4000-8000-000000000042",requestId:"00000000-0000-4000-8000-000000000098"};
+  const bulk={operation:"bulk_open",branchId,rows:[row,second]};
+  expect(parseRwQuantityOnlyBulk(bulk)).toEqual({branchId,rows:[row,second]});
+  for(const rows of [[],[row,row],[row,{...second,requestId}],[{...row,actorId:productId}],Array(26).fill(row)])expect(()=>parseRwQuantityOnlyBulk({...bulk,rows})).toThrow();
+  expect(()=>parseRwQuantityOnlyBulk({...bulk,tenantId:productId})).toThrow();
  });
  it("binds integration to explicit default-off scope and never uses a browser actor",()=>{
   const read=(p:string)=>readFileSync(new URL("../../src/"+p,import.meta.url),"utf8");
