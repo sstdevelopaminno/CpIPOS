@@ -24,6 +24,11 @@ begin
   if v_product.metadata->>'rw_opening_valuation_status'='pending_cost'
     or exists(select 1 from public.stock_movements where ingredient_id=v_ingredient)
     or exists(select 1 from public.order_items where product_id=p_product)
+    -- Native desktop receipts may not be represented in canonical order_items.
+    -- A branch with desktop order history needs reconciliation before re-keying.
+    or exists(select 1 from public.desktop_sales_orders where tenant_id=p_tenant and branch_id=p_branch)
+    -- Fail closed if balance or valuation was initialized but history was purged.
+    or exists(select 1 from public.ingredients where id=v_ingredient and (quantity_on_hand<>0 or avg_unit_cost<>0))
     or exists(select 1 from public.rw_warehouse_balances where tenant_id=p_tenant and upper(sku) in (upper(v_product.sku),p_sku))
     or exists(select 1 from public.rw_warehouse_ledger where tenant_id=p_tenant and upper(sku) in (upper(v_product.sku),p_sku))
     or exists(select 1 from public.rw_warehouse_transfer_lines where tenant_id=p_tenant and (destination_product_id=p_product or destination_ingredient_id=v_ingredient or upper(sku) in (upper(v_product.sku),p_sku)))
