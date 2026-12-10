@@ -1,0 +1,37 @@
+name: PR 722 materialize verified lock candidate
+on:
+  push:
+    branches: [audit/pr-722-exact-head-20261210]
+    paths: ['.github/workflows/pr-722-verified-lock-candidate.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 01ae002c8d4a2743cab88de784f716d96cfc2350
+          persist-credentials: true
+      - name: Download exact verified artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pr-722-reviewed-candidate-inputs
+          run-id: 48529759153
+          github-token: ${{ github.token }}
+          path: /tmp/pr722-verified
+      - name: Verify hashes and publish candidate branch only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "01ae002c8d4a2743cab88de784f716d96cfc2350"
+          cd /tmp/pr722-verified
+          printf '%s\n' 'f54c069911c7a5536d7a86538bdace3be1cc1cd2e4ca2b56894f57ce772b533d  pnpm-lock.yaml' '385e5cb07bfdaac966eb2d3bf97a6082bbf317a36e1831a3bdaf8234893623e2  pnpm-workspace.yaml' | sha256sum -c -
+          cd "$GITHUB_WORKSPACE"
+          cp /tmp/pr722-verified/pnpm-lock.yaml /tmp/pr722-verified/pnpm-workspace.yaml .
+          git add -- pnpm-lock.yaml pnpm-workspace.yaml
+          test "$(git diff --cached --name-only | sort)" = "$(printf '%s\n' pnpm-lock.yaml pnpm-workspace.yaml)"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'fix(deps): apply verified PR 722 dependency remediation'
+          git push origin HEAD:refs/heads/candidate/pr-722-verified-lock-20261210
+          git rev-parse HEAD
