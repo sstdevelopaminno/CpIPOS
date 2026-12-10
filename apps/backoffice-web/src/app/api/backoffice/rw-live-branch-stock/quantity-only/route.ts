@@ -4,7 +4,7 @@ import {requirePosApiFeature,featureGateFail} from "@/lib/pos-api-feature-guard"
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 import {getCustomPosStockUiMode} from "@/lib/server/custom-stock-ui-policy";
 import {rwBranchStockEnvironmentAllowed,rwBranchStockReleaseAllowed} from "@/lib/retail-wholesale/branch-stock-adjustment";
-import {isRwOpeningProductId,parseRwQuantityOnlyCommand,recoveredOpeningQuantity} from "@/lib/retail-wholesale/quantity-only-opening";
+import {isRwOpeningProductId,parseRwQuantityOnlyCommand,parseRwQuantityOnlyBulk,recoveredOpeningQuantity} from "@/lib/retail-wholesale/quantity-only-opening";
 import {ok,fail} from "@/lib/http";
 export const dynamic="force-dynamic";
 const nc=(r:Response)=>{r.headers.set("Cache-Control","private, no-store, max-age=0");return r;};
@@ -34,19 +34,25 @@ async function product(s:Scope,id:string){
  .eq("tenant_id",s.common.p_tenant).eq("branch_id",s.common.p_branch).eq("id",id)
  .eq("is_active",true).is("deleted_at",null).maybeSingle();
 }
-const rejected=new Set(["RW_STOCK_REQUEST_CONFLICT","RW_STOCK_PRODUCT_NOT_FOUND","RW_STOCK_PRODUCT_CONFLICT","RW_STOCK_MAPPING_REVIEW","RW_STOCK_VALUATION_REVIEW","RW_OPENING_BALANCE_NOT_ALLOWED","RW_OPENING_NOT_PENDING"]);
+const rejected=new Set(["RW_STOCK_REQUEST_CONFLICT","RW_STOCK_PRODUCT_NOT_FOUND","RW_STOCK_PRODUCT_CONFLICT","RW_STOCK_MAPPING_REVIEW","RW_STOCK_VALUATION_REVIEW","RW_OPENING_BALANCE_NOT_ALLOWED","RW_OPENING_NOT_PENDING","RW_OPENING_EVIDENCE_MISMATCH"]);
 function rpcError(message:string|undefined){
  const code=message?.split("\n")[0]??"";
  if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED"].includes(code))return deny();
  if(code==="RW_QUANTITY_ONLY_OPENING_NOT_ENABLED")return disabled();
- if(["RW_INVALID_QUANTITY_ONLY_COST","RW_INVALID_QUANTITY_ONLY_OPENING"].includes(code))return nc(fail(code,"Invalid opening recovery.",422));
+ if(["RW_INVALID_QUANTITY_ONLY_COST","RW_INVALID_QUANTITY_ONLY_OPENING","RW_INVALID_QUANTITY_ONLY_BULK"].includes(code))return nc(fail(code,"Invalid opening recovery.",422));
  if(rejected.has(code))return nc(fail(code,"Opening recovery rejected.",409));
  return unavailable();
 }
 export async function GET(req:Request){
  try{
   const scope=await context();if(!scope.allowed)return scope.error;
-  const id=new URL(req.url).searchParams.get("productId");
+  const params=new URL(req.url).searchParams;
+  if(params.get("view")==="valuation"){
+   const result=await scope.db.rpc("rw_opening_valuation_status_v1",scope.common);
+   if(result.error)return rpcError(result.error.message);
+   return nc(ok(result.data));
+  }
+  const id=params.get("productId");
   if(!isRwOpeningProductId(id))return nc(fail("RW_INVALID_QUANTITY_ONLY_COMMAND","Invalid product.",422));
   const item=await product(scope,id);
   if(item.error)return unavailable();
@@ -65,8 +71,17 @@ export async function POST(req:Request){
  try{
   if(req.headers.get("origin")!==new URL(req.url).origin||req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return nc(fail("RW_ORIGIN_FORBIDDEN","Same-origin JSON required.",403));
   const scope=await context();if(!scope.allowed)return scope.error;
-  let c;try{const raw=await req.text();if(raw.length>8192)throw Error();c=parseRwQuantityOnlyCommand(JSON.parse(raw));}catch{return nc(fail("RW_INVALID_QUANTITY_ONLY_COMMAND","Invalid opening recovery.",422));}
   const {common,db}=scope;
+  let input:unknown;
+  try{const raw=await req.text();if(raw.length>32768)throw Error();input=JSON.parse(raw);}catch{return nc(fail("RW_INVALID_QUANTITY_ONLY_COMMAND","Invalid opening recovery.",422));}
+  if(input&&typeof input==="object"&&"operation" in input&&input.operation==="bulk_open"){
+   let bulk;try{bulk=parseRwQuantityOnlyBulk(input);}catch{return nc(fail("RW_INVALID_QUANTITY_ONLY_BULK","Invalid bulk opening recovery.",422));}
+   if(bulk.branchId!==common.p_branch)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session.",403));
+   const result=await db.rpc("rw_quantity_only_open_bulk_v1",{...common,p_rows:bulk.rows});
+   if(result.error)return rpcError(result.error.message);
+   return nc(ok(result.data));
+  }
+  let c;try{c=parseRwQuantityOnlyCommand(input);}catch{return nc(fail("RW_INVALID_QUANTITY_ONLY_COMMAND","Invalid opening recovery.",422));}
   if(c.branchId!==common.p_branch)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session.",403));
   const item=await product(scope,c.productId);
   if(item.error)return unavailable();
