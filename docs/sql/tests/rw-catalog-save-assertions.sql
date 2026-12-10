@@ -202,7 +202,7 @@ grant select,insert on public.audit_logs to service_role;
 grant select on public.order_items to service_role;
 create table if not exists public.desktop_sales_orders(id uuid primary key,tenant_id uuid not null,branch_id uuid not null);
 grant select on public.desktop_sales_orders to service_role;
-\ir ../../../supabase/migrations/20261210081000_rw_catalog_barcode_edit_v1.sql
+\ir ../../../supabase/migrations/20261210082336_rw_catalog_barcode_edit_v1.sql
 do $barcode_acl$ begin
  if has_function_privilege('anon','public.rw_catalog_edit_barcode_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_catalog_edit_barcode_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean,text)','EXECUTE') then raise exception 'RW_BARCODE_PUBLIC_GRANT';end if;
 end $barcode_acl$;
