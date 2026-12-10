@@ -17,6 +17,17 @@ insert into public.ingredients(id,tenant_id,branch_id,name,base_unit,quantity_on
 insert into public.recipes(tenant_id,branch_id,product_id,ingredient_id,quantity_per_item) values
  ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000043','00000000-0000-0000-0000-000000000053',1),
  ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000044','00000000-0000-0000-0000-000000000054',1);
+-- Source manifest for single and bulk fixture rows.
+update public.products set metadata='{"catalog_count_source":{"unit":"unit","counted_quantity":8,"sources":[{"batch":1,"line":1,"qty":8}]}}'::jsonb where id='00000000-0000-0000-0000-000000000043';
+insert into public.products(id,tenant_id,branch_id,sku,stock_deduction_mode,metadata) values
+ ('00000000-0000-0000-0000-000000000045','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','BULK-A','recipe_deduction','{"catalog_count_source":{"unit":"unit","counted_quantity":3,"sources":[{"batch":53,"lines":[4,5],"qty":3}]}}'),
+ ('00000000-0000-0000-0000-000000000046','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','BULK-B','recipe_deduction','{"catalog_count_source":{"unit":"unit","counted_quantity":5,"sources":[{"batch":1,"line":"2.1","qty":5}]}}');
+insert into public.ingredients(id,tenant_id,branch_id,name,base_unit,quantity_on_hand,avg_unit_cost) values
+ ('00000000-0000-0000-0000-000000000055','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','STOCK:BULK-A','piece',0,0),
+ ('00000000-0000-0000-0000-000000000056','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','STOCK:BULK-B','piece',0,0);
+insert into public.recipes(tenant_id,branch_id,product_id,ingredient_id,quantity_per_item) values
+ ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000045','00000000-0000-0000-0000-000000000055',1),
+ ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000046','00000000-0000-0000-0000-000000000056',1);
 \ir ../rw-quantity-only-opening-candidate.sql
 do $priv$
 begin
@@ -123,5 +134,32 @@ begin
  perform public.rw_live_branch_stock_adjust_v1(t,b,p,a,gen_random_uuid(),a,'count_adjustment',1,null,'fixture count','fixture:resolved');
  if not exists(select 1 from public.ingredients where id=i and quantity_on_hand=9 and avg_unit_cost=2.50) then raise exception 'RW_COST_RELEASE';end if;
 end $cost$;
+reset role;
+set local role service_role;
+do $bulk$
+declare
+ t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
+ a uuid:='00000000-0000-0000-0000-000000000031'; p1 uuid:='00000000-0000-0000-0000-000000000045'; p2 uuid:='00000000-0000-0000-0000-000000000046';
+ v1 timestamptz;v2 timestamptz;r1 jsonb;r2 jsonb;rows jsonb;res jsonb;summary jsonb;
+begin
+ if has_function_privilege('authenticated','public.rw_quantity_only_open_bulk_v1(uuid,uuid,uuid,jsonb)','EXECUTE')
+ or has_function_privilege('anon','public.rw_opening_valuation_status_v1(uuid,uuid,uuid)','EXECUTE') then raise exception 'RW_BULK_PRIVILEGE';end if;
+ select updated_at into v1 from public.products where id=p1;
+ select updated_at into v2 from public.products where id=p2;
+ r1:=jsonb_build_object('productId',p1,'requestId',gen_random_uuid(),'expectedUpdatedAt',v1,'sellUnit','unit','quantity',3,'evidence','fixture batch A');
+ r2:=jsonb_build_object('productId',p2,'requestId',gen_random_uuid(),'expectedUpdatedAt',v2,'sellUnit','unit','quantity',5,'evidence','fixture batch B');
+ begin perform public.rw_quantity_only_open_bulk_v1(t,b,a,jsonb_build_array(r1,r1));raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_QUANTITY_ONLY_BULK' then raise;end if;end;
+ begin perform public.rw_quantity_only_open_bulk_v1(t,b,a,jsonb_build_array(r1,r2||'{"quantity":6}'::jsonb));raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_EVIDENCE_MISMATCH' then raise;end if;end;
+ if exists(select 1 from public.rw_quantity_only_openings_v1 where product_id in (p1,p2)) or exists(select 1 from public.ingredients where id in ('00000000-0000-0000-0000-000000000055','00000000-0000-0000-0000-000000000056') and quantity_on_hand<>0) then raise exception 'RW_BULK_ATOMICITY';end if;
+ rows:=jsonb_build_array(r2,r1);
+ res:=public.rw_quantity_only_open_bulk_v1(t,b,a,rows);
+ if (res->>'row_count')::integer<>2 then raise exception 'RW_BULK_COUNT';end if;
+ res:=public.rw_quantity_only_open_bulk_v1(t,b,a,rows);
+ if exists(select 1 from jsonb_array_elements(res->'results') j where j->>'duplicate_request' is distinct from 'true') then raise exception 'RW_BULK_REPLAY';end if;
+ if (select count(*) from public.stock_movements where ref_id in (p1,p2))<>2 or (select count(*) from public.audit_logs where target_id in (p1,p2) and action='rw_quantity_only_opening')<>2 then raise exception 'RW_BULK_AUDIT';end if;
+ summary:=public.rw_opening_valuation_status_v1(t,b,a);
+ if summary->>'opening_valuation_complete' is distinct from 'false' or (summary->>'pending_openings')::integer<>2 or (summary->>'resolved_openings')::integer<>1 then raise exception 'RW_PENDING_VALUATION_SIGNAL';end if;
+ if public.rw_recovered_opening_quantity_v1('{"catalog_count_source":{"unit":"unit","counted_quantity":4,"sources":[{"batch":1,"line":1,"qty":2},{"batch":1,"lines":[1],"qty":2}]}}','unit') is not null then raise exception 'RW_DUPLICATE_SOURCE_ACCEPTED';end if;
+end $bulk$;
 reset role;
 select 'RW QUANTITY ONLY OPENING AND COST RESOLUTION CANDIDATE ASSERTIONS PASSED';
