@@ -150,7 +150,7 @@ begin
  update public.ingredients set quantity_on_hand=p_quantity where id=v_ingredient.id
    and tenant_id=p_tenant and branch_id=p_branch;
  -- Bump the product version to serialize against order item/recipe guard readers.
- update public.products set updated_at=clock_timestamp() where id=p_product and tenant_id=p_tenant and branch_id=p_branch;
+ update public.products set updated_at=clock_timestamp(),metadata=jsonb_set(metadata,'{rw_opening_valuation_status}','"pending_cost"'::jsonb,true) where id=p_product and tenant_id=p_tenant and branch_id=p_branch;
  insert into public.stock_movements(id,tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,ref_table,ref_id,approval_id,created_by,request_id)
  values(v_movement,p_tenant,p_branch,v_ingredient.id,'manual_adjustment',p_quantity,
    'RW_QUANTITY_ONLY_OPENING_PENDING_COST','products',p_product,v_approval,p_actor,v_request);
@@ -230,7 +230,7 @@ begin
  insert into public.rw_quantity_only_resolutions_v1(product_id,ingredient_id,tenant_id,branch_id,request_id,unit_cost,evidence,actor_id)
  values(p_product,v_open.ingredient_id,p_tenant,p_branch,p_request,p_unit_cost,btrim(p_evidence),p_actor);
  update public.ingredients set avg_unit_cost=p_unit_cost where id=v_open.ingredient_id and tenant_id=p_tenant and branch_id=p_branch;
- update public.products set updated_at=clock_timestamp() where id=p_product and tenant_id=p_tenant and branch_id=p_branch;
+ update public.products set updated_at=clock_timestamp(),metadata=metadata-'rw_opening_valuation_status' where id=p_product and tenant_id=p_tenant and branch_id=p_branch;
  v_result:=jsonb_build_object('product_id',p_product,'movement_id',v_open.movement_id,
    'quantity_before',v_open.quantity,'quantity_after',v_open.quantity,'unit_cost_before',null,'unit_cost_after',p_unit_cost,
    'value_before',null,'value_after',v_open.quantity*p_unit_cost,'valuation_status','valued','duplicate_request',false);
@@ -269,6 +269,8 @@ begin
     or new.branch_id is distinct from old.branch_id or new.stock_deduction_mode is distinct from old.stock_deduction_mode
     or new.is_active is distinct from old.is_active or new.deleted_at is distinct from old.deleted_at
     or new.sku is distinct from old.sku or new.sell_unit is distinct from old.sell_unit
+    or new.metadata->'rw_opening_valuation_status' is distinct from old.metadata->'rw_opening_valuation_status'
+    or new.metadata->'catalog_count_source' is distinct from old.metadata->'catalog_count_source'
   then raise exception 'RW_OPENING_COST_PENDING';end if;
  end if;
  if tg_op='DELETE' then return old;end if;
