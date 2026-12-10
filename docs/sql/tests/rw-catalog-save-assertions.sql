@@ -103,37 +103,6 @@ reset role;
 \ir ../release/rw-catalog-batch-registry.sql
 \ir ../rw-product-units-candidate.sql
 
--- SKU correction is exercised only in the disposable, rolled-back catalogue fixture.
-create table if not exists public.audit_logs(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,actor_user_id uuid,actor_role text,action text,target_table text,target_id uuid,metadata jsonb,before_data jsonb,after_data jsonb);
-create table if not exists public.order_items(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,order_id uuid not null,product_id uuid not null);
-grant select,insert on public.audit_logs to service_role;
-grant select on public.order_items to service_role;
-\ir ../rw-catalog-barcode-edit-candidate.sql
-do $barcode_acl$ begin
- if has_function_privilege('anon','public.rw_catalog_edit_barcode_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_catalog_edit_barcode_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean,text)','EXECUTE') then raise exception 'RW_BARCODE_PUBLIC_GRANT';end if;
-end $barcode_acl$;
-set local role service_role;
-do $barcode$
-declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';r jsonb;p uuid;i uuid;rev timestamptz;fresh timestamptz;
-begin
- r:=public.rw_catalog_save_v1(t,b,a,null,null,'BARCODE-OLD','Barcode edit fixture','Catalog',10,null,null,8,false);
- p:=(r->>'id')::uuid;rev:=(r->>'updated_at')::timestamptz;
- select ingredient_id into strict i from public.recipes where product_id=p;
- update public.products set metadata=metadata||'{"catalog_count_source":{"counted_quantity":9,"unit":"ชิ้น"}}'::jsonb where id=p;
- select updated_at into rev from public.products where id=p;
- begin perform public.rw_catalog_edit_barcode_v1(t,b,a,p,rev,'000123','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_DUPLICATE_SKU' then raise;end if;end;
- begin perform public.rw_catalog_edit_barcode_v1(t,b,a,p,rev-interval '1 second','0000001234567','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CATALOG_CONFLICT' then raise;end if;end;
- begin perform public.rw_catalog_edit_barcode_v1(t,b,'00000000-0000-0000-0000-000000000032',p,rev,'0000001234567','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
- r:=public.rw_catalog_edit_barcode_v1(t,b,a,p,rev,'0000001234567','Barcode edit fixture','Catalog',10,null,null,8,false,null);
- fresh:=(r->>'updated_at')::timestamptz;
- if r->>'id'<>p::text or r->>'sku'<>'0000001234567' or not exists(select 1 from public.products where id=p and sku='0000001234567' and metadata->'catalog_count_source'->>'counted_quantity'='9' and price=10 and sell_unit='ชิ้น') or not exists(select 1 from public.recipes where product_id=p and ingredient_id=i) or not exists(select 1 from public.ingredients where id=i and quantity_on_hand=0 and avg_unit_cost=0) or exists(select 1 from public.stock_movements where ingredient_id=i) or (select count(*) from public.audit_logs where target_id=p and action='rw_catalog_barcode_edit' and before_data->>'sku'='BARCODE-OLD' and after_data->>'sku'='0000001234567')<>1 then raise exception 'RW_BARCODE_IDENTITY';end if;
- -- A posted stock movement requires the separate history review workflow.
- insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,created_by) values(t,b,i,'purchase',1,'fixture history',a);
- begin perform public.rw_catalog_edit_barcode_v1(t,b,a,p,fresh,'0000007654321','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_BARCODE_HISTORY_REVIEW' then raise;end if;end;
-end $barcode$;
-reset role;
-select 'RW BARCODE EDIT IDENTITY / AUDIT / LEADING ZERO / HISTORY GUARD PASSED (DISPOSABLE)';
-
 do $batch_acl$begin
  if has_table_privilege('authenticated','public.rw_catalog_batches_v1','SELECT,INSERT,UPDATE,DELETE') or has_table_privilege('anon','public.rw_catalog_batches_v1','SELECT,INSERT,UPDATE,DELETE') or has_function_privilege('authenticated','public.rw_catalog_batch_import_v1(uuid,uuid,uuid,text,jsonb)','EXECUTE') or has_function_privilege('anon','public.rw_catalog_batch_lookup_v1(uuid,uuid,uuid,text)','EXECUTE') then raise exception 'RW_BATCH_ACL';end if;
 end$batch_acl$;
@@ -226,6 +195,37 @@ end $master$;
 reset role;
 \ir rw-promotion-persistence-assertions.sql
 \ir rw-quotation-sales-order-assertions.sql
+-- SKU correction is exercised only in the disposable, rolled-back catalogue fixture.
+create table if not exists public.audit_logs(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,actor_user_id uuid,actor_role text,action text,target_table text,target_id uuid,metadata jsonb,before_data jsonb,after_data jsonb);
+create table if not exists public.order_items(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,order_id uuid not null,product_id uuid not null);
+grant select,insert on public.audit_logs to service_role;
+grant select on public.order_items to service_role;
+\ir ../rw-catalog-barcode-edit-candidate.sql
+do $barcode_acl$ begin
+ if has_function_privilege('anon','public.rw_catalog_edit_barcode_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean,text)','EXECUTE') or has_function_privilege('authenticated','public.rw_catalog_edit_barcode_v1(uuid,uuid,uuid,uuid,timestamptz,text,text,text,numeric,numeric,numeric,numeric,boolean,text)','EXECUTE') then raise exception 'RW_BARCODE_PUBLIC_GRANT';end if;
+end $barcode_acl$;
+set local role service_role;
+do $barcode$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';r jsonb;p uuid;i uuid;rev timestamptz;fresh timestamptz;
+begin
+ r:=public.rw_catalog_save_v1(t,b,a,null,null,'BARCODE-OLD','Barcode edit fixture','Catalog',10,null,null,8,false);
+ p:=(r->>'id')::uuid;rev:=(r->>'updated_at')::timestamptz;
+ select ingredient_id into strict i from public.recipes where product_id=p;
+ update public.products set metadata=metadata||'{"catalog_count_source":{"counted_quantity":9,"unit":"ชิ้น"}}'::jsonb where id=p;
+ select updated_at into rev from public.products where id=p;
+ begin perform public.rw_catalog_edit_barcode_v1(t,b,a,p,rev,'000123','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_DUPLICATE_SKU' then raise;end if;end;
+ begin perform public.rw_catalog_edit_barcode_v1(t,b,a,p,rev-interval '1 second','0000001234567','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_CATALOG_CONFLICT' then raise;end if;end;
+ begin perform public.rw_catalog_edit_barcode_v1(t,b,'00000000-0000-0000-0000-000000000032',p,rev,'0000001234567','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ r:=public.rw_catalog_edit_barcode_v1(t,b,a,p,rev,'0000001234567','Barcode edit fixture','Catalog',10,null,null,8,false,null);
+ fresh:=(r->>'updated_at')::timestamptz;
+ if r->>'id'<>p::text or r->>'sku'<>'0000001234567' or not exists(select 1 from public.products where id=p and sku='0000001234567' and metadata->'catalog_count_source'->>'counted_quantity'='9' and price=10 and sell_unit='ชิ้น') or not exists(select 1 from public.recipes where product_id=p and ingredient_id=i) or not exists(select 1 from public.ingredients where id=i and quantity_on_hand=0 and avg_unit_cost=0) or exists(select 1 from public.stock_movements where ingredient_id=i) or (select count(*) from public.audit_logs where target_id=p and action='rw_catalog_barcode_edit' and before_data->>'sku'='BARCODE-OLD' and after_data->>'sku'='0000001234567')<>1 then raise exception 'RW_BARCODE_IDENTITY';end if;
+ -- A posted stock movement requires the separate history review workflow.
+ insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,created_by) values(t,b,i,'purchase',1,'fixture history',a);
+ begin perform public.rw_catalog_edit_barcode_v1(t,b,a,p,fresh,'0000007654321','Barcode edit fixture','Catalog',10,null,null,8,false,null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_BARCODE_HISTORY_REVIEW' then raise;end if;end;
+end $barcode$;
+reset role;
+select 'RW BARCODE EDIT IDENTITY / AUDIT / LEADING ZERO / HISTORY GUARD PASSED (DISPOSABLE)';
+
 rollback;
 select 'RW CATALOG AND BULK ATOMIC MAPPING PASSED';
 select 'RW MULTI-TIER PERSISTENCE / SCOPED REVISION / SQL QUOTE / STOCK INTEGRITY PASSED (DISPOSABLE)';
