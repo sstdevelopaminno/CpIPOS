@@ -1,3 +1,4 @@
+import { checkRwDuplicateOrderHold } from "@/lib/server/rw-native-offline-replay-hold";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { PaymentMethod } from "@pos/shared-types";
@@ -229,6 +230,14 @@ export async function POST(req: Request) {
     }
 
     const duplicatePaymentReplay = txResult.data.duplicate_request === true;
+    // The legacy service can observe a paid order without proving the original
+    // tender identity. RW replay must not overwrite receipt/transfer snapshots.
+    const duplicateHold = await checkRwDuplicateOrderHold(txResult.data.duplicate_request, auth.tenantId, auth.branchId);
+    if (duplicateHold) {
+      const response = fail(duplicateHold.status === 409 ? "rw_payment_reconciliation_required" : duplicateHold.code, duplicateHold.message, duplicateHold.status);
+      response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));
+      return response;
+    }
     const receivedAmount = cashReceivedAmount;
     // Never trust a browser-supplied change amount or count transfer funds as cash.
     const { error: orderSnapshotUpdateError } = await supabase

@@ -23,6 +23,9 @@ internal sealed class NativePosForm : Form
     private readonly NativePosOfflineStore _offlineStore = new();
     private List<ProductRow> _catalog = [];
     private bool _serverValidatedSession;
+    private bool _checkoutInProgress;
+    private bool _loginInProgress;
+    private NativeCheckoutScope? _catalogScope;
     private System.Windows.Forms.Timer? _heartbeatTimer;
 
     public NativePosForm(RuntimeOptions options, LocalPrintBridge bridge)
@@ -59,6 +62,11 @@ internal sealed class NativePosForm : Form
         var login = new Button { Text = "Login / select device", Height = 40 };
         login.Click += async (_, _) =>
         {
+            if (_checkoutInProgress || _loginInProgress) return;
+            if (_cartItems.Count != 0) { SetStatus("Finish or reconcile the current cart before changing login."); return; }
+            _loginInProgress = true;
+            _serverValidatedSession = false;
+            _catalogScope = null;
             try
             {
                 SetStatus("Checking store...");
@@ -78,7 +86,8 @@ internal sealed class NativePosForm : Form
                 SetStatus("POS session ready");
                 await RefreshShiftAndCatalogAsync();
             }
-            catch (Exception ex) { SetStatus(ex.Message); }
+            catch (Exception ex) { _serverValidatedSession = false; SetStatus(ex.Message); }
+            finally { _loginInProgress = false; }
         };
         page.Controls.Add(Stack(store, branch, employee, device, login));
         return page;
@@ -91,8 +100,8 @@ internal sealed class NativePosForm : Form
         var refresh = new Button { Text = "Refresh catalog/history" };
         var cash = new Button { Text = "Create order + cash payment" };
         var sync = new Button { Text = "Sync offline" };
-        openShift.Click += async (_, _) => { await SafeAsync(async () => { await _api.OpenShiftAsync(); await RefreshShiftAndCatalogAsync(); }); };
-        refresh.Click += async (_, _) => await SafeAsync(RefreshShiftAndCatalogAsync);
+        openShift.Click += async (_, _) => { if (!_checkoutInProgress && !_loginInProgress) await SafeAsync(async () => { await _api.OpenShiftAsync(); await RefreshShiftAndCatalogAsync(); }); };
+        refresh.Click += async (_, _) => { if (!_checkoutInProgress && !_loginInProgress) await SafeAsync(RefreshShiftAndCatalogAsync); };
         cash.Click += async (_, _) => await SafeAsync(CheckoutCashAsync);
         sync.Click += async (_, _) => await SafeAsync(SyncOfflineOrdersAsync);
         _products.DoubleClick += (_, _) => AddSelectedProduct();
@@ -153,12 +162,18 @@ internal sealed class NativePosForm : Form
         List<ProductRow> products;
         try
         {
+            _catalogScope = null;
+            var before = await _api.CurrentCheckoutScopeAsync();
             products = await _api.ProductsAsync();
+            var after = await _api.CurrentCheckoutScopeAsync();
+            if (before != after) throw new InvalidOperationException("Catalog scope changed. Refresh before checkout.");
+            _catalogScope = after;
             _catalog = products;
             _offlineStore.SaveCatalog(products);
         }
         catch (Exception ex) when (NativePosApiClient.IsLikelyOffline(ex))
         {
+            _catalogScope = null;
             products = _offlineStore.LoadCatalog();
             _catalog = products;
             if (products.Count == 0) throw new InvalidOperationException("Offline catalog is empty. Connect once before selling offline.");
@@ -189,6 +204,8 @@ internal sealed class NativePosForm : Form
 
     private void AddProduct(ProductRow product)
     {
+        if (_checkoutInProgress || _loginInProgress) return;
+        if (!_serverValidatedSession || _catalogScope is null) { SetStatus("Verify the online catalog and session before adding products."); return; }
         _cartItems.TryGetValue(product.Id, out var current);
         _cartItems[product.Id] = (product.Name, product.Price, current.Qty + 1);
         RenderCart();
@@ -210,27 +227,53 @@ internal sealed class NativePosForm : Form
 
     private async Task CheckoutCashAsync()
     {
+        if (_checkoutInProgress || _loginInProgress) return;
         if (_cartItems.Count == 0) throw new InvalidOperationException("Cart is empty.");
-        var cart = _cartItems.ToDictionary(x => x.Key, x => x.Value.Qty);
+        if (!_serverValidatedSession || _catalogScope is null) throw new InvalidOperationException("Verify the online session and catalog before checkout.");
+        _checkoutInProgress = true;
         try
         {
-            var order = await _api.CreateOrderAsync(cart);
-            await _api.PayCashAsync(order.Id, order.Total);
-            _cartItems.Clear();
-            RenderCart();
-            await RefreshShiftAndCatalogAsync();
-            SetStatus($"Paid {order.OrderNo}");
+            // Exclusive local lease across instances of this runtime. Corrupt or
+            // unresolved evidence blocks dispatch; never auto-replay uncertain cash.
+            using var lease = _offlineStore.AcquireCheckoutLease();
+            if (_offlineStore.HasUnresolvedCheckout() || _offlineStore.LoadPendingOrders().Count > 0)
+                throw new InvalidOperationException("Unresolved checkout evidence exists. Reconcile with an authorized operator; do not collect cash again.");
+            var scope = await _api.CurrentCheckoutScopeAsync();
+            if (scope != _catalogScope || !Guid.TryParse(scope.ShiftId, out _)) throw new InvalidOperationException("Session, shift or catalog scope changed. Reconcile the cart before checkout.");
+            var cart = _cartItems.ToDictionary(x => x.Key, x => x.Value.Qty);
+            var items = _cartItems.Select(x => new NativePosOfflineOrderItem(x.Key, x.Value.Name, x.Value.Qty, x.Value.Price)).ToList();
+            var intent = new NativeCheckoutIntent(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, scope, items, "prepared");
+            _offlineStore.CreateCheckoutIntent(intent); // flushed before first request
+            try
+            {
+                var order = await _api.CreateOrderAsync(cart, "windows-intent-order:" + intent.Id);
+                if (!Guid.TryParse(order.Id, out _) || order.Total <= 0)
+                    throw new InvalidOperationException("Order response is incomplete; reconcile before payment.");
+                intent = intent with { State = "order_observed", CloudOrderId = order.Id, Amount = order.Total };
+                _offlineStore.SaveCheckoutIntent(intent);
+                if (await _api.CurrentCheckoutScopeAsync() != scope)
+                    throw new InvalidOperationException("Session changed before payment.");
+                intent = intent with { State = "payment_dispatched" };
+                _offlineStore.SaveCheckoutIntent(intent);
+                await _api.PayCashAsync(order.Id, order.Total, "windows-intent-payment:" + intent.Id);
+                _offlineStore.SaveCheckoutIntent(intent with { State = "paid_observed" });
+                _cartItems.Clear();
+                RenderCart();
+                RenderOfflineQueue();
+                SetStatus($"Paid {order.OrderNo}");
+            }
+            catch
+            {
+                // Intent is retained even when the first request times out or
+                // persistence/response validation fails. Do not enqueue a new sale.
+                RenderOfflineQueue();
+                throw new InvalidOperationException("Checkout outcome requires reconciliation. Preserve the local evidence and do not collect cash again.");
+            }
+            // A refresh failure cannot turn an acknowledged payment into a new sale.
+            try { await RefreshShiftAndCatalogAsync(); }
+            catch (Exception ex) { SetStatus("Payment acknowledged; refresh failed: " + ex.Message); }
         }
-        catch (Exception ex) when (NativePosApiClient.IsLikelyOffline(ex))
-        {
-            if (!_serverValidatedSession) throw new InvalidOperationException("Offline sale requires a validated POS login first.");
-            var offlineOrder = NativePosOfflineOrder.FromCart(cart, _catalog);
-            _offlineStore.EnqueueOrder(offlineOrder);
-            _cartItems.Clear();
-            RenderCart();
-            RenderOfflineQueue();
-            SetStatus($"Offline sale queued: {offlineOrder.Id}");
-        }
+        finally { _checkoutInProgress = false; }
     }
 
     private void RenderCart()
@@ -243,30 +286,22 @@ internal sealed class NativePosForm : Form
     private void RenderOfflineQueue()
     {
         _offlineQueue.Items.Clear();
-        _offlineQueue.Items.AddRange(_offlineStore.LoadPendingOrders().Select(order => $"{order.Id} {order.Total:N2} {order.CreatedAt:yyyy-MM-dd HH:mm}").Cast<object>().ToArray());
+        // Do not display another session's legacy amounts or item details.
+        try
+        {
+            _offlineQueue.Items.Add($"Legacy pending: {_offlineStore.LoadPendingOrders().Count}");
+            _offlineQueue.Items.Add($"Checkout evidence requiring review: {_offlineStore.CountUnresolvedCheckouts()}");
+        }
+        catch { _offlineQueue.Items.Add("Queue evidence unreadable; operator review required."); }
     }
 
-    private async Task SyncOfflineOrdersAsync()
+    private Task SyncOfflineOrdersAsync()
     {
-        var pending = _offlineStore.LoadPendingOrders();
-        if (pending.Count == 0)
-        {
-            SetStatus("No offline orders to sync.");
-            return;
-        }
-        if (!_serverValidatedSession) throw new InvalidOperationException("Login and select device before syncing offline orders.");
-
-        var synced = 0;
-        foreach (var pendingOrder in pending)
-        {
-            var order = await _api.CreateOrderAsync(pendingOrder.Items.ToDictionary(x => x.ProductId, x => x.Quantity), $"windows-offline-order:{pendingOrder.Id}");
-            await _api.PayCashAsync(order.Id, order.Total, $"windows-offline-payment:{pendingOrder.Id}");
-            _offlineStore.MarkSynced(pendingOrder.Id, order.Id);
-            synced++;
-        }
+        // Old queues do not prove tenant/session/tender identity. New intents may
+        // already have committed. Neither can be automatically replayed safely.
         RenderOfflineQueue();
-        await RefreshShiftAndCatalogAsync();
-        SetStatus($"Synced offline orders: {synced}");
+        SetStatus("Automatic replay held. Authorized reconciliation required; no new order or payment was sent.");
+        return Task.CompletedTask;
     }
 
     private void StartHeartbeat()
@@ -380,6 +415,20 @@ internal sealed class NativePosApiClient
 
     public Task SelectDeviceAsync(string code) => PostDataAsync("/api/auth/devices/select", new { device_code = code, force_override = false });
     public Task CurrentShiftAsync() => GetDataAsync("/api/pos/shifts/current");
+
+    public async Task<NativeCheckoutScope> CurrentCheckoutScopeAsync()
+    {
+        var data = await GetDataAsync("/api/pos/session/current");
+        var scope = new NativeCheckoutScope(_baseUrl, Text(data["tenant"]?["id"]), Text(data["branch"]?["id"]),
+            Text(data["user"]?["id"]), Text(data["session"]?["id"]), Text(data["device"]?["id"]), Text(data["shift"]?["id"]));
+        if (new[] { scope.TenantId, scope.BranchId, scope.ActorId, scope.SessionId, scope.DeviceId }.Any(id => !Guid.TryParse(id, out _)) ||
+            Text(data["session"]?["status"]) != "active" || data["device"]?["block_sales"]?.GetValue<bool>() != false ||
+            !DateTimeOffset.TryParse(Text(data["session"]?["expires_at"]), out var expires) || expires <= DateTimeOffset.UtcNow ||
+            data["shift_lookup_degraded"]?.GetValue<bool>() != false)
+            throw new InvalidOperationException("Unable to verify native checkout scope.");
+        // A catalog can load before opening a shift, but checkout must have one.
+        return scope;
+    }
     public Task OpenShiftAsync() => PostDataAsync("/api/pos/shifts/open", new { });
 
     public async Task<List<ProductRow>> ProductsAsync()
@@ -401,7 +450,13 @@ internal sealed class NativePosApiClient
         return new OrderRow(Text(order?["id"]), Text(order?["order_no"]), Money(order?["grand_total"]));
     }
 
-    public Task PayCashAsync(string orderId, decimal amount, string? idempotencyKey = null) => PostDataAsync("/api/pos/payments", new { order_id = orderId, payment_lines = new[] { new { method = "cash", amount } }, cash_received = amount, change_amount = 0 }, idempotencyKey ?? Guid.NewGuid().ToString());
+    public async Task PayCashAsync(string orderId, decimal amount, string? idempotencyKey = null)
+    {
+        var data = await PostDataAsync("/api/pos/payments", new { order_id = orderId, payment_lines = new[] { new { method = "cash", amount } }, cash_received = amount, change_amount = 0 }, idempotencyKey ?? Guid.NewGuid().ToString());
+        if (Text(data["status"]) != "completed" || data["duplicate_request"]?.GetValue<bool>() != false ||
+            Money(data["total_paid"]) != amount || Text(data["request_group_id"]) != idempotencyKey)
+            throw new InvalidOperationException("Payment response requires reconciliation.");
+    }
 
     public async Task<List<string>> SendHeartbeatAsync(object payload)
     {
@@ -466,6 +521,8 @@ internal sealed record ProductRow(string Id, string Name, string Sku, string Bar
     }
 }
 internal sealed record OrderRow(string Id, string OrderNo, decimal Total);
+internal sealed record NativeCheckoutScope(string Origin, string TenantId, string BranchId, string ActorId, string SessionId, string DeviceId, string ShiftId);
+internal sealed record NativeCheckoutIntent(string Id, DateTimeOffset CreatedAt, NativeCheckoutScope Scope, List<NativePosOfflineOrderItem> Items, string State, string? CloudOrderId = null, decimal? Amount = null);
 
 internal sealed class NativePosOfflineStore
 {
@@ -473,6 +530,53 @@ internal sealed class NativePosOfflineStore
     private readonly string _dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CpIPOS", "WindowsRuntime", "NativePos");
     private string CatalogPath => Path.Combine(_dataDir, "catalog-cache.json");
     private string OrdersPath => Path.Combine(_dataDir, "offline-orders.json");
+    private string IntentsDir => Path.Combine(_dataDir, "checkout-intents-v1");
+
+    public FileStream AcquireCheckoutLease()
+    {
+        Directory.CreateDirectory(IntentsDir);
+        return new FileStream(Path.Combine(IntentsDir, "checkout.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    public int CountUnresolvedCheckouts()
+    {
+        if (!Directory.Exists(IntentsDir)) return 0;
+        return Directory.EnumerateFiles(IntentsDir, "*.json").Count(path =>
+        {
+            var intent = JsonSerializer.Deserialize<NativeCheckoutIntent>(File.ReadAllText(path))
+                ?? throw new InvalidDataException("Checkout evidence is unreadable.");
+            if (intent.Id + ".json" != Path.GetFileName(path)) throw new InvalidDataException("Checkout identity mismatch.");
+            return intent.State != "paid_observed";
+        });
+    }
+    public bool HasUnresolvedCheckout() => CountUnresolvedCheckouts() != 0;
+
+    private string IntentPath(NativeCheckoutIntent intent)
+    {
+        if (!Guid.TryParseExact(intent.Id, "N", out _)) throw new InvalidDataException("Invalid checkout identity.");
+        return Path.Combine(IntentsDir, intent.Id + ".json");
+    }
+
+    public void CreateCheckoutIntent(NativeCheckoutIntent intent)
+    {
+        Directory.CreateDirectory(IntentsDir);
+        using var file = new FileStream(IntentPath(intent), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        JsonSerializer.Serialize(file, intent, JsonOptions);
+        file.Flush(flushToDisk: true);
+    }
+
+    public void SaveCheckoutIntent(NativeCheckoutIntent intent)
+    {
+        var target = IntentPath(intent);
+        if (!File.Exists(target)) throw new InvalidDataException("Original checkout evidence missing.");
+        var temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(file, intent, JsonOptions);
+            file.Flush(flushToDisk: true);
+        }
+        File.Move(temp, target, overwrite: true);
+    }
 
     public List<ProductRow> LoadCatalog()
     {
@@ -495,18 +599,12 @@ internal sealed class NativePosOfflineStore
 
     public List<NativePosOfflineOrder> LoadPendingOrders()
     {
-        try
-        {
-            if (!File.Exists(OrdersPath)) return [];
-            return (JsonSerializer.Deserialize<List<NativePosOfflineOrder>>(File.ReadAllText(OrdersPath)) ?? [])
-                .Where(order => order.SyncState == "pending")
-                .OrderBy(order => order.CreatedAt)
-                .ToList();
-        }
-        catch
-        {
-            return [];
-        }
+        if (!File.Exists(OrdersPath)) return [];
+        return (JsonSerializer.Deserialize<List<NativePosOfflineOrder>>(File.ReadAllText(OrdersPath))
+            ?? throw new InvalidDataException("Legacy queue evidence is unreadable."))
+            .Where(order => order.SyncState != "synced")
+            .OrderBy(order => order.CreatedAt)
+            .ToList();
     }
 
     public void EnqueueOrder(NativePosOfflineOrder order)
