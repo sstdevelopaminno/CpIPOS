@@ -66,7 +66,8 @@ begin
  begin perform public.rw_quantity_only_opening_v1(t,b,p,a,gen_random_uuid(),a,0,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_QUANTITY_ONLY_OPENING' then raise;end if;end;
  begin perform public.rw_quantity_only_opening_v1(t,b,p,a,gen_random_uuid(),a,8,v-interval '1 day','fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_STOCK_PRODUCT_CONFLICT' then raise;end if;end;
  res:=public.rw_quantity_only_opening_v1(t,b,p,a,req,a,8,v,'fixture:count:1');
- if res->>'valuation_status'<>'pending_cost' or res->'unit_cost_after' is distinct from 'null'::jsonb or res->'value_after' is distinct from 'null'::jsonb
+ if res->>'valuation_status'<>'pending_cost'
+ or not exists(select 1 from public.products where id=p and metadata->>'rw_opening_valuation_status'='pending_cost') or res->'unit_cost_after' is distinct from 'null'::jsonb or res->'value_after' is distinct from 'null'::jsonb
  or (res->>'quantity_after')::integer<>8
  or not exists(select 1 from public.ingredients where id=i and quantity_on_hand=8 and avg_unit_cost=0)
  or not exists(select 1 from public.rw_quantity_only_openings_v1 where product_id=p and ingredient_id=i and tenant_id=t and branch_id=b and quantity=8)
@@ -79,6 +80,8 @@ begin
  begin perform public.rw_quantity_only_opening_v1(t,b,p,a,gen_random_uuid(),a,8,fresh,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_BALANCE_NOT_ALLOWED' then raise;end if;end;
  begin update public.ingredients set quantity_on_hand=7 where id=i;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
  begin update public.ingredients set avg_unit_cost=2 where id=i;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin update public.products set metadata=metadata-'rw_opening_valuation_status' where id=p;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin update public.products set metadata=metadata-'catalog_count_source' where id=p;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
  begin update public.products set is_active=false where id=p;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
  begin insert into public.order_items values(gen_random_uuid(),t,b,'00000000-0000-0000-0000-000000000081',p);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
  begin insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,created_by)
@@ -121,7 +124,8 @@ begin
  begin perform public.rw_quantity_only_resolve_cost_v1(t,b,p,a,gen_random_uuid(),v,0,'fixture:invoice');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_QUANTITY_ONLY_COST' then raise;end if;end;
  begin perform public.rw_quantity_only_resolve_cost_v1(t,b,'00000000-0000-0000-0000-000000000044',a,gen_random_uuid(),v,2.50,'fixture:invoice');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_STOCK_PRODUCT_NOT_FOUND' then raise;end if;end;
  res:=public.rw_quantity_only_resolve_cost_v1(t,b,p,a,req,v,2.50,'fixture:invoice');
- if res->>'valuation_status'<>'valued' or (res->>'quantity_after')::numeric<>8 or (res->>'value_after')::numeric<>20
+ if res->>'valuation_status'<>'valued'
+ or exists(select 1 from public.products where id=p and metadata ? 'rw_opening_valuation_status') or (res->>'quantity_after')::numeric<>8 or (res->>'value_after')::numeric<>20
  or not exists(select 1 from public.ingredients where id=i and quantity_on_hand=8 and avg_unit_cost=2.50)
  or (select count(*) from public.stock_movements where ingredient_id=i)<>1
  or (select count(*) from public.audit_logs where target_id=p and action='rw_quantity_only_cost_resolution')<>1
