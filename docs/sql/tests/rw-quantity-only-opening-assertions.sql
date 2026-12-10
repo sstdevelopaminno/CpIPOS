@@ -1,0 +1,85 @@
+-- Included inside the rollback-only RW branch stock fixture, after existing tests.
+do $$begin if current_database()<>'rw_warehouse_test' then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;end$$;
+create table if not exists public.audit_logs(
+ id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,
+ actor_user_id uuid,actor_role text not null,action text not null,target_table text not null,target_id uuid,
+ metadata jsonb not null default '{}'::jsonb,before_data jsonb not null default '{}'::jsonb,after_data jsonb not null default '{}'::jsonb
+);
+grant select,insert on public.audit_logs to service_role;
+-- Synthetic product and separate-tenant product; never use customer records.
+insert into public.products(id,tenant_id,branch_id,sku,stock_deduction_mode) values
+ ('00000000-0000-0000-0000-000000000043','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','PENDING','recipe_deduction'),
+ ('00000000-0000-0000-0000-000000000044','00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','FOREIGN','recipe_deduction');
+insert into public.ingredients(id,tenant_id,branch_id,name,base_unit,quantity_on_hand,avg_unit_cost) values
+ ('00000000-0000-0000-0000-000000000053','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','STOCK:PENDING','piece',0,0),
+ ('00000000-0000-0000-0000-000000000054','00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','STOCK:FOREIGN','piece',9,3);
+insert into public.recipes(tenant_id,branch_id,product_id,ingredient_id,quantity_per_item) values
+ ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000043','00000000-0000-0000-0000-000000000053',1),
+ ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000044','00000000-0000-0000-0000-000000000054',1);
+\ir ../rw-quantity-only-opening-candidate.sql
+do $priv$
+begin
+ if has_function_privilege('anon','public.rw_quantity_only_opening_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,timestamptz,text)','EXECUTE')
+ or has_function_privilege('authenticated','public.rw_quantity_only_opening_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,timestamptz,text)','EXECUTE')
+ or not has_function_privilege('service_role','public.rw_quantity_only_opening_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,timestamptz,text)','EXECUTE')
+ or has_table_privilege('authenticated','public.rw_quantity_only_openings_v1','SELECT')
+ or has_table_privilege('service_role','public.rw_quantity_only_openings_v1','UPDATE')
+ or has_table_privilege('service_role','public.rw_quantity_only_openings_v1','DELETE')
+ or has_column_privilege('service_role','public.rw_live_branch_release','quantity_only_opening_enabled','UPDATE')
+ then raise exception 'RW_QUANTITY_ONLY_PRIVILEGE';end if;
+end $priv$;
+set local role service_role;
+do $off$
+declare v timestamptz;
+begin
+ select updated_at into v from public.products where id='00000000-0000-0000-0000-000000000043';
+ begin perform public.rw_quantity_only_opening_v1('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000043','00000000-0000-0000-0000-000000000031',gen_random_uuid(),'00000000-0000-0000-0000-000000000031',8,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_QUANTITY_ONLY_OPENING_NOT_ENABLED' then raise;end if;end;
+end $off$;
+reset role;
+update public.rw_live_branch_release set quantity_only_opening_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001' and branch_id='00000000-0000-0000-0000-000000000011';
+set local role service_role;
+do $test$
+declare
+ t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
+ a uuid:='00000000-0000-0000-0000-000000000031'; staff uuid:='00000000-0000-0000-0000-000000000032';
+ p uuid:='00000000-0000-0000-0000-000000000043'; i uuid:='00000000-0000-0000-0000-000000000053';
+ foreign_p uuid:='00000000-0000-0000-0000-000000000044'; foreign_i uuid:='00000000-0000-0000-0000-000000000054';
+ req uuid:=gen_random_uuid(); v timestamptz; fresh timestamptz; res jsonb; retry jsonb;
+begin
+ select updated_at into v from public.products where id=p;
+ begin perform public.rw_quantity_only_opening_v1(t,b,p,staff,gen_random_uuid(),a,8,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ begin perform public.rw_quantity_only_opening_v1(t,b,p,a,gen_random_uuid(),staff,8,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
+ begin perform public.rw_quantity_only_opening_v1(t,b,foreign_p,a,gen_random_uuid(),a,8,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_STOCK_PRODUCT_NOT_FOUND' then raise;end if;end;
+ begin perform public.rw_quantity_only_opening_v1(t,b,p,a,gen_random_uuid(),a,0,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_INVALID_QUANTITY_ONLY_OPENING' then raise;end if;end;
+ begin perform public.rw_quantity_only_opening_v1(t,b,p,a,gen_random_uuid(),a,8,v-interval '1 day','fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_STOCK_PRODUCT_CONFLICT' then raise;end if;end;
+ res:=public.rw_quantity_only_opening_v1(t,b,p,a,req,a,8,v,'fixture:count:1');
+ if res->>'valuation_status'<>'pending_cost' or res->'unit_cost_after' is distinct from 'null'::jsonb or res->'value_after' is distinct from 'null'::jsonb
+ or (res->>'quantity_after')::integer<>8
+ or not exists(select 1 from public.ingredients where id=i and quantity_on_hand=8 and avg_unit_cost=0)
+ or not exists(select 1 from public.rw_quantity_only_openings_v1 where product_id=p and ingredient_id=i and tenant_id=t and branch_id=b and quantity=8)
+ or not exists(select 1 from public.ingredients where id=foreign_i and quantity_on_hand=9 and avg_unit_cost=3)
+ then raise exception 'RW_QUANTITY_ONLY_BALANCE';end if;
+ retry:=public.rw_quantity_only_opening_v1(t,b,p,a,req,a,8,v,'fixture:count:1');
+ if retry->>'duplicate_request'<>'true' or retry->>'movement_id'<>res->>'movement_id' then raise exception 'RW_QUANTITY_ONLY_REPLAY';end if;
+ begin perform public.rw_quantity_only_opening_v1(t,b,p,a,req,a,9,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_STOCK_REQUEST_CONFLICT' then raise;end if;end;
+ select updated_at into fresh from public.products where id=p;
+ begin perform public.rw_quantity_only_opening_v1(t,b,p,a,gen_random_uuid(),a,8,fresh,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_BALANCE_NOT_ALLOWED' then raise;end if;end;
+ begin update public.ingredients set quantity_on_hand=7 where id=i;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin update public.ingredients set avg_unit_cost=2 where id=i;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin update public.products set is_active=false where id=p;raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ begin insert into public.order_items values(gen_random_uuid(),t,b,'00000000-0000-0000-0000-000000000081',p);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+ if (select count(*) from public.stock_movements m join public.manager_pin_approvals a1 on a1.id=m.approval_id and a1.target_id=m.id and a1.consumed_at is not null where m.request_id='rw-live-adjust:'||req::text and m.quantity_delta=8)<>1
+ or (select count(*) from public.audit_logs where target_id=p and action='rw_quantity_only_opening')<>1
+ or (select count(*) from public.rw_warehouse_commands where tenant_id=t and request_id=req)<>1
+ then raise exception 'RW_QUANTITY_ONLY_AUDIT';end if;
+end $test$;
+reset role;
+-- The quarantine remains effective when rollout is switched off.
+update public.rw_live_branch_release set quantity_only_opening_enabled=false where tenant_id='00000000-0000-0000-0000-000000000001';
+set local role service_role;
+do $quarantine$begin
+ begin update public.ingredients set quantity_on_hand=0 where id='00000000-0000-0000-0000-000000000053';raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_COST_PENDING' then raise;end if;end;
+end $quarantine$;
+reset role;
+select 'RW QUANTITY ONLY OPENING CANDIDATE ASSERTIONS PASSED';
