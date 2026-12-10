@@ -8,7 +8,7 @@ function pixels(w:number,h:number,black:(x:number,y:number)=>boolean){
 }
 describe("local camera frame decoding (no BarcodeDetector)",()=>{
  it("decodes a QR frame and preserves leading zeroes",()=>{
-  const code="0000123456789",matrix=new QRCodeWriter().encode(code,BarcodeFormat.QR_CODE,240,240);
+  const code="0000123456789",matrix=new QRCodeWriter().encode(code,BarcodeFormat.QR_CODE,240,240,new Map());
   expect(decodeBarcodeFrame(pixels(240,240,(x,y)=>matrix.get(x,y)),240,240)).toEqual([code]);
  });
  it("decodes an EAN-13 retail barcode from RGBA pixels",()=>{
