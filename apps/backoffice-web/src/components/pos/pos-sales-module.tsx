@@ -131,6 +131,7 @@ type ProductRow = {
   stock_on_hand_units?: number | null;
   is_out_of_stock?: boolean;
   is_recommended?: boolean;
+  rw_opening_valuation_status?: "pending_cost" | "not_pending";
   special_price?: number | null;
 };
 
