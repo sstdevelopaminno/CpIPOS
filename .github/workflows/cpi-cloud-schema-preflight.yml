@@ -59,13 +59,19 @@ jobs:
           ref = "deejlitaivfnsbwqdugy"
           host = u.hostname or ""
           user = urllib.parse.unquote(u.username or "")
-          q = urllib.parse.parse_qs(u.query)
+          q = urllib.parse.parse_qs(u.query, keep_blank_values=True, strict_parsing=True)
           direct = host == "db." + ref + ".supabase.co"
           pooled = host.endswith(".pooler.supabase.com") and user.endswith("." + ref)
-          if u.scheme not in ("postgres", "postgresql") or not (direct or pooled) or q.get("sslmode") != ["verify-full"]:
+          # Reject URI options that can override host, user, TLS or PGOPTIONS.
+          if (u.scheme not in ("postgres", "postgresql") or not (direct or pooled)
+              or u.fragment or not user or not u.password or u.path != "/postgres"
+              or set(q) - {"sslmode", "sslrootcert"}
+              or q.get("sslmode") != ["verify-full"]
+              or ("sslrootcert" in q and q["sslrootcert"] != ["system"])
+              or u.port not in (None, 5432)):
               raise SystemExit("Connection target or TLS verification not approved")
           PY
           export PGDATABASE="$CPI_SCHEMA_DATABASE_URL"
           export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000"
-          result="$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT current_setting('transaction_read_only') || ':' || current_setting('server_version_num')")"
-          case "$result" in on:17????) echo "CPI_POS_SCHEMA_READONLY_AUTH_PASS";; *) exit 1;; esac
+          result="$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT current_setting('transaction_read_only') || ':' || current_setting('server_version_num') || ':' || CASE WHEN r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls THEN 'privileged' ELSE 'restricted' END FROM pg_roles r WHERE r.rolname=current_user")"
+          case "$result" in on:17????:restricted) echo "CPI_POS_SCHEMA_READONLY_AUTH_PASS";; *) exit 1;; esac
