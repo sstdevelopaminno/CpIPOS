@@ -57,6 +57,8 @@ update public.products set metadata='{"catalog_count_source":{"unit":"unit","cou
 SQL
 
 "${PSQL[@]}" -f /tmp/rw720-portal-fixture.sql
+"${PSQL[@]}" -f docs/sql/tests/rw720-captured-production-stock-triggers.sql
+printf '%s  %s\n' '57df63f1d46a42adf36e0988d21f1bc06c0ca1bc86d45e8f3c7181233c2a2461' "$RW_PACKAGE_FILE" | sha256sum -c -
 fingerprint(){
  "${PSQL[@]}" -Atc "select jsonb_build_object('products',(select jsonb_agg(to_jsonb(p) order by id) from public.products p),'ingredients',(select jsonb_agg(to_jsonb(i) order by id) from public.ingredients i),'recipes',(select jsonb_agg(to_jsonb(r) order by id) from public.recipes r),'movements',(select jsonb_agg(to_jsonb(m) order by id) from public.stock_movements m),'release',(select jsonb_agg(to_jsonb(r)-'quantity_only_opening_enabled'-'quantity_only_cost_resolution_enabled' order by tenant_id,branch_id) from public.rw_live_branch_release r),'commands',(select jsonb_agg(to_jsonb(c) order by request_id) from public.rw_warehouse_commands c),'audit',(select jsonb_agg(to_jsonb(a) order by id) from public.audit_logs a));" | sha256sum
 }
@@ -97,6 +99,57 @@ end$$;
 reset role;
 SQL
 test "$before" = "$(fingerprint)"
+# The generated package is now installed and inactive. Exercise real captured
+# stock/approval triggers with synthetic data only; rollback after checks.
+"${PSQL[@]}" <<'SQL'
+begin;
+update public.rw_live_branch_release set quantity_only_opening_enabled=true
+ where tenant_id='00000000-0000-0000-0000-000000000001' and branch_id='00000000-0000-0000-0000-000000000011';
+select set_config('rw_fixture.actor','',true);
+set local role service_role;
+do $posting$
+declare
+ t uuid:='00000000-0000-0000-0000-000000000001';
+ b uuid:='00000000-0000-0000-0000-000000000011';
+ p uuid:='00000000-0000-0000-0000-000000000042';
+ a uuid:='00000000-0000-0000-0000-000000000031';
+ req uuid:='00000000-0000-0000-0000-000000000190';
+ v timestamptz;
+ payload jsonb;
+ result jsonb;
+begin
+ select updated_at into v from public.products where id=p;
+ payload:=jsonb_build_array(jsonb_build_object('productId',p,'requestId',req,'expectedUpdatedAt',v,'sellUnit','unit','quantity',8,'evidence','synthetic exact count'));
+ result:=public.rw_quantity_only_open_bulk_v1(t,b,a,payload);
+ if result->>'row_count'<>'1' or result#>>'{results,0,valuation_status}'<>'pending_cost'
+ or result#>>'{results,0,quantity_after}'<>'8' or result#>'{results,0,unit_cost_after}' is distinct from 'null'::jsonb then raise exception 'RW720_OPENING_RESULT';end if;
+ result:=public.rw_quantity_only_open_bulk_v1(t,b,a,payload);
+ if result#>>'{results,0,duplicate_request}' is distinct from 'true' then raise exception 'RW720_REPLAY';end if;
+ begin
+  perform public.rw_quantity_only_resolve_cost_v1(t,b,p,a,'00000000-0000-0000-0000-000000000191',(select updated_at from public.products where id=p),2.50,'synthetic disabled cost');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_QUANTITY_ONLY_COST_NOT_ENABLED' then raise;end if;end;
+end $posting$;
+reset role;
+do $$begin
+ if (select count(*) from public.rw_quantity_only_openings_v1)<>1
+ or (select count(*) from public.rw_quantity_only_resolutions_v1)<>0
+ or (select count(*) from public.stock_movements where ref_id='00000000-0000-0000-0000-000000000042')<>1
+ or (select count(*) from public.audit_logs where target_id='00000000-0000-0000-0000-000000000042')<>1
+ or not exists(select 1 from public.ingredients where id='00000000-0000-0000-0000-000000000052' and quantity_on_hand=8 and avg_unit_cost=0)
+ or not exists(select 1 from public.manager_pin_approvals where consumed_at is not null and action='stock_adjustment')
+ then raise exception 'RW720_ATOMIC_EVIDENCE';end if;
+end$$;
+set local role authenticated;
+select set_config('rw_fixture.actor','00000000-0000-0000-0000-000000000031',true);
+do $$begin
+ if (select available_quantity from public.customer_portal_products_v2('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011') where id='00000000-0000-0000-0000-000000000042') is distinct from 0::numeric then raise exception 'RW720_PENDING_PORTAL';end if;
+end$$;
+reset role;
+rollback;
+SQL
+test "$before" = "$(fingerprint)"
+echo 'RW720_CAPTURED_PRODUCTION_STOCK_TRIGGERS_POST_REPLAY_COST_DISABLED_ROLLBACK_PASS'
 mkdir -p /tmp/rw720-package
 cp "$RW_PACKAGE_FILE" /tmp/rw720-package/
 (cd /tmp/rw720-package && sha256sum *.sql > SHA256SUMS && cat SHA256SUMS)
