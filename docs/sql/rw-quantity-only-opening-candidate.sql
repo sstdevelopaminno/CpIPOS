@@ -30,6 +30,46 @@ create trigger trg_rw_opening_gate_transition before update of quantity_only_ope
 on public.rw_live_branch_release for each row execute function app.rw_guard_opening_gate_transition_v1();
 
 
+-- Approved source snapshot is installed by a privileged release operator only.
+-- No service/browser write or automatic approval. Canonical JSONB uses the same
+-- field names and product UUID ordering as the reviewed manifest fingerprint.
+create table public.rw_quantity_only_approved_manifests_v1(
+ tenant_id uuid not null references public.tenants(id),
+ branch_id uuid not null references public.branches(id),
+ approved_sha256 text not null check(approved_sha256 ~ '^[0-9a-f]{64}$'),
+ manifest jsonb not null check(jsonb_typeof(manifest)='array' and jsonb_array_length(manifest)>0),
+ approval_ref text not null check(length(btrim(approval_ref)) between 3 and 240),
+ created_at timestamptz not null default clock_timestamp(),
+ primary key(tenant_id,branch_id),
+ check(approved_sha256=encode(sha256(convert_to(manifest::text,'UTF8')),'hex'))
+);
+alter table public.rw_quantity_only_approved_manifests_v1 enable row level security;
+revoke all on public.rw_quantity_only_approved_manifests_v1 from public,anon,authenticated,service_role;
+grant select on public.rw_quantity_only_approved_manifests_v1 to service_role;
+-- Match exact JSONB row equality, not subset containment (arrays/order matter).
+-- The caller holds the target product row lock for a new opening; the snapshot
+-- is not writable by the runtime role. This prevents unapproved SKU/quantity/
+-- unit/source/name changes even if the live catalog is edited after approval.
+create function app.rw_require_approved_opening_product_v1(p_tenant uuid,p_branch uuid,p_product uuid)
+returns void language plpgsql stable security invoker set search_path=pg_catalog,public as $manifest$
+begin
+ if not exists(select 1 from public.rw_quantity_only_approved_manifests_v1 m
+ where m.tenant_id=p_tenant and m.branch_id=p_branch) then
+  raise exception 'RW_OPENING_MANIFEST_NOT_APPROVED';
+ end if;
+ if not exists(
+  select 1 from public.rw_quantity_only_approved_manifests_v1 m
+  join public.products p on p.tenant_id=m.tenant_id and p.branch_id=m.branch_id
+  where m.tenant_id=p_tenant and m.branch_id=p_branch and p.id=p_product
+  and p.is_active and p.deleted_at is null and p.metadata ? 'catalog_count_source'
+  and exists(select 1 from jsonb_array_elements(m.manifest) as e(row_value)
+    where e.row_value=jsonb_build_object('id',p.id,'sku',p.sku,'name',p.name,'unit',p.sell_unit,'source',p.metadata->'catalog_count_source'))
+ ) then raise exception 'RW_OPENING_MANIFEST_MISMATCH';end if;
+end $manifest$;
+revoke all on function app.rw_require_approved_opening_product_v1(uuid,uuid,uuid) from public,anon,authenticated,service_role;
+grant usage on schema app to service_role;
+grant execute on function app.rw_require_approved_opening_product_v1(uuid,uuid,uuid) to service_role;
+
 create table public.rw_quantity_only_openings_v1(
  product_id uuid primary key references public.products(id),
  ingredient_id uuid not null unique references public.ingredients(id),
@@ -198,6 +238,7 @@ begin
  if not found then raise exception 'RW_STOCK_PRODUCT_NOT_FOUND';end if;
  if v_product.updated_at is distinct from p_expected_updated_at then raise exception 'RW_STOCK_PRODUCT_CONFLICT';end if;
  if public.rw_recovered_opening_quantity_v1(v_product.metadata,v_product.sell_unit) is distinct from p_quantity then raise exception 'RW_OPENING_EVIDENCE_MISMATCH';end if;
+ perform app.rw_require_approved_opening_product_v1(p_tenant,p_branch,p_product);
  if (select count(*) from public.recipes where product_id=p_product)<>1 then raise exception 'RW_STOCK_MAPPING_REVIEW';end if;
  select i.* into v_ingredient from public.recipes r join public.ingredients i on i.id=r.ingredient_id
    where r.product_id=p_product and r.tenant_id=p_tenant and r.branch_id=p_branch
@@ -348,6 +389,7 @@ begin
  if not exists(select 1 from public.rw_live_branch_release s where s.tenant_id=new.tenant_id and s.branch_id=new.branch_id and s.stage='readiness' and s.catalog_enabled and s.branch_stock_adjustment_enabled and s.quantity_only_opening_enabled) then raise exception 'RW_QUANTITY_ONLY_OPENING_NOT_ENABLED';end if;
  if not exists(select 1 from public.products p join public.recipes r on r.product_id=p.id and r.tenant_id=p.tenant_id and r.branch_id=p.branch_id join public.ingredients i on i.id=r.ingredient_id and i.tenant_id=r.tenant_id and i.branch_id=r.branch_id where p.id=new.product_id and p.tenant_id=new.tenant_id and p.branch_id=new.branch_id and p.is_active and p.deleted_at is null and p.stock_deduction_mode='recipe_deduction' and p.metadata->>'rw_opening_valuation_status'='pending_cost' and i.id=new.ingredient_id and i.avg_unit_cost=0 and i.base_unit='piece' and r.quantity_per_item=1 and not r.applies_when_takeaway_only) then raise exception 'RW_OPENING_LEDGER_EVIDENCE_REQUIRED';end if;
  if tg_table_name='rw_quantity_only_openings_v1' then
+  perform app.rw_require_approved_opening_product_v1(new.tenant_id,new.branch_id,new.product_id);
   perform public.rw_require_live_actor_v1(new.tenant_id,new.branch_id,new.approver_id,false);
   if not exists(select 1 from public.products p join public.ingredients i on i.id=new.ingredient_id where p.id=new.product_id and i.quantity_on_hand=new.quantity and public.rw_recovered_opening_quantity_v1(p.metadata,p.sell_unit)=new.quantity)
    or not exists(select 1 from public.stock_movements m join public.manager_pin_approvals a on a.id=m.approval_id where m.id=new.movement_id and m.tenant_id=new.tenant_id and m.branch_id=new.branch_id and m.ingredient_id=new.ingredient_id and m.quantity_delta=new.quantity and m.ref_table='products' and m.ref_id=new.product_id and m.request_id='rw-live-adjust:'||new.request_id::text and m.created_by=new.actor_id and m.movement_type='manual_adjustment' and a.tenant_id=new.tenant_id and a.branch_id=new.branch_id and a.target_id=m.id and a.target_table='stock_movements' and a.action='stock_adjustment' and a.requested_by=new.actor_id and a.approved_by=new.approver_id and a.consumed_at is not null)

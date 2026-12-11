@@ -34,7 +34,7 @@ async function product(s:Scope,id:string){
  .eq("tenant_id",s.common.p_tenant).eq("branch_id",s.common.p_branch).eq("id",id)
  .eq("is_active",true).is("deleted_at",null).maybeSingle();
 }
-const rejected=new Set(["RW_STOCK_REQUEST_CONFLICT","RW_STOCK_PRODUCT_NOT_FOUND","RW_STOCK_PRODUCT_CONFLICT","RW_STOCK_MAPPING_REVIEW","RW_STOCK_VALUATION_REVIEW","RW_OPENING_BALANCE_NOT_ALLOWED","RW_OPENING_NOT_PENDING","RW_OPENING_EVIDENCE_MISMATCH"]);
+const rejected=new Set(["RW_STOCK_REQUEST_CONFLICT","RW_STOCK_PRODUCT_NOT_FOUND","RW_STOCK_PRODUCT_CONFLICT","RW_STOCK_MAPPING_REVIEW","RW_STOCK_VALUATION_REVIEW","RW_OPENING_BALANCE_NOT_ALLOWED","RW_OPENING_NOT_PENDING","RW_OPENING_EVIDENCE_MISMATCH","RW_OPENING_MANIFEST_NOT_APPROVED","RW_OPENING_MANIFEST_MISMATCH"]);
 function rpcError(message:string|undefined){
  const code=message?.split("\n")[0]??"";
  if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED"].includes(code))return deny();

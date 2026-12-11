@@ -7,7 +7,7 @@ create role service_role nologin bypassrls;
 create table tenants(id uuid primary key,is_active boolean not null default true);
 create table users_profiles(id uuid primary key,is_active boolean not null default true);
 create table branches(id uuid primary key,tenant_id uuid not null references tenants,id_dummy text,is_active boolean not null default true);
-create table products(id uuid primary key,tenant_id uuid not null references tenants,branch_id uuid not null references branches,sku text not null,is_active boolean not null default true,deleted_at timestamptz,stock_deduction_mode text not null);
+create table products(id uuid primary key,tenant_id uuid not null references tenants,branch_id uuid not null references branches,sku text not null,name text not null default 'Synthetic product',is_active boolean not null default true,deleted_at timestamptz,stock_deduction_mode text not null);
 create table ingredients(id uuid primary key,tenant_id uuid not null references tenants,branch_id uuid not null references branches,name text not null,base_unit text not null,quantity_on_hand numeric not null,avg_unit_cost numeric not null);
 create table recipes(id uuid primary key default gen_random_uuid(),tenant_id uuid not null references tenants,branch_id uuid not null references branches,product_id uuid not null references products,ingredient_id uuid not null references ingredients,quantity_per_item numeric not null,applies_when_takeaway_only boolean not null default false);
 create type branch_role as enum ('owner','manager','staff','kitchen','accountant');

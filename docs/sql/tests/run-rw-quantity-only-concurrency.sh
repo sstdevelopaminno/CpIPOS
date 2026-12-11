@@ -21,6 +21,14 @@ insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,
 update public.products set metadata='{"catalog_count_source":{"unit":"unit","counted_quantity":8,"sources":[{"batch":1,"line":1,"qty":8}]}}',updated_at='2026-12-10T00:00:00Z' where id='00000000-0000-0000-0000-000000000042';
 SQL
 "${PSQL[@]}" -1 -f docs/sql/rw-quantity-only-opening-candidate.sql
+"${PSQL[@]}" <<'SQL'
+-- Owner-only snapshot approval in this disposable fixture.
+insert into public.rw_quantity_only_approved_manifests_v1(tenant_id,branch_id,approved_sha256,manifest,approval_ref)
+select tenant_id,branch_id,encode(sha256(convert_to(manifest::text,'UTF8')),'hex'),manifest,'synthetic approved count'
+from (select tenant_id,branch_id,jsonb_agg(jsonb_build_object('id',id,'sku',sku,'name',name,'unit',sell_unit,'source',metadata->'catalog_count_source') order by id) as manifest
+ from public.products where metadata ? 'catalog_count_source' and is_active and deleted_at is null
+ and tenant_id='00000000-0000-0000-0000-000000000001' and branch_id='00000000-0000-0000-0000-000000000011' group by tenant_id,branch_id) s;
+SQL
 "${PSQL[@]}" -c "update public.rw_live_branch_release set quantity_only_opening_enabled=true"
 tmp=$(mktemp -d)
 first=""; second=""; third=""

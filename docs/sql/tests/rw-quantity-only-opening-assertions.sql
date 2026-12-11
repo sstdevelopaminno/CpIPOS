@@ -60,6 +60,22 @@ end $off$;
 reset role;
 update public.rw_live_branch_release set quantity_only_opening_enabled=true where tenant_id='00000000-0000-0000-0000-000000000001' and branch_id='00000000-0000-0000-0000-000000000011';
 set local role service_role;
+do $$begin
+ begin perform public.rw_quantity_only_opening_v1('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000043','00000000-0000-0000-0000-000000000031',gen_random_uuid(),'00000000-0000-0000-0000-000000000031',8,(select updated_at from public.products where id='00000000-0000-0000-0000-000000000043'),'fixture missing approval');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_MANIFEST_NOT_APPROVED' then raise;end if;end;
+end$$;
+reset role;
+-- Owner-only snapshot approval in this disposable fixture.
+insert into public.rw_quantity_only_approved_manifests_v1(tenant_id,branch_id,approved_sha256,manifest,approval_ref)
+select tenant_id,branch_id,encode(sha256(convert_to(manifest::text,'UTF8')),'hex'),manifest,'synthetic approved count'
+from (select tenant_id,branch_id,jsonb_agg(jsonb_build_object('id',id,'sku',sku,'name',name,'unit',sell_unit,'source',metadata->'catalog_count_source') order by id) as manifest
+ from public.products where metadata ? 'catalog_count_source' and is_active and deleted_at is null
+ and tenant_id='00000000-0000-0000-0000-000000000001' and branch_id='00000000-0000-0000-0000-000000000011' group by tenant_id,branch_id) s;
+
+do $$begin
+ if has_table_privilege('service_role','public.rw_quantity_only_approved_manifests_v1','INSERT,UPDATE,DELETE,TRUNCATE') or has_table_privilege('authenticated','public.rw_quantity_only_approved_manifests_v1','SELECT') then raise exception 'RW_MANIFEST_ACL';end if;
+ begin update public.rw_quantity_only_approved_manifests_v1 set approved_sha256=repeat('0',64);raise exception 'EXPECTED_FAILURE';exception when check_violation then null;end;
+end$$;
+set local role service_role;
 do $test$
 declare
  t uuid:='00000000-0000-0000-0000-000000000001'; b uuid:='00000000-0000-0000-0000-000000000011';
@@ -69,6 +85,17 @@ declare
  req uuid:=gen_random_uuid(); v timestamptz; fresh timestamptz; res jsonb; retry jsonb;
 begin
  select updated_at into v from public.products where id=p;
+ -- Changed source or a newly sourced SKU must not join an approved snapshot.
+ begin
+  update public.products set metadata=jsonb_set(metadata,'{catalog_count_source,sources,0,line}','2'::jsonb) where id=p;
+  perform public.rw_quantity_only_opening_v1(t,b,p,a,gen_random_uuid(),a,8,(select updated_at from public.products where id=p),'fixture changed source');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_OPENING_MANIFEST_MISMATCH' then raise;end if;end;
+ begin
+  update public.products set metadata=(select metadata from public.products where id=p) where id='00000000-0000-0000-0000-000000000041';
+  perform public.rw_quantity_only_opening_v1(t,b,'00000000-0000-0000-0000-000000000041',a,gen_random_uuid(),a,8,(select updated_at from public.products where id='00000000-0000-0000-0000-000000000041'),'fixture unapproved product');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_OPENING_MANIFEST_MISMATCH' then raise;end if;end;
  begin perform public.rw_quantity_only_opening_v1(t,b,p,staff,gen_random_uuid(),a,8,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
  begin perform public.rw_quantity_only_opening_v1(t,b,p,a,gen_random_uuid(),staff,8,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'FORBIDDEN_PROCUREMENT' then raise;end if;end;
  begin perform public.rw_quantity_only_opening_v1(t,b,foreign_p,a,gen_random_uuid(),a,8,v,'fixture:count:1');raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_STOCK_PRODUCT_NOT_FOUND' then raise;end if;end;
@@ -243,6 +270,7 @@ begin
  if public.rw_recovered_opening_quantity_v1('{"catalog_count_source":{"unit":"unit","counted_quantity":4,"sources":[{"batch":1,"line":1,"qty":2},{"batch":1,"lines":[1],"qty":2}]}}','unit') is not null then raise exception 'RW_DUPLICATE_SOURCE_ACCEPTED';end if;
 end $bulk$;
 reset role;
+select 'RW APPROVED MANIFEST HASH / ACL / MISSING / CHANGED / EXCLUDED SKU PASSED';
 select 'RW QUANTITY ONLY OPENING AND COST RESOLUTION CANDIDATE ASSERTIONS PASSED';
 select 'RW OPENING ACCOUNTING EVIDENCE / EXACT MINOR UNITS / NO FALSE GL CLOSURE PASSED';
 
