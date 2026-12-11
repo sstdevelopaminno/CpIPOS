@@ -60,11 +60,8 @@ begin
  exception when others then if sqlerrm<>'RW_OPENING_GL_NOT_POSTABLE' then raise;end if;end;
  if (select count(*) from public.finance_accounting_journals where tenant_id=t and branch_id=b)<>3 then raise exception 'RW_OPENING_ZERO_DELTA_EFFECT';end if;
  reset role;
- -- Dedicated existing journal fixture for a new, separately counted product.
- insert into public.products(id,tenant_id,branch_id,sku,stock_deduction_mode,metadata) values
- (p0,t,b,'ZERO-DELTA','recipe_deduction','{"catalog_count_source":{"unit":"unit","counted_quantity":4,"sources":[{"batch":90,"line":1,"qty":4}]}}');
- insert into public.ingredients(id,tenant_id,branch_id,name,base_unit,quantity_on_hand,avg_unit_cost) values(i0,t,b,'STOCK:ZERO-DELTA','piece',0,0);
- insert into public.recipes(tenant_id,branch_id,product_id,ingredient_id,quantity_per_item) values(t,b,p0,i0,1);
+ -- Dedicated existing journal for a product counted and approved at fixture setup.
+ if not exists(select 1 from public.products where id=p0 and tenant_id=t and branch_id=b) or exists(select 1 from public.rw_quantity_only_openings_v1 where product_id=p0) then raise exception 'RW_GL_ZERO_FIXTURE_PREAPPROVAL';end if;
  set local role service_role;
  select updated_at into v from public.products where id=p0;
  perform public.rw_quantity_only_opening_v1(t,b,p0,owner_id,o0,owner_id,4,v,'fixture zero count');

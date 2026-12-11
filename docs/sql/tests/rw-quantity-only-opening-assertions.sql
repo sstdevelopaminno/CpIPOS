@@ -28,6 +28,14 @@ insert into public.ingredients(id,tenant_id,branch_id,name,base_unit,quantity_on
 insert into public.recipes(tenant_id,branch_id,product_id,ingredient_id,quantity_per_item) values
  ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000045','00000000-0000-0000-0000-000000000055',1),
  ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000046','00000000-0000-0000-0000-000000000056',1);
+-- Count the later GL zero-difference fixture before approving the source snapshot.
+-- This SKU must remain unopened until the GL-specific test.
+insert into public.products(id,tenant_id,branch_id,sku,stock_deduction_mode,metadata) values
+ ('00000000-0000-0000-0000-000000000047','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','ZERO-DELTA','recipe_deduction','{"catalog_count_source":{"unit":"unit","counted_quantity":4,"sources":[{"batch":90,"line":1,"qty":4}]}}');
+insert into public.ingredients(id,tenant_id,branch_id,name,base_unit,quantity_on_hand,avg_unit_cost) values
+ ('00000000-0000-0000-0000-000000000057','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','STOCK:ZERO-DELTA','piece',0,0);
+insert into public.recipes(tenant_id,branch_id,product_id,ingredient_id,quantity_per_item) values
+ ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000047','00000000-0000-0000-0000-000000000057',1);
 \ir ../rw-quantity-only-opening-candidate.sql
 do $priv$
 begin
