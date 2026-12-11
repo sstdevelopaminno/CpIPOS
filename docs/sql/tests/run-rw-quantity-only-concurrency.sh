@@ -11,7 +11,7 @@ sed -e "s/current_database() <> 'rw_warehouse_test'/current_database() <> 'rw_op
 "${PSQL[@]}" -f docs/sql/rw-live-branch-release-candidate.sql
 "${PSQL[@]}" <<'SQL'
 alter table public.rw_live_branch_release add column catalog_enabled boolean not null default false,add column branch_stock_adjustment_enabled boolean not null default false;
-alter table public.products add column updated_at timestamptz not null default now(), add column metadata jsonb not null default '{}'::jsonb,add column sell_unit text not null default 'unit';
+alter table public.products add column updated_at timestamptz not null default now(), add column metadata jsonb not null default '{}'::jsonb,add column sell_unit text not null default 'unit',add column name text not null default 'Synthetic product';
 create schema app;
 create table public.order_items(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,order_id uuid not null,product_id uuid not null);
 create table public.rw_warehouse_commands(tenant_id uuid not null,request_id uuid not null,actor_id uuid not null,payload jsonb not null,result jsonb not null,primary key(tenant_id,request_id));

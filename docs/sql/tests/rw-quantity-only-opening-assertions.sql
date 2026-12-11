@@ -6,7 +6,7 @@ create table if not exists public.audit_logs(
  metadata jsonb not null default '{}'::jsonb,before_data jsonb not null default '{}'::jsonb,after_data jsonb not null default '{}'::jsonb
 );
 grant select,insert on public.audit_logs to service_role;
-alter table public.products add column if not exists sell_unit text not null default 'unit';
+alter table public.products add column if not exists sell_unit text not null default 'unit', add column if not exists name text not null default 'Synthetic product';
 -- Synthetic product and separate-tenant product; never use customer records.
 insert into public.products(id,tenant_id,branch_id,sku,stock_deduction_mode) values
  ('00000000-0000-0000-0000-000000000043','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','PENDING','recipe_deduction'),
