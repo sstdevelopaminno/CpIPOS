@@ -1,7 +1,7 @@
-name: RW720 approved manifest package rehearsal
+name: RW720 743-SKU batch posting rehearsal
 on:
   push:
-    branches: [rw/720-manifest-rehearsal-20261211]
+    branches: [rw/720-bulk-posting-rehearsal-20261211]
 permissions:
   contents: read
 jobs:

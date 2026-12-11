@@ -173,3 +173,5 @@ cp "$RW_PACKAGE_FILE" /tmp/rw720-package/
 git rev-parse HEAD > /tmp/rw720-package/REHEARSAL_HEAD
 printf '%s\n' '1d923f196e1521e11a7369b139873bf5b6e60659' > /tmp/rw720-package/SOURCE_HEAD
 echo 'RW720_DRAFT_PACKAGE_SYNTHETIC_INSTALL_DEFAULT_OFF_ACL_LEGACY_FINGERPRINT_PASS'
+printf '%s  %s\n' 'aa3ed6fdbb672599a162489bb2adc4b0f765fe046c9f8f379dc0c20cfe958e1f' "$RW_PACKAGE_FILE" | sha256sum -c -
+"${PSQL[@]}" -f docs/sql/tests/rw720-743-synthetic-posting.sql
