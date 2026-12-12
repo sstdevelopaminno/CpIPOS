@@ -4,6 +4,9 @@ test "${PGHOST:-}" = "127.0.0.1"
 test "${PGDATABASE:-}" = "rw_warehouse_test"
 bash scripts/audit-rw-stock-movement-consumers.sh
 PSQL=(psql -X -v ON_ERROR_STOP=1)
+# Client endpoint is loopback, but Docker PostgreSQL sees its own container IP.
+# Mark only the named synthetic database after checking the client target.
+"${PSQL[@]}" -c "comment on database rw_warehouse_test is 'rw-opening-gl-disposable-v1'"
 "${PSQL[@]}" -f docs/sql/tests/rw-warehouse-fixture.sql
 "${PSQL[@]}" -f docs/sql/rw-transaction-lock-candidate.sql
 bash docs/sql/tests/run-rw-transaction-lock-concurrency.sh
@@ -17,6 +20,7 @@ bash docs/sql/tests/run-rw-transaction-lock-concurrency.sh
 "${PSQL[@]}" -f docs/sql/tests/rw-catalog-save-assertions.sql
 bash docs/sql/tests/run-rw-master-batch-concurrency.sh
 "${PSQL[@]}" -f docs/sql/tests/rw-live-branch-stock-adjustment-assertions.sql
+bash docs/sql/tests/run-rw-quantity-only-concurrency.sh
 bash docs/sql/tests/run-rw-archive-concurrency.sh
 "${PSQL[@]}" -f docs/sql/tests/rw-live-inventory-write-fence-assertions.sql
 "${PSQL[@]}" -c 'drop function public.rw_live_warehouse_summary_v1(uuid,uuid,uuid)'

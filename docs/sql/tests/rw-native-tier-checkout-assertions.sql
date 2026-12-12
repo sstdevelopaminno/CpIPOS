@@ -35,6 +35,19 @@ begin
  if has_function_privilege('authenticated','public.rw_native_cash_originals_candidate(uuid,uuid,uuid,date,date)','execute') then raise exception 'RW_E2E_NATIVE_REPORT_ACL';end if;
 end $report$;
 reset role;
+-- Pending valuation must block native original profit as well as credit profit.
+-- Use the same synthetic branch only; savepoint rollback removes this marker.
+update public.products set metadata=coalesce(metadata,'{}'::jsonb)||'{"rw_opening_valuation_status":"pending_cost"}'::jsonb
+ where tenant_id='00000000-0000-0000-0000-000000000001' and branch_id='00000000-0000-0000-0000-000000000011' and id='00000000-0000-0000-0000-000000000041';
+set local role service_role;
+do $pending$
+begin
+ begin
+  perform public.rw_native_cash_originals_candidate('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000031',current_date,current_date);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_OPENING_VALUATION_INCOMPLETE' then raise;end if;end;
+end $pending$;
+reset role;
 rollback to savepoint rw_native_tier_rehearsal;
 release savepoint rw_native_tier_rehearsal;
 select 'RW NATIVE MULTI-TIER CASH / 48 PIECE STOCK / HISTORICAL REPLAY PASSED (ROLLBACK ONLY)';

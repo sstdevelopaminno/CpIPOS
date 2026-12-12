@@ -5,6 +5,10 @@ returns jsonb language plpgsql stable security invoker set search_path=pg_catalo
 declare result jsonb;
 begin
  perform public.rw_credit_scope_candidate(t,b,a);
+ -- A pending opening is not known zero cost. Refuse an apparently complete
+ -- profitability result for the affected branch, even if rollout was disabled.
+ if exists(select 1 from public.products p where p.tenant_id=t and p.branch_id=b and p.metadata->>'rw_opening_valuation_status'='pending_cost')
+ then raise exception 'RW_OPENING_VALUATION_INCOMPLETE';end if;
  if p_from is null or p_to is null or p_to<p_from or p_to-p_from>366 then raise exception 'RW_PROFIT_DATE_INVALID';end if;
  with invoices as (
  select j.quotation_id,j.accounting_date,j.document_snapshot,j.journal_lines

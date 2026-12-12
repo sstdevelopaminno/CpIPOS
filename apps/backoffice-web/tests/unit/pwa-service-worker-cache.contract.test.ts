@@ -5,7 +5,7 @@ const sw = readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8");
 
 describe("PWA service worker cache safety", () => {
   it("bumps the shell cache so stale CpIPOS entries are purged", () => {
-    expect(sw).toContain('const CACHE_NAME = "cpipos-shell-v7"');
+    expect(sw).toContain('const CACHE_NAME = "cpipos-shell-v8"');
   });
 
   it("only removes CpIPOS shell caches and never precaches the root document", () => {
