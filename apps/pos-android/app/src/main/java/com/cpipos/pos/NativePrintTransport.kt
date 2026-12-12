@@ -13,6 +13,7 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -24,6 +25,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class NativePrinterProfile(
     val id: String,
@@ -46,7 +48,12 @@ internal data class NativePrintJob(
 internal data class NativePrintResult(
     val bytesSent: Int,
     val transport: String,
-    val providerJobId: String
+    val providerJobId: String,
+    val htmlRenderMs: Long? = null,
+    val payloadBuildMs: Long? = null,
+    val transportMs: Long? = null,
+    val bluetoothConnectMs: Long? = null,
+    val bluetoothWriteMs: Long? = null
 )
 
 internal class NativePrintException(
@@ -76,14 +83,18 @@ internal class NativePrintTransport(context: Context) {
         val finishingPilot = framed && ThermalCompatibility.useSeparateFinishing(
             BuildConfig.VERSION_NAME, job.printer.metadata.optString("bluetooth_name", "").trim()
         )
-        val payload = buildPayload(job, compatibility, framed, finishingPilot)
+        val buildStartedAt = SystemClock.elapsedRealtime()
+        var renderMs: Long? = null
+        val payload = buildPayload(job, compatibility, framed, finishingPilot) { renderMs = it }
+        val buildMs = (SystemClock.elapsedRealtime() - buildStartedAt).coerceAtLeast(0L)
         if (framed) try {
             // Reserve time for connect, pacing and ACK; reject oversized pilot jobs before I/O.
             require(ThermalCompatibility.rasterFrameEnds(payload, finishingPilot).size <= 900)
         } catch (error: IllegalArgumentException) {
             throw NativePrintException("thermal_raster_invalid", false, "Invalid framed raster; no bytes sent", error)
         }
-        return when {
+        val transportStartedAt = SystemClock.elapsedRealtime()
+        val result = when {
             job.printer.connectionType == "NETWORK_ESC_POS" || mode == "lan" -> printLan(job.printer, payload)
             job.printer.connectionType == "LOCAL_BRIDGE" || mode == "usb" -> printUsb(job.printer, payload)
             job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot)
@@ -93,9 +104,11 @@ internal class NativePrintTransport(context: Context) {
                 "Unsupported printer transport: ${job.printer.connectionType}"
             )
         }
+        return result.copy(htmlRenderMs = renderMs, payloadBuildMs = buildMs,
+            transportMs = (SystemClock.elapsedRealtime() - transportStartedAt).coerceAtLeast(0L))
     }
 
-    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean, finishingPilot: Boolean): ByteArray {
+    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean, finishingPilot: Boolean, onRenderMeasured: (Long) -> Unit): ByteArray {
         val command = job.metadata.optString("command", "").trim().lowercase()
         if (command == "open_cash_drawer" || job.payloadText.trim() == "OPEN_CASH_DRAWER") {
             val pin = job.metadata.optInt("drawer_kick_pin", 0).coerceIn(0, 1)
@@ -121,7 +134,9 @@ internal class NativePrintTransport(context: Context) {
             val centered = paperWidthMm == 80 &&
                 job.printer.connectionType == "BLUETOOTH_BRIDGE" &&
                 profile.optBoolean("android_centered_raster", false)
+            val renderStartedAt = SystemClock.elapsedRealtime()
             val raster = htmlRasterizer.render(html, paperWidthMm, centered)
+            onRenderMeasured((SystemClock.elapsedRealtime() - renderStartedAt).coerceAtLeast(0L))
             if (compatibility && centered) {
                 return try {
                     ThermalCompatibility.finishRaster(
@@ -440,9 +455,14 @@ internal class NativePrintTransport(context: Context) {
         val done = CountDownLatch(1)
         val failure = AtomicReference<Throwable?>(null)
         val writeStarted = AtomicBoolean(false)
+        val connectMs = AtomicLong(-1L)
+        val writeMs = AtomicLong(-1L)
         val worker = Thread({
             try {
+                val connectStartedAt = SystemClock.elapsedRealtime()
                 socket.connect()
+                connectMs.set((SystemClock.elapsedRealtime() - connectStartedAt).coerceAtLeast(0L))
+                val writeStartedAt = SystemClock.elapsedRealtime()
                 socket.outputStream.use { output ->
                     writeStarted.set(true)
                     if (finishingPilot) ThermalCompatibility.writeSeparateFinishingRaster(output, payload)
@@ -453,6 +473,7 @@ internal class NativePrintTransport(context: Context) {
                         output.flush()
                     }
                 }
+                writeMs.set((SystemClock.elapsedRealtime() - writeStartedAt).coerceAtLeast(0L))
             } catch (error: Throwable) {
                 failure.set(error)
             } finally {
@@ -476,7 +497,9 @@ internal class NativePrintTransport(context: Context) {
                 throw NativePrintException(if (unknown) "bluetooth_print_outcome_unknown" else "bluetooth_print_failed",
                     !unknown, error.message ?: "Bluetooth print failed", error)
             }
-            return NativePrintResult(payload.size, "bluetooth", "android-bt:${target.address}")
+            return NativePrintResult(payload.size, "bluetooth", "android-bt:${target.address}",
+                bluetoothConnectMs = connectMs.get().takeIf { it >= 0 },
+                bluetoothWriteMs = writeMs.get().takeIf { it >= 0 })
         } catch (error: NativePrintException) {
             throw error
         } catch (error: Throwable) {
