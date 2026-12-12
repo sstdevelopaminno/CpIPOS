@@ -1,0 +1,41 @@
+name: Android print stage 707 source QA
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt'
+      - 'apps/pos-android/app/src/main/java/com/cpipos/pos/PosPrintAgent.kt'
+      - 'apps/pos-android/app/src/test/java/com/cpipos/pos/CheckoutPrintTiming707Test.kt'
+      - '.github/workflows/android-print-stage-707-source-qa.yml'
+permissions:
+  contents: read
+jobs:
+  source-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Compile and run source-only native timing and thermal tests
+        working-directory: apps/pos-android
+        run: >-
+          gradle :app:testDebugUnitTest
+          -PcpiposVersionName=1.0.32
+          -PcpiposVersionCode=41
+          -PcpiposUpdateChannel=modern
+          -PcpiposManagedUpdater=true
+          -PcpiposDualScreen=true
+          --no-daemon --stacktrace
+      - name: Preserve protected source gate (no release or APK)
+        run: node --test scripts/tests/stable-package-baseline.test.mjs

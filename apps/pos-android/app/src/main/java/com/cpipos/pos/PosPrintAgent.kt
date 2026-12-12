@@ -46,6 +46,7 @@ class PosPrintAgent(
     @Volatile private var lastHeartbeatElapsedMs: Long = 0L
     @Volatile private var lastFailureAtMs: Long? = null
     @Volatile private var lastPrintDurationMs: Long? = null
+    @Volatile private var lastAckDurationMs: Long? = null
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -73,6 +74,7 @@ class PosPrintAgent(
         .put("last_success_at_ms", lastSuccessAtMs)
         .put("last_failure_at_ms", lastFailureAtMs)
         .put("last_print_duration_ms", lastPrintDurationMs)
+        .put("last_ack_duration_ms", lastAckDurationMs)
         .put("last_error", lastError)
         .put("idle_backoff_seconds", IDLE_BACKOFF_SECONDS[idleBackoffIndex.coerceIn(0, IDLE_BACKOFF_SECONDS.lastIndex)])
         .put("bootstrap_retry_after_ms", (bootstrapRetryAfterElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
@@ -273,6 +275,7 @@ class PosPrintAgent(
         if (jobId.isEmpty() || attemptId.isEmpty()) return
 
         lastJobId = jobId
+        lastAckDurationMs = null
         val parsed = runCatching { parseJob(row) }.getOrElse { error ->
             reportFailure(
                 agentKey,
@@ -330,6 +333,11 @@ class PosPrintAgent(
                     .put("device_model", Build.MODEL)
                     .put("app_version", BuildConfig.VERSION_NAME)
                     .put("native_print_ms", nativePrintMs)
+                    .put("html_render_ms", result.htmlRenderMs)
+                    .put("payload_build_ms", result.payloadBuildMs)
+                    .put("transport_ms", result.transportMs)
+                    .put("bluetooth_connect_ms", result.bluetoothConnectMs)
+                    .put("bluetooth_write_ms", result.bluetoothWriteMs)
                     .put("bytes_sent", result.bytesSent)
                     .put("dedupe_replay", false)
             )
@@ -384,7 +392,8 @@ class PosPrintAgent(
         bytesSent: Int,
         metadata: JSONObject
     ): Boolean {
-        val ack = postJson(
+        val ackStartedAt = SystemClock.elapsedRealtime()
+        val ack = try { postJson(
             url = "${BuildConfig.CPIPOS_API_BASE_URL}/api/print-agent/v1/jobs/$jobId/ack",
             body = JSONObject()
                 .put("agent_attempt_id", attemptId)
@@ -392,7 +401,9 @@ class PosPrintAgent(
                 .put("bytes_sent", bytesSent)
                 .put("metadata", metadata),
             agentKey = agentKey
-        )
+        ) } finally {
+            lastAckDurationMs = (SystemClock.elapsedRealtime() - ackStartedAt).coerceAtLeast(0L)
+        }
         if (ack.status in 200..299) return true
 
         lastError = readApiError(ack.body) ?: "print_agent_ack_http_${ack.status}"
