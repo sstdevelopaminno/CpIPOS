@@ -20,6 +20,10 @@ export async function POST(req:Request){
   }))return disabled();
   const a=await getPosApiAuthContext({requiredPermissions:["inventory:view"]});
   if(!a.tenantId||!a.branchId||!a.userId||!["owner","manager"].includes(a.branchRole??"")||await getCustomPosStockUiMode(a.tenantId,{strictWrite:true})!=="retail_wholesale")return nc(fail("RW_FORBIDDEN","Access denied.",403));
+  // Optional mobile recovery binding is a constraint, not an authorization grant.
+  const expectedActor=req.headers.get("x-rw-expected-actor");
+  const expectedTenant=req.headers.get("x-rw-expected-tenant");
+  if((expectedActor!==null||expectedTenant!==null)&&(expectedActor!==a.userId||expectedTenant!==a.tenantId))return nc(fail("RW_RECOVERY_SCOPE_MISMATCH","Sign in as the original account.",403));
   await requirePosApiFeature(a,"stock_management");
   let c;try{const raw=await req.text();if(raw.length>8192)throw Error();c=parseRwSessionStockAdjustment(JSON.parse(raw));}catch{return nc(fail("RW_INVALID_STOCK_ADJUSTMENT","Invalid stock adjustment.",422));}
   if(c.branchId!==a.branchId)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session.",403));
