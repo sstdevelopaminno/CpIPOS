@@ -1,0 +1,46 @@
+name: RW label isolated PostgreSQL rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/sql/rw-label-queue-candidate.sql'
+      - 'docs/sql/tests/rw-label-queue-assertions.sql'
+      - '.github/workflows/rw-label-queue-rehearsal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-label-queue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: rw_label_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_label_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-only
+      PGDATABASE: rw_label_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Create synthetic API roles
+        run: psql -X -v ON_ERROR_STOP=1 -c 'create role anon; create role authenticated; create role service_role;'
+      - name: Apply isolated candidate
+        run: psql -X -v ON_ERROR_STOP=1 -f docs/sql/rw-label-queue-candidate.sql
+      - name: Assert scoped batch and claim behavior
+        run: psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/rw-label-queue-assertions.sql
+      - name: Verify fixture rollback
+        run: test "$(psql -XAt -v ON_ERROR_STOP=1 -c 'select count(*) from rw_label_candidate.sheets')" = 0
