@@ -75,6 +75,7 @@ export function WindowsNativePrintAgent() {
     let priorityPollUntil = 0;
     let immediateBurstUntil = 0;
     let urgentWakePending = false;
+    let checkoutWakePendingUntil = 0;
     let warmRequested = false;
     // Only an authenticated Windows POS profile opted into fast HTML or
     // fast wake gets a shorter *idle* safety poll. Other tenants retain the
@@ -109,6 +110,14 @@ export function WindowsNativePrintAgent() {
         setCoreWindowsPrintAcceleration(authenticatedCoreWarmRenderer,response.core_receipt_profile);
         if(authenticatedCoreWarmRenderer)prepareCoreWindowsReceiptLogo();
         authenticatedFastIdlePollMs = response.fast_idle_poll_ms === 5000 ? 5000 : null;
+        // Consume the original foreground checkout window once, after authenticated enrollment.
+        if (checkoutWakePendingUntil > 0) {
+          const now = Date.now();
+          if (enrolledFastPrinter && document.visibilityState === "visible" && checkoutWakePendingUntil > now) {
+            immediateBurstUntil = Math.max(immediateBurstUntil, Math.min(checkoutWakePendingUntil, now + (authenticatedCoreWarmRenderer ? 8_000 : 5_000)));
+          }
+          checkoutWakePendingUntil = 0;
+        }
         // Only prewarm when the authenticated claim identifies a printer
         // enrolled in fast HTML mode for this exact Windows POS session.
         if (response.prewarm_fast_html !== true && warmRequested) {
@@ -233,6 +242,8 @@ export function WindowsNativePrintAgent() {
         }
         priorityPollUntil = 0;
         immediateBurstUntil = 0;
+        checkoutWakePendingUntil = 0;
+        urgentWakePending = false;
         authenticatedClaimReady = false;
         nextMs = 15_000;
       } finally {
@@ -289,6 +300,7 @@ export function WindowsNativePrintAgent() {
     function wakeCommittedSale() {
       // Checkout responses may precede durable receipt enqueue. Retain the
       // existing single-flight 250ms burst a little longer for enrolled printers only.
+      if (!stopped && document.visibilityState === "visible") checkoutWakePendingUntil = Date.now() + 16_000;
       wake(new Event("cpi-windows-print-agent-wake"));
       if (authenticatedClaimReady && enrolledFastPrinter && document.visibilityState==="visible")
         immediateBurstUntil=Math.max(immediateBurstUntil,Date.now()+5_000);
