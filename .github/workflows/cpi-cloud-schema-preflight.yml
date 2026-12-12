@@ -1,0 +1,77 @@
+name: CPI Cloud PostgreSQL schema preflight
+on:
+  pull_request:
+    paths:
+      - .github/workflows/cpi-cloud-schema-preflight.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cpi-cloud-schema-preflight-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  isolated-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify local PostgreSQL 17 schema-only restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          name="cpi-pg-fixture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+          docker run --rm -d --name "$name" -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 >/dev/null
+          for i in {1..60}; do
+            if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -c "CREATE SCHEMA cpi_fixture; CREATE TABLE cpi_fixture.stock(id integer PRIMARY KEY); ALTER TABLE cpi_fixture.stock ENABLE ROW LEVEL SECURITY; INSERT INTO cpi_fixture.stock VALUES (1);"
+          docker exec "$name" pg_dump -U postgres --schema-only --format=custom --schema=cpi_fixture > "$work/schema.dump"
+          docker exec "$name" createdb -U postgres cpi_restore
+          docker exec -i "$name" pg_restore -U postgres --exit-on-error -d cpi_restore < "$work/schema.dump"
+          test "$(docker exec "$name" psql -XAt -U postgres -d cpi_restore -c 'SELECT count(*) FROM cpi_fixture.stock')" = 0
+          test "$(docker exec "$name" psql -XAt -U postgres -d cpi_restore -c "SELECT relrowsecurity FROM pg_class WHERE oid='cpi_fixture.stock'::regclass")" = t
+          echo "CPI_PG17_SYNTHETIC_SCHEMA_ONLY_RESTORE_PASS"
+  protected-auth-preflight:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'sstdevelopaminno/CpIPOS'
+    needs: isolated-fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: pos-schema-readonly
+    steps:
+      - name: Check explicit enablement and read-only connection
+        shell: bash
+        env:
+          CPI_SCHEMA_PREFLIGHT_ENABLED: ${{ vars.CPI_SCHEMA_PREFLIGHT_ENABLED }}
+          CPI_SCHEMA_DATABASE_URL: ${{ secrets.CPI_SCHEMA_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          test "$CPI_SCHEMA_PREFLIGHT_ENABLED" = true
+          test -n "$CPI_SCHEMA_DATABASE_URL"
+          command -v psql >/dev/null
+          # Never pass credentials as command-line arguments or print them.
+          # Require certificate verification and a project-bound connection.
+          python3 - <<'PY'
+          import os, urllib.parse
+          u = urllib.parse.urlsplit(os.environ["CPI_SCHEMA_DATABASE_URL"])
+          ref = "deejlitaivfnsbwqdugy"
+          host = u.hostname or ""
+          user = urllib.parse.unquote(u.username or "")
+          q = urllib.parse.parse_qs(u.query, keep_blank_values=True, strict_parsing=True)
+          direct = host == "db." + ref + ".supabase.co"
+          pooled = host.endswith(".pooler.supabase.com") and user.endswith("." + ref)
+          # Reject URI options that can override host, user, TLS or PGOPTIONS.
+          if (u.scheme not in ("postgres", "postgresql") or not (direct or pooled)
+              or u.fragment or not user or not u.password or u.path != "/postgres"
+              or set(q) - {"sslmode", "sslrootcert"}
+              or q.get("sslmode") != ["verify-full"]
+              or ("sslrootcert" in q and q["sslrootcert"] != ["system"])
+              or u.port not in (None, 5432)):
+              raise SystemExit("Connection target or TLS verification not approved")
+          PY
+          export PGDATABASE="$CPI_SCHEMA_DATABASE_URL"
+          export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000"
+          result="$(psql -XAt -v ON_ERROR_STOP=1 -c "SELECT current_setting('transaction_read_only') || ':' || current_setting('server_version_num') || ':' || CASE WHEN r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls THEN 'privileged' ELSE 'restricted' END FROM pg_roles r WHERE r.rolname=current_user")"
+          case "$result" in on:17????:restricted) echo "CPI_POS_SCHEMA_READONLY_AUTH_PASS";; *) exit 1;; esac
