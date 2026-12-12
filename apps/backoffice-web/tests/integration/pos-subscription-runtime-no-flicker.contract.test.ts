@@ -29,11 +29,18 @@ describe("POS subscription billing runtime refresh does not flash the UI",()=>{
     expect(source).toContain("previous.exempt!==next.exempt");
   });
   it("releases the cashier-device popup without a full-page reload loop",()=>{
-    expect(devices).toContain("if(body.data?.entry_access?.allowed===true)");
+    expect(devices).toContain("if(data.entry_access?.allowed===true)");
     expect(devices).toContain("setEntryBlocked(false);");
     expect(devices).toContain("setDevices(data.devices);");
-    expect(devices).toContain('setPopup(previous=>previous.type==="error"?{type:"none"}:previous);');
-    const poll=devices.slice(devices.indexOf("  // A validated POS OR LINE slip"),devices.indexOf("  async function handleSelectDevice("));
+    expect(devices).toContain('setPopup(previous=>previous.type==="error" && (entryBlocked || previous.code==="device_in_use")?{type:"none"}:previous);');
+    const start=devices.indexOf("  // Refresh authoritative occupancy");
+    const end=devices.indexOf("  async function handleSelectDevice(");
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const poll=devices.slice(start,end);
+    expect(poll).toContain("if(data.entry_access?.allowed===true)");
+    expect(poll).toContain("setEntryBlocked(false)");
+    expect(poll).toContain("if(data.entry_access?.allowed===false)");
     expect(poll).not.toContain("window.location.reload()");
   });
   it("keeps client state when Next revalidation sends the same initial data",()=>{

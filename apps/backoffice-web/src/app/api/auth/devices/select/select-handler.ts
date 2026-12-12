@@ -5,7 +5,8 @@ import { getRequestMeta, writeAuditLog, writeLoginAttempt } from "@/lib/server/a
 import { AuthTimeoutError, withAuthTimeout } from "@/lib/server/auth-timeout";
 import {evaluatePosEntryAccess,PosFeatureLookupUnavailable} from "@/lib/server/pos-entry-access-service";
 import { consumeLoginContext } from "@/lib/server/login-context";
-import { resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
+import { blocksTerminalOccupancy, pickBlockingTerminalSession, permitsAssignedDevice, resolveDeviceSessionAccess } from "@/lib/server/pos-device-session-rules";
+import { readOpticalTerminalOccupancyContext } from "@/lib/server/optical-terminal-occupancy";
 import { createPosSession, createSessionHandoffToken, resolvePosRedirectTarget, resolveSessionCookieConfig } from "@/lib/server/pos-session";
 import { hasPermission, resolveEmployeeByUserId } from "@/lib/server/pre-entry-auth";
 import { clearPreEntryFlowState, hasFlowStage, readPreEntryFlowState } from "@/lib/server/pre-entry-state";
@@ -20,12 +21,15 @@ type DeviceRow = {
   device_code: string;
   device_name: string;
   status: "active" | "inactive" | "maintenance";
+  metadata: Record<string, unknown> | null;
 };
 
 type ActiveSessionRow = {
   id: string;
   user_id: string;
   issued_at: string;
+  role: string;
+  shift_id: string | null;
 };
 
 type UserDeviceScopeRow = {
@@ -34,13 +38,6 @@ type UserDeviceScopeRow = {
 };
 
 
-
-function isMissingRelationError(error: { code?: string | null; message?: string | null } | null | undefined, relationName: string) {
-  if (!error) return false;
-  const code = String(error.code ?? "");
-  const message = String(error.message ?? "").toLowerCase();
-  return code === "42P01" || message.includes("does not exist") || message.includes(relationName.toLowerCase());
-}
 
 function jsonError(status: number, code: string, message: string) {
   return NextResponse.json({ data: null, error: { code, message } }, { status });
@@ -65,12 +62,6 @@ async function runBestEffort(label: string, action: () => PromiseLike<unknown> |
       error: error instanceof Error ? error.message : "Unknown error"
     });
   }
-}
-
-function pickNewestActiveSession(rows: Array<ActiveSessionRow | null | undefined>) {
-  return rows
-    .filter((row): row is ActiveSessionRow => Boolean(row))
-    .sort((a, b) => new Date(b.issued_at).getTime() - new Date(a.issued_at).getTime())[0] ?? null;
 }
 
 const DEVICE_SELECT_AUTH_TIMEOUT_MS = 30000;
@@ -109,7 +100,7 @@ export async function POST(request: Request) {
         evaluatePosEntryAccess(supabase, flow.tenantId, flow.branchId),
         supabase
           .from("branch_devices")
-          .select("id,device_code,device_name,status")
+          .select("id,device_code,device_name,status,metadata")
           .eq("tenant_id", flow.tenantId)
           .eq("branch_id", flow.branchId)
           .eq("device_code", selectedDeviceCode)
@@ -151,7 +142,7 @@ export async function POST(request: Request) {
       return timedJsonError(404, "device_not_found", "ไม่พบเครื่องแคชเชียร์ที่เลือก");
     }
 
-    if (device.status === "inactive") {
+    if (device.metadata?.it_cashier_archived_at || device.status === "inactive") {
       return timedJsonError(403, "device_disabled", "เครื่องที่เลือกถูกปิดใช้งาน");
     }
 
@@ -159,7 +150,7 @@ export async function POST(request: Request) {
       return timedJsonError(403, "device_offline", "เครื่องที่เลือกออฟไลน์หรืออยู่ระหว่างบำรุงรักษา");
     }
 
-    const deviceScopeQueryPromise = withAuthTimeout(
+    const deviceScopeQuery = await withAuthTimeout(
       supabase
         .from("pos_user_device_scopes")
         .select("scope_mode,device_id")
@@ -171,40 +162,55 @@ export async function POST(request: Request) {
       DEVICE_SELECT_AUTH_TIMEOUT_MS
     );
 
+    // The production scope table is registered. Missing-table, timeout, and
+    // permission failures must not silently turn into all-device authorization.
+    if (deviceScopeQuery.error) {
+      return timedJsonError(503, "device_select_failed", "ไม่สามารถตรวจสอบขอบเขตอุปกรณ์ของผู้ใช้งานได้");
+    }
+
+    if (!permitsAssignedDevice(deviceScopeQuery.data, device.id)) {
+      return timedJsonError(403, "device_scope_denied", "ผู้ใช้งานนี้ไม่ได้รับสิทธิ์ใช้เครื่องที่เลือก");
+    }
+
     const [activeSessionById, activeSessionByCode] = await withAuthTimeout(
       Promise.all([
         supabase
           .from("pos_sessions")
-          .select("id,user_id,issued_at")
+          .select("id,user_id,issued_at,role,shift_id", { count: "exact" })
           .eq("tenant_id", flow.tenantId)
           .eq("branch_id", flow.branchId)
           .eq("status", "active")
           .eq("device_id", device.id)
           .gt("expires_at", nowIso)
-          .order("issued_at", { ascending: false })
-          .limit(1)
-          .maybeSingle<ActiveSessionRow>(),
+          .order("issued_at", { ascending: false }),
         supabase
           .from("pos_sessions")
-          .select("id,user_id,issued_at")
+          .select("id,user_id,issued_at,role,shift_id", { count: "exact" })
           .eq("tenant_id", flow.tenantId)
           .eq("branch_id", flow.branchId)
           .eq("status", "active")
           .eq("device_code", selectedDeviceCode)
           .gt("expires_at", nowIso)
           .order("issued_at", { ascending: false })
-          .limit(1)
-          .maybeSingle<ActiveSessionRow>()
       ]),
       "device_active_session_lookup_timeout",
       DEVICE_SELECT_AUTH_TIMEOUT_MS
     );
 
-    if (activeSessionById.error || activeSessionByCode.error) {
+    if (activeSessionById.error || activeSessionByCode.error ||
+        activeSessionById.count !== activeSessionById.data?.length ||
+        activeSessionByCode.count !== activeSessionByCode.data?.length) {
       return timedJsonError(500, "device_select_failed", "ไม่สามารถตรวจสอบสถานะเครื่องได้");
     }
 
-    const activeSession = pickNewestActiveSession([activeSessionById.data, activeSessionByCode.data]);
+    const sessionRows = [...(activeSessionById.data ?? []), ...(activeSessionByCode.data ?? [])] as ActiveSessionRow[];
+    const opticalContext = await withAuthTimeout(
+      readOpticalTerminalOccupancyContext(flow.tenantId, flow.branchId, sessionRows),
+      "optical_terminal_occupancy_timeout", DEVICE_SELECT_AUTH_TIMEOUT_MS
+    );
+    const activeSession = pickBlockingTerminalSession(sessionRows.filter(row =>
+      blocksTerminalOccupancy(row, selectedDeviceCode, opticalContext)
+    ), employee.userId);
     let overrideApplied = false;
     if (activeSession) {
       const accessDecision = resolveDeviceSessionAccess({
@@ -218,43 +224,24 @@ export async function POST(request: Request) {
 
       overrideApplied = accessDecision.overrideApplied;
       if (accessDecision.shouldRevokeExistingSession) {
-        const [revokeByDeviceId, revokeByDeviceCode] = await withAuthTimeout(
-          Promise.all([
-            supabase
-              .from("pos_sessions")
-              .update({ status: "revoked", revoked_at: nowIso })
-              .eq("tenant_id", flow.tenantId)
-              .eq("branch_id", flow.branchId)
-              .eq("status", "active")
-              .eq("device_id", device.id),
-            supabase
-              .from("pos_sessions")
-              .update({ status: "revoked", revoked_at: nowIso })
-              .eq("tenant_id", flow.tenantId)
-              .eq("branch_id", flow.branchId)
-              .eq("status", "active")
-              .eq("device_code", selectedDeviceCode)
-          ]),
+        // Re-entry may revoke only the exact prior session belonging to this employee.
+        // Never revoke a concurrent owner/manager or another cashier on the device.
+        const revokeResult = await withAuthTimeout(
+          supabase.from("pos_sessions")
+            .update({ status: "revoked", revoked_at: nowIso })
+            .eq("tenant_id", flow.tenantId)
+            .eq("branch_id", flow.branchId)
+            .eq("id", activeSession.id)
+            .eq("user_id", employee.userId)
+            .eq("status", "active"),
           "device_session_revoke_timeout",
           DEVICE_SELECT_AUTH_TIMEOUT_MS
         );
 
-        if (revokeByDeviceId.error || revokeByDeviceCode.error) {
+        if (revokeResult.error) {
           return timedJsonError(500, "device_select_failed", "ไม่สามารถปลดล็อกเครื่องที่กำลังใช้งานอยู่ได้");
         }
       }
-    }
-
-    const deviceScopeQuery = await deviceScopeQueryPromise;
-
-    if (deviceScopeQuery.error && !isMissingRelationError(deviceScopeQuery.error, "pos_user_device_scopes")) {
-      return timedJsonError(500, "device_select_failed", "ไม่สามารถตรวจสอบขอบเขตอุปกรณ์ของผู้ใช้งานได้");
-    }
-
-    const scopeMode = deviceScopeQuery.data?.scope_mode ?? "all_devices";
-    const scopedDeviceId = deviceScopeQuery.data?.device_id ?? null;
-    if (scopeMode === "single_device" && scopedDeviceId && scopedDeviceId !== device.id) {
-      return timedJsonError(403, "device_scope_denied", "ผู้ใช้งานนี้ไม่ได้รับสิทธิ์ใช้เครื่องที่เลือก");
     }
 
     const contextExpiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();

@@ -79,10 +79,14 @@ describe("POS device chooser subscription diagnostics",()=>{
   expect(page).toContain('grid-cols-2');
   expect(page).toContain('T(popup.code && PACKAGE_PAYMENT_REASONS.has(popup.code) ? "ชำระเงิน" : "ตรวจสอบอีกครั้ง")');
   expect(page).toContain('paymentReview');
-  expect(page).toContain('if(!entryBlocked)return;');
+  expect(page).toContain('if(loading || submitting || (!entryBlocked && !waitingForTerminal))return;');
+  expect(page).toContain('const waitingForTerminal = Boolean(selectedDevice && selectedDevice.status === "in_use" && !selectedDeviceCanOpen)');
   expect(page).toContain('window.setInterval(check,5_000)');
   expect(page).toContain('window.addEventListener("focus",check)');
-  expect(page).toContain('body.data?.entry_access?.allowed===true');
+  expect(page).toContain('if(data.entry_access?.allowed===true)');
+  expect(page).toContain('if(data.entry_access?.allowed===false)');
+  expect(page).toContain('setEntryBlocked(false)');
+  expect(page).toContain('fetchWithTimeout("/api/auth/devices",{cache:"no-store"})');
 
   expect(page).toContain('cpipos_checkout_store_code');
   expect(page).toContain('ฝ่าย IT กำลังตรวจสอบหลักฐานการชำระ');

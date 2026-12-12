@@ -45,3 +45,22 @@ describe("Optical pending-bill shift recovery and opening/closing invariants", (
     expect(cancelRoute).toContain('.eq("action", "cancel_bill")');
   });
 });
+
+describe("Optical concurrent opening preserves business-day and print guards", () => {
+  it("uses the guarded reuse path when a competing request wins the unique index", () => {
+    const route = source("src/app/api/pos/shifts/open/route.ts");
+    const start = route.indexOf("async function reuseExistingShift(");
+    const end = route.indexOf("const existingLookup = await findExistingOpenShift()", start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const reuse = route.slice(start,end);
+    expect(reuse).toContain('if (opticalShift.enabled)');
+    expect(reuse).toContain('activeMode !== "optical_daily"');
+    expect(reuse).toContain('Date.now() >= day.cutoffAt.getTime()');
+    expect(reuse.indexOf("optical_existing_overdue_shift_requires_close")).toBeLessThan(reuse.indexOf("await bindSessionToShift"));
+    expect(reuse).toContain('reused_existing_shift: true');
+    expect(reuse).not.toContain("tryOpticalShiftTransition");
+    expect(route).toMatch(/if \(isUniqueViolationError\(createError\)\)[\s\S]*?return reuseExistingShift\(conflictLookup.data\)/);
+    expect(route.indexOf("const bindErrorResponse = await bindSessionToShift(createdShift.id)")).toBeLessThan(route.indexOf("const rwPrintStatus ="));
+  });
+});

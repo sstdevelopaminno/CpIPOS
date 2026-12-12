@@ -197,7 +197,13 @@ function LoginDevicesPageContent() {
         const { response, body } = await fetchJsonWithRetry<DevicesResponse>("/api/auth/devices", undefined, 2);
         if (!response.ok || !body?.data) {
           if (mounted) {
-            router.replace(`/login/employee?flow=${flow}`);
+            if (response.status === 401) {
+              router.replace(`/login/employee?flow=${flow}`);
+            } else {
+              const message = mapDeviceError(body?.error?.code, body?.error?.message);
+              setError(message);
+              setPopup({ type: "error", message, code: body?.error?.code });
+            }
           }
           return;
         }
@@ -296,25 +302,24 @@ function LoginDevicesPageContent() {
   const selectedDevice = useMemo(() => devices.find((device) => device.deviceCode === selectedCode) ?? null, [devices, selectedCode]);
   const selectedDeviceCanOpen = !entryBlocked && (selectedDevice ? canSelectDevice(selectedDevice, canOverride, employeeId) : false);
 
-  // A validated POS OR LINE slip can restore cashier entry before IT
-  // settlement. Always ask the authoritative backend, even if the slip was
-  // uploaded in LINE after this popup first opened.
+  // Refresh authoritative occupancy while the chooser is blocked by another
+  // session. This also preserves the existing subscription recovery polling.
+  const waitingForTerminal = Boolean(selectedDevice && selectedDevice.status === "in_use" && !selectedDeviceCanOpen);
   useEffect(()=>{
-    if(!entryBlocked)return;
+    if(loading || submitting || (!entryBlocked && !waitingForTerminal))return;
     let alive=true;
     let checking=false;
     const check=()=>{
       if(!alive || checking)return;
       checking=true;
-      void fetch("/api/auth/devices",{cache:"no-store"})
+      void fetchWithTimeout("/api/auth/devices",{cache:"no-store"})
         .then(async response=>{
           if(!response.ok)return;
           const body=await response.json() as DevicesResponse;
           if(!alive)return;
-          if(body.data?.entry_access?.allowed===true){
-            // Avoid full-page reload loops when a paid package becomes eligible.
-            // Server has verified access; update the chooser from that response.
-            const data=body.data;
+          const data=body.data;
+          if(!data)return;
+          if(data.entry_access?.allowed===true){
             setDevices(data.devices);
             setCanOverride(data.can_override_in_use);
             setEmployeeId(data.employee?.id??"");
@@ -324,12 +329,20 @@ function LoginDevicesPageContent() {
             });
             setEntryBlocked(false);
             setEntryDenial(null);
-            setError("");
+            if(entryBlocked)setError("");
             setPaymentReview(null);
-            setPopup(previous=>previous.type==="error"?{type:"none"}:previous);
+            setPopup(previous=>previous.type==="error" && (entryBlocked || previous.code==="device_in_use")?{type:"none"}:previous);
             return;
           }
-          setPaymentReview(body.data?.payment_review??null);
+          if(data.entry_access?.allowed===false){
+            const denial=data.entry_access.error??{code:"feature_verification_unavailable",
+              message:"ไม่สามารถตรวจสอบสถานะแพ็กเกจได้ชั่วคราว กรุณาลองใหม่หรือติดต่อฝ่าย Support",expires_at:null};
+            setEntryBlocked(true);
+            setEntryDenial(denial);
+            setError(denial.message);
+            setPopup({type:"error",message:denial.message,code:denial.code,expiresAt:denial.expires_at});
+          }
+          setPaymentReview(data.payment_review??null);
         }).catch(()=>null).finally(()=>{checking=false;});
     };
     const onVisible=()=>{if(document.visibilityState==="visible")check();};
@@ -342,7 +355,7 @@ function LoginDevicesPageContent() {
       window.removeEventListener("focus",check);
       document.removeEventListener("visibilitychange",onVisible);
     };
-  },[entryBlocked]);
+  },[entryBlocked,waitingForTerminal,loading,submitting]);
 
   async function handleSelectDevice(deviceCodeOverride?: string) {
     if (submitting || loading) return;

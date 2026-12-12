@@ -135,7 +135,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/open/route.ts",
-      "blob": "74fe4b740fc1a0941e45978f99748e2c3fe2785e"
+      "blob": "b87536e296f4218ec3d7d92caadefaa41e59ca9a"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
