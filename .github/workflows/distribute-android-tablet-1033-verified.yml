@@ -1,0 +1,68 @@
+name: Distribute verified Android Tablet 1.0.33 Early Access
+on:
+  push:
+    branches: [distribution/android-1033-verified]
+    paths: ['.github/workflows/distribute-android-tablet-1033-verified.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  distribute:
+    if: github.ref == 'refs/heads/distribution/android-1033-verified'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Verify exact build provenance and download original artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/"$GITHUB_REPOSITORY"/actions/runs/49054722481 > "$RUNNER_TEMP/run.json"
+          gh api repos/"$GITHUB_REPOSITORY"/actions/artifacts/16651201857 > "$RUNNER_TEMP/artifact.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])
+          r=json.loads((p/'run.json').read_text())
+          a=json.loads((p/'artifact.json').read_text())
+          assert r['head_sha']=='98cf173cd39707e5baac6966480f7a5b3437a427'
+          assert r['head_branch']=='main' and r['conclusion']=='success'
+          assert a['workflow_run']['id']==49054722481 and not a['expired']
+          assert a['digest']=='sha256:c51c0427eb065de6b5086829f79ed98a7f8c2f230eb5d4b9526de0a93a47a7b8'
+          PY
+          gh api repos/"$GITHUB_REPOSITORY"/actions/artifacts/16651201857/zip > "$RUNNER_TEMP/apk.zip"
+          echo "c51c0427eb065de6b5086829f79ed98a7f8c2f230eb5d4b9526de0a93a47a7b8  $RUNNER_TEMP/apk.zip" | sha256sum -c -
+      - name: Verify manifest and APK bytes before immutable commit
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,zipfile
+          from pathlib import Path
+          name='CpIPOS-Android-POS-1.0.33'
+          expected={'channel':'early-access','source_sha':'98cf173cd39707e5baac6966480f7a5b3437a427','managed_updater':False,'version_name':'1.0.33','version_code':42,'package_name':'com.cpipos.pos','asset_name':name+'.apk','sha256':'5659403d79cac136d63f7ba63f24111852923ef3a46c92b35417d3dda23e936e','signing_cert_sha256':'6be0a9aef346a5b47162c8928c5018a01d0e7d81b4eb177bf2fb89922dc2a27a','min_sdk':26}
+          with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP'])/'apk.zip') as z:
+              assert sorted(z.namelist())==sorted([name+'.apk',name+'.manifest.json'])
+              apk=z.read(name+'.apk')
+              manifest=z.read(name+'.manifest.json')
+          assert len(apk)==6607678
+          assert hashlib.sha256(apk).hexdigest()==expected['sha256']
+          actual=json.loads(manifest)
+          assert actual==expected
+          dest=Path('distribution/android')
+          dest.mkdir(parents=True,exist_ok=True)
+          for filename,data in [(name+'.apk',apk),(name+'.manifest.json',manifest)]:
+              p=dest/filename
+              assert not p.exists(), 'Refusing to overwrite existing asset'
+              p.write_bytes(data)
+          print('Verified exact original APK and manifest')
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- distribution/android/CpIPOS-Android-POS-1.0.33.apk distribution/android/CpIPOS-Android-POS-1.0.33.manifest.json
+          git commit -m 'distribution: preserve verified signed 1.0.33 Early Access installer'
+          git push origin HEAD:refs/heads/distribution/android-1033-verified
+          git rev-parse HEAD
+          git show HEAD:distribution/android/CpIPOS-Android-POS-1.0.33.apk | sha256sum
