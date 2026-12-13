@@ -49,7 +49,9 @@ describe("RW authenticated mobile count entry",()=>{
   const component=read("components/pos-preview/rw-branch-stock-adjustment.tsx");
   expect(component).toContain('fetchCatalogJson("/api/backoffice/rw-live-branch-stock/session"');
   expect(component).toContain("uncertain&&request.current?.fingerprint!==fingerprint");
-  expect(component).toContain("requestId:pending.id");
+  expect(component).toContain("requestId:currentRequest.id");
+  expect(component).toContain("submit(pending.command)");
+  expect(component).toContain("const currentRequest=request.current");
   expect(component).toContain("rwStockSearch(products,value)");
   expect(component).toContain("if(found.exact)choose(found.exact)");
  });

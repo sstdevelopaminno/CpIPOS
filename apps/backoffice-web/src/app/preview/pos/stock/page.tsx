@@ -635,10 +635,11 @@ export default async function PosStockPage({
   if(mobileCount){
     const enabled=rwBranchStockEnabled&&!rwDataWarning&&canManageCatalog&&selectedBranchId===scope.session.branch_id;
     return <main className="mx-auto min-h-0 w-full max-w-lg space-y-4 overflow-y-auto p-4">
-      <Link href="/preview/pos/stock" className="inline-flex min-h-11 items-center rounded-lg border px-3 text-sm">{th?"กลับจัดการสินค้า":"Back to inventory"}</Link>
+      <Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(scope.session.branch_id)}`} className="hidden min-h-11 items-center rounded-lg border px-3 text-sm min-[768px]:landscape:inline-flex">{th?"เปิดหน้าจัดการสินค้า (แนวนอน)":"Open inventory (landscape)"}</Link>
+      <p className="text-xs text-slate-600">{th?"บันทึกแล้วสามารถสแกนสินค้าถัดไปในหน้านี้ได้เลย หน้าจัดการสินค้าเต็มรูปแบบใช้แนวนอน":"After saving, scan the next product here. Full inventory uses landscape."}</p>
       <header className="rounded-xl border border-blue-200 bg-blue-50 p-4"><h2 className="text-xl font-extrabold">{th?"ตรวจนับสต๊อกสินค้า":"Mobile stock count"}</h2><p className="mt-2 text-sm">{selectedBranchName}</p></header>
       {!enabled&&<p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">{th?"ยังไม่สามารถตรวจนับได้ หรือข้อมูลสินค้ายังไม่ครบ":"Count is unavailable or inventory data is incomplete."}</p>}
-      {enabled&&<RwBranchStockAdjustment key={selectedBranchId} th={th} branchId={selectedBranchId} products={productsForTable} enabled={enabled} mobile/>}
+      {enabled&&<RwBranchStockAdjustment key={`${scope.session.tenant_id}:${selectedBranchId}:${scope.session.user_id}`} th={th} branchId={selectedBranchId} products={productsForTable} enabled={enabled} mobile mobileScope={{tenantId:scope.session.tenant_id,actorId:scope.session.user_id}}/>}
     </main>;
   }
 

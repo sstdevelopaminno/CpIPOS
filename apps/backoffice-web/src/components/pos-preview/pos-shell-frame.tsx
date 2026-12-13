@@ -1,5 +1,7 @@
 "use client";
 
+import { usePathname, useSearchParams } from "next/navigation";
+import { isMobileStockWorkspace } from "@/lib/retail-wholesale/mobile-workspace-viewport";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { BrowserPrintAgent } from "@/components/printing/browser-print-agent";
@@ -37,6 +39,8 @@ export function PosShellFrame({
   managedPlacement?: MainMenuPlacement | null;
   sessionRole?: string | null;
 }) {
+  const pathname = usePathname();
+  const search = useSearchParams();
   const [placement, setPlacement] = useState<MainMenuPlacement>(managedPlacement ?? initialPlacement);
 
   useEffect(() => {
@@ -109,6 +113,10 @@ export function PosShellFrame({
       window.removeEventListener("storage", onStorage);
     };
   }, [initialPlacement, managedPlacement]);
+
+  if (isMobileStockWorkspace(pathname, search)) {
+    return <div data-mobile-stock-workspace="true" className="h-[100dvh] min-h-0 w-full min-w-0 overflow-y-auto overscroll-contain bg-slate-50 pb-[env(safe-area-inset-bottom)]">{children}</div>;
+  }
 
   const sidebar = <PosShellSidebar lang={lang} settingsLabel={settingsLabel} placement={placement} />;
   const content = (

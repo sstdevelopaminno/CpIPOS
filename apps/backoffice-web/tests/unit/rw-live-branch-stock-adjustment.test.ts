@@ -57,7 +57,9 @@ describe("RW staged branch stock policy",()=>{
   const s=read("components/pos-preview/rw-branch-stock-adjustment.tsx");
   expect(s).toContain("uncertain&&request.current?.fingerprint!==fingerprint");
   expect(s).toContain("request.current={id:crypto.randomUUID(),fingerprint}");
-  expect(s).toContain("requestId:pending.id");
+  expect(s).toContain("requestId:currentRequest.id");
+  expect(s).toContain("submit(pending.command)");
+  expect(s).toContain("const currentRequest=request.current");
   expect(s).toContain("finally{running.current=false;setBusy(false);}");
   expect(s).not.toContain("Owner/manager PIN");
  });
