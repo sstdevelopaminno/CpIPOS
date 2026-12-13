@@ -79,7 +79,9 @@ class ThermalCompatibilityTest {
     @Test fun separateFinishingOnlyForExactBuildAndNamedProfile() {
         assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.32","GLPrinter"))
         assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.32","glprinter"))
-        for (version in listOf("1.0.30","1.0.31","1.0.33","1.0.12")) {
+        assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.33","GLPrinter"))
+        assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.33","OtherPrinter"))
+        for (version in listOf("1.0.30","1.0.31","1.0.34","1.0.12")) {
             assertFalse(ThermalCompatibility.useSeparateFinishing(version,"GLPrinter"))
         }
         assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.32","OtherPrinter"))
