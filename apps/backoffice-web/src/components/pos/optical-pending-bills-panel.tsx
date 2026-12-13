@@ -7,7 +7,7 @@ import {shiftBillRecoveryHref} from "@/lib/pos-shift-bill-recovery";
 import {formatSalesMoney} from "@/lib/pos-money";
 type Blocker={order_id:string;order_no:string;status:string;total:number|null;created_at:string;paid_total:number|null;currency_code:SalesCurrencyCode;payment_evidence:boolean;can_cancel:boolean;can_pay_cash:boolean};
 type Pending={shift_id:string;count:number;page:number;size:number;blockers:Blocker[]};
-export function OpticalPendingBillsPanel({lang,recovery,onVerified,onChanged}:{lang:Language;recovery:{shiftId:string;orderId:string}|null;onVerified:(data:Pending|null)=>void;onChanged:()=>void}){
+export function OpticalPendingBillsPanel({lang,recovery,onVerified,onChanged,onDismiss}:{lang:Language;recovery:{shiftId:string;orderId:string}|null;onVerified:(data:Pending|null)=>void;onChanged:()=>void;onDismiss?:()=>void}){
  const [page,setPage]=useState(1),[revision,setRevision]=useState(0),[data,setData]=useState<Pending|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState("");
  const [confirm,setConfirm]=useState<Blocker|null>(null),[approval,setApproval]=useState<Blocker|null>(null),[cancelBusy,setCancelBusy]=useState(false),[notice,setNotice]=useState("");
  const cancelLock=useRef(false);
@@ -74,7 +74,7 @@ export function OpticalPendingBillsPanel({lang,recovery,onVerified,onChanged}:{l
  return <section id="optical-pending-bills" data-testid="optical-pending-bills" className="mb-4 min-w-0 rounded-xl border border-amber-300 bg-amber-50 p-3">
   <div className="flex flex-wrap items-center justify-between gap-2">
    <h2 className="font-bold text-amber-950">{tr("บิลขายค้างในกะปัจจุบัน","Pending sales in current shift","ບິນຂາຍຄ້າງໃນກະປັດຈຸບັນ")} {data?data.count:""}</h2>
-   <button type="button" disabled={busy||cancelBusy} onClick={()=>setRevision(v=>v+1)} className="min-h-11 rounded-lg border border-amber-400 bg-white px-3 font-semibold disabled:opacity-50">{tr("ตรวจสอบใหม่","Refresh","ກວດສອບໃໝ່")}</button>
+   <div className="flex flex-wrap gap-2">{onDismiss?<button type="button" disabled={cancelBusy||Boolean(approval)||Boolean(confirm)||Boolean(cashTarget)} onClick={onDismiss} className="min-h-11 rounded-lg border bg-white px-3 font-semibold disabled:opacity-50">{tr("ปิด","Close","ປິດ")}</button>:null}<button type="button" disabled={busy||cancelBusy} onClick={()=>setRevision(v=>v+1)} className="min-h-11 rounded-lg border border-amber-400 bg-white px-3 font-semibold disabled:opacity-50">{tr("ตรวจสอบใหม่","Refresh","ກວດສອບໃໝ່")}</button></div>
   </div>
   <p className="text-xs text-amber-900">{tr("รายการจาก Server ไม่ใช่ตะกร้าหรือบิลพักในเครื่อง ไม่รวมใบงานมัดจำ Optical","Server orders, not the local cart or held bills. Optical deposits are separate.","ລາຍການຈາກ Server ບໍ່ແມ່ນກະຕ່າ ຫຼື ບິນພັກ; ໃບມັດຈຳແຍກຕ່າງຫາກ")}</p>
   {busy?<p role="status" className="p-3">{tr("กำลังตรวจสอบ...","Checking...","ກຳລັງກວດສອບ...")}</p>:null}

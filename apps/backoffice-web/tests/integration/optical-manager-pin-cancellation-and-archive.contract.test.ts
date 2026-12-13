@@ -48,3 +48,14 @@ describe("CUSTOM Optical manager PIN, due date, protected catalog",()=>{
   expect(api).not.toContain('.from("optical_stock_bins").delete(');
  });
 });
+
+ it("does not use a second native cancellation prompt or indefinitely hang",()=>{
+ const ui=view("components/pos/pos-optical-work-order-detail-dialog.tsx");
+ expect(ui).not.toContain('action==="cancel"&&!window.confirm');
+ expect(ui).toContain("actionLock.current=true");
+ expect(ui).toContain("controller.abort(),15000");
+ expect(ui).toContain("signal:controller.signal");
+ expect(ui).toContain("setActionUncertain(true)");
+ expect(ui).toContain('action==="cancel"&&cancellationBlocked');
+ expect(ui).toContain('result.status!=="cancelled"');
+ });
