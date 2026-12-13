@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - '.github/workflows/build-android-tablet-1033-glprinter-qa.yml'
+      - '.github/workflows/build-android-tablet-1033-stage-timing-early-access.yml'
   workflow_dispatch:
 
 permissions:
