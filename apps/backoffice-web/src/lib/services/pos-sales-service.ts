@@ -1,3 +1,4 @@
+import { checkRwNativeOfflineReplayHold } from "@/lib/server/rw-native-offline-replay-hold";
 import type { OrderType, PaymentMethod } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
 import { appendAuditLog } from "@/lib/audit-log";
@@ -1390,6 +1391,8 @@ export async function executeCompletePosPaymentTransaction(args: {
   invokeRpc?: RpcInvoker;
 }) {
   const { auth, input, requestGroupId, invokeRpc = defaultRpcInvoker } = args;
+  const replayHold = await checkRwNativeOfflineReplayHold(requestGroupId, auth.tenantId, auth.branchId);
+  if (replayHold) return { ok: false as const, ...replayHold };
   const isOptical = Boolean(auth.tenantId && await requireOpticalRetailEntitlement(auth.tenantId));
   // CUSTOM Optical must always be finalized through the single DB transaction.
   // The legacy direct-payment fallback and pre-RPC replay never reconcile optical bins.

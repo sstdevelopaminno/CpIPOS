@@ -101,6 +101,11 @@ begin
  if (select count(*) from public.rw_receivable_payment_candidate where quotation_id=q2)<>2 or (select count(*) from public.rw_ar_posting_candidate where quotation_id=q2)<>3 or not(public.rw_ar_statement_candidate(t,b,a,m) @> '{"outstandingMinor":0,"totalInvoicedMinor":100152,"totalPaidMinor":100152,"entryCount":3}') then raise exception 'RW_AR_PAYMENT_COUNT';end if;
  if (select sum((l->>'debitMinor')::numeric-(l->>'creditMinor')::numeric) from public.rw_ar_posting_candidate j cross join lateral jsonb_array_elements(j.journal_lines) l where j.quotation_id=q2 and l->>'accountRole'='receivable')<>0 then raise exception 'RW_AR_GL_RECONCILE';end if;
  begin perform public.rw_ar_collection_save_candidate(t,b,a,q2,'00000000-0000-0000-0000-000000000c28','After settlement',null);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_AR_COLLECTION_CLOSED' then raise;end if;end;
+ -- Pending opening valuations must never publish a complete profitability result.
+ update public.products set metadata=jsonb_set(metadata,'{rw_opening_valuation_status}','"pending_cost"'::jsonb,true) where id=prod and tenant_id=t and branch_id=b;
+ begin perform public.rw_credit_profitability_candidate(t,b,a,current_date,current_date);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_VALUATION_INCOMPLETE' then raise;end if;end;
+ begin perform public.rw_executive_sales_candidate(t,b,a,current_date,current_date);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_OPENING_VALUATION_INCOMPLETE' then raise;end if;end;
+ update public.products set metadata=metadata-'rw_opening_valuation_status' where id=prod and tenant_id=t and branch_id=b;
  -- Profit uses frozen cost, not the cost at report time or money collected.
  update public.ingredients set avg_unit_cost=99 where id=ingredient;
  if not(public.rw_credit_profitability_candidate(t,b,a,(clock_timestamp() at time zone 'Asia/Bangkok')::date,(clock_timestamp() at time zone 'Asia/Bangkok')::date) @> '{"invoiceCount":1,"mismatchCount":0,"grossMinor":"98400","discountMinor":"4800","netMinor":"93600","cogsMinor":"48000","profitMinor":"45600","products":[{"quantity":"48","netMinor":"93600","cogsMinor":"48000","profitMinor":"45600"}]}') then raise exception 'RW_PROFIT_FROZEN_COST';end if;

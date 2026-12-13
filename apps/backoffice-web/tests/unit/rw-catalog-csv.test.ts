@@ -112,3 +112,23 @@ describe("RW catalog language follows POS settings",()=>{
   expect(en).toContain("<td>Yes</td><td>Active</td>");
  });
 });
+
+describe("RW pending opening carrying cost reports",()=>{
+ it("does not turn reference cost or a placeholder zero into verified carrying cost",()=>{
+  const pending={...row,stock_on_hand_units:8,sell_unit:"แพ็ค",rw_cost:0,rw_reference_cost:35,rw_opening_cost_pending:true};
+  for(const th of [true,false]){
+   const csv=catalogCsv([pending],undefined,th);
+   expect(csv).toContain('"8 แพ็ค","","199"');
+   expect(csv).toContain(th?'"รอต้นทุน · ยังไม่พร้อมขาย"':'"Pending cost · not sellable"');
+   expect(()=>parseCatalogCsvDocument(csv,true)).toThrow("RW_INVALID_OPENING_STOCK");
+   const html=catalogPrintHtml([pending],"Branch",th,"2026-12-10");
+   expect(html).toContain(th?"ช่องต้นทุนเว้นว่าง":"Pending actual costs are blank, not zero");
+   expect(html).not.toContain("<td>35</td>");
+   expect(html).toContain(th?"<td>รอต้นทุน · ยังไม่พร้อมขาย</td>":"<td>Pending cost · not sellable</td>");
+  }
+  expect(catalogCsv([pending])).toContain('"pending_cost"');
+  // Even a zero-quantity export must not re-import a pending valuation as active.
+  for(const th of [undefined,true,false])expect(()=>parseCatalogCsvDocument(catalogCsv([{...pending,stock_on_hand_units:0}],undefined,th),true)).toThrow("RW_CSV_STATUS_READONLY");
+  expect(catalogCsv([{...pending,rw_opening_cost_pending:false}])).toContain('"8 แพ็ค","35","199"');
+ });
+});

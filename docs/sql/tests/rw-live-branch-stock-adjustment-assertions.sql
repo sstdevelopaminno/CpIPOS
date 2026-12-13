@@ -140,5 +140,6 @@ begin
 end $archive_test$;
 select 'RW CATALOG ARCHIVE ASSERTIONS PASSED';
 reset role;
+\ir rw-quantity-only-opening-assertions.sql
 rollback;
 select 'RW BRANCH STOCK ADJUSTMENT ASSERTIONS PASSED';

@@ -26,11 +26,18 @@ async function scope(){
  if(access.error)throw new BoundaryError("RW_SCOPE_UNAVAILABLE",403);
  return {a,db,t:a.tenantId,b:a.branchId};
 }
+// A pending actual carrying cost must not be reported as a complete zero-cost COGS.
+async function requireCompleteOpeningValuation(db:ReturnType<typeof getPrimarySupabaseServiceClient>,t:string,b:string){
+ const pending=await db.from("products").select("id",{count:"exact",head:true}).eq("tenant_id",t).eq("branch_id",b).eq("metadata->>rw_opening_valuation_status","pending_cost");
+ if(pending.error||typeof pending.count!=="number")throw new BoundaryError("RW_OPENING_VALUATION_UNAVAILABLE",503);
+ if(pending.count>0)throw new BoundaryError("RW_OPENING_VALUATION_INCOMPLETE",409);
+}
 export async function GET(req:Request){try{
  const {a,db,t,b}=await scope();
  const url=new URL(req.url),view=url.searchParams.get("view")??"catalog";
  if(view==="executive-dashboard"){
   if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
+  await requireCompleteOpeningValuation(db,t,b);
   const from=url.searchParams.get("from"),to=url.searchParams.get("to");
   const valid=(s:string|null):s is string=>s!==null&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
   if([...url.searchParams.keys()].some(k=>!["view","from","to"].includes(k))||!valid(from)||!valid(to)||Date.parse(to)<Date.parse(from)||Date.parse(to)-Date.parse(from)>366*86400000)throw new BoundaryError("RW_PROFIT_DATE_INVALID",422);
@@ -47,6 +54,7 @@ export async function GET(req:Request){try{
  }
  if(view==="credit-profitability"){
   if(a.branchRole!=="owner")throw new BoundaryError("RW_FORBIDDEN",403);
+  await requireCompleteOpeningValuation(db,t,b);
   const from=url.searchParams.get("from"),to=url.searchParams.get("to");
   const valid=(s:string|null):s is string=>s!==null&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
   if(!valid(from)||!valid(to)||Date.parse(to)<Date.parse(from)||Date.parse(to)-Date.parse(from)>366*86400000)throw new BoundaryError("RW_PROFIT_DATE_INVALID",422);

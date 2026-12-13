@@ -2,6 +2,7 @@ import "server-only";
 
 import type { PaymentMethod } from "@pos/shared-types";
 import { getProductSpecialPrice, isProductRecommended } from "@/lib/pos/product-metadata";
+import { isPendingOpeningValuation } from "@/lib/retail-wholesale/opening-valuation-guard";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 
 export type SalesMvpCartItemInput = {
@@ -112,13 +113,19 @@ export async function resolveOrderPricing(args: {
   const supabase = getSupabaseServiceClient();
   const { data: productRows, error: productError } = await supabase
     .from("products")
-    .select("id,name,price,is_active")
+    .select("id,name,price,is_active,metadata")
     .eq("tenant_id", args.tenantId)
     .eq("branch_id", args.branchId)
     .in("id", uniqueProductIds);
 
   if (productError) {
     return { ok: false, code: "products_query_failed", message: productError.message, status: 500 };
+  }
+
+  // Re-read scoped product metadata before pricing any legacy order, including
+  // native replay. SQL quarantine remains the atomic write boundary.
+  if ((productRows ?? []).some(row => isPendingOpeningValuation(row.metadata))) {
+    return { ok: false, code: "RW_OPENING_VALUATION_INCOMPLETE", message: "Opening stock cost must be resolved before sale.", status: 409 };
   }
 
   const productMap = new Map(

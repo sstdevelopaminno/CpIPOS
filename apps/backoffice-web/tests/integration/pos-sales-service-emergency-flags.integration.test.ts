@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   appendPosDeadLetter: vi.fn()
 }));
 
+const replayScope = vi.hoisted(() => ({ mode: vi.fn() }));
+vi.mock("@/lib/server/custom-stock-ui-policy", () => ({ getCustomPosStockUiMode: replayScope.mode }));
+
 vi.mock("@/lib/audit-log", () => ({
   appendAuditLog: mocks.appendAuditLog
 }));
@@ -388,5 +391,54 @@ describe("POS sales emergency transaction flags", () => {
     expect(result.ok).toBe(true);
     expect(createRpc).toHaveBeenCalledWith("create_pos_order_tx", expect.objectContaining({ p_order_type: "delivery_manual" }));
     expect(hasInsert(supabase, "orders")).toBe(false);
+  });
+});
+describe("RW native offline payment reconciliation hold through service", () => {
+  it.each([undefined, "true"])("holds uncertain and completed replay before RPC or direct writes with direct flag %j", async (directFlag) => {
+    const { service, supabase } = await loadService({ POS_FORCE_DIRECT_PAYMENT_COMPLETE: directFlag });
+    replayScope.mode.mockResolvedValue("retail_wholesale");
+    const paymentRpc = vi.fn(async () => ({ data: null, error: null }));
+    for (const status of ["queued", "completed"]) {
+      mocks.orderStatus = status;
+      mocks.paymentRows = status === "completed" ? [{ id: "payment-1", amount: 10, request_group_id: "windows-offline-payment:WIN-1" }] : [];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await service.executeCompletePosPaymentTransaction({
+          auth, input: { order_id: "order-1", payment_lines: [{ method: "cash", amount: 10 }] },
+          requestGroupId: "windows-offline-payment:WIN-1", invokeRpc: paymentRpc
+        });
+        expect(result).toMatchObject({ ok: false, status: 409, code: "rw_offline_reconciliation_required" });
+      }
+    }
+    expect(replayScope.mode).toHaveBeenCalledWith(auth.tenantId, { strictWrite: true });
+    expect(paymentRpc).not.toHaveBeenCalled();
+    expect(supabase.calls).toHaveLength(0);
+  });
+
+  it("does not invoke payment processing if replay scope lookup fails", async () => {
+    const { service, supabase } = await loadService();
+    replayScope.mode.mockRejectedValue(new Error("scope unavailable"));
+    const paymentRpc = vi.fn(async () => ({ data: null, error: null }));
+    const result = await service.executeCompletePosPaymentTransaction({
+      auth, input: { order_id: "order-1", payment_lines: [{ method: "cash", amount: 10 }] },
+      requestGroupId: "windows-offline-payment:WIN-2", invokeRpc: paymentRpc
+    });
+    expect(result).toMatchObject({ ok: false, status: 503, code: "rw_offline_scope_unavailable" });
+    expect(paymentRpc).not.toHaveBeenCalled();
+    expect(supabase.calls).toHaveLength(0);
+  });
+
+  it("preserves non-RW completed replay behavior without another payment write", async () => {
+    const { service, supabase } = await loadService();
+    replayScope.mode.mockResolvedValue("legacy");
+    mocks.orderStatus = "completed";
+    mocks.paymentRows = [{ id: "payment-1", amount: 10, request_group_id: "windows-offline-payment:WIN-3" }];
+    const paymentRpc = vi.fn(async () => ({ data: null, error: null }));
+    const result = await service.executeCompletePosPaymentTransaction({
+      auth, input: { order_id: "order-1", payment_lines: [{ method: "cash", amount: 10 }] },
+      requestGroupId: "windows-offline-payment:WIN-3", invokeRpc: paymentRpc
+    });
+    expect(result).toMatchObject({ ok: true, data: { duplicate_request: true, total_paid: 10 } });
+    expect(paymentRpc).not.toHaveBeenCalled();
+    expect(supabase.calls.filter(call => ["insert", "update", "delete", "rpc"].includes(call.kind))).toHaveLength(0);
   });
 });

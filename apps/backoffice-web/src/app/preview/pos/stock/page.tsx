@@ -5,6 +5,7 @@ import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { RwBulkCatalogEntry } from "@/components/pos-preview/rw-bulk-catalog-entry";
 import { RwMobileCountQr } from "@/components/pos-preview/rw-mobile-count-qr";
 import { RwBranchStockAdjustment } from "@/components/pos-preview/rw-branch-stock-adjustment";
+import { RwQuantityOnlyOpening } from "@/components/pos-preview/rw-quantity-only-opening";
 import { mobileCountScopeAllowed } from "@/lib/retail-wholesale/mobile-count-policy";
 import { RwWarehouseLockedWorkspace } from "@/components/pos-preview/rw-warehouse-locked-workspace";
 import type { BranchRole } from "@pos/shared-types";
@@ -56,6 +57,7 @@ type ProductRow = {
   stock_on_hand_note?: string;
   has_ingredient_recipe?: boolean;
   rw_cost?: number | null;
+  rw_opening_cost_pending?: boolean;
   rw_reference_cost?: number | null;
   rw_online_price?: number | null;
   rw_wholesale_price?: number | null;
@@ -198,6 +200,7 @@ export default async function PosStockPage({
   let rwCatalogEnabled = false;
   let rwUnitOptions: string[] | null = null;
   let rwBranchStockEnabled = false;
+  let rwQuantityOnlyOpeningEnabled = false;
 
   try {
     const resolvedSearchParams = initialParams;
@@ -278,6 +281,11 @@ export default async function PosStockPage({
       if(rwCatalogEnabled&&rwBranchStockEnvironmentAllowed({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED,RW_CATALOG_ENABLED:process.env.RW_CATALOG_ENABLED,RW_LIVE_BRANCH_STOCK_ENABLED:process.env.RW_LIVE_BRANCH_STOCK_ENABLED,RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED:process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED,RATE_LIMIT_BACKEND:process.env.RATE_LIMIT_BACKEND,rateLimitConfigured:!!(process.env.UPSTASH_REDIS_REST_URL?.trim()&&process.env.UPSTASH_REDIS_REST_TOKEN?.trim())})){
         const adjustmentGate=await supabase.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).maybeSingle();
         rwBranchStockEnabled=!adjustmentGate.error&&rwBranchStockReleaseAllowed(adjustmentGate.data);
+        // Never query a new schema column on an unenrolled production deployment.
+        if(rwBranchStockEnabled&&process.env.RW_QUANTITY_ONLY_OPENING_ENABLED==="true"){
+          const openingGate=await supabase.from("rw_live_branch_release").select("quantity_only_opening_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).maybeSingle();
+          rwQuantityOnlyOpeningEnabled=!openingGate.error&&openingGate.data?.quantity_only_opening_enabled===true;
+        }
       }
     }
     if (rwCatalogEnabled && process.env.RW_PRODUCT_UNITS_ENABLED === "true") {
@@ -531,7 +539,8 @@ export default async function PosStockPage({
         ...(retailWholesale&&!canManageCatalog ? {metadata:null} : {}),
         price: basePrice,
         ...(retailWholesale ? {
-          rw_cost: canManageCatalog && verifiedRwProducts.has(row.id) ? estimateRetailStockCost(rwCostLines.get(row.id) ?? []) : null,
+          rw_opening_cost_pending: row.metadata?.rw_opening_valuation_status === "pending_cost",
+          rw_cost: canManageCatalog && verifiedRwProducts.has(row.id) && row.metadata?.rw_opening_valuation_status !== "pending_cost" ? estimateRetailStockCost(rwCostLines.get(row.id) ?? []) : null,
           rw_reference_cost: canManageCatalog ? explicitRetailPrice(row.metadata?.rw_reference_unit_cost) : null,
           rw_online_price: explicitRetailPrice(row.metadata?.rw_online_price),
           rw_wholesale_price: explicitRetailPrice(row.metadata?.rw_wholesale_price),
@@ -618,6 +627,7 @@ export default async function PosStockPage({
   } catch {
     rwCatalogEnabled=false;
     rwBranchStockEnabled=false;
+    rwQuantityOnlyOpeningEnabled=false;
     if(retailWholesale) {
       canManageCatalog = false;
       rwDataWarning = th ? "โหลดข้อมูลสินค้าไม่ครบ กรุณาตรวจสอบการเชื่อมต่อก่อนปรับสต๊อก" : "Product data is incomplete. Check the connection before adjusting stock.";
@@ -639,6 +649,7 @@ export default async function PosStockPage({
       <header className="rounded-xl border border-blue-200 bg-blue-50 p-4"><h2 className="text-xl font-extrabold">{th?"ตรวจนับสต๊อกสินค้า":"Mobile stock count"}</h2><p className="mt-2 text-sm">{selectedBranchName}</p></header>
       {!enabled&&<p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">{th?"ยังไม่สามารถตรวจนับได้ หรือข้อมูลสินค้ายังไม่ครบ":"Count is unavailable or inventory data is incomplete."}</p>}
       {enabled&&<RwBranchStockAdjustment key={selectedBranchId} th={th} branchId={selectedBranchId} products={productsForTable} enabled={enabled} mobile/>}
+      {enabled&&rwQuantityOnlyOpeningEnabled&&<RwQuantityOnlyOpening key={selectedBranchId+":opening"} th={th} branchId={selectedBranchId} products={productsForTable}/>}
     </main>;
   }
 
@@ -711,6 +722,7 @@ export default async function PosStockPage({
 
       {warehouseView ? <RwWarehouseLockedWorkspace th={th}/> : <div className={retailWholesale?"min-w-0 flex-1 px-2 py-2":"grid gap-3 px-4 py-3 lg:px-6 lg:py-3"}>
         {rwDataWarning ? <p role="alert" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{rwDataWarning}</p>:null}
+        {retailWholesale&&!rwAtomicUat&&canManageCatalog&&rwQuantityOnlyOpeningEnabled&&!rwDataWarning&&selectedBranchId===scope.session.branch_id&&<RwQuantityOnlyOpening key={selectedBranchId+":opening"} th={th} branchId={selectedBranchId} products={productsForTable}/>}
         <div id="stock-products-table-area">
           <StockProductsTable
             th={th}
