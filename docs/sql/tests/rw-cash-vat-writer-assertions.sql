@@ -10,6 +10,9 @@ select set_config('rw.fixture_fiscal_race_seed', :'rw_fiscal_race_seed', true);
 \ir ../rw-cash-credit-note-review-fixture.sql
 \ir ../release/rw-native-vat-evidence-rehearsal.sql
 \ir ../release/rw-fiscal-issuance-dormant-rehearsal.sql
+\ir ../release/rw-refund-original-ledger.sql
+\ir ../release/rw-refund-stock-execution.sql
+\ir ../release/rw-refund-physical-evidence.sql
 \ir ../rw-vat-ledger-refund-fixture.sql
 \ir ../rw-fiscal-period-reconciliation-fixture.sql
 do $test$
@@ -59,6 +62,16 @@ begin
  ) or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relname in ('rw_native_vat_evidence_candidate_v1','rw_fiscal_issuance_candidate_v1') and c.relrowsecurity)<>2 then raise exception 'RW_NATIVE_VAT_ACL';end if;
  begin perform public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,a,vatacct);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_VAT_APPROVAL_REQUIRED' then raise;end if;end;
  if not(public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,accountant,vatacct) @> '{"duplicate":false}') then raise exception 'RW_VAT_GL_POST';end if;
+ begin
+  perform app.rw_refund_original_ledger_v1(t,b,req,invoice,salej,'[]'::jsonb);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_ORIGINAL_LINES' then raise;end if;end;
+ begin
+  perform app.rw_refund_original_ledger_v1(t,b,req,invoice,gen_random_uuid(),'[]'::jsonb);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_ORIGINAL_DOCUMENT' then raise;end if;end;
+ if has_function_privilege('authenticated','app.rw_refund_original_ledger_v1(uuid,uuid,uuid,uuid,uuid,jsonb)','EXECUTE') or has_function_privilege('service_role','app.rw_refund_original_ledger_v1(uuid,uuid,uuid,uuid,uuid,jsonb)','EXECUTE') then raise exception 'RW_REFUND_ORIGINAL_LEDGER_ACL';end if;
+ raise notice 'RW_REFUND_ORIGINAL_DOCUMENT_AND_JOURNAL_NEGATIVE_SCOPE_PASS';
  if not(public.rw_post_vat_sale_fixture_v1(t,b,a,s,req,invoice,salej,accountant,vatacct) @> '{"duplicate":true}') then raise exception 'RW_VAT_GL_REPLAY';end if;
  if not exists(select 1 from public.finance_accounting_journal_lines where journal_id=salej and account_id=vatacct and debit_minor=0 and credit_minor=221) then raise exception 'RW_VAT_GL_OUTPUT';end if;
  if not(app.rw_fiscal_reconcile_period_fixture(t,b,req,vatacct,(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date) @> '{"eventCount":1,"saleCount":1,"refundCount":0,"netMinor":"3150","vatMinor":"221","settlementMinor":"3371","cogsMinor":"1200","grossProfitMinor":"1950","physicalCashVerified":false,"fiscalIssued":false}') then raise exception 'RW_FISCAL_PERIOD_SALE';end if;
@@ -148,10 +161,31 @@ begin
   perform public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,repeat('0',64),'SYNTHETIC-CASH-RETURN');
   raise exception 'EXPECTED_FAILURE';
  exception when others then if sqlerrm<>'RW_FISCAL_APPROVAL_SCOPE_CONFLICT' then raise;end if;end;
+ begin
+  perform public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,h,'SYNTHETIC-CASH-RETURN');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_PHYSICAL_EVIDENCE_REQUIRED' then raise;end if;end;
+ reset role;
+ begin
+  perform app.rw_refund_attest_physical_core_v1(t,b,a,s,req,refundid,h,3370,'SYNTHETIC-CASH-RETURN',repeat('a',64),repeat('b',64),'[]');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_PHYSICAL_SCOPE' then raise;end if;end;
+ begin
+  perform app.rw_refund_attest_physical_core_v1(t,b,a,s,req,refundid,h,3371,'SYNTHETIC-CASH-RETURN',repeat('a',64),repeat('b',64),'[]');
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_PHYSICAL_ITEMS_CONFLICT' then raise;end if;end;
+ perform app.rw_refund_attest_physical_core_v1(t,b,a,s,req,refundid,h,3371,'SYNTHETIC-CASH-RETURN',repeat('a',64),repeat('b',64),'[{"ingredientId":"00000000-0000-0000-0000-000000000051","pieces":6,"condition":"resalable"}]');
+ begin
+  update app.rw_refund_physical_evidence_v1 set amount_minor=amount_minor where tenant_id=t and branch_id=b and request_id=req;
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'finance_accounting_append_only' then raise;end if;end;
+ if has_table_privilege('authenticated','app.rw_refund_physical_evidence_v1','INSERT') or has_function_privilege('service_role','app.rw_refund_attest_physical_core_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,bigint,text,text,text,jsonb)','EXECUTE') then raise exception 'RW_REFUND_PHYSICAL_ACL';end if;
+ raise notice 'RW_REFUND_PHYSICAL_OWNER_ATTESTATION_EXACT_CASH_AND_RETURN_ITEMS_PASS';
+ set local role authenticated;
  approval:=public.rw_approve_fiscal_refund_fixture_v1(t,b,req,draft,invoice,refundid,cn,refundj,h,'SYNTHETIC-CASH-RETURN');
  reset role;
  perform set_config('request.jwt.claims','',true);
- if not exists(select 1 from public.rw_fiscal_approval_fixture_v1 where id=approval and accountant_id=accountant and actor_id=a and auth_session_id=authsid and amount_minor=3371 and draft_hash=h) then raise exception 'RW_FISCAL_APPROVAL_BINDING';end if;
+ if not exists(select 1 from public.rw_fiscal_approval_fixture_v1 where id=approval and accountant_id=accountant and actor_id=a and auth_session_id=authsid and amount_minor=3371 and draft_hash=h and physical_evidence_hash=(select evidence_hash from app.rw_refund_physical_evidence_v1 where tenant_id=t and branch_id=b and request_id=req)) then raise exception 'RW_FISCAL_APPROVAL_BINDING';end if;
  begin
   update public.rw_fiscal_auth_session_fixture_v1 set revoked_at=clock_timestamp() where id=authsid;
   perform public.rw_refund_vat_fixture_v1(t,b,a,s,req,invoice,draft,refundid,cn,refundj,accountant,vatacct,h,'SYNTHETIC-CASH-RETURN');
@@ -208,6 +242,16 @@ begin
  if not(app.rw_fiscal_reconcile_period_fixture(t,b,req,vatacct,(now() at time zone 'Asia/Bangkok')::date,(now() at time zone 'Asia/Bangkok')::date) @> '{"eventCount":2,"saleCount":1,"refundCount":1,"netMinor":"0","vatMinor":"0","settlementMinor":"0","cogsMinor":"0","grossProfitMinor":"0"}') then raise exception 'RW_FISCAL_PERIOD_NET';end if;
  if not(app.rw_fiscal_reconcile_period_fixture(t,b,req,vatacct,(now() at time zone 'Asia/Bangkok')::date-1,(now() at time zone 'Asia/Bangkok')::date-1) @> '{"eventCount":0,"saleCount":0,"refundCount":0,"netMinor":"0"}') then raise exception 'RW_FISCAL_PERIOD_OUTSIDE';end if;
  raise notice 'RW FISCAL PERIOD / CANONICAL DOCUMENT / EXACT JOURNAL / VAT AND COGS REVERSAL PASSED (SYNTHETIC)';
+ begin
+  perform app.rw_refund_restore_stock_v1(t,b,req,gen_random_uuid(),a,true);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_STOCK_REPLAY_CONFLICT' then raise;end if;end;
+ begin
+  perform app.rw_refund_restore_stock_v1(t,b,req,refundid,a,false);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_REFUND_STOCK_CONFLICT' then raise;end if;end;
+ if has_function_privilege('authenticated','app.rw_refund_restore_stock_v1(uuid,uuid,uuid,uuid,uuid,boolean)','EXECUTE') or has_function_privilege('service_role','app.rw_refund_restore_stock_v1(uuid,uuid,uuid,uuid,uuid,boolean)','EXECUTE') then raise exception 'RW_REFUND_STOCK_ACL';end if;
+ raise notice 'RW_REFUND_EXACT_ACK_TENDER_ORIGINAL_STOCK_AND_RESTORE_REPLAY_PASS';
  raise notice 'RW FISCAL APPROVAL CONSUMPTION / ATOMIC ROLLBACK / HISTORICAL REPLAY PASSED';
  if (select count(*) from (select account_id from public.finance_accounting_journal_lines where journal_id in(salej,refundj) group by account_id having sum(debit_minor)=sum(credit_minor)) z)<>5 or (select quantity_on_hand from public.ingredients where id='00000000-0000-0000-0000-000000000051')<>6 or (select count(*) from public.rw_vat_refund_fixture_v1 where request_id=req)<>1 or (select count(*) from public.payments where order_id=v_order and status='paid' and amount=33.71)<>1 then raise exception 'RW_VAT_REFUND_INVARIANT';end if;
  if (select count(*) from public.finance_accounting_documents d join public.finance_accounting_journals j on j.document_id=d.id where j.id in(salej,refundj) and d.tax_minor=221 and d.amount_minor=3371 and d.request_snapshot->>'source'='rw_native_vat_candidate')<>2 then raise exception 'RW_NATIVE_TAX_PERSISTENCE';end if;

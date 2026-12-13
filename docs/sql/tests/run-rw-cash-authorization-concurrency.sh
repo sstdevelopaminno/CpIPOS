@@ -216,7 +216,7 @@ if [[ -n "${RW_AUTH_UAT_SEED_DUMP:-}" ]];then
  test "$("${PSQL[@]}" -Atc "select shobj_description(oid,'pg_database') from pg_database where datname=current_database()")" = rw-cash-auth-disposable-v1
  test "$("${PSQL[@]}" -Atc 'select count(*) from public.rw_fiscal_approval_consumption_fixture_v1')" = 0
  umask 077
- docker exec "$RW_AUTH_UAT_SEED_CONTAINER" pg_dump -U postgres -d rw_cash_auth_test --no-owner --no-privileges --schema=public --schema=app --exclude-table-data=public.rw_fiscal_approval_fixture_v1 --exclude-table-data=public.rw_fiscal_auth_session_fixture_v1 > "$RW_AUTH_UAT_SEED_DUMP"
+ docker exec "$RW_AUTH_UAT_SEED_CONTAINER" pg_dump -U postgres -d rw_cash_auth_test --no-owner --no-privileges --schema=public --schema=app --exclude-table-data=public.rw_fiscal_approval_fixture_v1 --exclude-table-data=public.rw_fiscal_auth_session_fixture_v1 --exclude-table-data=app.rw_refund_physical_evidence_v1 > "$RW_AUTH_UAT_SEED_DUMP"
  test -s "$RW_AUTH_UAT_SEED_DUMP"
  echo 'RW NATIVE REFUND PRE-APPROVAL SYNTHETIC SCHEMA AND DATA EXPORTED (NO AUTH DATA)'
 fi
