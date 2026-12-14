@@ -21,6 +21,8 @@ import { getProductSpecialPrice, isProductRecommended } from "@/lib/pos/product-
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { redirect } from "next/navigation";
 import Link from "next/link";
+import Image from "next/image";
+import QRCode from "qrcode";
 import { RwWarehouseWorkspace } from "@/components/pos-preview/rw-warehouse-workspace";
 
 import { RwWarehouseLiveWorkspace } from "@/components/pos-preview/rw-warehouse-live-workspace";
@@ -698,7 +700,20 @@ export default async function PosStockPage({
               </div>
             </details>
             {!warehouseView&&retailWholesale&&!rwAtomicUat&&canManageCatalog&&mobileEnabled&&selectedBranchId===scope.session.branch_id&&
-              <Link href="/mobile/stock" prefetch={false} className="inline-flex min-h-10 items-center rounded-xl border border-teal-600 bg-white px-3 text-sm font-bold text-teal-800">{th?"สินค้า / สต๊อกมือถือ":"Mobile inventory"}</Link>}
+              <div className="flex flex-wrap items-center gap-2">
+                <Link href="/mobile/stock" prefetch={false} className="inline-flex min-h-10 items-center rounded-xl border border-teal-600 bg-white px-3 text-sm font-bold text-teal-800">{th?"สินค้า / สต๊อกมือถือ":"Mobile inventory"}</Link>
+                <details className="max-w-full rounded-xl border border-teal-600 bg-white text-sm text-teal-800">
+                  <summary className="flex min-h-10 cursor-pointer items-center gap-2 px-3 font-bold">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4 shrink-0"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h4v4h-4m-3-4v4"/></svg>
+                    {th?"QR เปิดหน้าสินค้า / สต๊อกมือถือ":"Scan QR to open mobile inventory"}
+                  </summary>
+                  <div className="w-full max-w-xs space-y-3 border-t border-teal-200 p-3">
+                    <Image src={await QRCode.toDataURL("https://pos.cuttingpointinnovation.com/mobile/stock",{width:280,margin:4,errorCorrectionLevel:"M"})} width={280} height={280} unoptimized alt={th?"QR เปิดหน้าสินค้าและสต๊อกมือถือแนวตั้ง":"Portrait mobile inventory QR"} className="mx-auto h-auto max-w-full"/>
+                    <p className="text-slate-700">{th?"สแกนด้วยกล้องมือถือแล้วเปิดผ่าน Chrome เข้าสู่ระบบด้วยบัญชีที่มีสิทธิ์จัดการสินค้าของร้านและสาขาที่ต้องการ QR นี้ไม่ใช่รหัสผ่าน":"Scan with your phone camera and open in Chrome. Sign in with your authorized store and branch account. This QR is not a credential."}</p>
+                    <a href="https://pos.cuttingpointinnovation.com/mobile/stock" target="_blank" rel="noopener noreferrer" className="block rounded-lg bg-teal-700 p-2 text-center font-bold text-white">{th?"เปิดหน้าสต๊อกมือถือ":"Open mobile inventory"}</a>
+                  </div>
+                </details>
+              </div>}
             {!warehouseView&&retailWholesale&&canManageCatalog&&<RwMobileCountQr branchId={selectedBranchId} branchName={selectedBranchName} th={th} unavailableReason={selectedBranchId!==scope.session.branch_id?(th?"เลือกสาขาที่เข้าสู่ระบบอยู่":"Select your signed-in branch"):rwDataWarning?(th?"ข้อมูลสินค้าไม่ครบ กรุณาลองใหม่":"Product data incomplete. Retry."):!mobileEnabled?(th?"ระบบจัดการสต๊อกผ่านมือถือยังไม่เปิดใช้งาน":"Mobile stock management is not enabled yet"):!rwBranchStockEnabled?(th?"สาขานี้ยังไม่ผ่านเงื่อนไขเปิดใช้การปรับสต๊อก":"Stock adjustment is unavailable for this branch"):undefined}/>}
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link data-rw-key="W" aria-keyshortcuts="W" href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">W</kbd></Link>}
             {!warehouseView ? retailWholesale ? <RwProductPopup th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
