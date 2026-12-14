@@ -268,6 +268,11 @@ export default function LoginStorePage() {
 
       const flowMode = body.data.next_step === "employee" ? "single" : "multi";
       navigateTo = accountingLogin ? "/login/accounting" : body.data.next_step === "employee" ? `/login/employee?flow=${flowMode}` : `/login/branches?flow=${flowMode}`;
+      try {
+        const mobile = !accountingLogin && new URLSearchParams(window.location.search).get("stock") === "mobile";
+        if (mobile) window.sessionStorage.setItem("cpipos-stock-entry", String(Date.now()));
+        else window.sessionStorage.removeItem("cpipos-stock-entry");
+      } catch { /* Normal login remains available without storage. */ }
       cacheBranches(body.data.branches ?? []);
       warmRoute(router, navigateTo);
     } catch (requestError) {
