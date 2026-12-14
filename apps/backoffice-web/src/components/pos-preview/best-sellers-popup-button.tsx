@@ -91,7 +91,7 @@ export function BestSellersPopupButton({ th, branchId, branchOptions, canViewAll
       </button>
 
       {open ? (
-        <div className="fixed inset-0 z-[136] grid place-items-center bg-slate-900/55 p-4" onClick={() => setOpen(false)}>
+        <div data-rw-dismiss className="fixed inset-0 z-[136] grid place-items-center bg-slate-900/55 p-4" onClick={() => setOpen(false)}>
           <section
             onClick={(event) => event.stopPropagation()}
             className="max-h-[88vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
+import { handleStockKey } from "@/lib/retail-wholesale/stock-keys";
 import { BestSellersPopupButton } from "@/components/pos-preview/best-sellers-popup-button";
 import { CategoryManagePopupButton } from "@/components/pos-preview/category-manage-popup-button";
 import { EditProductPopupButton } from "@/components/pos-preview/edit-product-popup-button";
@@ -197,6 +198,11 @@ export function StockProductsTable({
 }: Props) {
   const PAGE_SIZE = retailWholesale ? 25 : 10;
   const router = useRouter();
+  useEffect(() => {
+    if (!retailWholesale) return;
+    window.addEventListener("keydown", handleStockKey);
+    return () => window.removeEventListener("keydown", handleStockKey);
+  }, [retailWholesale]);
   const [refreshingStock, startStockRefresh] = useTransition();
   const [modeFilter, setModeFilter] = useState<"all" | "unit_only" | "ingredients">("all");
   const [currentPage, setCurrentPage] = useState(1);
@@ -1026,7 +1032,7 @@ const headerTools = (
       ) : null}
 
       {filterPopupOpen ? (
-        <div className="fixed inset-0 z-[165] grid place-items-center bg-slate-900/35 p-4" onClick={() => setFilterPopupOpen(false)}>
+        <div data-rw-dismiss className="fixed inset-0 z-[165] grid place-items-center bg-slate-900/35 p-4" onClick={() => setFilterPopupOpen(false)}>
           <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="mb-3 flex items-center justify-between gap-3">
               <div>
@@ -1085,7 +1091,7 @@ const headerTools = (
       ) : null}
 
       {noticeOpen ? (
-        <div className="fixed inset-0 z-[170] grid place-items-center bg-slate-900/35 p-4" onClick={closeNoticePopup}>
+        <div data-rw-dismiss className="fixed inset-0 z-[170] grid place-items-center bg-slate-900/35 p-4" onClick={closeNoticePopup}>
           <div className="w-full max-w-md rounded-2xl border border-sky-200 bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <h4 className="text-base font-extrabold text-sky-700">{th ? "แจ้งเตือนการบันทึก" : "Save Notification"}</h4>
             <p className="mt-2 text-sm font-semibold text-slate-700">{notice}</p>
@@ -1181,7 +1187,7 @@ const headerTools = (
       </div>
 
       {stockPopupProduct ? (
-        <div className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeStockPopup}>
+        <div data-rw-dismiss className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeStockPopup}>
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="mb-3"><h4 className="text-base font-extrabold text-slate-900">{th ? `ปรับสต๊อก: ${stockPopupProduct.name}` : `Adjust Stock: ${stockPopupProduct.name}`}</h4><p className="mt-1 text-xs text-slate-500">{th ? `สต๊อกปัจจุบัน ${Math.max(0, Number(stockPopupProduct.stock_on_hand_units ?? 0))}` : `Current stock: ${Math.max(0, Number(stockPopupProduct.stock_on_hand_units ?? 0))}`}</p></div>
             <div className="mb-3 grid grid-cols-2 gap-2">
@@ -1197,7 +1203,7 @@ const headerTools = (
       ) : null}
 
       {bulkDeletePopupMode ? (
-        <div className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeBulkDeletePopup}>
+        <div data-rw-dismiss className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeBulkDeletePopup}>
           <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="mb-4 flex items-start gap-3">
               <div className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border ${bulkDeletePopupMode === "ingredients" ? "border-red-200 bg-red-50 text-red-600" : "border-amber-200 bg-amber-50 text-amber-700"}`}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /></svg></div>
@@ -1212,7 +1218,7 @@ const headerTools = (
       ) : null}
 
       {bulkUnlinkScope ? (
-        <div className="fixed inset-0 z-[155] grid place-items-center bg-slate-900/55 p-4" onClick={closeBulkUnlinkPopup}>
+        <div data-rw-dismiss className="fixed inset-0 z-[155] grid place-items-center bg-slate-900/55 p-4" onClick={closeBulkUnlinkPopup}>
           <div className="w-full max-w-lg rounded-2xl border border-sky-200 bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <h4 className="text-base font-extrabold text-slate-900">{th ? "ยืนยันยกเลิกผูกวัตถุดิบ" : "Confirm Recipe Unlink"}</h4>
             <p className="mt-2 text-sm text-slate-600">{th ? (bulkUnlinkScope === "selected" ? `ระบบจะยกเลิกสูตรวัตถุดิบของสินค้าที่เลือก ${selectedFilteredProductIds.length} รายการ แล้วเปลี่ยนกลับเป็นสต๊อกแบบชิ้น` : `ระบบจะยกเลิกสูตรวัตถุดิบของสินค้าตามตัวกรองทั้งหมด ${filteredProducts.length} รายการ แล้วเปลี่ยนกลับเป็นสต๊อกแบบชิ้น`) : (bulkUnlinkScope === "selected" ? `Unlink ingredient recipes for ${selectedFilteredProductIds.length} selected products and switch them back to unit stock.` : `Unlink ingredient recipes for all ${filteredProducts.length} filtered products and switch them back to unit stock.`)}</p>
@@ -1224,7 +1230,7 @@ const headerTools = (
       ) : null}
 
       {deactivatingProduct ? (
-        <div className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeDeactivateProductPopup}>
+        <div data-rw-dismiss className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeDeactivateProductPopup}>
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="mb-4 flex items-start gap-3"><div className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-amber-200 bg-amber-50 text-amber-700"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><circle cx="12" cy="12" r="10" /><path d="M12 8v5" /><path d="M12 16h.01" /></svg></div><div><h4 className="text-base font-extrabold text-slate-900">{th ? "ยืนยันปิดการขายสินค้า" : "Confirm Product Deactivation"}</h4><p className="mt-1 text-sm text-slate-600">{th ? `คุณต้องการปิดการขาย "${deactivatingProduct.name}" ใช่หรือไม่` : `Do you want to deactivate "${deactivatingProduct.name}"?`}</p><p className="mt-1 text-xs text-slate-500">{th ? "สินค้าจะไม่แสดงในรายการขาย แต่ประวัติเดิมยังคงอยู่" : "This hides the product from sales while keeping historical records."}</p></div></div>
             {deactivatingProductError ? <p className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{deactivatingProductError}</p> : null}
@@ -1234,7 +1240,7 @@ const headerTools = (
       ) : null}
 
       {editingIngredient ? (
-        <div className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeEditIngredientPopup}>
+        <div data-rw-dismiss className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeEditIngredientPopup}>
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="mb-3"><h4 className="text-base font-extrabold text-slate-900">{th ? `แก้ไขวัตถุดิบ: ${editingIngredient.name}` : `Edit Ingredient: ${editingIngredient.name}`}</h4></div>
             <div className="grid gap-3">
@@ -1249,7 +1255,7 @@ const headerTools = (
       ) : null}
 
       {deletingIngredient ? (
-        <div className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeDeleteIngredientPopup}>
+        <div data-rw-dismiss className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeDeleteIngredientPopup}>
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="mb-4 flex items-start gap-3"><div className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-red-200 bg-red-50 text-red-600"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /></svg></div><div><h4 className="text-base font-extrabold text-slate-900">{th ? "ยืนยันการลบวัตถุดิบ" : "Confirm Ingredient Delete"}</h4><p className="mt-1 text-sm text-slate-600">{th ? `คุณต้องการลบ "${deletingIngredient.name}" ใช่หรือไม่` : `Do you want to delete "${deletingIngredient.name}"?`}</p><p className="mt-1 text-xs text-slate-500">{th ? "หากวัตถุดิบนี้ถูกใช้งานในข้อมูลอื่น ระบบอาจไม่อนุญาตให้ลบ" : "Delete may be blocked if this ingredient is still referenced."}</p></div></div>
             {deletingIngredientError ? <p className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{deletingIngredientError}</p> : null}
@@ -1259,7 +1265,7 @@ const headerTools = (
       ) : null}
 
       {ingredientStockPopup ? (
-        <div className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeIngredientStockPopup}>
+        <div data-rw-dismiss className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeIngredientStockPopup}>
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="mb-3"><h4 className="text-base font-extrabold text-slate-900">{th ? `ปรับสต๊อก: ${ingredientStockPopup.name}` : `Adjust Stock: ${ingredientStockPopup.name}`}</h4><p className="mt-1 text-xs text-slate-500">{th ? `คงเหลือปัจจุบัน ${formatIngredientQty(ingredientStockPopup)} ${ingredientUnitDisplayLabel(ingredientStockPopup.baseUnit)}` : `Current stock: ${formatIngredientQty(ingredientStockPopup)} ${ingredientUnitDisplayLabel(ingredientStockPopup.baseUnit)}`}</p></div>
             <div className="mb-3 grid grid-cols-2 gap-2">
