@@ -50,7 +50,13 @@ const AUTH_REQUEST_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 20000 :
 const DEVICE_SELECT_REQUEST_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 45000;
 const POS_ENTRY_GATE_SKIP_SPLASH_KEY = "pos_skip_entry_gate_overlay_once_v1";
 
+import { consumeStockEntry } from "@/lib/retail-wholesale/mobile-stock-entry";
+
 function consumePosReturnPath(fallback: string) {
+  try {
+    const mobile = consumeStockEntry(window.sessionStorage,fallback,Date.now());
+    if (mobile) return mobile;
+  } catch { /* Continue normal login. */ }
   try {
     const stored = window.sessionStorage.getItem("cpipos-ai-return-path");
     if (stored === "/preview/pos/ai-assistant") {

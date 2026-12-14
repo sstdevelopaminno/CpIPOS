@@ -3,6 +3,7 @@ import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { RwBulkCatalogEntry } from "@/components/pos-preview/rw-bulk-catalog-entry";
+import { MobileStock } from "@/components/pos-preview/mobile-stock";
 import { RwMobileCountQr } from "@/components/pos-preview/rw-mobile-count-qr";
 import { RwBranchStockAdjustment } from "@/components/pos-preview/rw-branch-stock-adjustment";
 import { mobileCountScopeAllowed } from "@/lib/retail-wholesale/mobile-count-policy";
@@ -632,6 +633,18 @@ export default async function PosStockPage({
     }));
   }
 
+  if(initialParams.view==="phone-stock"){
+    if(!retailWholesale || rwAtomicUat || !mobileEnabled || !selectedBranchId ||
+        selectedBranchId!==scope.session.branch_id || initialParams.branch_id!==selectedBranchId ||
+        rwDataWarning || !canManageCatalog) {
+      return <main className="p-5" role="alert">{rwDataWarning || (th?"สาขานี้ยังไม่พร้อมใช้งานสต๊อกมือถือ หรือบัญชีไม่มีสิทธิ์จัดการสินค้า":"Mobile inventory unavailable for this branch or account.")}</main>;
+    }
+    return <MobileStock key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName}
+      catalog={rwCatalogEnabled} stock={rwBranchStockEnabled} categories={categoryList} units={rwUnitOptions}
+      products={productsForTable.map(({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost})=>
+        ({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost}))}/>;
+  }
+
   if(mobileCount){
     const enabled=rwBranchStockEnabled&&!rwDataWarning&&canManageCatalog&&selectedBranchId===scope.session.branch_id;
     return <main className="mx-auto min-h-0 w-full max-w-lg space-y-4 overflow-y-auto p-4">
@@ -684,6 +697,8 @@ export default async function PosStockPage({
                 </div>
               </div>
             </details>
+            {!warehouseView&&retailWholesale&&!rwAtomicUat&&canManageCatalog&&mobileEnabled&&selectedBranchId===scope.session.branch_id&&
+              <Link href="/mobile/stock" prefetch={false} className="inline-flex min-h-10 items-center rounded-xl border border-teal-600 bg-white px-3 text-sm font-bold text-teal-800">{th?"สินค้า / สต๊อกมือถือ":"Mobile inventory"}</Link>}
             {!warehouseView&&retailWholesale&&canManageCatalog&&<RwMobileCountQr branchId={selectedBranchId} branchName={selectedBranchName} th={th} unavailableReason={selectedBranchId!==scope.session.branch_id?(th?"เลือกสาขาที่เข้าสู่ระบบอยู่":"Select your signed-in branch"):rwDataWarning?(th?"ข้อมูลสินค้าไม่ครบ กรุณาลองใหม่":"Product data incomplete. Retry."):!mobileEnabled?(th?"ระบบจัดการสต๊อกผ่านมือถือยังไม่เปิดใช้งาน":"Mobile stock management is not enabled yet"):!rwBranchStockEnabled?(th?"สาขานี้ยังไม่ผ่านเงื่อนไขเปิดใช้การปรับสต๊อก":"Stock adjustment is unavailable for this branch"):undefined}/>}
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link data-rw-key="W" aria-keyshortcuts="W" href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">W</kbd></Link>}
             {!warehouseView ? retailWholesale ? <RwProductPopup th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
