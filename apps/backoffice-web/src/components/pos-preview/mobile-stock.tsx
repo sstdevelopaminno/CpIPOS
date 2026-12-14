@@ -25,7 +25,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
   const matches = rwStockSearch(products,query);
   const selected = products.find(p=>p.id===picked) ?? matches.exact;
   const items = selected ? [selected] : matches.items;
-  const initialSku = !selected && !matches.items.length && isValidProductSku(scan) ? scan : "";
+  const initialSku = !selected && isValidProductSku(scan) ? scan : "";
   function change(value:string,scanned=false) {
     setQuery(value);
     setScan(scanned ? normalizeProductSku(value) : "");
@@ -59,7 +59,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
       }}>
         <RwBranchStockAdjustment portrait th={th} enabled={stock&&!refreshing} branchId={branchId} products={products} preferred={selected}/>
         <RwProductPopup portrait th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories}
-          unitOptions={units} initialSku={initialSku} buttonLabel={t("+ เพิ่มสินค้าและถ่ายรูป","+ Add product and photo")}/>
+          unitOptions={units} initialSku={initialSku} onFindExisting={value=>{change(value);refresh(()=>router.refresh());}} buttonLabel={t("+ เพิ่มสินค้าและถ่ายรูป","+ Add product and photo")}/>
       </div>
       {(!stock||!catalog)&&<p className="text-xs text-slate-600">{t("บางคำสั่งยังไม่เปิดสำหรับสาขานี้","Some actions are disabled for this branch.")}</p>}
     </section>

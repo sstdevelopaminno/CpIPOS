@@ -5,6 +5,7 @@ import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 import {getCustomPosStockUiMode} from "@/lib/server/custom-stock-ui-policy";
 import {parseRwCatalogCommand} from "@/lib/retail-wholesale/catalog-command";
 import {ok,fail} from "@/lib/http";
+import {isSkuConflictCandidate,classifySkuConflict,exactSkuLikePattern} from "@/lib/retail-wholesale/catalog-sku-conflict";
 export const dynamic="force-dynamic";
 const nc=(r:Response)=>{r.headers.set("Cache-Control","private, no-store, max-age=0");return r;};
 export async function POST(req:Request){
@@ -23,7 +24,17 @@ export async function POST(req:Request){
    if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED"].includes(code))return nc(fail("RW_FORBIDDEN","Access denied.",403));
    if(code==="RW_CATALOG_NOT_ENABLED")return nc(fail(code,"Branch catalog is not enabled.",503));
    if(code==="RW_INVALID_CATALOG"||code==="RW_UNIT_UNKNOWN")return nc(fail(code,"Invalid product details.",422));
-   if(r.error.code==="23505"||["RW_CATALOG_CONFLICT","RW_MAPPING_REVIEW","RW_DUPLICATE_SKU","RW_DUPLICATE_NAME","RW_BARCODE_HISTORY_REVIEW","RW_OPENING_COST_PENDING"].includes(code))return nc(fail(r.error.code==="23505"?"RW_DUPLICATE_SKU":code,"Reload or review the product before saving.",409));
+   if(isSkuConflictCandidate(r.error)){
+    // Verify only after the transactional write rejected the request. The original
+    // write is not retried or bypassed. Include archived rows, as the DB guard does.
+    let lookup=db.from("products").select("id,sku,name,is_active,deleted_at").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).ilike("sku",exactSkuLikePattern(c.sku));
+    if(c.productId)lookup=lookup.neq("id",c.productId);
+    const evidence=await lookup.limit(3);
+    const conflict=classifySkuConflict(c.sku,c.productId,evidence.data??[],!!evidence.error);
+    return nc(Response.json({data:null,error:{...conflict,message:conflict.code==="RW_DUPLICATE_SKU"?"SKU already exists in this branch.":"SKU conflict not confirmed; product was not saved."}},{status:conflict.code==="RW_CATALOG_UNAVAILABLE"?503:409}));
+   }
+   if(code==="RW_DUPLICATE_NAME")return nc(Response.json({data:null,error:{code,message:"Product name already exists in this branch.",submittedSku:c.sku}},{status:409}));
+   if(["RW_CATALOG_CONFLICT","RW_MAPPING_REVIEW","RW_BARCODE_HISTORY_REVIEW","RW_OPENING_COST_PENDING"].includes(code))return nc(fail(code,"Reload or review the product before saving.",409));
    return nc(fail("RW_CATALOG_UNAVAILABLE","Product save unavailable.",503));
   }
   return nc(ok(r.data));
