@@ -21,3 +21,12 @@ it("only preselects a single exact active SKU and retains leading zeros",()=>{
   expect(rwStockSearch([item,{...item,id:"2"}],"001234").exact).toBeNull();
   expect(rwStockSearch([{...item,is_active:false}],"001234").exact).toBeNull();
 });
+
+it("returns no products for blank mobile inventory searches and supports scanning afterward",()=>{
+  const products=Array.from({length:958},(_,i)=>({id:String(i),sku:String(i).padStart(6,"0"),name:"Product "+i,is_active:true}));
+  for(const query of [""," ","\t"]) expect(rwStockSearch(products,query)).toEqual({exact:null,items:[]});
+  expect(rwStockSearch(products,"000958").items).toEqual([]);
+  expect(rwStockSearch(products,"000957").exact).toBe(products[957]);
+  expect(rwStockSearch(products,"Product 1").items.length).toBeGreaterThan(0);
+  expect(rwStockSearch(products,"").items).toEqual([]);
+});
