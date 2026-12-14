@@ -24,6 +24,7 @@ import { resolveNativeMobileSaleLines, type NativeSelectionInput } from "@/lib/s
 import { calculateTaxBreakdown, loadPosNotificationSettings, loadTaxSettings } from "@/lib/services/pos-settings-service";
 import { loadReceiptStoreProfile } from "@/lib/services/store-profile-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { collectCatalogRows, sortCatalogRows } from "@/lib/catalog-keyset-pagination";
 
 type PosCreateOrderPayload = {
   native_mobile?: boolean;
@@ -888,7 +889,8 @@ export async function GET(request: Request) {
         .limit(1)
         .maybeSingle(),
       (async () => {
-        const queryProducts = (args: { selectClause: string; filterActive: boolean; orderByCategory: boolean }) => {
+        const queryProducts = async (args: { selectClause: string; filterActive: boolean; orderByCategory: boolean }) => {
+          const result=await collectCatalogRows(async (after,size)=>{
           let query = supabase
             .from("products")
             .select(args.selectClause)
@@ -897,10 +899,11 @@ export async function GET(request: Request) {
           if (args.filterActive) {
             query = query.eq("is_active", true);
           }
-          if (args.orderByCategory) {
-            query = query.order("category", { ascending: true });
-          }
-          return query.order("name", { ascending: true });
+          if(after!==null)query=query.gt("id",after);
+          const page=await query.order("id",{ascending:true}).limit(size);
+          return {data:page.data as unknown as PosProductQueryRow[]|null,error:page.error};
+          });
+          return {...result,data:result.data?sortCatalogRows(result.data,args.orderByCategory):null};
         };
 
         const selectCandidates = [
@@ -948,16 +951,18 @@ export async function GET(request: Request) {
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", auth.branchId!)
         .eq("is_active", true),
-      supabase
-        .from("recipes")
-        .select("product_id,ingredients(name)")
-        .eq("tenant_id", auth.tenantId!)
-        .eq("branch_id", auth.branchId!),
-      supabase
-        .from("recipes")
-        .select("product_id,quantity_per_item,ingredients(quantity_on_hand)")
-        .eq("tenant_id", auth.tenantId!)
-        .eq("branch_id", auth.branchId!),
+      collectCatalogRows(async (after,size)=>{
+        let query=supabase.from("recipes").select("id,product_id,ingredients(name)").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!);
+        if(after!==null)query=query.gt("id",after);
+        const page=await query.order("id",{ascending:true}).limit(size);
+        return {data:page.data as unknown as (RecipeProductRow&{id:string})[]|null,error:page.error};
+      }),
+      collectCatalogRows(async (after,size)=>{
+        let query=supabase.from("recipes").select("id,product_id,quantity_per_item,ingredients(quantity_on_hand)").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!);
+        if(after!==null)query=query.gt("id",after);
+        const page=await query.order("id",{ascending:true}).limit(size);
+        return {data:page.data as unknown as (RecipeStockRow&{id:string})[]|null,error:page.error};
+      }),
       supabase
         .from("branch_inventory_settings")
         .select("allow_negative_stock")

@@ -3,6 +3,7 @@ import "server-only";
 import type { PaymentMethod } from "@pos/shared-types";
 import { getProductSpecialPrice, isProductRecommended } from "@/lib/pos/product-metadata";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import {collectCatalogRows,sortCatalogRows} from "@/lib/catalog-keyset-pagination";
 
 export type SalesMvpCartItemInput = {
   product_id: string;
@@ -43,20 +44,23 @@ export async function resolveBranchProducts(args: {
   branchId: string;
 }): Promise<{ products: SalesMvpProductRow[]; error?: string }> {
   const supabase = getSupabaseServiceClient();
-  const { data, error } = await supabase
-    .from("products")
+  const { data, error } = await collectCatalogRows(async (after,size)=>{
+    let query=supabase.from("products")
     .select("id,name,sku,category,price,is_active,metadata")
     .eq("tenant_id", args.tenantId)
     .eq("branch_id", args.branchId)
     .eq("is_active", true)
-    .order("category", { ascending: true })
-    .order("name", { ascending: true });
+    ;
+    if(after!==null)query=query.gt("id",after);
+    const page=await query.order("id",{ascending:true}).limit(size);
+    return {data:page.data as SalesMvpProductRow[]|null,error:page.error};
+  });
 
   if (error) {
     return { products: [], error: error.message };
   }
 
-  const products = ((data ?? []) as SalesMvpProductRow[]).map((row) => ({
+  const products = sortCatalogRows(data ?? []).map((row) => ({
     ...row,
     price: Number(row.price ?? 0),
     is_active: Boolean(row.is_active),
