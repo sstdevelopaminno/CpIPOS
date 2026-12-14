@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { BestSellersPopupButton } from "@/components/pos-preview/best-sellers-popup-button";
@@ -197,6 +197,7 @@ export function StockProductsTable({
 }: Props) {
   const PAGE_SIZE = retailWholesale ? 25 : 10;
   const router = useRouter();
+  const [refreshingStock, startStockRefresh] = useTransition();
   const [modeFilter, setModeFilter] = useState<"all" | "unit_only" | "ingredients">("all");
   const [currentPage, setCurrentPage] = useState(1);
   const [toolbarTarget, setToolbarTarget] = useState<HTMLElement | null>(null);
@@ -979,7 +980,16 @@ const headerTools = (
       {retailWholesale&&<section aria-label={th?"ค้นหาสินค้าในสาขา":"Search branch products"} className="mb-3 grid items-end gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-[minmax(0,1fr)_minmax(140px,220px)_auto]">
         <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"ค้นหาชื่อสินค้า / SKU / บาร์โค้ด":"Search name / SKU / barcode"}<input type="search" value={productSearchText} onChange={e=>{setProductSearchText(e.target.value);setCurrentPage(1);}} placeholder={rwBatchEnabled?(th?"พิมพ์หรือสแกนบาร์โค้ดสินค้า / เลขชุด...":"Type or scan product / batch barcode..."):(th?"พิมพ์หรือสแกนบาร์โค้ด...":"Type or scan barcode...")} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"/></label>
         <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"หมวดหมู่":"Category"}<select value={productCategoryFilter} onChange={e=>{setProductCategoryFilter(e.target.value);setCurrentPage(1);}} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"><option value="all">{th?"ทุกหมวดหมู่":"All categories"}</option>{productCategoryOptions.map(n=><option key={n} value={n}>{n}</option>)}</select></label>
-        <div className="flex flex-wrap items-center justify-between gap-2"><span aria-live="polite" className="text-xs font-semibold tabular-nums text-slate-600">{filteredProducts.length} / {products.length} {th?"รายการที่โหลด":"loaded products"}</span><button type="button" disabled={!productSearchText&&productCategoryFilter==="all"} onClick={()=>{setProductSearchText("");setProductCategoryFilter("all");setCurrentPage(1);}} className="min-h-11 rounded-lg border border-slate-300 px-3 text-xs font-bold text-slate-700 disabled:opacity-50">{th?"ล้าง":"Clear"}</button></div>
+        <div className="flex flex-wrap items-center justify-between gap-2"><span aria-live="polite" className="text-xs font-semibold tabular-nums text-slate-600">{filteredProducts.length} / {products.length} {th?"รายการที่โหลด":"loaded products"}</span>
+          <button type="button" disabled={refreshingStock || reportBusy} aria-busy={refreshingStock}
+            onClick={() => startStockRefresh(() => router.refresh())}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-60">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={refreshingStock ? "motion-safe:animate-spin" : undefined}>
+              <path d="M21 12a9 9 0 1 1-3-6.7L21 8m0-6v6h-6" />
+            </svg>
+            {refreshingStock ? (th ? "กำลังโหลด…" : "Loading…") : (th ? "รีเฟรช" : "Refresh")}
+          </button>
+          <button type="button" disabled={!productSearchText&&productCategoryFilter==="all"} onClick={()=>{setProductSearchText("");setProductCategoryFilter("all");setCurrentPage(1);}} className="min-h-11 rounded-lg border border-slate-300 px-3 text-xs font-bold text-slate-700 disabled:opacity-50">{th?"ล้าง":"Clear"}</button></div>
       </section>}
       {retailWholesale?<p className="mb-2 text-xs text-slate-500">{th?"— หมายถึงยังไม่มีข้อมูลที่ยืนยันได้ · จำนวนสต๊อกคือจำนวนที่ขายได้ในสาขา · ต้นทุนอ้างอิงใช้ประเมินกำไร แยกจากต้นทุนเฉลี่ยสต๊อก · ราคาออนไลน์/ขายส่งยังไม่เชื่อมระบบคิดเงิน":"— means no verified value · stock is branch sellable quantity · reference cost is separate from inventory average cost · online/wholesale pricing is not connected to checkout yet"}</p>:null}
       {!canManageCatalog ? (
