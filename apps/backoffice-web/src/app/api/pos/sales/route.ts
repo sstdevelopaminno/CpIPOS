@@ -895,7 +895,8 @@ export async function GET(request: Request) {
             .from("products")
             .select(args.selectClause)
             .eq("tenant_id", auth.tenantId!)
-            .eq("branch_id", auth.branchId!);
+            .eq("branch_id", auth.branchId!)
+            .is("deleted_at",null);
           if (args.filterActive) {
             query = query.eq("is_active", true);
           }
@@ -945,12 +946,11 @@ export async function GET(request: Request) {
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", auth.branchId!)
         .eq("is_active", true),
-      supabase
-        .from("product_channel_prices")
-        .select("product_id,channel,app_price")
-        .eq("tenant_id", auth.tenantId!)
-        .eq("branch_id", auth.branchId!)
-        .eq("is_active", true),
+      collectCatalogRows(async (after,size)=>{
+        let query=supabase.from("product_channel_prices").select("id,product_id,channel,app_price").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).eq("is_active",true);
+        if(after!==null)query=query.gt("id",after);
+        return await query.order("id",{ascending:true}).limit(size);
+      }),
       collectCatalogRows(async (after,size)=>{
         let query=supabase.from("recipes").select("id,product_id,ingredients(name)").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!);
         if(after!==null)query=query.gt("id",after);

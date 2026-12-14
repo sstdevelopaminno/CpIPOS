@@ -50,7 +50,7 @@ export async function resolveBranchProducts(args: {
     .eq("tenant_id", args.tenantId)
     .eq("branch_id", args.branchId)
     .eq("is_active", true)
-    ;
+    .is("deleted_at",null);
     if(after!==null)query=query.gt("id",after);
     const page=await query.order("id",{ascending:true}).limit(size);
     return {data:page.data as SalesMvpProductRow[]|null,error:page.error};

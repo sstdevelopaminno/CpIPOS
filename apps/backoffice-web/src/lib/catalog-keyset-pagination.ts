@@ -2,7 +2,9 @@
 // Each page is read independently; this is not a transaction-wide snapshot.
 export async function collectCatalogRows<T extends {id:string},E extends {message:string}>(fetchPage:(after:string|null,size:number)=>PromiseLike<{data:T[]|null;error:E|null}>,size=500):Promise<{data:T[]|null;error:E|{message:string}|null}>{
  const rows:T[]=[];let after:string|null=null;
- for(;;){
+ if(!Number.isSafeInteger(size)||size<1||size>500)return {data:null,error:{message:"Invalid catalog page size"}};
+ // Bound each snapshot to avoid unbounded scans under continuous writes.
+ for(let pages=0;pages<200;pages++){
   const result=await fetchPage(after,size);
   if(result.error)return {data:null,error:result.error};
   const page=result.data??[];
@@ -12,6 +14,7 @@ export async function collectCatalogRows<T extends {id:string},E extends {messag
   }
   if(page.length<size)return {data:rows,error:null};
  }
+ return {data:null,error:{message:"Catalog exceeds safe snapshot limit"}};
 }
 export function sortCatalogRows<T extends {id:string;category?:string|null;name?:string|null}>(rows:T[],category=true){
  const cmp=(a:string|null|undefined,b:string|null|undefined)=>a==null?(b==null?0:1):b==null?-1:a.localeCompare(b);
