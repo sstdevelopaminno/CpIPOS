@@ -2,13 +2,13 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { RwProductPopup } from "./rw-product-popup";
+import { RwProductPopup, type RwCatalogEditorItem } from "./rw-product-popup";
 import { RwMobileBarcodeCamera } from "./rw-mobile-barcode-camera";
 import { RwBranchStockAdjustment, type RwStockChoice } from "./rw-branch-stock-adjustment";
 import { rwStockSearch } from "@/lib/retail-wholesale/stock-toolbar";
 import { normalizeProductSku, isValidProductSku } from "@/lib/product-sku";
 
-type Product = RwStockChoice & {sell_unit?:string|null};
+type Product = RwStockChoice & RwCatalogEditorItem;
 type Props = {
   th:boolean; branchId:string; branchName:string; catalog:boolean; stock:boolean;
   categories:{name:string;productCount:number}[]; units:string[]|null; products:Product[];
@@ -58,6 +58,8 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
         if(event.target instanceof Element && event.target.closest("button") && event.currentTarget.contains(event.target)) setCamera(x=>x+1);
       }}>
         <RwBranchStockAdjustment portrait th={th} enabled={stock&&!refreshing} branchId={branchId} products={products} preferred={selected}/>
+        {selected&&<RwProductPopup key={selected.id} portrait th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories}
+          unitOptions={units} product={selected} buttonLabel={t("แก้ไขข้อมูลสินค้าเดิม","Edit existing product")}/>}
         <RwProductPopup portrait th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories}
           unitOptions={units} initialSku={initialSku} onFindExisting={value=>{change(value);refresh(()=>router.refresh());}} buttonLabel={t("+ เพิ่มสินค้าและถ่ายรูป","+ Add product and photo")}/>
       </div>

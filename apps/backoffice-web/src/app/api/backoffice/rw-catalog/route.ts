@@ -5,6 +5,8 @@ import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 import {getCustomPosStockUiMode} from "@/lib/server/custom-stock-ui-policy";
 import {parseRwCatalogCommand} from "@/lib/retail-wholesale/catalog-command";
 import {ok,fail} from "@/lib/http";
+import {getProductSpecialPrice,isProductRecommended} from "@/lib/pos/product-metadata";
+import {explicitRetailPrice} from "@/lib/retail-wholesale/stock-display";
 import {isSkuConflictCandidate,classifySkuConflict,exactSkuLikePattern} from "@/lib/retail-wholesale/catalog-sku-conflict";
 export const dynamic="force-dynamic";
 const nc=(r:Response)=>{r.headers.set("Cache-Control","private, no-store, max-age=0");return r;};
@@ -27,11 +29,15 @@ export async function POST(req:Request){
    if(isSkuConflictCandidate(r.error)){
     // Verify only after the transactional write rejected the request. The original
     // write is not retried or bypassed. Include archived rows, as the DB guard does.
-    let lookup=db.from("products").select("id,sku,name,is_active,deleted_at").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).ilike("sku",exactSkuLikePattern(c.sku));
+    let lookup=db.from("products").select("id,sku,name,is_active,deleted_at,category,price,sell_unit,updated_at,metadata").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).ilike("sku",exactSkuLikePattern(c.sku));
     if(c.productId)lookup=lookup.neq("id",c.productId);
     const evidence=await lookup.limit(3);
     const conflict=classifySkuConflict(c.sku,c.productId,evidence.data??[],!!evidence.error);
-    return nc(Response.json({data:null,error:{...conflict,message:conflict.code==="RW_DUPLICATE_SKU"?"SKU already exists in this branch.":"SKU conflict not confirmed; product was not saved."}},{status:conflict.code==="RW_CATALOG_UNAVAILABLE"?503:409}));
+    // Return an editable snapshot only for a verified, active conflict in the
+    // authorized branch. The normal edit RPC still checks identity and revision.
+    const matched=conflict.existingProduct?.active?(evidence.data??[]).find(row=>row.id!==c.productId&&row.is_active&&!row.deleted_at&&row.sku===conflict.existingProduct?.sku):null;
+    const editProduct=matched?{id:matched.id,sku:matched.sku,name:matched.name,category:matched.category,price:Number(matched.price),sell_unit:matched.sell_unit,updated_at:matched.updated_at,special_price:getProductSpecialPrice(matched.metadata),is_recommended:isProductRecommended(matched.metadata),rw_online_price:explicitRetailPrice(matched.metadata?.rw_online_price),rw_wholesale_price:explicitRetailPrice(matched.metadata?.rw_wholesale_price)}:null;
+    return nc(Response.json({data:null,error:{...conflict,editProduct,message:conflict.code==="RW_DUPLICATE_SKU"?"SKU already exists in this branch.":"SKU conflict not confirmed; product was not saved."}},{status:conflict.code==="RW_CATALOG_UNAVAILABLE"?503:409}));
    }
    if(code==="RW_DUPLICATE_NAME")return nc(Response.json({data:null,error:{code,message:"Product name already exists in this branch.",submittedSku:c.sku}},{status:409}));
    if(["RW_CATALOG_CONFLICT","RW_MAPPING_REVIEW","RW_BARCODE_HISTORY_REVIEW","RW_OPENING_COST_PENDING"].includes(code))return nc(fail(code,"Reload or review the product before saving.",409));
