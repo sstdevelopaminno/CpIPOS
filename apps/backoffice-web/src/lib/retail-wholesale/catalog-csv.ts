@@ -85,10 +85,22 @@ export function parseCatalogCsvDocument(raw:string,allowOpening=false):{rows:RwB
 }
 export function parseCatalogCsv(raw:string):RwBulkRow[]{return parseCatalogCsvDocument(raw).rows;}
 const esc=(v:string)=>v.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]??c));
+function productBarcodeCell(sku:string):string{
+ let bars="";
+ if(sku.trim()){
+  try{
+   bars=labelBarcode(sku,{...LABEL_PRESETS.roll50,labelWidth:54,labelHeight:14,dpi:300,showName:false,showPrice:false});
+  }catch(error){
+   // Preserve the exact text instead of shrinking or truncating unsupported codes.
+   if(!(error instanceof Error)||!["LABEL_INVALID_SKU","LABEL_BARCODE_TOO_WIDE"].includes(error.message))throw error;
+  }
+ }
+ return '<td class="product-code">'+bars+esc(sku||"—")+'</td>';
+}
 export function catalogPrintHtml(rows:readonly CatalogReportRow[],branch:string,th:boolean,issuedAt:string,batchNo?:string,template=false):string{
  const headers=documentHeaders(th);
  const title=th?"รายการสินค้าและสต๊อก · ค้าปลีก–ค้าส่ง":"Retail & wholesale product inventory";
  const barcode=batchNo?(()=>{if(!RW_BATCH_PATTERN.test(batchNo))throw Error("RW_BATCH_INVALID");return '<div style="float:right;text-align:center">'+labelBarcode(batchNo,{...LABEL_PRESETS.roll50,labelWidth:100,labelHeight:24,dpi:300,showName:false,showPrice:false})+'<strong>'+esc(batchNo)+'</strong></div>';})():"";
- const body=template?Array.from({length:12},(_,i)=>"<tr><td>"+(i+1)+"</td>"+RW_CSV_HEADERS.map(()=>"<td style=\"height:9mm\">&nbsp;</td>").join("")+"</tr>").join(""):rows.map((r,i)=>"<tr><td>"+(i+1)+"</td>"+catalogReportCells(r,th).map(v=>"<td>"+esc(v||"—")+"</td>").join("")+"</tr>").join("");
- return '<!doctype html><html lang="'+(th?"th":"en")+'"><head><meta charset="utf-8"><title>'+title+'</title><style>@page{size:A4 landscape;margin:10mm}*{box-sizing:border-box}body{font-family:Tahoma,Arial,sans-serif;color:#111;margin:0;font-size:10pt}h1{font-size:16pt;margin:0 0 4mm}p{margin:1mm 0}table{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:4mm;font-size:9pt}thead{display:table-header-group}th,td{border:1px solid #999;padding:2mm;overflow-wrap:anywhere;vertical-align:top}th{background:#eee}tr{break-inside:avoid}th:first-child{width:8mm}th:nth-child(2){width:31mm}th:nth-child(3){width:48mm}th:nth-child(4){width:28mm}@media print{button{display:none}}</style></head><body><button id="rw-print" type="button">'+(th?"พิมพ์":"Print")+'</button>'+barcode+'<h1>'+title+'</h1><p>'+esc(branch)+' · '+esc(issuedAt)+' · '+(template?12:rows.length)+' '+(th?"รายการ":"rows")+'</p><p>'+(template?(th?"แบบฟอร์มรายการสินค้าใหม่ · ใช้เลขชุดเดิมเมื่อนำเข้า":"New product entry form · reuse this batch number on import"):(th?"รายงาน ณ เวลาพิมพ์ · ไม่ใช่เอกสารรับสินค้า/ปรับสต๊อก":"Snapshot only · not a stock movement document"))+'</p><table><thead><tr><th>#</th>'+headers.map(h=>"<th>"+esc(h)+"</th>").join("")+'</tr></thead><tbody>'+body+'</tbody></table></body></html>';
+ const body=template?Array.from({length:12},(_,i)=>"<tr><td>"+(i+1)+"</td>"+RW_CSV_HEADERS.map(()=>"<td style=\"height:9mm\">&nbsp;</td>").join("")+"</tr>").join(""):rows.map((r,i)=>"<tr><td>"+(i+1)+"</td>"+catalogReportCells(r,th).map((v,column)=>column===0?productBarcodeCell(v):"<td>"+esc(v||"—")+"</td>").join("")+"</tr>").join("");
+ return '<!doctype html><html lang="'+(th?"th":"en")+'"><head><meta charset="utf-8"><title>'+title+'</title><style>@page{size:A4 landscape;margin:10mm}*{box-sizing:border-box}body{font-family:Tahoma,Arial,sans-serif;color:#111;margin:0;font-size:10pt}h1{font-size:16pt;margin:0 0 4mm}p{margin:1mm 0}table{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:4mm;font-size:9pt}thead{display:table-header-group}th,td{border:1px solid #999;padding:2mm;overflow-wrap:anywhere;vertical-align:top}th{background:#eee}tr{break-inside:avoid}th:first-child{width:8mm}th:nth-child(2){width:31mm}th:nth-child(3){width:48mm}th:nth-child(4){width:28mm}'+(template?"":"table{clear:both}th:nth-child(2){width:56mm}th:nth-child(3){width:44mm}.product-code{text-align:center;padding:1mm;white-space:pre-wrap}.product-code svg{margin-bottom:0.6mm!important}th,td{padding:1.2mm;vertical-align:middle}")+'@media print{button{display:none}}</style></head><body><button id="rw-print" type="button">'+(th?"พิมพ์":"Print")+'</button>'+barcode+'<h1>'+title+'</h1><p>'+esc(branch)+' · '+esc(issuedAt)+' · '+(template?12:rows.length)+' '+(th?"รายการ":"rows")+'</p><p>'+(template?(th?"แบบฟอร์มรายการสินค้าใหม่ · ใช้เลขชุดเดิมเมื่อนำเข้า":"New product entry form · reuse this batch number on import"):(th?"รายงาน ณ เวลาพิมพ์ · ไม่ใช่เอกสารรับสินค้า/ปรับสต๊อก":"Snapshot only · not a stock movement document"))+'</p><table><thead><tr><th>#</th>'+headers.map(h=>"<th>"+esc(h)+"</th>").join("")+'</tr></thead><tbody>'+body+'</tbody></table></body></html>';
 }
