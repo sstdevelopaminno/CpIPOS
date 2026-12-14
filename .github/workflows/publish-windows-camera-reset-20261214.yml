@@ -1,0 +1,63 @@
+name: Publish approved Windows Web POS camera reset
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: windows-camera-reset-20261214
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.repository == 'sstdevelopaminno/CpIPOS'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      TAG: windows-webpos-v0.2.6-camera-reset
+      SOURCE_RUN: "49275719353"
+      SOURCE_SHA: 3157011fc9a230f4769a9f9535c82d67d915c89e
+      ARTIFACT_ID: "16745155989"
+      ARCHIVE_SHA: 7c425c152b66b6c1d7c4818fd5079730d9804012418c8e7f369574eacfe12326
+      ASSET: CpIPOS-WindowsWebPOS-Setup.exe
+      MAIN_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify approved candidate and publish exact installer once
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$MAIN_SHA"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; no assets will be replaced."
+            exit 0
+          fi
+          git fetch --no-tags origin "$SOURCE_SHA"
+          git diff --exit-code "$SOURCE_SHA" "$MAIN_SHA" -- apps/windows-runtime-native
+          test "$(git hash-object apps/windows-runtime-native/Cpipos.WindowsRuntime/MainForm.cs)" = "1e3ec106fb59cc94e5898d8c2893aaf50739cb6d"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '.head_sha')" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '.conclusion')" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq '.workflow_run.id')" = "$SOURCE_RUN"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq '.digest')" = "sha256:$ARCHIVE_SHA"
+          tmp="$(mktemp -d)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$tmp/artifact.zip"
+          echo "$ARCHIVE_SHA  $tmp/artifact.zip" | sha256sum --check
+          unzip -p "$tmp/artifact.zip" "$ASSET" > "$tmp/$ASSET"
+          test "$(stat -c%s "$tmp/$ASSET")" -gt 1000000
+          file "$tmp/$ASSET" | grep -E 'PE32\+? executable|MS Windows'
+          (cd "$tmp" && sha256sum "$ASSET" > SHA256SUMS.txt)
+          gh release create "$TAG" "$tmp/$ASSET" "$tmp/SHA256SUMS.txt" \
+            --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --latest=false \
+            --title "CpIPOS Windows Web POS 0.2.6 — Camera Permission Reset" \
+            --notes "Owner-approved release of tested WebView2 Web POS candidate. Adds camera-only reset; retains existing profile and printing settings. Source $SOURCE_SHA, Windows build $SOURCE_RUN, verified main CI $MAIN_SHA. Owner-reported physical acceptance; Authenticode signing not independently verified. Separate from CpIPOS Desktop 0.3.3; no existing release assets replaced."
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets,isPrerelease
