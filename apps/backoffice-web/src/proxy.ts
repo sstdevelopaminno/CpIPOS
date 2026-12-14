@@ -26,7 +26,10 @@ function isSameOriginPosPreviewRequest(request: NextRequest) {
 
   try {
     const refererUrl = new URL(referer);
-    return refererUrl.origin === request.nextUrl.origin && refererUrl.pathname.startsWith("/preview/pos");
+    const mobileCategory = refererUrl.pathname === "/mobile/stock" &&
+      request.method === "POST" && request.nextUrl.pathname === "/api/backoffice/catalog";
+    return refererUrl.origin === request.nextUrl.origin &&
+      (refererUrl.pathname.startsWith("/preview/pos") || mobileCategory);
   } catch {
     return false;
   }
