@@ -7,15 +7,18 @@ import {useRouter} from "next/navigation";
 import {isValidProductSku,normalizeProductSku,type ProductSkuMode} from "@/lib/product-sku";
 import {RwMobileBarcodeCamera} from "@/components/pos-preview/rw-mobile-barcode-camera";
 import {parseRwCatalogCommand} from "@/lib/retail-wholesale/catalog-command";
-type Item={sell_unit?:string|null;id:string;sku:string|null;name:string;category:string|null;price:number;updated_at?:string;special_price?:number|null;rw_online_price?:number|null;rw_wholesale_price?:number|null;rw_cost?:number|null;stock_on_hand_units?:number|null;is_recommended?:boolean;rw_thumbnail?:string|null};
-type Props={portrait?:boolean;initialSku?:string;unitOptions?:string[]|null;th:boolean;branchId:string;categories:{name:string;productCount:number}[];product?:Item;disabled?:boolean;enabled:boolean;buttonLabel?:string;onFindExisting?:(sku:string)=>void};
+export type RwCatalogEditorItem={sell_unit?:string|null;id:string;sku:string|null;name:string;category:string|null;price:number;updated_at?:string;special_price?:number|null;rw_online_price?:number|null;rw_wholesale_price?:number|null;rw_cost?:number|null;stock_on_hand_units?:number|null;is_recommended?:boolean;rw_thumbnail?:string|null};
+type Props={portrait?:boolean;initialSku?:string;unitOptions?:string[]|null;th:boolean;branchId:string;categories:{name:string;productCount:number}[];product?:RwCatalogEditorItem;disabled?:boolean;enabled:boolean;buttonLabel?:string;onFindExisting?:(sku:string)=>void};
 const field="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900";
-export function RwProductPopup({portrait=false,initialSku="",th,branchId,categories,unitOptions=null,product,disabled=false,enabled,buttonLabel,onFindExisting}:Props){
+export function RwProductPopup({portrait=false,initialSku="",th,branchId,categories,unitOptions=null,product:initialProduct,disabled=false,enabled,buttonLabel,onFindExisting}:Props){
  const router=useRouter(),t=(a:string,b:string)=>th?a:b;
  const dialogId=useId(),formRef=useRef<HTMLFormElement|null>(null),triggerRef=useRef<HTMLButtonElement|null>(null);
  const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const [sellUnit,setSellUnit]=useState("ชิ้น");
  const [conflictSku,setConflictSku]=useState("");
+ const [recoveredProduct,setRecoveredProduct]=useState<RwCatalogEditorItem|null>(null);
+ const [conflictProduct,setConflictProduct]=useState<RwCatalogEditorItem|null>(null);
+ const product=recoveredProduct??initialProduct;
  const [skuEdit,setSkuEdit]=useState(false);
  const skuInput=useRef<HTMLInputElement>(null);
  const barcodeEditable=!product||skuEdit;
@@ -51,8 +54,18 @@ export function RwProductPopup({portrait=false,initialSku="",th,branchId,categor
   const r=await fetch("/api/pos/product-media/"+encodeURIComponent(id),{method:"POST",credentials:"include",body:productImageFormData(branchId,optimized)});
   const j=await r.json();if(!r.ok||j.error||!j.data?.asset)throw Error(j.error?.message??t("อัปโหลดรูปไม่สำเร็จ","Image upload failed."));
  }
- const reset=()=>{setConflictSku("");setSkuEdit(false);setAddedCategories([]);setAddingCategory(false);setNewCategory("");setImage(null);setSavedId(null);setName(product?.name??"");setSellUnit(product?.sell_unit?.trim()||"ชิ้น");setCategory(product?.category??"");setSku(product?.sku??initialSku);setMode(product||portrait?"manual":"auto");setStore(String(product?.price??0));setOnline(String(product?.rw_online_price??""));setSpecial(String(product?.special_price??""));setWholesale(String(product?.rw_wholesale_price??""));setRecommended(product?.is_recommended===true);setError("");setOpen(true);};
- async function save(e:React.FormEvent){e.preventDefault();if(running.current||imageRunning.current||categoryRunning.current||addingCategory||!enabled||disabled)return;running.current=true;setBusy(true);setError("");setConflictSku("");
+ function loadFields(item?:RwCatalogEditorItem){
+  setConflictSku("");setConflictProduct(null);setSkuEdit(false);setAddedCategories([]);setAddingCategory(false);setNewCategory("");setImage(null);setSavedId(null);setName(item?.name??"");setSellUnit(item?.sell_unit?.trim()||"ชิ้น");setCategory(item?.category??"");setSku(item?.sku??initialSku);setMode(item||portrait?"manual":"auto");setStore(String(item?.price??0));setOnline(String(item?.rw_online_price??""));setSpecial(String(item?.special_price??""));setWholesale(String(item?.rw_wholesale_price??""));setRecommended(item?.is_recommended===true);setError("");setOpen(true);
+ }
+ const reset=()=>{setRecoveredProduct(null);loadFields(initialProduct);};
+ function openExistingEditor(){
+  if(!conflictProduct||product||busy||categoryBusy||imageBusy||running.current||categoryRunning.current||imageRunning.current||!enabled||disabled)return;
+  // Explicit operator choice: replace the unsaved create draft with stored data,
+  // not an upsert. Never overwrite existing product or stock automatically.
+  const item=conflictProduct;setRecoveredProduct(item);loadFields(item);
+ }
+
+ async function save(e:React.FormEvent){e.preventDefault();if(running.current||imageRunning.current||categoryRunning.current||addingCategory||!enabled||disabled)return;running.current=true;setBusy(true);setError("");setConflictSku("");setConflictProduct(null);
  let id=savedId;
  let evidence="";
  try{
@@ -65,7 +78,11 @@ export function RwProductPopup({portrait=false,initialSku="",th,branchId,categor
     const existing=j.error?.existingProduct;
     if(j.error?.code==="RW_DUPLICATE_SKU"&&typeof existing?.sku==="string"&&typeof existing?.name==="string"){
      evidence+=(evidence?" · ":"")+t("สินค้าเดิม: ","Existing product: ")+existing.name+" ("+existing.sku+")"+(existing.active===false?t(" · ไม่เปิดใช้งาน/เก็บถาวร"," · inactive/archived"):"");
-     if(existing.active===true&&!product)setConflictSku(existing.sku);
+     if(existing.active===true&&!product){
+      setConflictSku(existing.sku);
+      const item=j.error?.editProduct;
+      if(item&&typeof item.id==="string"&&typeof item.updated_at==="string"&&typeof item.name==="string"&&item.sku===existing.sku&&Number.isFinite(item.price))setConflictProduct(item as RwCatalogEditorItem);
+     }
     }
     throw Error(j.error?.code??"RW_CATALOG_UNAVAILABLE");
    }
@@ -77,7 +94,7 @@ export function RwProductPopup({portrait=false,initialSku="",th,branchId,categor
  finally{setBusy(false);running.current=false;}}
  function close(){if(running.current||categoryRunning.current||imageRunning.current||busy||categoryBusy||imageBusy)return;setOpen(false);if(savedId)router.refresh();}
 
- return <><button data-rw-key={product?undefined:"E"} aria-keyshortcuts={product?undefined:"E"} ref={triggerRef} type="button" disabled={disabled||!enabled} onClick={reset} className={product?"min-h-8 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-900 disabled:opacity-50":"min-h-10 rounded-xl bg-blue-700 px-4 text-sm font-bold text-white disabled:opacity-50"} style={product?undefined:{color:"#fff",backgroundColor:"#1d4ed8"}}>{buttonLabel??(product?t("แก้ไข","Edit"):t("เพิ่มสินค้า","Add product"))}{!product&&!portrait&&<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">E</kbd>}</button>
+ return <><button data-rw-key={initialProduct?undefined:"E"} aria-keyshortcuts={initialProduct?undefined:"E"} ref={triggerRef} type="button" disabled={disabled||!enabled} onClick={reset} className={initialProduct?"min-h-8 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-900 disabled:opacity-50":"min-h-10 rounded-xl bg-blue-700 px-4 text-sm font-bold text-white disabled:opacity-50"} style={initialProduct?undefined:{color:"#fff",backgroundColor:"#1d4ed8"}}>{buttonLabel??(initialProduct?t("แก้ไข","Edit"):t("เพิ่มสินค้า","Add product"))}{!initialProduct&&!portrait&&<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">E</kbd>}</button>
  {open&&createPortal(<div role="presentation" className="fixed inset-0 z-[180] grid place-items-center bg-slate-900/50 p-2 sm:p-4"><form ref={formRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={dialogId} onSubmit={save} className="flex max-h-[94dvh] w-full min-w-0 max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl text-slate-900">
  <div className="flex shrink-0 justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5"><div><h3 id={dialogId} className="text-lg font-extrabold sm:text-xl">{product?t("แก้ไขสินค้า · ค้าปลีก–ค้าส่ง","Edit retail & wholesale product"):t("เพิ่มสินค้า · ค้าปลีก–ค้าส่ง","Add retail & wholesale product")}</h3><p className="text-sm text-slate-600">{t("สต๊อกแยกตาม SKU โดยไม่ต้องกำหนดสูตรวัตถุดิบ","Stock per SKU, no ingredient recipe setup")}</p></div><button data-rw-close type="button" disabled={busy||categoryBusy||imageBusy} onClick={close} className="h-10 shrink-0 rounded-lg border px-3 text-sm">{t("ปิด","Close")}</button></div>
  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5"><div className="grid gap-4 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2 sm:p-4 lg:grid-cols-3">
@@ -111,6 +128,6 @@ export function RwProductPopup({portrait=false,initialSku="",th,branchId,categor
  {imageBusy?<p role="status" className="text-xs">{t("กำลังปรับขนาดรูป","Optimizing image")}</p>:image?<p className="text-xs text-slate-600">{image.displayWidth} × {image.displayHeight} px · {Math.ceil((image.display.size+image.thumbnail.size)/1024)} KB {t("รวมรูปย่อ","including thumbnail")}</p>:<p className="text-xs text-slate-600">{t("JPG / PNG / WebP ไม่เกิน 20 MB · ระบบปรับขนาดและบีบอัดอัตโนมัติ","JPG / PNG / WebP up to 20 MB · Automatically resized and compressed")}</p>}
  {image&&<button type="button" disabled={busy||imageBusy} onClick={()=>setImage(null)} className="text-xs font-semibold text-red-700">{t("นำรูปที่เลือกออก","Clear selected image")}</button>}</div></div></div>
  </div><p className="mt-3 text-xs text-slate-600">{t("สต๊อกและต้นทุนเปลี่ยนจากการรับเข้า/ปรับยอดที่ตรวจสอบได้เท่านั้น ไม่แก้ยอดผ่านฟอร์มสินค้า · ราคาออนไลน์และขายส่งยังไม่เชื่อมระบบคิดเงิน","Stock and cost change only through verified receipts/adjustments, not catalogue edits. Online and wholesale prices are not yet connected to checkout.")}</p>
- </div><div className="shrink-0 border-t border-slate-200 bg-white px-3 py-3 sm:px-5">{error&&<div role="alert" className="mb-2 rounded bg-red-50 p-2 text-sm text-red-800 break-words">{error}{conflictSku&&onFindExisting&&<button type="button" disabled={busy} onClick={()=>{close();onFindExisting(conflictSku);}} className="mt-2 block min-h-10 rounded border border-blue-300 bg-white px-3 font-bold text-blue-800">{t("ค้นหาสินค้าเดิม","Find existing product")}</button>}</div>}
+ </div><div className="shrink-0 border-t border-slate-200 bg-white px-3 py-3 sm:px-5">{error&&<div role="alert" className="mb-2 rounded bg-red-50 p-2 text-sm text-red-800 break-words">{error}{conflictProduct&&!product&&<button type="button" disabled={busy||categoryBusy||imageBusy} onClick={openExistingEditor} className="mt-2 block min-h-11 rounded-lg bg-blue-700 px-3 font-bold text-white">{t("เปิดแก้ไขสินค้าเดิม (ใช้ข้อมูลที่บันทึกไว้)","Edit existing product (load saved values)")}</button>}{conflictSku&&!conflictProduct&&onFindExisting&&<button type="button" disabled={busy} onClick={()=>{close();onFindExisting(conflictSku);}} className="mt-2 block min-h-10 rounded border border-blue-300 bg-white px-3 font-bold text-blue-800">{t("ค้นหาสินค้าเดิม","Find existing product")}</button>}</div>}
  <div className="flex justify-end gap-2"><button type="button" disabled={busy||categoryBusy||imageBusy} onClick={close} className="rounded-lg border px-4 py-2 text-sm">{t("ยกเลิก","Cancel")}</button><button type="submit" disabled={busy||categoryBusy||imageBusy||addingCategory||!enabled||disabled} title={!enabled?t("ยังไม่ได้เปิดสิทธิ์บันทึกสินค้า","Product saving is not enabled"):undefined} className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{busy?t("กำลังบันทึก","Saving"):savedId?t("บันทึกรูปอีกครั้ง","Retry image upload"):t("บันทึกสินค้า","Save product")}</button></div></div></form></div>,document.body)}</>;
 }

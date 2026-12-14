@@ -643,8 +643,8 @@ export default async function PosStockPage({
     }
     return <MobileStock key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName}
       catalog={rwCatalogEnabled} stock={rwBranchStockEnabled} categories={categoryList} units={rwUnitOptions}
-      products={productsForTable.map(({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost})=>
-        ({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost}))}/>;
+      products={productsForTable.map(({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost,category,price,updated_at,special_price,rw_online_price,rw_wholesale_price,is_recommended,rw_thumbnail})=>
+        ({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost,category,price,updated_at,special_price,rw_online_price,rw_wholesale_price,is_recommended,rw_thumbnail}))}/>;
   }
 
   if(mobileCount){
