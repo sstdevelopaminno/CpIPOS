@@ -13,6 +13,13 @@ internal sealed class MainForm : Form
     private readonly RuntimeOptions _options;
     private readonly LocalPrintBridge _bridge;
     private readonly WebView2 _webView;
+    private const string CameraPermissionOrigin = "https://pos.cuttingpointinnovation.com";
+    private readonly ToolStripMenuItem _resetCameraPermission = new()
+    {
+        Text = "รีเซ็ตสิทธิ์กล้อง",
+        ToolTipText = "Reset Camera Permission",
+        Enabled = false
+    };
     private bool _isFullscreen;
     private bool _initializing;
     private bool _coreWebView2Configured;
@@ -52,6 +59,14 @@ internal sealed class MainForm : Form
         };
 
         Controls.Add(_webView);
+
+        // Native control, not a web message: only a local operator can request reset.
+        var cameraMenu = new MenuStrip { Dock = DockStyle.Top, ShowItemToolTips = true };
+        cameraMenu.Items.Add(_resetCameraPermission);
+        _resetCameraPermission.Click += async (_, _) => await ResetCameraPermissionAsync();
+        MainMenuStrip = cameraMenu;
+        Controls.Add(cameraMenu);
+        cameraMenu.BringToFront();
 
         if (_options.Fullscreen)
         {
@@ -195,7 +210,50 @@ internal sealed class MainForm : Form
         };
 
         await _webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(BuildRuntimeBootstrapScript());
+        _resetCameraPermission.Enabled = true;
         NavigateToApp();
+    }
+
+    private async Task ResetCameraPermissionAsync()
+    {
+        var core = _webView.CoreWebView2;
+        if (core == null || !_resetCameraPermission.Enabled) return;
+
+        // Fixed production origin only. Never grant camera, alter other permissions,
+        // clear browsing data, or accept a target supplied by web content.
+        if (!Uri.TryCreate(core.Source, UriKind.Absolute, out var current) ||
+            !string.Equals(current.GetLeftPart(UriPartial.Authority), CameraPermissionOrigin,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this, "กรุณาเปิดหน้าระบบ CpiPOS ก่อนรีเซ็ตสิทธิ์กล้อง",
+                "CpIPOS", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        if (MessageBox.Show(this,
+            "รีเซ็ตเฉพาะสิทธิ์กล้องของ CpiPOS เพื่อให้ระบบถามอนุญาตใหม่หรือไม่?\n\nข้อมูลเข้าสู่ระบบและการตั้งค่าเครื่องพิมพ์จะไม่ถูกลบ",
+            "Reset Camera Permission", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+        _resetCameraPermission.Enabled = false;
+        try
+        {
+            await core.Profile.SetPermissionStateAsync(CoreWebView2PermissionKind.Camera,
+                CameraPermissionOrigin, CoreWebView2PermissionState.Default);
+            MessageBox.Show(this,
+                "รีเซ็ตสิทธิ์กล้องแล้ว กรุณากดสแกนบาร์โค้ดด้วยกล้องอีกครั้ง แล้วเลือกอนุญาต\n\nหากยังไม่ได้ ให้ตรวจสิทธิ์กล้องใน Windows",
+                "CpIPOS", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception)
+        {
+            MessageBox.Show(this,
+                "รีเซ็ตสิทธิ์กล้องไม่สำเร็จ กรุณาตรวจสอบหรืออัปเดต Microsoft Edge WebView2 Runtime แล้วลองอีกครั้ง",
+                "CpIPOS", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (!IsDisposed) _resetCameraPermission.Enabled = true;
+        }
     }
 
     private bool IsCashierOrigin(string? source)

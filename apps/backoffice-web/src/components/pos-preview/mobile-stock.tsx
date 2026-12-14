@@ -24,7 +24,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
   const [camera,setCamera] = useState(0);
   const matches = rwStockSearch(products,query);
   const selected = products.find(p=>p.id===picked) ?? matches.exact;
-  const items = selected ? [selected] : query.trim() ? matches.items : products.slice(0,20);
+  const items = selected ? [selected] : matches.items;
   const initialSku = !selected && !matches.items.length && isValidProductSku(scan) ? scan : "";
   function change(value:string,scanned=false) {
     setQuery(value);
@@ -53,7 +53,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
         <span className="break-all text-sm">{selected.sku}</span>
         <p className="mt-1 font-bold">{t("คงเหลือ","On hand")} {selected.stock_on_hand_units??"—"} {selected.sell_unit}</p>
       </div>}
-      {!items.length&&<p role="status" className="text-sm text-amber-800">{t("ไม่พบสินค้าในสาขานี้","No product in this branch")}</p>}
+      {query.trim()&&!items.length&&<p role="status" className="text-sm text-amber-800">{t("ไม่พบสินค้าในสาขานี้","No product in this branch")}</p>}
       <div className="grid gap-2" onClickCapture={event=>{
         if(event.target instanceof Element && event.target.closest("button") && event.currentTarget.contains(event.target)) setCamera(x=>x+1);
       }}>
@@ -63,8 +63,8 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
       </div>
       {(!stock||!catalog)&&<p className="text-xs text-slate-600">{t("บางคำสั่งยังไม่เปิดสำหรับสาขานี้","Some actions are disabled for this branch.")}</p>}
     </section>
-    {!selected&&items.length>0&&<section>
-      <h2 className="mb-2 text-sm font-bold text-slate-600">{query?t("ผลการค้นหา","Matches"):t("เลือกสินค้า หรือค้นหาเพื่อดูรายการอื่น","Select an item or search for more")}</h2>
+    {!selected&&query.trim()&&items.length>0&&<section>
+      <h2 className="mb-2 text-sm font-bold text-slate-600">{t("ผลการค้นหา","Matches")}</h2>
       <div className="divide-y rounded-2xl border bg-white">
         {items.map(p=><button type="button" key={p.id} onClick={event=>{event.currentTarget.closest("main")?.scrollIntoView({block:"start"});setPicked(p.id);setCamera(x=>x+1);}}
           className="flex min-h-16 w-full items-center justify-between gap-3 p-3 text-left">
