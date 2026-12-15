@@ -17,10 +17,14 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-export default async function PhoneStockPage() {
+export default async function PhoneStockPage({searchParams}: {searchParams: Promise<Record<string,string|string[]|undefined>>}) {
+  const requestedBranch=(await searchParams).branch_id;
+  if(requestedBranch!==undefined && (typeof requestedBranch!=="string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedBranch))) {
+    return <main className="p-6" role="alert">QR Code สาขาไม่ถูกต้อง</main>;
+  }
   const scope = await requirePosSession().catch((error: unknown) => {
     if (error instanceof PosGuardError && error.status === 401) {
-      redirect("/login/store?from=pos-session&stock=mobile");
+      redirect("/login/store?from=pos-session&stock=mobile"+(requestedBranch?"&branch_id="+encodeURIComponent(requestedBranch):""));
     }
     if (error instanceof PosGuardError && error.status === 403) return null;
     throw error;
@@ -30,15 +34,18 @@ export default async function PhoneStockPage() {
       !(await isStockWebAppTenantEnabled(scope.session.tenant_id))) {
     return <main className="p-6" role="alert">บัญชีหรือสาขานี้ไม่มีสิทธิ์จัดการสต๊อกมือถือ</main>;
   }
+  if(requestedBranch && requestedBranch!==scope.session.branch_id) {
+    return <main className="space-y-3 p-6" role="alert"><p>สาขาที่เข้าสู่ระบบไม่ตรงกับ QR Code กรุณาเข้าสู่ระบบสาขาที่ระบุใน QR ใหม่</p><a className="underline" href={"/login/store?from=pos-session&stock=mobile&branch_id="+encodeURIComponent(requestedBranch)}>เข้าสู่ระบบใหม่</a></main>;
+  }
   const policy = await loadPosRuntimeDevicePolicyForSession(scope.session);
   if (policy.block_sales) return <main className="p-6" role="alert">อุปกรณ์นี้ถูกระงับการใช้งาน</main>;
   const lifecycle = await loadPosSubscriptionLifecycleGuard(scope.session.tenant_id);
   // Use the same menu, inventory permission, package and release checks as the POS.
   // Never accept a branch, tenant or role from an incoming link.
-  const searchParams = Promise.resolve({view:"phone-stock",branch_id:scope.session.branch_id});
+  const stockParams = Promise.resolve({view:"phone-stock",branch_id:scope.session.branch_id});
   return <div className="fixed inset-0 overflow-y-auto overscroll-contain bg-slate-50 text-slate-900">
     <PosDeviceHeartbeatSender/>
     <PosSubscriptionLifecycleGuard initial={lifecycle}/>
-    <PosStockPage searchParams={searchParams}/>
+    <PosStockPage searchParams={stockParams}/>
   </div>;
 }
