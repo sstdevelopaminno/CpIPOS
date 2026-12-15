@@ -31,7 +31,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
     setScan(scanned ? normalizeProductSku(value) : "");
     setPicked("");
   }
-  return <main className="mx-auto max-w-md space-y-4 px-4 pt-5 pb-[calc(2rem+env(safe-area-inset-bottom))]">
+  return <main className="mx-auto w-full min-w-0 max-w-2xl space-y-4 px-4 pt-5 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:px-6">
     <header className="flex items-center justify-between gap-3">
       <div className="min-w-0">
         <p className="truncate text-sm font-semibold text-teal-800">{branchName} · {products.length.toLocaleString()} {t("รายการ","items")}</p>
@@ -40,7 +40,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
       <button type="button" disabled={refreshing} className="min-h-11 shrink-0 rounded-xl border bg-white px-3 text-sm font-bold text-blue-700"
         onClick={()=>refresh(()=>router.refresh())}>{refreshing?"…":t("รีเฟรช","Refresh")}</button>
     </header>
-    <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+    <section className="min-w-0 space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
       <div className="flex gap-2">
         <input type="search" autoComplete="off" value={query} onChange={e=>change(e.target.value)}
           placeholder={t("ชื่อสินค้า หรือบาร์โค้ด","Name or barcode")} aria-label={t("ค้นหาสินค้า","Search products")}
@@ -54,7 +54,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
         <p className="mt-1 font-bold">{t("คงเหลือ","On hand")} {selected.stock_on_hand_units??"—"} {selected.sell_unit}</p>
       </div>}
       {query.trim()&&!items.length&&<p role="status" className="text-sm text-amber-800">{t("ไม่พบสินค้าในสาขานี้","No product in this branch")}</p>}
-      <div className="grid gap-2" onClickCapture={event=>{
+      <div className="grid min-w-0 gap-2 sm:grid-cols-2" onClickCapture={event=>{
         if(event.target instanceof Element && event.target.closest("button") && event.currentTarget.contains(event.target)) setCamera(x=>x+1);
       }}>
         <RwBranchStockAdjustment portrait th={th} enabled={stock&&!refreshing} branchId={branchId} products={products} preferred={selected}/>
