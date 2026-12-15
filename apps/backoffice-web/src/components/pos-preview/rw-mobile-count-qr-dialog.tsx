@@ -6,7 +6,7 @@ export function RwMobileCountQrDialog({th,branchName,unavailableReason,qrImage,u
  const ref=useRef<HTMLDialogElement>(null);
  const trigger=useRef<HTMLButtonElement>(null);
  const titleId=useId();
- const label=phoneStock?(th?"QR เปิดหน้าสินค้า / สต๊อกมือถือ":"Scan QR to open mobile inventory"):(th?"สแกน QR จัดการสต๊อกผ่านมือถือ":"Mobile stock management QR");
+ const label=phoneStock?(th?"QR Code · CpiPOS Stock Web App":"QR Code · CpiPOS Stock Web App"):(th?"สแกน QR จัดการสต๊อกผ่านมือถือ":"Mobile stock management QR");
  const ready=!unavailableReason&&!!qrImage&&!!url;
  return <>
  <button ref={trigger} type="button" aria-haspopup="dialog" onClick={()=>{if(ref.current&&!ref.current.open)ref.current.showModal();}} className={`inline-flex min-h-10 max-w-full items-center justify-center gap-2 rounded-xl border bg-white px-3 py-2 text-sm font-bold ${phoneStock?"border-teal-600 text-teal-800 hover:bg-teal-50":"border-blue-300 text-blue-800 hover:bg-blue-50"}`}>
