@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { PosGuardError, requirePosSession } from "@/lib/pos-session-guard";
 import { loadPosRuntimeDevicePolicyForSession } from "@/lib/pos-device-status";
@@ -6,6 +7,13 @@ import { PosDeviceHeartbeatSender } from "@/components/pos/pos-device-heartbeat-
 import { PosSubscriptionLifecycleGuard } from "@/components/pos-preview/pos-subscription-lifecycle-guard";
 import { loadPosSubscriptionLifecycleGuard } from "@/lib/services/pos-subscription-lifecycle-guard-service";
 import PosStockPage from "@/app/preview/pos/stock/page";
+
+export const metadata: Metadata = {
+  title: "CpiPOS Stock",
+  description: "CpiPOS inventory and stock management",
+  manifest: "/mobile/stock/app-manifest",
+  appleWebApp: { capable: true, title: "CpiPOS Stock", statusBarStyle: "default" },
+};
 
 export const dynamic = "force-dynamic";
 
