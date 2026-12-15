@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import Image from "next/image";
 import { RwProductPopup, type RwCatalogEditorItem } from "./rw-product-popup";
 import { RwMobileBarcodeCamera } from "./rw-mobile-barcode-camera";
 import { RwBranchStockAdjustment, type RwStockChoice } from "./rw-branch-stock-adjustment";
@@ -32,10 +33,14 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
     setPicked("");
   }
   return <main className="mx-auto w-full min-w-0 max-w-2xl space-y-4 px-4 pt-5 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:px-6">
-    <header className="flex items-center justify-between gap-3">
+    <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#0f2a4a] p-4 text-white">
+      <div className="flex min-w-0 items-center gap-3">
+        <Image src="/icons/cpipos-browser-icon.png" alt="CpiPOS" width={48} height={48} className="shrink-0 rounded-xl bg-white" />
       <div className="min-w-0">
-        <p className="truncate text-sm font-semibold text-teal-800">{branchName} · {products.length.toLocaleString()} {t("รายการ","items")}</p>
-        <h1 className="text-2xl font-bold">{t("สินค้าและสต๊อก","Inventory")}</h1>
+        <p className="truncate text-sm font-semibold text-teal-100">{branchName} · {products.length.toLocaleString()} {t("รายการ","items")}</p>
+        <p className="text-xs font-bold tracking-wide text-blue-100">CpiPOS STOCK</p>
+        <h1 className="text-xl font-bold">{t("สินค้าและสต๊อก","Inventory")}</h1>
+      </div>
       </div>
       <button type="button" disabled={refreshing} className="min-h-11 shrink-0 rounded-xl border bg-white px-3 text-sm font-bold text-blue-700"
         onClick={()=>refresh(()=>router.refresh())}>{refreshing?"…":t("รีเฟรช","Refresh")}</button>
@@ -63,6 +68,8 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
         <RwProductPopup portrait th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories}
           unitOptions={units} initialSku={initialSku} onFindExisting={value=>{change(value);refresh(()=>router.refresh());}} buttonLabel={t("+ เพิ่มสินค้าและถ่ายรูป","+ Add product and photo")}/>
       </div>
+      {selected&&stock&&<p className="rounded-lg bg-teal-50 p-3 text-sm text-teal-950">{t("กรอกจำนวนผิด? เลือกเพิ่ม/ตัดสต๊อกเพื่อบันทึกส่วนต่างจากยอดจริง โดยไม่ลบประวัติเดิม","Wrong quantity? Use Adjust stock to record the difference without deleting history.")}</p>}
+      {!query.trim()&&<p className="py-3 text-center text-sm text-slate-600">{t("สแกนหรือค้นหาสินค้าเพื่อแก้ไขข้อมูลและยอดสต๊อก","Scan or search to edit product details and stock.")}</p>}
       {(!stock||!catalog)&&<p className="text-xs text-slate-600">{t("บางคำสั่งยังไม่เปิดสำหรับสาขานี้","Some actions are disabled for this branch.")}</p>}
     </section>
     {!selected&&query.trim()&&items.length>0&&<section>
