@@ -181,5 +181,26 @@ begin
  if (select count(*) from public.stock_movements where tenant_id=t and ref_id=tr and movement_type='rw_transfer_receipt' and quantity_delta=1)<>1 then raise exception 'RW_IMMUTABLE_MOVEMENT_LOST';end if;
  if (public.rw_live_inventory_reconcile_v1(t,b,a)->>'status')<>'WAREHOUSE_LEDGER_MATCHED' or (public.rw_live_inventory_reconcile_v1(t,b,a)->>'warehouse_minor')<>'125' or (public.rw_live_inventory_reconcile_v1(t,b,a)->>'in_transit_minor')<>'0' or (public.rw_live_inventory_reconcile_v1(t,b,a)->>'gl_verified')<>'false' then raise exception 'RW_RECONCILE_MISMATCH';end if;
 end $test$;
+-- Separate transfer after original assertions: partial receipt, over-receipt and replay.
+do $partial$
+declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';a uuid:='00000000-0000-0000-0000-000000000031';m uuid:='00000000-0000-0000-0000-000000000955';w uuid:='00000000-0000-0000-0000-000000000951';s uuid:='00000000-0000-0000-0000-000000000953';p uuid:='00000000-0000-0000-0000-000000000970';l uuid;tr uuid;r jsonb;first_req uuid:='00000000-0000-0000-0000-000000000975';last_req uuid:='00000000-0000-0000-0000-000000000976';before_qty numeric;ing uuid;
+begin
+ perform public.rw_live_create_po_v1(t,b,m,p,'PO-PARTIAL',s,w,'[{"sku":"A","quantity":2,"unit_net_minor":125}]');
+ perform public.rw_live_approve_po_v1(t,b,a,p);
+ select id into strict l from public.rw_purchase_order_lines where tenant_id=t and order_id=p;
+ perform public.rw_live_receive_po_v1(t,b,a,p,l,'00000000-0000-0000-0000-000000000971',2,'SYNTHETIC PARTIAL GR');
+ tr:=(public.rw_live_create_transfer_v1(t,w,b,m,'00000000-0000-0000-0000-000000000972','[{"sku":"A","quantity":2}]')->>'transfer_id')::uuid;
+ perform public.rw_live_approve_transfer_v1(t,b,a,tr,'00000000-0000-0000-0000-000000000973');
+ perform public.rw_live_dispatch_v1(t,b,tr,a,'00000000-0000-0000-0000-000000000974');
+ select destination_ingredient_id into strict ing from public.rw_warehouse_transfer_lines where tenant_id=t and transfer_id=tr;
+ select quantity_on_hand into before_qty from public.ingredients where id=ing;
+ r:=public.rw_live_branch_receive_v1(t,b,tr,m,first_req,'A',1);
+ if r->>'status'<>'partially_received' or public.rw_live_branch_receive_v1(t,b,tr,m,first_req,'A',1) is distinct from r then raise exception 'RW_PARTIAL_REPLAY';end if;
+ if (select sum(transit_delta) from public.rw_warehouse_ledger where tenant_id=t and transfer_id=tr)<>1 or (select sum(transit_value_delta) from public.rw_warehouse_ledger where tenant_id=t and transfer_id=tr)<>125 then raise exception 'RW_PARTIAL_TRANSIT';end if;
+ begin perform public.rw_live_branch_receive_v1(t,b,tr,m,last_req,'A',2);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'OVER_RECEIPT' then raise;end if;end;
+ r:=public.rw_live_branch_receive_v1(t,b,tr,m,last_req,'A',1);
+ if r->>'status'<>'received' or public.rw_live_branch_receive_v1(t,b,tr,m,last_req,'A',1) is distinct from r then raise exception 'RW_FINAL_REPLAY';end if;
+ if (select quantity_on_hand from public.ingredients where id=ing)<>before_qty+2 or (select sum(transit_delta) from public.rw_warehouse_ledger where tenant_id=t and transfer_id=tr)<>0 or (select sum(transit_value_delta) from public.rw_warehouse_ledger where tenant_id=t and transfer_id=tr)<>0 or (select count(*) from public.stock_movements where tenant_id=t and ref_id=tr and movement_type='rw_transfer_receipt')<>2 then raise exception 'RW_PARTIAL_FINAL';end if;
+end $partial$;
 rollback;
 select 'RW LIVE MASTER PO GR TRANSFER EXECUTION AND PRODUCTION MOVEMENT GUARD PASSED';

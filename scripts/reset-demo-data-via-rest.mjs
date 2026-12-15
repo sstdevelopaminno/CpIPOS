@@ -486,6 +486,17 @@ async function main() {
   const baseUrl = env.supabaseUrl.replace(/\/+$/, "");
   const key = env.serviceRoleKey;
 
+  // This legacy multi-request reset is not atomic and bypasses tenant lifecycle RPCs.
+  // Restrict it to a local disposable database, before any Auth or REST mutation.
+  // Hosted demo data must use the reviewed tenant lifecycle workflow instead.
+  const resetTarget = new URL(baseUrl);
+  if (!["http:", "https:"].includes(resetTarget.protocol) ||
+      !["localhost", "127.0.0.1", "[::1]"].includes(resetTarget.hostname) ||
+      resetTarget.username || resetTarget.password || resetTarget.pathname !== "/" ||
+      resetTarget.search || resetTarget.hash) {
+    throw new Error("DEMO_RESET_LOCAL_DATABASE_REQUIRED");
+  }
+
   const tenantIds = DEMO_TENANTS.map((t) => t.id);
   const tenantCodes = DEMO_TENANTS.map((t) => t.code);
   const authUserIdsByEmail = await ensureAuthUsers(baseUrl, key, DEMO_USERS);

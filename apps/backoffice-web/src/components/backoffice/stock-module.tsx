@@ -508,7 +508,7 @@ export function StockModule() {
                   {(items as MovementRow[]).map((item) => (
                     <tr key={item.id}>
                       <td style={{ borderBottom: "1px solid var(--border)", padding: 8 }}>{item.ingredients?.name ?? item.ingredient_id}</td>
-                      <td style={{ borderBottom: "1px solid var(--border)", padding: 8 }}>{item.movement_type}</td>
+                      <td style={{ borderBottom: "1px solid var(--border)", padding: 8 }}>{item.movement_type === "rw_transfer_receipt" ? "Warehouse transfer receipt" : item.movement_type}</td>
                       <td style={{ borderBottom: "1px solid var(--border)", padding: 8, textAlign: "right" }}>
                         {Number(item.quantity_delta).toFixed(3)}
                       </td>
