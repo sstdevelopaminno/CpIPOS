@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState, useTransition, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { RwProductPopup, type RwCatalogEditorItem } from "./rw-product-popup";
@@ -15,7 +15,7 @@ type Props = {
   categories:{name:string;productCount:number}[]; units:string[]|null; products:Product[];
 };
 
-export function MobileStock({th,branchId,branchName,catalog,stock,categories,units,products}:Props) {
+export function MobileStock({th,branchId,branchName,catalog,stock,categories,units,products:serverProducts}:Props) {
   const t = (thai:string,en:string) => th ? thai : en;
   const router = useRouter();
   const [refreshing,refresh] = useTransition();
@@ -23,7 +23,10 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
   const [scan,setScan] = useState("");
   const [picked,setPicked] = useState("");
   const [camera,setCamera] = useState(0);
-  const matches = rwStockSearch(products,query);
+  const [overrides,setOverrides]=useState<Record<string,{quantity:number;cost:number|null}>>({});
+  useEffect(()=>{setOverrides({});},[serverProducts,branchId]);
+  const products=useMemo(()=>serverProducts.map(p=>overrides[p.id]?{...p,stock_on_hand_units:overrides[p.id].quantity,rw_cost:overrides[p.id].cost??p.rw_cost}:p),[serverProducts,overrides]);
+  const matches = useMemo(()=>rwStockSearch(products,query),[products,query]);
   const selected = products.find(p=>p.id===picked) ?? matches.exact;
   const items = selected ? [selected] : matches.items;
   const initialSku = !selected && isValidProductSku(scan) ? scan : "";
@@ -37,7 +40,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
       <div className="flex min-w-0 items-center gap-3">
         <Image src="/icons/cpipos-browser-icon.png" alt="CpiPOS" width={48} height={48} className="shrink-0 rounded-xl bg-white" />
       <div className="min-w-0">
-        <p className="truncate text-sm font-semibold text-teal-100">{branchName} · {products.length.toLocaleString()} {t("รายการ","items")}</p>
+        <p className="truncate text-sm font-semibold text-teal-100">{t("สาขา","Branch")}: {branchName} · {products.length.toLocaleString()} {t("รายการ","items")}</p>
         <p className="text-xs font-bold tracking-wide text-blue-100">CpiPOS STOCK</p>
         <h1 className="text-xl font-bold">{t("สินค้าและสต๊อก","Inventory")}</h1>
       </div>
@@ -62,7 +65,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
       <div className="grid min-w-0 gap-2 sm:grid-cols-2" onClickCapture={event=>{
         if(event.target instanceof Element && event.target.closest("button") && event.currentTarget.contains(event.target)) setCamera(x=>x+1);
       }}>
-        <RwBranchStockAdjustment portrait th={th} enabled={stock&&!refreshing} branchId={branchId} products={products} preferred={selected}/>
+        <RwBranchStockAdjustment portrait th={th} enabled={stock&&!refreshing} branchId={branchId} products={products} preferred={selected} onCommitted={(id,quantity,cost)=>setOverrides(old=>({...old,[id]:{quantity,cost}}))}/>
         {selected&&<RwProductPopup key={selected.id} portrait th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories}
           unitOptions={units} product={selected} buttonLabel={t("แก้ไขข้อมูลสินค้าเดิม","Edit existing product")}/>}
         <RwProductPopup portrait th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories}
