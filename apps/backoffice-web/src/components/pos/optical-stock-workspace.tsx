@@ -85,6 +85,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
   const [modal,setModal]=useState<Modal>(null),[selected,setSelected]=useState<OpticalRow|null>(null);
   const [draft,setDraft]=useState<Draft>(blank()),[bulk,setBulk]=useState<Draft[]>([blank(),blank(),blank()]);
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
+  const [duplicateBranch,setDuplicateBranch]=useState<string|null>(null);
   const linkedEdit=modal==="edit"&&Boolean(selected?.opticalBin);
   const [priceReason,setPriceReason]=useState("");
   const tr=(th:string,en:string,lo:string)=>lang==="lo"?lo:lang==="en"?en:th;
@@ -146,7 +147,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
   const changeBulk=(idx:number,key:keyof Draft,value:string)=>
     setBulk(s=>s.map((r,i)=>i===idx?{...r,[key]:value}:r));
   const show=(m:Modal,r?:OpticalRow)=>{
-    setError("");setAdjustFieldError(null);setSelected(r??null);setModal(m);
+    setError("");setDuplicateBranch(null);setAdjustFieldError(null);setSelected(r??null);setModal(m);
     if(m==="scan")setScanSku("");
     if(m==="add"){setDraft({...blank(),kind:tab});setInitialReceiveQuantity("");setNewProductCreated(false);}
     if(m==="add"||m==="bulk")setTargetBranchId(branchId);
@@ -271,7 +272,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
       const err=linkedEdit ? (!draft.name.trim()||!/^([^\s,;()]){1,90}$/.test(draft.sku.trim()) ? T("กรุณากรอกชื่อและ SKU / บาร์โค้ด") : "") : checkRows(items,currency);
       if(err){setError(opticalStockError(lang,err));return;}
     }
-    setBusy(true);setError("");
+    setBusy(true);setError("");setDuplicateBranch(null);
     const method=modal==="delete"?"DELETE":modal==="edit"?"PATCH":"POST";
     const destination=(modal==="add"||modal==="bulk")?targetBranchId:branchId;
     // Never send proposed counts into catalog create. Stock must go via audited RPC.
@@ -284,8 +285,11 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
     try{
       const res=await fetch("/api/pos/optical/catalog",{method,credentials:"same-origin",
         headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store"});
-      const json=await res.json().catch(()=>null) as {data?:{deleted?:boolean;archived?:boolean};error?:{message?:string}}|null;
-      if(!res.ok)throw new Error(json?.error?.message??"บันทึกไม่สำเร็จ");
+      const json=await res.json().catch(()=>null) as {data?:{deleted?:boolean;archived?:boolean};error?:{message?:string;code?:string}}|null;
+      if(!res.ok){
+        if(method==="POST"&&res.status===409&&json?.error?.code==="optical_catalog_sku_duplicate")setDuplicateBranch(destination);
+        throw new Error(json?.error?.message??"บันทึกไม่สำเร็จ");
+      }
       if(modal==="delete"&&json?.data?.deleted!==true&&json?.data?.archived!==true)throw Error(tr("ยังยืนยันผลการลบไม่ได้ กรุณาโหลดข้อมูลใหม่","Deletion outcome not confirmed; refresh first.","ບໍ່ສາມາດຢືນຢັນຜົນ; ກວດຄືນກ່ອນ"));
       if(modal==="add" && draft.sku.trim()){
         setNewProductCreated(true);setBusy(false);
@@ -711,6 +715,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
             </div>
           </>:null}
           {error&&(modal!=="adjust"||!adjustFieldError)?<p role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</p>:null}
+          {error&&duplicateBranch&&(modal==="add"||modal==="bulk")?<div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm"><p>{tr("หาก SKU เดิมถูกหยุดขาย ให้ตรวจสอบและเปิดขายอีกครั้งแทนการสร้างซ้ำ การออกจากฟอร์มจะไม่บันทึกรายการที่กรอก","If the existing SKU is inactive, review and restore it instead of creating a duplicate. Leaving this form discards unsaved entries.","ຖ້າ SKU ເດີມຖືກຢຸດຂາຍ ໃຫ້ກວດສອບແລະເປີດຂາຍຄືນ. ອອກຈາກຟອມຈະບໍ່ບັນທຶກລາຍການ.")}</p><a className="mt-2 inline-block font-semibold underline" href={"/preview/pos/stock/custom?branch_id="+encodeURIComponent(duplicateBranch)+"&show_inactive=1"}>{tr("ตรวจสอบรายการหยุดขาย","Review inactive products","ກວດສອບສິນຄ້າຢຸດຂາຍ")}</a></div>:null}
         </div>
         <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 bg-slate-50 p-4">
           <button className={btn} disabled={busy} onClick={close}>{T("ยกเลิก")}</button>
