@@ -18,7 +18,7 @@ export function RwMobileBarcodeCamera({th,disabled,onScan,hero=false}:{th:boolea
   const deadline=setTimeout(()=>fail(th?"หมดเวลาสแกน กรุณาลองใหม่หรือพิมพ์รหัส":"Scan timed out. Retry or type the code."),45000);
   void (async()=>{
    try{
-    const media=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"}}});
+    const media=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}}});
     if(stopped){media.getTracks().forEach(t=>t.stop());return;}
     stream=media;
     const el=video.current;if(!el){stop();return;}
@@ -64,7 +64,7 @@ export function RwMobileBarcodeCamera({th,disabled,onScan,hero=false}:{th:boolea
  },[active,disabled,th]);
  return <div className="space-y-2">
  <button type="button" disabled={disabled} onClick={()=>{setError("");setActive(v=>!v);}} className={hero?"flex min-h-24 w-full items-center gap-4 rounded-2xl bg-gradient-to-r from-blue-600 to-blue-800 px-5 text-left text-xl font-extrabold text-white shadow-sm disabled:opacity-50":"flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-blue-300 bg-blue-50 px-3 font-bold text-blue-800 disabled:opacity-50"}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className={hero?"h-10 w-10 shrink-0":"shrink-0"}><path d="M4 6h4l2-3h4l2 3h4a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg><span>{active&&!disabled?(th?"หยุดกล้อง":"Stop camera"):(th?"สแกนบาร์โค้ดด้วยกล้อง":"Scan barcode with camera")}{hero&&!active&&<small className="mt-1 block text-sm font-normal text-blue-100">{th?"เพิ่มสินค้า / ตรวจสอบสินค้า":"Add / check products"}</small>}</span></button>
- {active&&!disabled&&<video ref={video} muted playsInline className="aspect-video w-full rounded-lg bg-black" aria-label={th?"กล้องสแกนสินค้า":"Product scanner camera"}/>}
+ {active&&!disabled&&<div className="space-y-2"><div className="relative aspect-[2/1] w-full overflow-hidden rounded-xl bg-black"><video ref={video} muted playsInline className="absolute inset-0 h-full w-full object-cover object-center" aria-label={th?"กล้องสแกนสินค้า":"Product scanner camera"}/><div aria-hidden="true" className="pointer-events-none absolute inset-x-[8%] inset-y-[24%] rounded-lg border-2 border-white/90"><div className="absolute inset-x-2 top-1/2 h-0.5 bg-emerald-400 shadow-[0_0_8px_#34d399]"/></div></div><p className="text-center text-xs font-medium text-slate-600">{th?"จัดบาร์โค้ดแนวนอนให้อยู่กลางกรอบ ไม่ต้องหมุนโทรศัพท์":"Align the barcode horizontally in the guide. Keep your phone upright."}</p></div>}
  {error&&<p role="status" className="text-xs text-amber-800">{error}</p>}
  </div>;
 }
