@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { PosGuardError, requirePosSession } from "@/lib/pos-session-guard";
 import { loadPosRuntimeDevicePolicyForSession } from "@/lib/pos-device-status";
-import { isStockWebAppTenantEnabled } from "@/lib/server/custom-stock-ui-policy";
+import { isStockWebAppTenantEnabled } from "@/lib/server/stock-web-app-entitlement";
 import { PosDeviceHeartbeatSender } from "@/components/pos/pos-device-heartbeat-sender";
 import { PosSubscriptionLifecycleGuard } from "@/components/pos-preview/pos-subscription-lifecycle-guard";
 import { loadPosSubscriptionLifecycleGuard } from "@/lib/services/pos-subscription-lifecycle-guard-service";
