@@ -83,6 +83,19 @@ jobs:
               result = subprocess.run(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-At", db], input=text, text=True, capture_output=True, timeout=20)
               assert result.returncode == 0, "Local SQL failed (output withheld)"
               return result.stdout.strip()
+          # NOTIFY reload is asynchronous. Only retry an exact schema-cache miss
+          # using an authenticated request that must be denied before any write.
+          def wait_denied_rpc(path, *, token, data, message):
+              for attempt in range(30):
+                  result = request(path, token=token, data=data, expected=(400,403,404))
+                  if result.get("message")==message:
+                      return
+                  assert result.get("code")=="PGRST202", "Unexpected RPC readiness rejection"
+                  time.sleep(.5)
+              raise AssertionError("Authorized RPC did not enter PostgREST schema cache: "+path)
+          def deny_hidden_rpc(path, *, key=None, data):
+              result=request(path,key=key,data=data,expected=(401,403,404))
+              assert result.get("code") in ("42501","PGRST202"), "Unexpected unauthorized RPC response"
           assert sql("select current_setting('server_version_num')::int/10000;") == "17"
           # Deliberately isolated probe: authentic gateway claims and session lookup.
           # No financial operations, no service role RPC permission, no production migrations.
@@ -111,7 +124,9 @@ jobs:
           aal1 = session["access_token"]
           probe = "/rest/v1/rpc/rw_auth_uat_probe"
           # No token and insufficient assurance must be denied.
-          request(probe, data={}, expected=(401,403))
+          assert sql("select has_function_privilege('authenticated','public.rw_auth_uat_probe()','execute') and not has_function_privilege('anon','public.rw_auth_uat_probe()','execute') and not has_function_privilege('service_role','public.rw_auth_uat_probe()','execute');")=="t"
+          wait_denied_rpc(probe,token=aal1,data={},message="RW_AUTH_UAT_AAL_REQUIRED")
+          deny_hidden_rpc(probe,data={})
           request(probe, token=aal1, data={}, expected=(403,))
           factor = request("/auth/v1/factors", token=aal1, data={"factor_type":"totp","friendly_name":"synthetic-local-only"}, expected=(200,201))
           fid = factor["id"]
@@ -209,8 +224,11 @@ jobs:
           def denied(changed, message):
               result = request(endpoint, token=token, data=changed, expected=(400,403))
               assert result.get("message")==message, "Unexpected fiscal denial"
-          request(endpoint,data=payload,expected=(401,403))
-          request(endpoint,key=service,data=payload,expected=(401,403))
+          approval_sig="public.rw_approve_fiscal_refund_fixture_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text)"
+          assert sql(f"select has_function_privilege('authenticated','{approval_sig}','execute') and not has_function_privilege('anon','{approval_sig}','execute') and not has_function_privilege('service_role','{approval_sig}','execute');")=="t"
+          wait_denied_rpc(endpoint,token=token,data=dict(payload,p_hash="0"*64),message="RW_FISCAL_APPROVAL_SCOPE_CONFLICT")
+          deny_hidden_rpc(endpoint,data=payload)
+          deny_hidden_rpc(endpoint,key=service,data=payload)
           request(endpoint,token=aal1,data=payload,expected=(400,401,403))
           denied(dict(payload,p_hash="0"*64),"RW_FISCAL_APPROVAL_SCOPE_CONFLICT")
           denied(dict(payload,p_branch=other_branch),"RW_FISCAL_APPROVER_FORBIDDEN")
@@ -306,8 +324,11 @@ jobs:
               assert result.get("message")==message,"Unexpected refund denial"
           def pending_clean(request_id):
               return sql(f"select not exists(select 1 from public.rw_fiscal_approval_consumption_fixture_v1 where request_id='{request_id}') and not exists(select 1 from public.rw_vat_refund_fixture_v1 where request_id='{request_id}') and not exists(select 1 from public.rw_auth_uat_gl where request_id='{request_id}') and (select quantity=0 from public.rw_auth_uat_stock where request_id='{request_id}');")=="t"
-          request(consume,data=payload,expected=(401,403))
-          request(consume,key=service,data=payload,expected=(401,403))
+          consume_sig="public.rw_auth_uat_consume_refund(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text,text)"
+          assert sql(f"select has_function_privilege('authenticated','{consume_sig}','execute') and not has_function_privilege('anon','{consume_sig}','execute') and not has_function_privilege('service_role','{consume_sig}','execute');")=="t"
+          wait_denied_rpc(consume,token=token,data=payload,message="RW_AUTH_UAT_OWNER_REQUIRED")
+          deny_hidden_rpc(consume,data=payload)
+          deny_hidden_rpc(consume,key=service,data=payload)
           reject_refund(payload,"RW_AUTH_UAT_OWNER_REQUIRED",token)
           reject_refund(payload,"RW_COMPENSATION_PERIOD_CLOSED")
           assert pending_clean(req), "Consumption leaked after period rejection"
