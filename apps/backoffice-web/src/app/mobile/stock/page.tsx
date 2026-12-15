@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { PosGuardError, requirePosSession } from "@/lib/pos-session-guard";
 import { loadPosRuntimeDevicePolicyForSession } from "@/lib/pos-device-status";
-import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
+import { isStockWebAppTenantEnabled } from "@/lib/server/stock-web-app-entitlement";
 import { PosDeviceHeartbeatSender } from "@/components/pos/pos-device-heartbeat-sender";
 import { PosSubscriptionLifecycleGuard } from "@/components/pos-preview/pos-subscription-lifecycle-guard";
 import { loadPosSubscriptionLifecycleGuard } from "@/lib/services/pos-subscription-lifecycle-guard-service";
@@ -27,7 +27,7 @@ export default async function PhoneStockPage() {
   });
   if (!scope || !scope.session.branch_id || !["owner","manager"].includes(String(scope.session.role)) ||
       process.env.RW_MOBILE_COUNT_ENABLED !== "true" ||
-      await getCustomPosStockUiMode(scope.session.tenant_id) !== "retail_wholesale") {
+      !(await isStockWebAppTenantEnabled(scope.session.tenant_id))) {
     return <main className="p-6" role="alert">บัญชีหรือสาขานี้ไม่มีสิทธิ์จัดการสต๊อกมือถือ</main>;
   }
   const policy = await loadPosRuntimeDevicePolicyForSession(scope.session);

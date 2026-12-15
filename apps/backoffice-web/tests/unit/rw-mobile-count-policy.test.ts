@@ -25,15 +25,22 @@ describe("RW authenticated mobile count entry",()=>{
   expect(stock).toContain("if(mobileCount&&!mobileCountScopeAllowed");
   expect(stock).toContain("rwBranchStockEnabled&&!rwDataWarning&&canManageCatalog&&selectedBranchId===scope.session.branch_id");
  });
- it("keeps the mobile stock entry visible to catalog managers without issuing a QR while unavailable",()=>{
+ it("shows only the entitled production QR entry and never issues an unavailable QR",()=>{
   const stock=read("app/preview/pos/stock/page.tsx");
   const qr=read("components/pos-preview/rw-mobile-count-qr.tsx");
-  expect(stock).toContain("!warehouseView&&retailWholesale&&canManageCatalog&&<RwMobileCountQr");
-  expect(stock).toContain("unavailableReason={selectedBranchId!==scope.session.branch_id?");
-  expect(stock).toContain("!mobileEnabled?");
-  expect(stock).toContain("!rwBranchStockEnabled?");
+  expect(stock).toContain("!warehouseView&&retailWholesale&&!rwAtomicUat&&canManageCatalog&&mobileEnabled&&selectedBranchId===scope.session.branch_id");
+  expect(stock.match(/<RwMobileCountQrDialog\b/g)).toHaveLength(1);
+  expect(stock).not.toContain("<RwMobileCountQr ");
+  expect(stock).not.toContain('<Link href="/mobile/stock"');
+  expect(stock).toContain('QRCode.toDataURL("https://pos.cuttingpointinnovation.com/mobile/stock"');
+  expect(stock).toContain("await isStockWebAppTenantEnabled(scope.session.tenant_id)");
+  const mobile=read("app/mobile/stock/page.tsx");
+  expect(mobile).toContain("!(await isStockWebAppTenantEnabled(scope.session.tenant_id))");
+  const entitlement=read("lib/server/stock-web-app-entitlement.ts");
+  expect(entitlement).toContain("effective.length===1");
+  expect(entitlement).toContain("?.stock_web_app_enabled===true");
   const dialog=read("components/pos-preview/rw-mobile-count-qr-dialog.tsx");
-  expect(dialog).toContain("สแกน QR จัดการสต๊อกผ่านมือถือ");
+  expect(dialog).toContain("QR Code · CpiPOS Stock Web App");
   expect(dialog).toContain("aria-haspopup=\"dialog\"");
   expect(dialog).toContain(".showModal()");
   expect(dialog).toContain("onClose={()=>trigger.current?.focus()}");

@@ -4,7 +4,6 @@ import { AddProductPopupButton } from "@/components/pos-preview/add-product-popu
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { RwBulkCatalogEntry } from "@/components/pos-preview/rw-bulk-catalog-entry";
 import { MobileStock } from "@/components/pos-preview/mobile-stock";
-import { RwMobileCountQr } from "@/components/pos-preview/rw-mobile-count-qr";
 import { RwBranchStockAdjustment } from "@/components/pos-preview/rw-branch-stock-adjustment";
 import { mobileCountScopeAllowed } from "@/lib/retail-wholesale/mobile-count-policy";
 import { RwWarehouseLockedWorkspace } from "@/components/pos-preview/rw-warehouse-locked-workspace";
@@ -35,6 +34,7 @@ import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-q
 import { loadProductMediaMap } from "@/lib/product-media";
 import { estimateRetailStockCost, explicitRetailPrice } from "@/lib/retail-wholesale/stock-display";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
+import { isStockWebAppTenantEnabled } from "@/lib/server/stock-web-app-entitlement";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
 
 const ARCHIVED_INGREDIENT_PREFIX = "__archived__:";
@@ -174,7 +174,7 @@ export default async function PosStockPage({
   const th = lang === "th";
   const initialParams=(await searchParams)??{};
   const mobileCount=initialParams.view==="mobile-count";
-  const mobileEnabled=process.env.RW_MOBILE_COUNT_ENABLED==="true";
+  const mobileEnabled=process.env.RW_MOBILE_COUNT_ENABLED==="true" && retailWholesale && await isStockWebAppTenantEnabled(scope.session.tenant_id);
   if(mobileCount&&!mobileCountScopeAllowed({requestedBranch:initialParams.branch_id,sessionBranch:scope.session.branch_id,role:scope.session.role,mode:customStockMode,enabled:mobileEnabled})){
     return <main className="mx-auto max-w-lg space-y-3 p-4"><h2 className="text-lg font-bold">{th?"ไม่มีสิทธิ์ตรวจนับสาขานี้":"Branch count access denied"}</h2><Link href="/preview/pos/more">{th?"กลับเมนู":"Back to menu"}</Link></main>;
   }
@@ -701,10 +701,10 @@ export default async function PosStockPage({
             </details>
             {!warehouseView&&retailWholesale&&!rwAtomicUat&&canManageCatalog&&mobileEnabled&&selectedBranchId===scope.session.branch_id&&
               <div className="flex flex-wrap items-center gap-2">
-                <Link href="/mobile/stock" prefetch={false} className="inline-flex min-h-10 items-center rounded-xl border border-teal-600 bg-white px-3 text-sm font-bold text-teal-800">{th?"สินค้า / สต๊อกมือถือ":"Mobile inventory"}</Link>
+
                 <RwMobileCountQrDialog th={th} branchName={selectedBranchName} phoneStock qrImage={await QRCode.toDataURL("https://pos.cuttingpointinnovation.com/mobile/stock",{width:280,margin:4,errorCorrectionLevel:"M"})} url="https://pos.cuttingpointinnovation.com/mobile/stock"/>
               </div>}
-            {!warehouseView&&retailWholesale&&canManageCatalog&&<RwMobileCountQr branchId={selectedBranchId} branchName={selectedBranchName} th={th} unavailableReason={selectedBranchId!==scope.session.branch_id?(th?"เลือกสาขาที่เข้าสู่ระบบอยู่":"Select your signed-in branch"):rwDataWarning?(th?"ข้อมูลสินค้าไม่ครบ กรุณาลองใหม่":"Product data incomplete. Retry."):!mobileEnabled?(th?"ระบบจัดการสต๊อกผ่านมือถือยังไม่เปิดใช้งาน":"Mobile stock management is not enabled yet"):!rwBranchStockEnabled?(th?"สาขานี้ยังไม่ผ่านเงื่อนไขเปิดใช้การปรับสต๊อก":"Stock adjustment is unavailable for this branch"):undefined}/>}
+
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link data-rw-key="W" aria-keyshortcuts="W" href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">W</kbd></Link>}
             {!warehouseView ? retailWholesale ? <RwProductPopup th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
               th={th}
