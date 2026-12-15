@@ -38,7 +38,6 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
   const [tab,setTab]=useState<"home"|"products"|"scan"|"summary"|"settings">("home");
   const [photoMode,setPhotoMode]=useState(false);
   const searchInput=useRef<HTMLInputElement>(null);
-  const scanner=useRef<HTMLDivElement>(null);
   const summary=useMemo(()=>({total:products.length,positive:products.filter(p=>p.is_active&&typeof p.stock_on_hand_units==="number"&&p.stock_on_hand_units>0).length,zero:products.filter(p=>p.is_active&&p.stock_on_hand_units===0).length}),[products]);
   function go(next:typeof tab){
     setTab(next);setPhotoMode(false);setCamera(x=>x+1);
@@ -73,7 +72,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,categories,uni
         <div className="min-w-0 flex-1"><p className="text-xs font-medium text-slate-500">{t("สาขาที่กำลังปฏิบัติงาน","Current branch")}</p><p className="break-words font-extrabold text-slate-900">{branchName}</p></div>
         <span className="rounded-full bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-800">{t("สาขาปัจจุบัน","Current")}</span>
       </section>
-      <div className={tab==="home"||tab==="scan"?"space-y-3":"hidden"} ref={scanner}>
+      <div className={tab==="home"||tab==="scan"?"space-y-3":"hidden"}>
         <RwMobileBarcodeCamera key={camera} hero th={th} disabled={refreshing||(tab!=="home"&&tab!=="scan")} onScan={value=>{change(value,true);setTab("products");}}/>
         {tab==="home"&&<div className="grid grid-cols-2 gap-3" onClickCapture={event=>{if(event.target instanceof Element&&event.target.closest("button")&&event.currentTarget.contains(event.target))setCamera(x=>x+1);}}>
           <RwProductPopup portrait th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories} unitOptions={units} initialSku={initialSku} onFindExisting={value=>{change(value);setTab("products");refresh(()=>router.refresh());}} triggerClassName={tile+" bg-gradient-to-br from-emerald-500 to-green-700"} triggerContent={tileContent("add",t("เพิ่มสินค้า","Add product"),t("สร้างรายการสินค้าใหม่","Create item"))}/>
