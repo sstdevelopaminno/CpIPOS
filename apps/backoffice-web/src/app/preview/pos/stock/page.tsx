@@ -33,7 +33,7 @@ import { rwWarehouseUatAllowed } from "@/lib/retail-wholesale/warehouse-uat-poli
 import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
 import { loadProductMediaMap } from "@/lib/product-media";
 import { estimateRetailStockCost, explicitRetailPrice } from "@/lib/retail-wholesale/stock-display";
-import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
+import { getCustomPosStockUiMode, isStockWebAppTenantEnabled } from "@/lib/server/custom-stock-ui-policy";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
 
 const ARCHIVED_INGREDIENT_PREFIX = "__archived__:";
@@ -173,7 +173,7 @@ export default async function PosStockPage({
   const th = lang === "th";
   const initialParams=(await searchParams)??{};
   const mobileCount=initialParams.view==="mobile-count";
-  const mobileEnabled=process.env.RW_MOBILE_COUNT_ENABLED==="true";
+  const mobileEnabled=process.env.RW_MOBILE_COUNT_ENABLED==="true" && retailWholesale && await isStockWebAppTenantEnabled(scope.session.tenant_id);
   if(mobileCount&&!mobileCountScopeAllowed({requestedBranch:initialParams.branch_id,sessionBranch:scope.session.branch_id,role:scope.session.role,mode:customStockMode,enabled:mobileEnabled})){
     return <main className="mx-auto max-w-lg space-y-3 p-4"><h2 className="text-lg font-bold">{th?"ไม่มีสิทธิ์ตรวจนับสาขานี้":"Branch count access denied"}</h2><Link href="/preview/pos/more">{th?"กลับเมนู":"Back to menu"}</Link></main>;
   }
