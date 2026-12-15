@@ -7,9 +7,9 @@ import {rwStockSearch} from "@/lib/retail-wholesale/stock-toolbar";
 import {RwMobileBarcodeCamera} from "@/components/pos-preview/rw-mobile-barcode-camera";
 import {fetchCatalogJson} from "@/lib/retail-wholesale/catalog-batch-client";
 export type RwStockChoice={id:string;name:string;sku:string|null;is_active:boolean;stock_on_hand_units?:number|null;rw_cost?:number|null};
-type Props={th:boolean;branchId:string;products:RwStockChoice[];enabled:boolean;mobile?:boolean;portrait?:boolean;preferred?:RwStockChoice|null};
+type Props={th:boolean;branchId:string;products:RwStockChoice[];enabled:boolean;mobile?:boolean;portrait?:boolean;preferred?:RwStockChoice|null;onCommitted?:(id:string,quantity:number,cost:number|null)=>void};
 const field="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100";
-export function RwBranchStockAdjustment({th,branchId,products,enabled,portrait=false,preferred=null,mobile=false}:Props){
+export function RwBranchStockAdjustment({th,branchId,products,enabled,portrait=false,preferred=null,mobile=false,onCommitted}:Props){
  const t=(a:string,b:string)=>th?a:b;
  const router=useRouter(),id=useId(),dialog=useRef<HTMLDialogElement>(null),running=useRef(false);
  const request=useRef<{id:string;fingerprint:string}|null>(null);
@@ -57,7 +57,7 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,portrait=f
    const {res:response,body}=await fetchCatalogJson("/api/backoffice/rw-live-branch-stock/session",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
    if(response.ok&&!body?.error&&typeof body?.data?.movement_id==="string"&&typeof body?.data?.quantity_after==="number"){
     setNotice(t("บันทึกสต๊อกสำเร็จ คงเหลือ ","Stock recorded. Balance: ")+body.data.quantity_after);
-    request.current=null;setUncertain(false);setOpen(false);router.refresh();return;
+    request.current=null;setUncertain(false);setOpen(false);if(onCommitted&&!body.data.duplicate_request)onCommitted(productId,body.data.quantity_after,typeof body.data.unit_cost_after==="number"?body.data.unit_cost_after:null);else router.refresh();return;
    }
    const code=body?.error?.code;
    const messages:Record<string,string>={
