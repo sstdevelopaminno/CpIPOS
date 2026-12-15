@@ -46,7 +46,12 @@ const forEdit=(r:OpticalRow):Draft=>({name:r.name,sku:r.sku??"",kind:r.opticalBi
 function detail(r:OpticalRow,key:"brand"|"model"|"color"|"frame_size"|"lens_index"|"lens_sph"|"lens_cyl"|"lens_type"|"lens_name") {
   const raw=key==="lens_name"?r.opticalBin?.model??r.metadata?.optical_lens_name??r.name:
     r.opticalBin?.[key]??r.metadata?.["optical_"+key];
-  return raw===null||raw===undefined||String(raw).trim()===""?"—":String(raw);
+  if(raw===null||raw===undefined||String(raw).trim()==="")return "—";
+  if((key==="lens_sph"||key==="lens_cyl")&&(typeof raw==="number"||typeof raw==="string")){
+    const power=Number(raw);
+    if(Number.isFinite(power))return (power>0?"+":"")+power.toFixed(2);
+  }
+  return String(raw);
 }
 const initialCount=(r:OpticalRow)=>r.opticalBin?.on_hand??r.available;
 const remaining=(r:OpticalRow)=>r.opticalBin
