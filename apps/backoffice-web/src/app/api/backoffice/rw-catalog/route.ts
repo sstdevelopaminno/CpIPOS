@@ -21,7 +21,9 @@ export async function POST(req:Request){
   if(c.branchId!==a.branchId)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session first.",403));
   if(c.sellUnit&&process.env.RW_PRODUCT_UNITS_ENABLED!=="true")return nc(fail("RW_UNIT_UNAVAILABLE","Product units are not enabled.",503));
   const db=getPrimarySupabaseServiceClient();
+  const started=Date.now();
   const r=await db.rpc(c.skuEdit?"rw_catalog_edit_barcode_v1":c.sellUnit?"rw_catalog_save_with_unit_v1":"rw_catalog_save_v1",{p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId,p_product:c.productId,p_expected_updated_at:c.expectedUpdatedAt,p_sku:c.sku,p_name:c.name,p_category:c.category,p_store_price:c.storePrice,p_online_price:c.onlinePrice,p_special_price:c.specialPrice,p_wholesale_price:c.wholesalePrice,p_recommended:c.recommended,...(c.sellUnit?{p_unit:c.sellUnit}:{})});
+  const rpcMs=Date.now()-started;
   if(r.error){const code=r.error.message?.split("\n")[0]??"";
    if(["RW_FORBIDDEN","FORBIDDEN_PROCUREMENT","RW_THB_REQUIRED"].includes(code))return nc(fail("RW_FORBIDDEN","Access denied.",403));
    if(code==="RW_CATALOG_NOT_ENABLED")return nc(fail(code,"Branch catalog is not enabled.",503));
@@ -40,9 +42,15 @@ export async function POST(req:Request){
     return nc(Response.json({data:null,error:{...conflict,editProduct,message:conflict.code==="RW_DUPLICATE_SKU"?"SKU already exists in this branch.":"SKU conflict not confirmed; product was not saved."}},{status:conflict.code==="RW_CATALOG_UNAVAILABLE"?503:409}));
    }
    if(code==="RW_DUPLICATE_NAME")return nc(Response.json({data:null,error:{code,message:"Product name already exists in this branch.",submittedSku:c.sku}},{status:409}));
+   if(code==="RW_CATALOG_CONFLICT"&&c.productId){
+    const latest=await db.from("products").select("id,sku,name,category,price,sell_unit,updated_at,metadata").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).eq("id",c.productId).eq("is_active",true).is("deleted_at",null).maybeSingle();
+    const row=latest.data;
+    const editProduct=!latest.error&&row?{id:row.id,sku:row.sku,name:row.name,category:row.category,price:Number(row.price),sell_unit:row.sell_unit,updated_at:row.updated_at,special_price:getProductSpecialPrice(row.metadata),is_recommended:isProductRecommended(row.metadata),rw_online_price:explicitRetailPrice(row.metadata?.rw_online_price),rw_wholesale_price:explicitRetailPrice(row.metadata?.rw_wholesale_price)}:null;
+    return nc(Response.json({data:null,error:{code,message:"Product changed; reload saved values before editing.",editProduct}},{status:409}));
+   }
    if(["RW_CATALOG_CONFLICT","RW_MAPPING_REVIEW","RW_BARCODE_HISTORY_REVIEW","RW_OPENING_COST_PENDING"].includes(code))return nc(fail(code,"Reload or review the product before saving.",409));
    return nc(fail("RW_CATALOG_UNAVAILABLE","Product save unavailable.",503));
   }
-  return nc(ok(r.data));
+  const response=nc(ok(r.data));response.headers.set("x-rw-catalog-rpc-ms",String(rpcMs));return response;
  }catch(e){if(e instanceof PosGuardError)return nc(fail(e.code,"Access denied.",e.status));return nc(featureGateFail(e)??fail("RW_CATALOG_UNAVAILABLE","Product save unavailable.",503));}
 }

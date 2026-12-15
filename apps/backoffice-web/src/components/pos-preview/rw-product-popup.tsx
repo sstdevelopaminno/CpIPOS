@@ -59,7 +59,7 @@ export function RwProductPopup({portrait=false,initialSku="",th,branchId,categor
  }
  const reset=()=>{setRecoveredProduct(null);loadFields(initialProduct);};
  function openExistingEditor(){
-  if(!conflictProduct||product||busy||categoryBusy||imageBusy||running.current||categoryRunning.current||imageRunning.current||!enabled||disabled)return;
+  if(!conflictProduct||(product&&product.id!==conflictProduct.id)||busy||categoryBusy||imageBusy||running.current||categoryRunning.current||imageRunning.current||!enabled||disabled)return;
   // Explicit operator choice: replace the unsaved create draft with stored data,
   // not an upsert. Never overwrite existing product or stock automatically.
   const item=conflictProduct;setRecoveredProduct(item);loadFields(item);
@@ -83,6 +83,10 @@ export function RwProductPopup({portrait=false,initialSku="",th,branchId,categor
       const item=j.error?.editProduct;
       if(item&&typeof item.id==="string"&&typeof item.updated_at==="string"&&typeof item.name==="string"&&item.sku===existing.sku&&Number.isFinite(item.price))setConflictProduct(item as RwCatalogEditorItem);
      }
+    }
+    if(j.error?.code==="RW_CATALOG_CONFLICT"&&product){
+     const item=j.error?.editProduct;
+     if(item&&item.id===product.id&&typeof item.updated_at==="string"&&typeof item.name==="string"&&Number.isFinite(item.price))setConflictProduct(item as RwCatalogEditorItem);
     }
     throw Error(j.error?.code??"RW_CATALOG_UNAVAILABLE");
    }
@@ -128,6 +132,6 @@ export function RwProductPopup({portrait=false,initialSku="",th,branchId,categor
  {imageBusy?<p role="status" className="text-xs">{t("กำลังปรับขนาดรูป","Optimizing image")}</p>:image?<p className="text-xs text-slate-600">{image.displayWidth} × {image.displayHeight} px · {Math.ceil((image.display.size+image.thumbnail.size)/1024)} KB {t("รวมรูปย่อ","including thumbnail")}</p>:<p className="text-xs text-slate-600">{t("JPG / PNG / WebP ไม่เกิน 20 MB · ระบบปรับขนาดและบีบอัดอัตโนมัติ","JPG / PNG / WebP up to 20 MB · Automatically resized and compressed")}</p>}
  {image&&<button type="button" disabled={busy||imageBusy} onClick={()=>setImage(null)} className="text-xs font-semibold text-red-700">{t("นำรูปที่เลือกออก","Clear selected image")}</button>}</div></div></div>
  </div><p className="mt-3 text-xs text-slate-600">{t("สต๊อกและต้นทุนเปลี่ยนจากการรับเข้า/ปรับยอดที่ตรวจสอบได้เท่านั้น ไม่แก้ยอดผ่านฟอร์มสินค้า · ราคาออนไลน์และขายส่งยังไม่เชื่อมระบบคิดเงิน","Stock and cost change only through verified receipts/adjustments, not catalogue edits. Online and wholesale prices are not yet connected to checkout.")}</p>
- </div><div className="shrink-0 border-t border-slate-200 bg-white px-3 py-3 sm:px-5">{error&&<div role="alert" className="mb-2 rounded bg-red-50 p-2 text-sm text-red-800 break-words">{error}{conflictProduct&&!product&&<button type="button" disabled={busy||categoryBusy||imageBusy} onClick={openExistingEditor} className="mt-2 block min-h-11 rounded-lg bg-blue-700 px-3 font-bold text-white">{t("เปิดแก้ไขสินค้าเดิม (ใช้ข้อมูลที่บันทึกไว้)","Edit existing product (load saved values)")}</button>}{conflictSku&&!conflictProduct&&onFindExisting&&<button type="button" disabled={busy} onClick={()=>{close();onFindExisting(conflictSku);}} className="mt-2 block min-h-10 rounded border border-blue-300 bg-white px-3 font-bold text-blue-800">{t("ค้นหาสินค้าเดิม","Find existing product")}</button>}</div>}
+ </div><div className="shrink-0 border-t border-slate-200 bg-white px-3 py-3 sm:px-5">{error&&<div role="alert" className="mb-2 rounded bg-red-50 p-2 text-sm text-red-800 break-words">{error}{conflictProduct&&(!product||product.id===conflictProduct.id)&&<button type="button" disabled={busy||categoryBusy||imageBusy} onClick={openExistingEditor} className="mt-2 block min-h-11 rounded-lg bg-blue-700 px-3 font-bold text-white">{(product?t("โหลดข้อมูลล่าสุด (แทนที่ข้อมูลที่ยังไม่บันทึก)","Reload latest saved values (discard unsaved changes)"):t("เปิดแก้ไขสินค้าเดิม (ใช้ข้อมูลที่บันทึกไว้)","Edit existing product (load saved values)"))}</button>}{conflictSku&&!conflictProduct&&onFindExisting&&<button type="button" disabled={busy} onClick={()=>{close();onFindExisting(conflictSku);}} className="mt-2 block min-h-10 rounded border border-blue-300 bg-white px-3 font-bold text-blue-800">{t("ค้นหาสินค้าเดิม","Find existing product")}</button>}</div>}
  <div className="flex justify-end gap-2"><button type="button" disabled={busy||categoryBusy||imageBusy} onClick={close} className="rounded-lg border px-4 py-2 text-sm">{t("ยกเลิก","Cancel")}</button><button type="submit" disabled={busy||categoryBusy||imageBusy||addingCategory||!enabled||disabled} title={!enabled?t("ยังไม่ได้เปิดสิทธิ์บันทึกสินค้า","Product saving is not enabled"):undefined} className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{busy?t("กำลังบันทึก","Saving"):savedId?t("บันทึกรูปอีกครั้ง","Retry image upload"):t("บันทึกสินค้า","Save product")}</button></div></div></form></div>,document.body)}</>;
 }
