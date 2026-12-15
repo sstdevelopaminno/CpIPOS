@@ -12,28 +12,38 @@ type Input={
  reference_no?:string;manager_verified?:boolean;
 };
 
+/** Explicit rejection of this HTTP attempt before any payment RPC is invoked.
+ * This does not resolve an earlier ambiguous attempt with the same request IDs.
+ * Never infer no transaction from a status code or a post-RPC error.
+ */
+function rejectBeforeTransaction(code:string,message:string,status:number):Response{
+ const response=fail(code,message,status);
+ response.headers.set("X-Optical-Transaction-State","not-started");
+ return response;
+}
+
 /** Atomic create + deposit. Never reserve stock without its confirmed ledger entry. */
 export async function POST(request:Request){
  try{
   const origin=request.headers.get("origin");
   if(origin){
    try{if(new URL(origin).host!==new URL(request.url).host)
-     return fail("optical_origin_denied","Invalid payment origin",403);}
-   catch{return fail("optical_origin_denied","Invalid payment origin",403);}
+     return rejectBeforeTransaction("optical_origin_denied","Invalid payment origin",403);}
+   catch{return rejectBeforeTransaction("optical_origin_denied","Invalid payment origin",403);}
   }
   if(!request.headers.get("content-type")?.toLowerCase().includes("application/json"))
-    return fail("optical_payment_content_type","JSON required",415);
+    return rejectBeforeTransaction("optical_payment_content_type","JSON required",415);
   const scope=await requirePosSession();
   requirePermission(scope,"sale:create");
   const {shift}=await requireActiveShift(scope);
   if(await getTenantPosCurrencyCode(scope.session.tenant_id)!=="LAK")
-    return fail("optical_finance_currency_not_ready","Optical finance currently accepts LAK only.",403);
+    return rejectBeforeTransaction("optical_finance_currency_not_ready","Optical finance currently accepts LAK only.",403);
   const [workOrdersAllowed,depositsAllowed]=await Promise.all([
    requireOpticalFinanceModule(scope.session.tenant_id,"optical_work_orders"),
    requireOpticalFinanceModule(scope.session.tenant_id,"optical_deposit")
   ]);
   if(!workOrdersAllowed||!depositsAllowed)
-    return fail("optical_finance_disabled","ระบบรับมัดจำของร้านยังไม่ได้เปิดใช้งาน กรุณาให้ฝ่าย IT เปิดสิทธิ์ Optical Finance ระดับร้านครั้งเดียว และเปิดใช้งานระบบการเงินบน Vercel (ไม่ต้องให้ IT อนุมัติทุกบิล)",403);
+    return rejectBeforeTransaction("optical_finance_disabled","ระบบรับมัดจำของร้านยังไม่ได้เปิดใช้งาน กรุณาให้ฝ่าย IT เปิดสิทธิ์ Optical Finance ระดับร้านครั้งเดียว และเปิดใช้งานระบบการเงินบน Vercel (ไม่ต้องให้ IT อนุมัติทุกบิล)",403);
   const body=await request.json().catch(()=>null) as Input|null;
   if(!body||!uuid.test(body.order_request_id??"")||!uuid.test(body.payment_request_id??"")||
     body.order_request_id===body.payment_request_id||!uuid.test(body.customer_id??"")||
@@ -43,19 +53,19 @@ export async function POST(request:Request){
     !Number.isSafeInteger(body.discount_lak??0)||Number(body.discount_lak??0)<0||
     !Number.isSafeInteger(body.amount_lak)||Number(body.amount_lak)<=0||
     !["cash","bank_transfer"].includes(body.method??""))
-    return fail("optical_atomic_payment_invalid","Verify items, customer, LAK amount and request IDs.",422);
+    return rejectBeforeTransaction("optical_atomic_payment_invalid","Verify items, customer, LAK amount and request IDs.",422);
   if(typeof body.due_date!=="string"||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(body.due_date)||
      !Number.isFinite(Date.parse(body.due_date+"T12:00:00+07:00"))){
-     return fail("optical_due_date_required","กรุณาระบุวันนัดรับแว่นให้ถูกต้อง",422);
+     return rejectBeforeTransaction("optical_due_date_required","กรุณาระบุวันนัดรับแว่นให้ถูกต้อง",422);
   }
   const transfer=body.method==="bank_transfer";
   const reference=String(body.reference_no??"").trim();
   const role=String(scope.session.role??"").toLowerCase();
   if(transfer){
    if(role!=="owner"&&role!=="manager")
-    return fail("optical_transfer_manager_required","Owner or Manager must verify actual bank credit.",403);
+    return rejectBeforeTransaction("optical_transfer_manager_required","Owner or Manager must verify actual bank credit.",403);
    if(body.manager_verified!==true||reference.length<6||reference.length>120||/[\r\n]/.test(reference))
-    return fail("optical_transfer_proof_required","Bank reference and manager attestation required.",422);
+    return rejectBeforeTransaction("optical_transfer_proof_required","Bank reference and manager attestation required.",422);
   }
   // Independent customer/stock checks, amounts and unique payment requests
   // are enforced again by the SQL transaction while holding row locks.
