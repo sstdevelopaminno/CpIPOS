@@ -33,7 +33,8 @@ import { rwWarehouseUatAllowed } from "@/lib/retail-wholesale/warehouse-uat-poli
 import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
 import { loadProductMediaMap } from "@/lib/product-media";
 import { estimateRetailStockCost, explicitRetailPrice } from "@/lib/retail-wholesale/stock-display";
-import { getCustomPosStockUiMode, isStockWebAppTenantEnabled } from "@/lib/server/custom-stock-ui-policy";
+import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
+import { isStockWebAppTenantEnabled } from "@/lib/server/stock-web-app-entitlement";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
 
 const ARCHIVED_INGREDIENT_PREFIX = "__archived__:";
