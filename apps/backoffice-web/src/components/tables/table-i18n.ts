@@ -1,7 +1,7 @@
 import type { FloorPlanObjectType, TableShape, TableStatus } from "@pos/shared-types";
 import type { Language } from "@/lib/i18n";
 
-const tableStatusLabels: Record<Exclude<Language, "lo">, Record<TableStatus, string>> = {
+const tableStatusLabels: Record<Language, Record<TableStatus, string>> = {
   en: {
     available: "Available",
     occupied: "Occupied",
@@ -17,10 +17,18 @@ const tableStatusLabels: Record<Exclude<Language, "lo">, Record<TableStatus, str
     pending_payment: "รอชำระเงิน",
     reserved: "จอง",
     disabled: "ปิดใช้งาน"
+  },
+  lo: {
+    "available": "ຫວ່າງ",
+    "occupied": "ມີລູກຄ້າ",
+    "ordering": "ກຳລັງສັ່ງອາຫານ",
+    "pending_payment": "ລໍຖ້າຊຳລະເງິນ",
+    "reserved": "ຈອງແລ້ວ",
+    "disabled": "ປິດໃຊ້ງານ"
   }
 };
 
-const tableShapeLabels: Record<Exclude<Language, "lo">, Record<TableShape, string>> = {
+const tableShapeLabels: Record<Language, Record<TableShape, string>> = {
   en: {
     square: "Square",
     rectangle: "Rectangle",
@@ -30,10 +38,15 @@ const tableShapeLabels: Record<Exclude<Language, "lo">, Record<TableShape, strin
     square: "สี่เหลี่ยมจัตุรัส",
     rectangle: "สี่เหลี่ยมผืนผ้า",
     circle: "วงกลม"
+  },
+  lo: {
+    "square": "ສີ່ຫຼ່ຽມຈັດຕຸລັດ",
+    "rectangle": "ສີ່ຫຼ່ຽມຜືນຜ້າ",
+    "circle": "ວົງມົນ"
   }
 };
 
-const floorObjectTypeLabels: Record<Exclude<Language, "lo">, Record<FloorPlanObjectType, string>> = {
+const floorObjectTypeLabels: Record<Language, Record<FloorPlanObjectType, string>> = {
   en: {
     counter: "Counter",
     cashier: "Cashier",
@@ -49,22 +62,132 @@ const floorObjectTypeLabels: Record<Exclude<Language, "lo">, Record<FloorPlanObj
     plant: "ต้นไม้",
     entrance: "ทางเข้า",
     service_station: "จุดบริการ"
+  },
+  lo: {
+    "counter": "ເຄົາເຕີ",
+    "cashier": "ຈຸດຄິດເງິນ",
+    "partition": "ສາກກັ້ນ",
+    "plant": "ຕົ້ນໄມ້",
+    "entrance": "ທາງເຂົ້າ",
+    "service_station": "ຈຸດບໍລິການ"
   }
 };
 
 export function getTableStatusLabel(lang: Language, status: TableStatus): string {
-  return tableStatusLabels[lang === "lo" ? "en" : lang][status];
+  return tableStatusLabels[lang][status];
 }
 
 export function getTableShapeLabel(lang: Language, shape: TableShape): string {
-  return tableShapeLabels[lang === "lo" ? "en" : lang][shape];
+  return tableShapeLabels[lang][shape];
 }
 
 export function getFloorObjectTypeLabel(lang: Language, objectType: FloorPlanObjectType): string {
-  return floorObjectTypeLabels[lang === "lo" ? "en" : lang][objectType];
+  return floorObjectTypeLabels[lang][objectType];
 }
 
 export function getTableUiText(lang: Language) {
+  if (lang === "lo") {
+    return {
+      loading: "ກຳລັງໂຫຼດການຈັດການໂຕະ...",
+      title: "ຈັດການໂຕະ",
+      subtitle: "ຈັດການລາຍການໂຕະ ໂຊນ ແລະວັດຖຸໃນແຜນຜັງຮ້ານ",
+      total: (tables: number, objects: number, zones: number) => `ລວມ: ${tables} ໂຕະ, ${objects} ວັດຖຸ, ${zones} ໂຊນ`,
+      tableList: "ລາຍການໂຕະ",
+      floorPlan: "ແຜນຜັງຮ້ານ",
+      all: "ທັງໝົດ",
+      selectedItem: "ລາຍການທີ່ເລືອກ",
+      selectedTable: "ໂຕະທີ່ເລືອກ",
+      status: "ສະຖານະ",
+      shape: "ຮູບຊົງ",
+      capacity: "ຈຳນວນບ່ອນນັ່ງ",
+      width: "ຄວາມກວ້າງ",
+      height: "ຄວາມສູງ",
+      rotation: "ມຸມໝູນ",
+      position: "ຕຳແໜ່ງ",
+      size: "ຂະໜາດ",
+      unassigned: "ຍັງບໍ່ກຳນົດໂຊນ",
+      zone: "ໂຊນ",
+      seats: "ບ່ອນນັ່ງ",
+      edit: "ແກ້ໄຂ",
+      delete: "ລຶບ",
+      addZone: "ເພີ່ມໂຊນ",
+      editZone: "ແກ້ໄຂໂຊນ",
+      zoneName: "ຊື່ໂຊນ",
+      displayOrder: "ລຳດັບສະແດງຜົນ",
+      updateZone: "ອັບເດດໂຊນ",
+      zoneCreated: "ສ້າງໂຊນແລ້ວ",
+      zoneUpdated: "ອັບເດດໂຊນແລ້ວ",
+      zoneDeleted: "ລຶບໂຊນແລ້ວ",
+      deleteZoneConfirm: "ລຶບໂຊນນີ້ບໍ?",
+      addTable: "ເພີ່ມໂຕະ",
+      editTable: "ແກ້ໄຂໂຕະ",
+      tableCode: "ໝາຍເລກໂຕະ",
+      tableName: "ຊື່ໂຕະ",
+      updateTable: "ອັບເດດໂຕະ",
+      tableCreated: "ສ້າງໂຕະແລ້ວ",
+      tableUpdated: "ອັບເດດໂຕະແລ້ວ",
+      tableDeleted: (tableCode: string) => `ລຶບໂຕະ ${tableCode} ແລ້ວ`,
+      deleteTableConfirm: (tableCode: string) => `ລຶບໂຕະ ${tableCode} ບໍ?`,
+      active: "ເປີດໃຊ້ງານ",
+      cancel: "ຍົກເລີກ",
+      confirm: "ຢືນຢັນ",
+      confirmDeleteTitle: "ຢືນຢັນການລຶບ",
+      confirmDeleteHint: "ລາຍການນີ້ຈະຖືກລຶບຖາວອນ",
+      addFloorObject: "ເພີ່ມວັດຖຸໃນແຜນຜັງ",
+      addCounter: "ເພີ່ມເຄົາເຕີ",
+      addSelectedObject: "ເພີ່ມວັດຖຸທີ່ເລືອກ",
+      searchTable: "ຄົ້ນຫາລະຫັດ ຫຼື ຊື່ໂຕະ",
+      sortNatural: "ຈັດລຳດັບ: ລະຫັດໂຕະ",
+      sortCapacity: "ຈັດລຳດັບ: ບ່ອນນັ່ງຫຼາຍຫາໜ້ອຍ",
+      sortStatus: "ຈັດລຳດັບ: ສະຖານະ",
+      saveLayout: "ບັນທຶກແຜນຜັງ",
+      resetLayout: "ຕັ້ງຄ່າແຜນຜັງໃໝ່",
+      resetView: "ຕັ້ງມຸມມອງໃໝ່",
+      saving: "ກຳລັງບັນທຶກ...",
+      floorPlanSaved: "ບັນທຶກແຜນຜັງແລ້ວ",
+      layoutReset: "ຕັ້ງຄ່າແຜນຜັງໃໝ່ແລ້ວ",
+      objectAdded: (name: string) => `ເພີ່ມ ${name} ແລ້ວ`,
+      objectDeleted: "ລຶບວັດຖຸແລ້ວ",
+      deleteObjectConfirm: (name: string) => `ລຶບວັດຖຸ ${name} ບໍ?`,
+      objectName: "ຊື່ວັດຖຸ",
+      layer: "ຊັ້ນສະແດງຜົນ",
+      sendBack: "ສົ່ງໄປດ້ານຫຼັງ",
+      bringFront: "ນຳມາດ້ານໜ້າ",
+      deleteObject: "ລຶບວັດຖຸ",
+      selectHint: "ເລືອກໂຕະ ຫຼື ວັດຖຸຈາກລາຍການ/ແຜນຜັງ",
+      floorHelp: "ລາກພື້ນທີ່ຫວ່າງເພື່ອເລື່ອນແຜນຜັງ ແລະແຕະໂຕະເພື່ອເບິ່ງລາຍລະອຽດ",
+      floorHelpEdit: "ລາກເພື່ອຍ້າຍຕຳແໜ່ງ ແລະລາກຈຸດມຸມເພື່ອປັບຂະໜາດ",
+      loadingBill: "ກຳລັງໂຫຼດລາຍລະອຽດບິນ...",
+      tableSelector: "ເລືອກໂຕະ",
+      chooseTableForBill: "ເລືອກໂຕະກ່ອນເປີດບິນກິນຢູ່ຮ້ານ",
+      close: "ປິດ",
+      openBill: "ເປີດບິນ",
+      selectTable: "ເລືອກໂຕະ",
+      openFull: "ເປີດເຕັມໜ້າ",
+      objectLabelFallback: "ວັດຖຸ",
+      managementRoleTitle: "ບົດບາດເມນູຈັດການໂຕະ",
+      managementRoleDescription: "ຕັ້ງຄ່າໂຕະ ໂຊນ ແລະແຜນຜັງສຳລັບໜ້າຂາຍໂໝດນັ່ງໂຕະ",
+      integrationStatusTitle: "ສະຖານະເຊື່ອມຕໍ່ໜ້າຂາຍ (ນັ່ງໂຕະ)",
+      integrationReady: "ພ້ອມໃຊ້ງານກັບໜ້າຂາຍໂໝດນັ່ງໂຕະ",
+      integrationNeedsSetup: "ຕັ້ງຄ່າຍັງບໍ່ຄົບ ກະລຸນາຕັ້ງຄ່າກ່ອນໃຊ້ງານ",
+      zonesConfigured: "ໂຊນ",
+      tablesConfigured: "ໂຕະທັງໝົດ",
+      activeTables: "ໂຕະທີ່ເປີດໃຊ້ງານ",
+      unassignedTables: "ໂຕະທີ່ບໍ່ມີໂຊນ",
+      autoTableCode: (code: string) => `ລະຫັດໂຕະອັດຕະໂນມັດ: ${code}`,
+      errorUnknown: "ເກີດຂໍ້ຜິດພາດບໍ່ຮູ້ສາເຫດ",
+      errorLoadZones: "ໂຫຼດໂຊນບໍ່ສຳເລັດ",
+      errorLoadTables: "ໂຫຼດໂຕະບໍ່ສຳເລັດ",
+      errorLoadObjects: "ໂຫຼດວັດຖຸໃນແຜນຜັງບໍ່ສຳເລັດ",
+      errorCreateZone: "ສ້າງໂຊນບໍ່ສຳເລັດ",
+      errorCreateTable: "ສ້າງໂຕະບໍ່ສຳເລັດ",
+      errorSaveTable: "ບັນທຶກໂຕະບໍ່ສຳເລັດ",
+      errorDeleteTable: "ລຶບໂຕະບໍ່ສຳເລັດ",
+      errorAddFloorObject: "ເພີ່ມວັດຖຸບໍ່ສຳເລັດ",
+      errorDeleteFloorObject: "ລຶບວັດຖຸບໍ່ສຳເລັດ",
+      errorSaveLayout: "ບັນທຶກແຜນຜັງບໍ່ສຳເລັດ"
+    } as const;
+  }
   if (lang === "th") {
     return {
       loading: "กำลังโหลดการจัดการโต๊ะ...",

@@ -41,11 +41,11 @@ export function ItMenuLockDialog({ lang, open, menuLabel, onClose }: {
           </svg>
         </span>
         <h2 id="it-menu-lock-title" className="mt-3 text-lg font-bold">
-          {th ? "เมนูนี้ถูกล็อกโดยผู้ดูแลระบบ IT" : "This menu is locked by IT"}
+          {lang === "lo" ? "ເມນູນີ້ຖືກລັອກໂດຍຜູ້ດູແລລະບົບ IT" : th ? "เมนูนี้ถูกล็อกโดยผู้ดูแลระบบ IT" : "This menu is locked by IT"}
         </h2>
         {menuLabel ? <p className="mt-2 font-semibold">{menuLabel}</p> : null}
         <p className="mt-2 text-sm text-slate-600">
-          {th
+          {lang === "lo" ? "ຕິດຕໍ່ຜູ້ດູແລລະບົບ IT ເພື່ອເປີດເມນູນີ້. ເມນູອື່ນ ແລະຂໍ້ມູນຮ້ານຍັງໃຊ້ງານໄດ້ຕາມປົກກະຕິ" : th
             ? "ติดต่อผู้ดูแลระบบ IT หากต้องการเปิดใช้งานเมนูนี้ เมนูอื่นและข้อมูลร้านค้ายังคงใช้งานได้ตามปกติ"
             : "Contact your IT administrator to unlock this menu. Other menus and store data remain available."}
         </p>
@@ -59,7 +59,7 @@ export function ItMenuLockDialog({ lang, open, menuLabel, onClose }: {
           }}
           className="pointer-events-auto mt-5 min-h-10 w-full rounded-xl bg-blue-600 px-4 text-sm font-bold text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300"
         >
-          {th ? "รับทราบ" : "Got it"}
+          {lang === "lo" ? "ຮັບຊາບ" : th ? "รับทราบ" : "Got it"}
         </button>
       </section>
     </div>,
