@@ -36,7 +36,7 @@ describe("RW authenticated mobile count entry",()=>{
   expect(stock).toContain("await isStockWebAppTenantEnabled(scope.session.tenant_id)");
   const mobile=read("app/mobile/stock/page.tsx");
   expect(mobile).toContain("!(await isStockWebAppTenantEnabled(scope.session.tenant_id))");
-  const entitlement=read("lib/server/custom-stock-ui-policy.ts");
+  const entitlement=read("lib/server/stock-web-app-entitlement.ts");
   expect(entitlement).toContain("effective.length===1");
   expect(entitlement).toContain("?.stock_web_app_enabled===true");
   const dialog=read("components/pos-preview/rw-mobile-count-qr-dialog.tsx");
