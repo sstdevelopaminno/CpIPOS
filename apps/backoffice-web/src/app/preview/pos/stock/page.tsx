@@ -642,9 +642,9 @@ export default async function PosStockPage({
       return <main className="p-5" role="alert">{rwDataWarning || (th?"สาขานี้ยังไม่พร้อมใช้งานสต๊อกมือถือ หรือบัญชีไม่มีสิทธิ์จัดการสินค้า":"Mobile inventory unavailable for this branch or account.")}</main>;
     }
     return <MobileStock key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName}
-      catalog={rwCatalogEnabled} stock={rwBranchStockEnabled} categories={categoryList} units={rwUnitOptions}
-      products={productsForTable.map(({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost,category,price,updated_at,special_price,rw_online_price,rw_wholesale_price,is_recommended,rw_thumbnail})=>
-        ({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost,category,price,updated_at,special_price,rw_online_price,rw_wholesale_price,is_recommended,rw_thumbnail}))}/>;
+      catalog={rwCatalogEnabled} stock={rwBranchStockEnabled} referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} categories={categoryList} units={rwUnitOptions}
+      products={productsForTable.map(({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost,rw_reference_cost,category,price,updated_at,special_price,rw_online_price,rw_wholesale_price,is_recommended,rw_thumbnail})=>
+        ({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost,rw_reference_cost,category,price,updated_at,special_price,rw_online_price,rw_wholesale_price,is_recommended,rw_thumbnail}))}/>;
   }
 
   if(mobileCount){
@@ -706,7 +706,7 @@ export default async function PosStockPage({
               </div>}
 
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link data-rw-key="W" aria-keyshortcuts="W" href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">W</kbd></Link>}
-            {!warehouseView ? retailWholesale ? <RwProductPopup th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
+            {!warehouseView ? retailWholesale ? <RwProductPopup referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
               th={th}
               categories={categoryList}
               ingredients={ingredientList}
