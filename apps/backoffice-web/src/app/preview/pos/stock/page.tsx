@@ -523,7 +523,7 @@ export default async function PosStockPage({
           for(const [id,asset] of assets) rwMedia.set(id,asset.thumbnail_url);
         }
       } catch {
-        rwDataWarning = th ? "โหลดรูปสินค้าบางรายการไม่สำเร็จ" : "Some product images could not be loaded.";
+        // Optional thumbnails must not block stock counting or catalog operations.
       }
     }
     productsForTable = productsData.map((row) => {
@@ -699,10 +699,10 @@ export default async function PosStockPage({
                 </div>
               </div>
             </details>
-            {!warehouseView&&retailWholesale&&!rwAtomicUat&&canManageCatalog&&mobileEnabled&&selectedBranchId===scope.session.branch_id&&
+            {!warehouseView&&retailWholesale&&!rwAtomicUat&&canManageCatalog&&mobileEnabled&&selectedBranchId&&
               <div className="flex flex-wrap items-center gap-2">
 
-                <RwMobileCountQrDialog th={th} branchName={selectedBranchName} phoneStock qrImage={await QRCode.toDataURL("https://pos.cuttingpointinnovation.com/mobile/stock",{width:280,margin:4,errorCorrectionLevel:"M"})} url="https://pos.cuttingpointinnovation.com/mobile/stock"/>
+                <RwMobileCountQrDialog th={th} branchName={selectedBranchName} phoneStock qrImage={await QRCode.toDataURL("https://pos.cuttingpointinnovation.com/mobile/stock?branch_id="+encodeURIComponent(selectedBranchId),{width:280,margin:4,errorCorrectionLevel:"M"})} url={"https://pos.cuttingpointinnovation.com/mobile/stock?branch_id="+encodeURIComponent(selectedBranchId)}/>
               </div>}
 
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link data-rw-key="W" aria-keyshortcuts="W" href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">W</kbd></Link>}
