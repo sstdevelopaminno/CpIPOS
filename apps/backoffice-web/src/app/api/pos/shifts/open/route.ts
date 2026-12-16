@@ -12,6 +12,7 @@ import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
 import { resolveOpticalDailyShift, nextOpticalMidnightUtc } from "@/lib/pos-optical-daily-shift";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
+import { requireMobileCounterSession } from "@/lib/server/mobile-counter-pilot-guard";
 
 function isMissingSessionShiftColumnError(error: { code?: string; message?: string } | null | undefined) {
   if (!error) return false;
@@ -43,7 +44,13 @@ function isUniqueViolationError(error: { code?: string; message?: string } | nul
 
 export async function POST(request: Request) {
   try {
-    const scope = await requirePosSession();
+    const mobile = process.env.MOBILE_COUNTER_ONLY_DEPLOYMENT === "true";
+    if (mobile && (process.env.MOBILE_COUNTER_SHIFT_ENABLED !== "true" ||
+        request.headers.get("origin") !== process.env.MOBILE_COUNTER_LOGIN_ORIGIN?.trim() ||
+        new URL(request.url).origin !== process.env.MOBILE_COUNTER_LOGIN_ORIGIN?.trim())) {
+      return NextResponse.json({data:null,error:{code:"mobile_shift_not_released"}},{status:403});
+    }
+    const scope = mobile ? (await requireMobileCounterSession()).scope : await requirePosSession();
     requirePermission(scope, "shift:open");
     const body = (await request.json().catch(() => null)) as {
       opening_cash?: number | string | null; business_mode?: string;
@@ -62,6 +69,12 @@ export async function POST(request: Request) {
     }
 
     const sessionScope = getTenantBranchScopeFromSession(scope);
+    if (mobile && (!sessionScope.deviceCode || openingCash === null ||
+        !Number.isSafeInteger(Math.round(openingCash * 100)) ||
+        Math.abs(openingCash * 100 - Math.round(openingCash * 100)) > 0.00001 ||
+        openingCash > 99_999_999.99 || body?.business_mode === "recycling")) {
+      return NextResponse.json({data:null,error:{code:"mobile_shift_invalid"}},{status:422});
+    }
     const recyclingRequested = body?.business_mode === "recycling";
     const recyclingEnabled = await isAuthorizedRecyclingTenant(sessionScope.tenantId);
     const fundSource=String(body?.fund_source??"").trim();
@@ -89,6 +102,9 @@ export async function POST(request: Request) {
         message:"ร้าน CUSTOM Recycling ใช้กะรายวันเท่านั้น ห้ามเปิดกะ POS ทั่วไปจากระบบต่อกะเวลา 13:00/18:00"}},{status:409});
     }
     const opticalShift=await getOpticalShiftUiPolicy(sessionScope.tenantId);
+    if (mobile && (opticalShift.enabled || recyclingEnabled)) {
+      return NextResponse.json({data:null,error:{code:"mobile_shift_mode_denied"}},{status:403});
+    }
     if (recyclingRequested && opticalShift.enabled) {
       return NextResponse.json({data:null,error:{code:"recycling_optical_shift_conflict",
         message:"Cannot auto-open a Recycling shift on an Optical daily-shift terminal."}},{status:409});
@@ -121,7 +137,7 @@ export async function POST(request: Request) {
         existingQuery = existingQuery.is("device_code", null);
       }
       let { data, error } = await existingQuery.maybeSingle<OpenShiftSummary>();
-      if (!recyclingRequested && isMissingShiftDeviceCodeColumnError(error)) {
+      if (!mobile && !recyclingRequested && isMissingShiftDeviceCodeColumnError(error)) {
         const fallbackExisting = await supabase
           .from("shifts")
           .select("id,status,opened_at,opening_cash")
@@ -138,6 +154,20 @@ export async function POST(request: Request) {
     }
 
     async function bindSessionToShift(shiftId: string) {
+      if (mobile) {
+        const shift = await supabase.from("shifts").select("id").eq("id",shiftId)
+          .eq("tenant_id",scope.session.tenant_id).eq("branch_id",scope.session.branch_id)
+          .eq("device_code",scope.session.device_code!).eq("status","open").maybeSingle();
+        if (shift.error || !shift.data) return NextResponse.json({data:null,error:{code:"mobile_counter_shift_mismatch"}},{status:409});
+        const bound = await supabase.from("pos_sessions").update({shift_id:shiftId})
+          .eq("id",scope.session.id).eq("tenant_id",scope.session.tenant_id)
+          .eq("branch_id",scope.session.branch_id).eq("device_id",scope.session.device_id!)
+          .eq("device_code",scope.session.device_code!).eq("status","active")
+          .gt("expires_at",new Date().toISOString()).select("id").maybeSingle();
+        if (bound.error || !bound.data) return NextResponse.json({data:null,error:{code:"session_update_failed"}},{status:409});
+        updateCachedPosSessionShift(scope.session.id,shiftId);
+        return null;
+      }
       const { error } = await supabase.from("pos_sessions").update({ shift_id: shiftId }).eq("id", scope.session.id);
       if (error && !isMissingSessionShiftColumnError(error)) {
         return NextResponse.json(
@@ -150,6 +180,9 @@ export async function POST(request: Request) {
     }
 
     async function reuseExistingShift(existingOpenShift: OpenShiftSummary) {
+      if (mobile && existingOpenShift.device_code !== sessionScope.deviceCode) {
+        return NextResponse.json({data:null,error:{code:"mobile_counter_shift_mismatch"}},{status:409});
+      }
       // In a concurrent unique-constraint race, never bind a recycled session
       // to a generic shift (or vice versa) without re-checking persisted mode.
       const identity = await supabase.from("shifts").select("metadata")
@@ -273,7 +306,7 @@ export async function POST(request: Request) {
       : null;
     let createError = createResult.error;
 
-    if (isMissingShiftDeviceCodeColumnError(createResult.error) || shouldUseLegacyShiftInsert(createResult.error)) {
+    if (!mobile && (isMissingShiftDeviceCodeColumnError(createResult.error) || shouldUseLegacyShiftInsert(createResult.error))) {
       // Do not create an untagged Optical shift if the old DB lacks metadata.
       if(recyclingRequested) return NextResponse.json({data:null,error:{code:"recycling_shift_metadata_required",
         message:"Recycling daily shifts require the metadata-enabled shift schema."}},{status:409});
@@ -331,7 +364,7 @@ export async function POST(request: Request) {
     });
 
     // A print failure must not turn a committed shift into a failed mutation.
-    const rwPrintStatus = opticalShift.enabled ? await (async()=>{
+    const rwPrintStatus = mobile ? "not_enabled" : opticalShift.enabled ? await (async()=>{
       try{
         const {tryOpticalShiftTransition}=await import("@/lib/printing/optical-shift-print-service");
         const {opticalRuntimeFromHeader}=await import("@/lib/printing/optical-runtime-printer-binding");
