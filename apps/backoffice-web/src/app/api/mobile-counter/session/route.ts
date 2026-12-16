@@ -1,0 +1,34 @@
+import { NextResponse } from "next/server";
+import { requireMobileCounterSession } from "@/lib/server/mobile-counter-pilot-guard";
+import { PosGuardError } from "@/lib/pos-session-guard";
+import { FeatureGateError } from "@/lib/feature-gate";
+import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
+
+export const dynamic = "force-dynamic";
+function reply(data: unknown, status = 200) {
+  return NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+export async function GET(request: Request) {
+  try {
+    if (!process.env.MOBILE_COUNTER_LOGIN_ORIGIN ||
+        new URL(request.url).origin !== process.env.MOBILE_COUNTER_LOGIN_ORIGIN.trim()) {
+      return reply({error:{code:"mobile_counter_denied"}},403);
+    }
+    const { scope, shiftId } = await requireMobileCounterSession();
+    const s = scope.session;
+    let shiftOpen = false;
+    if (shiftId) {
+      const result = await getPrimarySupabaseServiceClient().from("shifts").select("id,status")
+        .eq("id",shiftId).eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id)
+        .eq("device_code",s.device_code!).maybeSingle();
+      if (result.error || !result.data) return reply({error:{code:"mobile_counter_shift_mismatch"}},409);
+      shiftOpen = result.data.status === "open";
+    }
+    return reply({data:{device_code:s.device_code,branch_code:scope.branch?.code ?? null,
+      shift_open:shiftOpen,shift_enabled:process.env.MOBILE_COUNTER_SHIFT_ENABLED === "true",
+      checkout_enabled:false}});
+  } catch (error) {
+    if (error instanceof PosGuardError || error instanceof FeatureGateError) return reply({error:{code:error.code}},error.status);
+    return reply({error:{code:"mobile_counter_unavailable"}},503);
+  }
+}
