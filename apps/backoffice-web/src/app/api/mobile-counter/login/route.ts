@@ -21,7 +21,8 @@ async function pilot(request: Request) {
   const config = resolveSessionCookieConfig();
   const key = process.env.MOBILE_COUNTER_LOGIN_SCOPE?.trim() ?? "";
   const [tenant, branch, device, ...rest] = key.split(":");
-  if (process.env.MOBILE_COUNTER_LOGIN_ENABLED !== "true" ||
+  if (process.env.MOBILE_COUNTER_ONLY_DEPLOYMENT !== "true" ||
+      process.env.MOBILE_COUNTER_LOGIN_ENABLED !== "true" ||
       process.env.MOBILE_COUNTER_PILOT_ENABLED !== "true" ||
       !origin || !origin.startsWith("https://") || new URL(request.url).origin !== origin ||
       config.domain || !config.secure ||
