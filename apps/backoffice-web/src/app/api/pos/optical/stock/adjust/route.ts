@@ -45,7 +45,7 @@ export async function POST(request: Request) {
         !["optical","mixed"].includes(await getCustomPosStockUiMode(scope.session.tenant_id)))
       return fail("optical_stock_mode_denied","Only IT-approved CUSTOM Optical may adjust this stock",403);
     const delta=direction==="receive"?quantity:-quantity;
-    const {data,error}=await getSupabaseServiceClient().rpc("optical_adjust_stock_tx",{
+    const {data,error}=await getSupabaseServiceClient().rpc(process.env.OPTICAL_LENS_ADD_V2_ENABLED==="true"?"optical_adjust_stock_tx_v2":"optical_adjust_stock_tx",{
       p_tenant_id:scope.session.tenant_id,p_branch_id:branchId,
       p_actor:scope.session.user_id,p_sku:sku,p_quantity_delta:delta,
       p_note:note,p_request_id:body!.request_id,p_source:"pos"
