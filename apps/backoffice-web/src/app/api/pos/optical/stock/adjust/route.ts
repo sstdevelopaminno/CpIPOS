@@ -45,11 +45,15 @@ export async function POST(request: Request) {
         !["optical","mixed"].includes(await getCustomPosStockUiMode(scope.session.tenant_id)))
       return fail("optical_stock_mode_denied","Only IT-approved CUSTOM Optical may adjust this stock",403);
     const delta=direction==="receive"?quantity:-quantity;
-    const {data,error}=await getSupabaseServiceClient().rpc(process.env.OPTICAL_LENS_ADD_V2_ENABLED==="true"?"optical_adjust_stock_tx_v2":"optical_adjust_stock_tx",{
+    const db=getSupabaseServiceClient();
+    const args={
       p_tenant_id:scope.session.tenant_id,p_branch_id:branchId,
       p_actor:scope.session.user_id,p_sku:sku,p_quantity_delta:delta,
       p_note:note,p_request_id:body!.request_id,p_source:"pos"
-    });
+    };
+    const {data,error}=await (process.env.OPTICAL_LENS_ADD_V2_ENABLED==="true"
+      ?db.rpc("optical_adjust_stock_tx_v2",args)
+      :db.rpc("optical_adjust_stock_tx",args));
     if(error) {
       const code=String(error.message??"").match(/OPTICAL_[A-Z_]+/)?.[0]??"optical_stock_transaction_failed";
       const status=code==="OPTICAL_STOCK_INSUFFICIENT_UNRESERVED" || code==="OPTICAL_STOCK_IDEMPOTENCY_CONFLICT"?409:
