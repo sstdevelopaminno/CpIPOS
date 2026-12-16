@@ -18,7 +18,7 @@ import {getOpticalBranchScope,getOpticalManageBranchScope,verifyOpticalBranch} f
 type Kind = "frame" | "lens" | "accessory";
 type ProductInput = {name?:unknown;sku?:unknown;kind?:unknown;price?:unknown;unit?:unknown;note?:unknown;
   brand?:unknown;model?:unknown;color?:unknown;frame_size?:unknown;
-  lens_name?:unknown;lens_index?:unknown;lens_sph?:unknown;lens_cyl?:unknown;lens_axis?:unknown};
+  lens_name?:unknown;lens_index?:unknown;lens_sph?:unknown;lens_cyl?:unknown;lens_axis?:unknown;lens_add?:unknown};
 const categories:Record<Kind,string> = {frame:"กรอบแว่น",lens:"เลนส์",accessory:"อุปกรณ์เสริม"};
 const safe=(v:unknown,max:number)=>typeof v==="string"?v.trim().slice(0,max):"";
 function response(code:string,message:string,status:number) {
@@ -40,6 +40,10 @@ function parseItem(input:ProductInput,currency:string) {
   const lens_sph=numeric(input.lens_sph,-30,30),
     lens_cyl=numeric(input.lens_cyl,-15,15),lens_axis=numeric(input.lens_axis,0,180);
   const kind=input.kind as Kind;
+  const addRaw=input.lens_add;
+  if(addRaw!=null&&addRaw!==""&&(typeof addRaw!=="number"&&(typeof addRaw!=="string"||!/^\+?\d+(\.\d{1,2})?$/.test(addRaw.trim()))))throw new PosGuardError("optical_catalog_prescription_invalid","Invalid ADD power",422);
+  const lens_add=numeric(addRaw,0,10);
+  if(lens_add!==null&&(kind!=="lens"||Math.round(lens_add*100)/100!==lens_add))throw new PosGuardError("optical_catalog_prescription_invalid","Invalid ADD power",422);
   const price=Number(input.price);
   if(!name||!sku||!Object.prototype.hasOwnProperty.call(categories,kind)) {
     throw new PosGuardError("optical_catalog_required","ชื่อสินค้า ประเภท และ SKU / บาร์โค้ด จำเป็นต้องกรอก",422);
@@ -53,7 +57,7 @@ function parseItem(input:ProductInput,currency:string) {
     throw new PosGuardError("optical_catalog_price_invalid","ราคาสินค้าไม่ถูกต้อง หรือมีทศนิยมเกินที่สกุลเงินรองรับ",422);
   }
   return {name,sku,kind,unit,note,price,category:categories[kind],
-    brand,model,color,frame_size,lens_name,lens_index,lens_sph,lens_cyl,lens_axis};
+    brand,model,color,frame_size,lens_name,lens_index,lens_sph,lens_cyl,lens_axis,lens_add};
 }
 function ownOrigin(request:Request) {
   const origin=request.headers.get("origin");
@@ -148,7 +152,7 @@ export async function POST(request:Request){
         optical_brand:row.brand,optical_model:row.model,optical_color:row.color,
         optical_frame_size:row.frame_size,optical_lens_name:row.lens_name,
         optical_lens_index:row.lens_index,optical_lens_sph:row.lens_sph,
-        optical_lens_cyl:row.lens_cyl,optical_lens_axis:row.lens_axis}
+        optical_lens_cyl:row.lens_cyl,optical_lens_axis:row.lens_axis,optical_lens_add:row.lens_add}
     }))).select("id,sku");
     if(error)return response(error.code==="23505"?"optical_catalog_sku_duplicate":"optical_catalog_insert_failed",
       error.code==="23505"?"SKU / บาร์โค้ด ซ้ำภายในสาขา":"บันทึกสินค้าไม่สำเร็จ",error.code==="23505"?409:500);
@@ -252,7 +256,7 @@ export async function PATCH(request:Request){
         optical_color:item.color,optical_frame_size:item.frame_size,
         optical_lens_name:item.lens_name,optical_lens_index:item.lens_index,
         optical_lens_sph:item.lens_sph,optical_lens_cyl:item.lens_cyl,
-        optical_lens_axis:item.lens_axis},
+        optical_lens_axis:item.lens_axis,optical_lens_add:item.lens_add},
       updated_at:new Date().toISOString()
     }).eq("id",product.id).eq("tenant_id",ctx.scope.session.tenant_id)
       .eq("branch_id",ctx.branchId).is("deleted_at",null);
