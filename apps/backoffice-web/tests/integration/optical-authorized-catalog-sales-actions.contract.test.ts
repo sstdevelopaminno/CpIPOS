@@ -42,3 +42,5 @@ describe("Optical scoped management actions",()=>{
    expect(api.indexOf("(order.data.notes??null)!==body.expected_note")).toBeLessThan(api.indexOf("const consumed="));
  });
 });
+
+ it("exposes authorized atomic type correction without bypassing stock locks",()=>{const ui=load("components/pos/optical-stock-workspace.tsx");const api=load("app/api/pos/optical/catalog/route.ts");expect(ui).toContain('data-testid="optical-spec-kind"');expect(ui).toContain('item:modal==="spec"?{kind:draft.kind');expect(api).toContain('OPTICAL_SPEC_TYPE_HISTORY');expect(api).toContain('p_fields:{kind:item.kind');});

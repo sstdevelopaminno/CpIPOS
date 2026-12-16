@@ -1,6 +1,7 @@
 \set ON_ERROR_STOP on
+alter table public.products add column if not exists category text;
 \ir ../../supabase/proposals/optical-linked-specification-atomic-v1.sql
-grant select on public.user_branch_roles,public.users_profiles,public.branches,public.tenant_subscription_contracts,public.subscription_packages,public.tenant_pos_menu_policies,public.tenant_feature_subscriptions,public.recipes,public.orders,public.order_items,public.optical_pos_sale_stock_ledger,public.optical_stock_adjustments,public.payments to service_role;
+grant select on public.user_branch_roles,public.users_profiles,public.branches,public.tenant_subscription_contracts,public.subscription_packages,public.tenant_pos_menu_policies,public.tenant_feature_subscriptions,public.recipes,public.orders,public.order_items,public.optical_pos_sale_stock_ledger,public.optical_stock_adjustments,public.optical_stock_reservations,public.payments to service_role;
 grant select,update on public.products to service_role;
 grant select,insert on public.audit_logs to service_role;
 -- Independent SKU with receipt and full issue, no sale/work-order history.
@@ -38,6 +39,14 @@ begin
   perform public.optical_edit_linked_specification_v1(t,b,a,p,pt,bt,fields,'stale correction');
   raise exception 'stale edit allowed';
  exception when others then if sqlerrm<>'OPTICAL_PRICE_CONFLICT' then raise;end if;end;
+ -- Historical sale SKU cannot be reclassified.
+ begin
+  perform public.optical_edit_linked_specification_v1(t,b,a,p,(select updated_at from public.products where id=p),(select updated_at from public.optical_stock_bins where product_id=p),fields||'{"kind":"lens","lens_name":"QA lens"}'::jsonb,'wrong historical type');
+  raise exception 'historical type correction accepted';
+ exception when others then if sqlerrm<>'OPTICAL_SPEC_TYPE_HISTORY' then raise;end if;end;
+ perform public.optical_adjust_stock_tx(t,b,a,'QA-UNIT-HISTORY',2,'manual receipt again','00000000-0000-4000-8000-000000009903','pos');
+ if not public.optical_edit_linked_specification_v1(t,b,a,manual,(select updated_at from public.products where id=manual),(select updated_at from public.optical_stock_bins where product_id=manual),fields||'{"kind":"lens","lens_name":"QA lens","lens_sph":-0.75}'::jsonb,'correct wrong catalog type') then raise exception 'type correction failed';end if;
+ if (select metadata->>'optical_kind' from public.products where id=manual) is distinct from 'lens' or (select category from public.products where id=manual) is distinct from 'เลนส์' or (select kind from public.optical_stock_bins where product_id=manual) is distinct from 'lens' or (select on_hand from public.optical_stock_bins where product_id=manual) is distinct from 2 or (select count(*) from public.optical_stock_adjustments where product_id=manual)<>3 then raise exception 'type correction invariant';end if;
 end $$;
 reset role;
 select 'optical_linked_specification_scratch_passed' as result;
