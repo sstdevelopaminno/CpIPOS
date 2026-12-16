@@ -1,4 +1,5 @@
 "use client";
+import {downloadOpticalXlsx} from "@/lib/optical/optical-xlsx";
 
 import {useEffect,useMemo,useState} from "react";
 import {ProductMediaManager} from "@/components/pos-preview/product-media-manager";
@@ -335,6 +336,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
               {branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}
             </select>
           </label>
+          {canManage?<button type="button" className={btn} onClick={()=>downloadOpticalXlsx("optical-stock.xlsx",[[ "SKU","Name","Kind","SPH","CYL","On hand","Reserved","Available","Price","Currency","Active"],...rows.map(r=>[r.sku,r.name,kind(r),detail(r,"lens_sph"),detail(r,"lens_cyl"),r.opticalBin?.on_hand??null,r.opticalBin?.reserved??null,remaining(r),r.opticalBin?.unit_price??r.price,currency,r.is_active?"yes":"no"])])}>{tr("Excel สต๊อกที่โหลดแล้ว","Export loaded stock XLSX","ສົ່ງອອກສາງ XLSX")}</button>:null}
           <button type="button" className={btn} onClick={()=>show("summary")}>
             {T("ดูสรุปสต๊อก")}
           </button>
