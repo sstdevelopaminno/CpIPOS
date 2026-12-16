@@ -19,11 +19,11 @@ export type OpticalRow={
 type Kind="frame"|"lens"|"accessory";
 type Draft={name:string;sku:string;kind:Kind;price:string;unit:string;note:string;
   brand:string;model:string;color:string;frame_size:string;lens_name:string;
-  lens_index:string;lens_sph:string;lens_cyl:string;lens_axis:string;initial_quantity?:string};
+  lens_index:string;lens_sph:string;lens_cyl:string;lens_axis:string;lens_add:string;initial_quantity?:string};
 type Modal=null|"spec"|"price"|"add"|"bulk"|"edit"|"delete"|"visibility"|"sku"|"media"|"best"|"adjust"|"scan"|"summary";
 const types:Record<Kind,string>={frame:"กรอบแว่น",lens:"เลนส์",accessory:"อุปกรณ์เสริม"};
 const blank=():Draft=>({name:"",sku:"",kind:"frame",price:"",unit:"ชิ้น",note:"",
-  brand:"",model:"",color:"",frame_size:"",lens_name:"",lens_index:"",lens_sph:"",lens_cyl:"",lens_axis:"",initial_quantity:""});
+  brand:"",model:"",color:"",frame_size:"",lens_name:"",lens_index:"",lens_sph:"",lens_cyl:"",lens_axis:"",lens_add:"",initial_quantity:""});
 const field="min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100";
 const btn="min-h-10 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40";
 const kind=(row:OpticalRow):Kind=>{
@@ -43,7 +43,7 @@ const forEdit=(r:OpticalRow):Draft=>({name:r.name,sku:r.sku??"",kind:r.opticalBi
   lens_index:String(r.opticalBin?(r.opticalBin.lens_index??""):(r.metadata?.optical_lens_index??"")),
   lens_sph:String(r.opticalBin?(r.opticalBin.lens_sph??""):(r.metadata?.optical_lens_sph??"")),
   lens_cyl:String(r.opticalBin?(r.opticalBin.lens_cyl??""):(r.metadata?.optical_lens_cyl??"")),
-  lens_axis:String(r.metadata?.optical_lens_axis??"")});
+  lens_add:String(r.metadata?.optical_lens_add??""),lens_axis:String(r.metadata?.optical_lens_axis??"")});
 function detail(r:OpticalRow,key:"brand"|"model"|"color"|"frame_size"|"lens_index"|"lens_sph"|"lens_cyl"|"lens_type"|"lens_name") {
   const raw=key==="lens_name"?r.opticalBin?.model??r.metadata?.optical_lens_name??r.name:
     r.opticalBin?.[key]??r.metadata?.["optical_"+key];
@@ -152,7 +152,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
     if(m==="scan")setScanSku("");
     if(m==="add"){setDraft({...blank(),kind:tab});setInitialReceiveQuantity("");setNewProductCreated(false);}
     if(m==="add"||m==="bulk")setTargetBranchId(branchId);
-    if((m==="edit"||m==="price"||m==="spec")&&r){const d=forEdit(r);if(m==="spec"&&d.kind!=="lens"){d.lens_name="";d.lens_index="";d.lens_sph="";d.lens_cyl="";d.lens_axis="";}setDraft(d);}
+    if((m==="edit"||m==="price"||m==="spec")&&r){const d=forEdit(r);if(m==="spec"&&d.kind!=="lens"){d.lens_name="";d.lens_index="";d.lens_sph="";d.lens_cyl="";d.lens_axis="";d.lens_add="";}setDraft(d);}
     if(m==="price"||m==="spec")setPriceReason("");
     if(m==="bulk"){
       setNewProductCreated(false);setPendingBulkReceipts([]);setBulkReceiptTotal(0);
@@ -279,7 +279,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
     // Never send proposed counts into catalog create. Stock must go via audited RPC.
     const catalogItems=items.map(({initial_quantity: _proposedQuantity,...catalog})=>{
       void _proposedQuantity;
-      return catalog;
+      return {...catalog,lens_add:catalog.kind==="lens"?catalog.lens_add:""};
     });
     const body=modal==="delete"?{id:selected?.id,branch_id:branchId,expected_product_at:selected?.updated_at,archive_if_referenced:true}
       :modal==="edit"?(linkedEdit?{id:selected?.id,edit_fields:"general",expected_product_at:selected?.updated_at,item:{name:draft.name,sku:draft.sku,note:draft.note},branch_id:branchId}:{id:selected?.id,item:draft,branch_id:branchId}):{items:catalogItems,branch_id:destination};
@@ -422,7 +422,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
               <td className="px-3 py-3 font-semibold">{detail(row,"lens_name")}</td>
               <td className="px-3 py-3">{detail(row,"lens_index")}</td>
               <td className="px-3 py-3 whitespace-nowrap">
-                SPH {detail(row,"lens_sph")} · CYL {detail(row,"lens_cyl")}
+                SPH {detail(row,"lens_sph")} · CYL {detail(row,"lens_cyl")} · ADD {row.metadata?.optical_lens_add!=null&&Number.isFinite(Number(row.metadata.optical_lens_add))?Number(row.metadata.optical_lens_add).toFixed(2):"—"}
               </td>
             </>:<>
               <td className="px-3 py-3 font-semibold">{row.name}</td>
@@ -644,6 +644,8 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
               <label className="text-sm font-semibold">CYL
                 <input className={field+" mt-1"} type="number" step="0.25" disabled={linkedEdit} value={draft.lens_cyl}
                   onChange={e=>change("lens_cyl",e.target.value)}/></label>
+              <label className="text-sm font-semibold">ADD
+                <input className={field+" mt-1"} type="number" min="0" max="10" step="0.25" disabled={linkedEdit} value={draft.lens_add} onChange={e=>change("lens_add",e.target.value)}/></label>
               <label className="text-sm font-semibold">Axis
                 <input className={field+" mt-1"} type="number" min="0" max="180" disabled={linkedEdit} value={draft.lens_axis}
                   onChange={e=>change("lens_axis",e.target.value)}/></label>
@@ -678,7 +680,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
           {modal==="bulk"?<>
             <div className="overflow-x-auto rounded-xl border border-slate-200">
               <table className="min-w-[1650px] w-full text-sm">
-                <thead className="bg-emerald-50 text-left"><tr>{["#","ชื่อสินค้า *","ประเภท","SKU / บาร์โค้ด *","แบรนด์ / ยี่ห้อ","รุ่น / ชื่อเลนส์","สี / Index","ขนาด / SPH","CYL","ราคา ("+currency+") *","หน่วย","จำนวนรับเข้าเริ่มต้น","ลบแถว"].map(x=><th className="p-2" key={x}>{x.startsWith("ราคา (")?T("ราคา (")+currency+") *":T(x)}</th>)}</tr></thead>
+                <thead className="bg-emerald-50 text-left"><tr>{["#","ชื่อสินค้า *","ประเภท","SKU / บาร์โค้ด *","แบรนด์ / ยี่ห้อ","รุ่น / ชื่อเลนส์","สี / Index","ขนาด / SPH","CYL","ADD","ราคา ("+currency+") *","หน่วย","จำนวนรับเข้าเริ่มต้น","ลบแถว"].map(x=><th className="p-2" key={x}>{x.startsWith("ราคา (")?T("ราคา (")+currency+") *":T(x)}</th>)}</tr></thead>
                 <tbody>{bulk.map((row,i)=><tr className="border-t border-slate-100" key={i}>
                   <td className="p-2">{i+1}</td>
                   <td className="p-2"><input className={field} maxLength={180} value={row.name} onChange={e=>changeBulk(i,"name",e.target.value)}/></td>
@@ -699,6 +701,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
                     onChange={e=>changeBulk(i,row.kind==="lens"?"lens_sph":"frame_size",e.target.value)}/></td>
                   <td className="p-2">{row.kind==="lens"?<input className={field}
                     value={row.lens_cyl} onChange={e=>changeBulk(i,"lens_cyl",e.target.value)}/>: "—"}</td>
+                  <td className="p-2">{row.kind==="lens"?<input className={field} type="number" min="0" max="10" step="0.25" value={row.lens_add} onChange={e=>changeBulk(i,"lens_add",e.target.value)}/>: "—"}</td>
                   <td className="p-2"><input className={field} type="number" min="0" step={currency==="LAK"?"1":"0.01"}
                     value={row.price} onChange={e=>changeBulk(i,"price",e.target.value)}/></td>
                   <td className="p-2"><input className={field} value={row.unit} maxLength={30} onChange={e=>changeBulk(i,"unit",e.target.value)}/></td>
