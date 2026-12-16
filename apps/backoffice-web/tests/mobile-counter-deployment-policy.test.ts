@@ -1,0 +1,16 @@
+import { describe, expect, it } from "vitest";
+import { mobileCounterDeploymentAction } from "@/lib/mobile-counter-deployment-policy";
+
+describe("dedicated mobile counter deployment", () => {
+  it.each([["/", "GET", "redirect"], ["/mobile-counter", "GET", "allow"],
+    ["/api/mobile-counter/login", "GET", "allow"], ["/api/mobile-counter/login", "POST", "allow"],
+    ["/api/mobile-counter/products", "GET", "allow"],
+    ["/api/mobile-counter/products", "POST", "deny"], ["/api/mobile-counter/products", "PATCH", "deny"],
+    ["/api/auth/devices/select", "POST", "deny"], ["/api/pos/sales", "POST", "deny"],
+    ["/api/pos/session/current", "GET", "deny"], ["/api/backoffice/catalog", "GET", "deny"],
+    ["/it-admin", "GET", "deny"], ["/preview/pos", "GET", "deny"],
+    ["/mobile-counter", "POST", "deny"], ["/api/mobile-counter/products/other", "GET", "deny"],
+    ["/_next/image", "GET", "deny"], ["/login/store", "GET", "deny"]])("%s %s -> %s", (path, method, expected) => {
+    expect(mobileCounterDeploymentAction(path, method)).toBe(expected);
+  });
+});
