@@ -1,3 +1,4 @@
+import { requireMobileCounterEntitlement } from "@/lib/server/mobile-counter-entitlement";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { readPreEntryFlowState } from "@/lib/server/pre-entry-state";
@@ -32,6 +33,7 @@ async function pilot(request: Request) {
       !(process.env.POS_PREENTRY_FLOW_COOKIE_NAME ?? "").startsWith("__Host-mobile-counter-") ||
       rest.length || ![tenant, branch, device].every(v => typeof v === "string" && uuid.test(v)) ||
       !(process.env.MOBILE_COUNTER_PILOT_SCOPES ?? "").split(",").map(s => s.trim()).includes(key)) return null;
+  await requireMobileCounterEntitlement(tenant, branch);
   const result = await getPrimarySupabaseServiceClient().from("branch_devices")
     .select("id,device_code,status,is_active,metadata")
     .eq("tenant_id", tenant).eq("branch_id", branch).eq("id", device).maybeSingle();
