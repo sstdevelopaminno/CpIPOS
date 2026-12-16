@@ -55,7 +55,7 @@ export default function MobileCounterPage() {
       if (step === "ready") return;
       if (step === "shift") {
         if (!/^\d{1,8}(?:\.\d{1,2})?$/.test(openingCash)) throw new Error("กรุณากรอกยอดเงินสดเปิดกะที่นับจริง");
-        await request("/api/pos/shifts/open", { opening_cash: Number(openingCash) });
+        await request("/api/mobile-counter/shifts/open", { opening_cash: Number(openingCash) });
         await resumeSession(); return;
       }
       await request("/api/mobile-counter/login", { step, code });
