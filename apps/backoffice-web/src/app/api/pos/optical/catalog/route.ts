@@ -170,18 +170,20 @@ export async function PATCH(request:Request){
     if(body.edit_fields==="specification"){
       if(process.env.OPTICAL_ATOMIC_PRICE_EDIT_ENABLED!=="true"||ctx.currency!=="LAK")
         return response("optical_spec_not_released","Atomic specification editing is not enabled.",403);
+      const addEnabled=process.env.OPTICAL_LENS_ADD_V2_ENABLED==="true";
       const keys=["unit","brand","model","color","frame_size","lens_name","lens_index","lens_sph","lens_cyl","lens_axis"];
+      if(addEnabled)keys.push("lens_add");
       const reason=typeof body.reason==="string"?body.reason.trim():"";
       const version=(v:unknown)=>typeof v==="string"&&v.length<=64&&Number.isFinite(Date.parse(v));
       if(Object.keys(body.item).some(k=>!keys.includes(k))||keys.some(k=>!Object.prototype.hasOwnProperty.call(body.item,k))||
         !version(body.expected_product_at)||!version(body.expected_bin_at)||reason.length<3||reason.length>300)
         return response("optical_spec_invalid","Invalid specification, reason or stock versions.",422);
       const item=parseItem({...body.item,name:product.name,sku:product.sku,kind:product.metadata?.optical_kind,price:product.price},ctx.currency);
-      const {unit,brand,model,color,frame_size,lens_name,lens_index,lens_sph,lens_cyl,lens_axis}=item;
-      const {data,error}=await ctx.db.rpc("optical_edit_linked_specification_v1",{
+      const {unit,brand,model,color,frame_size,lens_name,lens_index,lens_sph,lens_cyl,lens_axis,lens_add}=item;
+      const {data,error}=await ctx.db.rpc(addEnabled?"optical_edit_linked_specification_v2":"optical_edit_linked_specification_v1",{
         p_tenant_id:ctx.scope.session.tenant_id,p_branch_id:ctx.branchId,p_actor:ctx.scope.session.user_id,p_product_id:product.id,
         p_expected_product_at:body.expected_product_at!,p_expected_bin_at:body.expected_bin_at!,
-        p_fields:{unit,brand,model,color,frame_size,lens_name,lens_index,lens_sph,lens_cyl,lens_axis},p_reason:reason});
+        p_fields:{unit,brand,model,color,frame_size,lens_name,lens_index,lens_sph,lens_cyl,lens_axis,...(addEnabled?{lens_add}:{})},p_reason:reason});
       if(error){
         const msg=error.message??"";
         if(msg.includes("FORBIDDEN"))return response("optical_spec_forbidden","Store owner or manager permission required.",403);
