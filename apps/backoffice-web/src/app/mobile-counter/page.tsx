@@ -4,8 +4,8 @@ import { useCallback, useState, type FormEvent } from "react";
 import MobileCounterScanner from "./scanner";
 
 type Product = { id: string; name: string; sku: string | null; category: string | null; reference_price: number };
-type Step = "store" | "branch" | "employee" | "device";
-const titles: Record<Step, string> = { store: "รหัสร้าน", branch: "ยืนยันสาขาที่ได้รับอนุญาต", employee: "รหัสพนักงาน", device: "รอลงทะเบียนเครื่องขายมือถือ" };
+type Step = "store" | "branch" | "employee" | "device" | "shift" | "ready";
+const titles: Record<Step, string> = { store: "รหัสร้าน", branch: "ยืนยันสาขาที่ได้รับอนุญาต", employee: "รหัสพนักงาน", device: "ยืนยันเข้าเครื่องขายมือถือ", shift: "เปิดกะขาย", ready: "พร้อมทดสอบรายการสินค้า" };
 const errors: Record<string, string> = {
   pilot_not_configured: "ยังไม่ได้เปิดสิทธิ์สำหรับเคาน์เตอร์มือถือ",
   pilot_denied: "ไม่ได้รับอนุญาตให้เข้าสู่ระบบ",
@@ -17,6 +17,10 @@ const button = { padding: 14, borderRadius: 10, border: "1px solid #b5c4d4", fon
 const field = { ...button, width: "100%" };
 export default function MobileCounterPage() {
   const [enabled, setEnabled] = useState(false);
+  const [sessionEnabled, setSessionEnabled] = useState(false);
+  const [shiftEnabled, setShiftEnabled] = useState(false);
+  const [openingCash, setOpeningCash] = useState("");
+  const [deviceCode, setDeviceCode] = useState("");
   const [step, setStep] = useState<Step>("store");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -38,10 +42,24 @@ export default function MobileCounterPage() {
     try { await action(); } catch (e) { setMessage(e instanceof Error ? e.message : "เกิดข้อผิดพลาด"); }
     finally { setBusy(false); }
   }
+  async function resumeSession() {
+    const data = await request("/api/mobile-counter/session");
+    setEnabled(true); setSessionEnabled(true);
+    setShiftEnabled(data.shift_enabled === true);
+    setDeviceCode(data.device_code ?? "");
+    setStep(data.shift_open === true ? "ready" : "shift");
+  }
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     void perform(async () => {
+      if (step === "ready") return;
+      if (step === "shift") {
+        if (!/^\d{1,8}(?:\.\d{1,2})?$/.test(openingCash)) throw new Error("กรุณากรอกยอดเงินสดเปิดกะที่นับจริง");
+        await request("/api/pos/shifts/open", { opening_cash: Number(openingCash) });
+        await resumeSession(); return;
+      }
       await request("/api/mobile-counter/login", { step, code });
+      if (step === "device") { await resumeSession(); return; }
       setCode("");
       if (step === "store") setStep("branch");
       if (step === "branch") setStep("employee");
@@ -72,18 +90,21 @@ export default function MobileCounterPage() {
   return <main style={{maxWidth:680,margin:"0 auto",padding:16,display:"grid",gap:16,color:"#102b49",background:"#f5f7fa",height:"100dvh",overflowY:"auto",overscrollBehaviorY:"contain"}}>
     <header><h1>CpiPOS Mobile Counter</h1><p>ระบบทดลอง · ยังไม่เปิดรับชำระเงินจริง</p></header>
     <section aria-label="เข้าสู่ระบบ" style={{padding:16,background:"white",borderRadius:12,display:"grid",gap:12}}>
-      {!enabled ? <button style={button} disabled={busy} onClick={()=>void perform(async()=>{await request("/api/mobile-counter/login");setEnabled(true)})}>ตรวจสอบสิทธิ์เปิดใช้งาน</button> :
+      {!enabled ? <button style={button} disabled={busy} onClick={()=>void perform(async()=>{const data=await request("/api/mobile-counter/login");setSessionEnabled(data.session_enabled===true);setEnabled(true)})}>ตรวจสอบสิทธิ์เปิดใช้งาน</button> :
       <form onSubmit={submit} style={{display:"grid",gap:12}}>
         <h2>{titles[step]}</h2>
         {(step==="store"||step==="employee") && <input style={field} aria-label={titles[step]} type={step==="employee"?"password":"text"} inputMode={step==="employee"?"numeric":"text"} autoComplete="off" required value={code} onChange={e=>setCode(e.target.value)}/>}
-        {step==="device" ? <p>ตรวจสอบรหัสพนักงานแล้ว แต่ยังไม่ได้สร้าง POS Session หรือเปิดกะขาย กรุณารอการอนุมัติเครื่องมือถือโดยเฉพาะ</p> : <button style={button} disabled={busy} type="submit">ถัดไป</button>}
+        {step==="device" && !sessionEnabled && <p>ยังไม่เปิดสิทธิ์สร้าง Session เครื่องมือถือ</p>}
+        {step==="shift" && <><p>เครื่อง {deviceCode} · กรอกยอดเงินสดที่นับจริง</p><input style={field} aria-label="เงินสดเปิดกะ" inputMode="decimal" value={openingCash} required onChange={e=>setOpeningCash(e.target.value)}/></>}
+        {step==="ready" ? <p>เครื่อง {deviceCode} · กะเปิดแล้ว · ยังไม่เปิดชำระเงินจริง</p> : <button style={button} disabled={busy||(step==="device"&&!sessionEnabled)||(step==="shift"&&!shiftEnabled)} type="submit">{step==="shift"?"ยืนยันเปิดกะ":step==="device"?"เข้าเครื่องขาย":"ถัดไป"}</button>}
       </form>}
+      {step!=="ready" && <button style={button} disabled={busy} onClick={()=>void perform(resumeSession)}>ตรวจสอบ Session เดิม</button>}
       <p role="status">{message}</p>
     </section>
     <section aria-label="รายการสินค้า" style={{padding:16,background:"white",borderRadius:12,display:"grid",gap:12}}>
       <h2>รายการสินค้า</h2>
       <p>ต้องมี Session และกะของเครื่องมือถือที่ได้รับอนุญาตก่อนโหลดข้อมูล</p>
-      <button style={button} disabled={busy||!enabled} onClick={catalog}>โหลดสินค้าจากระบบ</button>
+      <button style={button} disabled={busy||step!=="ready"} onClick={catalog}>โหลดสินค้าจากระบบ</button>
       <input style={field} aria-label="ค้นหาสินค้า หรือ SKU" placeholder="ชื่อสินค้า / SKU" value={query} onChange={e=>setQuery(e.target.value)}
        onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();scanSku(query)}}}/>
       <button style={button} disabled={busy||products.length===0||scanning} onClick={()=>setScanning(true)}>สแกนบาร์โค้ดด้วยกล้อง</button>
