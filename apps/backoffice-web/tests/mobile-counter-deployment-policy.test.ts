@@ -5,6 +5,8 @@ describe("dedicated mobile counter deployment", () => {
   it.each([["/", "GET", "redirect"], ["/mobile-counter", "GET", "allow"],
     ["/api/mobile-counter/login", "GET", "allow"], ["/api/mobile-counter/login", "POST", "allow"],
     ["/api/mobile-counter/products", "GET", "allow"],
+    ["/api/mobile-counter/session", "GET", "allow"], ["/api/pos/shifts/open", "POST", "allow"],
+    ["/api/pos/shifts/open", "GET", "deny"], ["/api/pos/shifts/close", "POST", "deny"],
     ["/api/mobile-counter/products", "POST", "deny"], ["/api/mobile-counter/products", "PATCH", "deny"],
     ["/api/auth/devices/select", "POST", "deny"], ["/api/pos/sales", "POST", "deny"],
     ["/api/pos/session/current", "GET", "deny"], ["/api/backoffice/catalog", "GET", "deny"],
