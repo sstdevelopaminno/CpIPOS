@@ -121,7 +121,7 @@ export default async function CustomModeStockPage({searchParams}:{searchParams?:
     return <OpticalStockWorkspace rows={enriched}
       branch={branch?.name??"สาขาที่ได้รับสิทธิ์"} branchId={branchId} branches={branches} currency={currency}
       canManage={manageBranches.some(b=>b.id===branchId)} manageBranches={manageBranches} lang={lang}
-      showInactive={showInactive} atomicPriceEnabled={currency==="LAK"&&process.env.OPTICAL_ATOMIC_PRICE_EDIT_ENABLED==="true"}/>;
+      showInactive={showInactive} addV2Enabled={process.env.OPTICAL_LENS_ADD_V2_ENABLED==="true"} atomicPriceEnabled={currency==="LAK"&&process.env.OPTICAL_ATOMIC_PRICE_EDIT_ENABLED==="true"}/>;
   }
   const low=mapped.filter(x=>x.available===1).length;
   const out=mapped.filter(x=>x.available===0).length;
