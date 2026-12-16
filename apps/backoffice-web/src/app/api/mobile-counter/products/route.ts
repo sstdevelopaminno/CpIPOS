@@ -11,17 +11,22 @@ function reply(data: unknown, status = 200) {
 }
 
 /** Catalog preview only. No checkout, stock mutation or admin access. */
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    if (process.env.MOBILE_COUNTER_ONLY_DEPLOYMENT !== "true" ||
+        !process.env.MOBILE_COUNTER_LOGIN_ORIGIN ||
+        new URL(request.url).origin !== process.env.MOBILE_COUNTER_LOGIN_ORIGIN.trim()) {
+      return reply({ error: { code: "mobile_counter_deployment_denied" } }, 403);
+    }
     const { scope } = await requireMobileCounterPilot();
     const s = scope.session;
     const device = await getPrimarySupabaseServiceClient().from("branch_devices")
-      .select("id,device_code,status,is_active")
+      .select("id,device_code,status,is_active,metadata")
       .eq("tenant_id", s.tenant_id).eq("branch_id", s.branch_id)
       .eq("id", s.device_id!).maybeSingle();
     if (device.error) return reply({ error: { code: "device_verification_unavailable" } }, 503);
     if (!device.data || device.data.is_active !== true || device.data.status !== "active" ||
-        device.data.device_code !== s.device_code) {
+        device.data.device_code !== s.device_code || device.data.metadata?.mobile_counter !== true) {
       return reply({ error: { code: "mobile_counter_device_denied" } }, 403);
     }
     const result = await resolveBranchProducts({ tenantId: s.tenant_id, branchId: s.branch_id });
