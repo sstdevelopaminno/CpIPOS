@@ -1,3 +1,4 @@
+import { requireMobileCounterEntitlement } from "@/lib/server/mobile-counter-entitlement";
 import "server-only";
 import { PosGuardError, requirePosSession, requirePermission } from "@/lib/pos-session-guard";
 import { requireTenantFeature } from "@/lib/feature-gate";
@@ -27,6 +28,7 @@ export async function requireMobileCounterSession() {
       process.env.MOBILE_COUNTER_LOGIN_SCOPE?.trim() !== key.join(":")) {
     throw new PosGuardError("mobile_counter_denied", "Mobile counter scope denied.", 403);
   }
+  await requireMobileCounterEntitlement(s.tenant_id, s.branch_id);
   await requireTenantFeature(s.tenant_id, "core_pos_sales", s.branch_id);
   const db = getPrimarySupabaseServiceClient();
   const [device, session] = await Promise.all([
