@@ -146,5 +146,12 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static/).*)"]
+  matcher: [
+    "/preview/pos",
+    "/preview/pos/payments/package",
+    "/it-admin/:path*",
+    "/api/backoffice/catalog",
+    "/api/backoffice/stock/settings",
+    "/((?!_next/static/).*)"
+  ]
 };
