@@ -644,8 +644,8 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
               <label className="text-sm font-semibold">CYL
                 <input className={field+" mt-1"} type="number" step="0.25" disabled={linkedEdit} value={draft.lens_cyl}
                   onChange={e=>change("lens_cyl",e.target.value)}/></label>
-              <label className="text-sm font-semibold">ADD
-                <input className={field+" mt-1"} type="number" min="0" max="10" step="0.25" disabled={linkedEdit} value={draft.lens_add} onChange={e=>change("lens_add",e.target.value)}/></label>
+              {addV2Enabled?<label className="text-sm font-semibold">ADD
+                <input className={field+" mt-1"} type="number" min="0" max="10" step="0.25" disabled={linkedEdit} value={draft.lens_add} onChange={e=>change("lens_add",e.target.value)}/></label>:null}
               <label className="text-sm font-semibold">Axis
                 <input className={field+" mt-1"} type="number" min="0" max="180" disabled={linkedEdit} value={draft.lens_axis}
                   onChange={e=>change("lens_axis",e.target.value)}/></label>
@@ -680,7 +680,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
           {modal==="bulk"?<>
             <div className="overflow-x-auto rounded-xl border border-slate-200">
               <table className="min-w-[1650px] w-full text-sm">
-                <thead className="bg-emerald-50 text-left"><tr>{["#","ชื่อสินค้า *","ประเภท","SKU / บาร์โค้ด *","แบรนด์ / ยี่ห้อ","รุ่น / ชื่อเลนส์","สี / Index","ขนาด / SPH","CYL","ADD","ราคา ("+currency+") *","หน่วย","จำนวนรับเข้าเริ่มต้น","ลบแถว"].map(x=><th className="p-2" key={x}>{x.startsWith("ราคา (")?T("ราคา (")+currency+") *":T(x)}</th>)}</tr></thead>
+                <thead className="bg-emerald-50 text-left"><tr>{["#","ชื่อสินค้า *","ประเภท","SKU / บาร์โค้ด *","แบรนด์ / ยี่ห้อ","รุ่น / ชื่อเลนส์","สี / Index","ขนาด / SPH","CYL",...(addV2Enabled?["ADD"]:[]),"ราคา ("+currency+") *","หน่วย","จำนวนรับเข้าเริ่มต้น","ลบแถว"].map(x=><th className="p-2" key={x}>{x.startsWith("ราคา (")?T("ราคา (")+currency+") *":T(x)}</th>)}</tr></thead>
                 <tbody>{bulk.map((row,i)=><tr className="border-t border-slate-100" key={i}>
                   <td className="p-2">{i+1}</td>
                   <td className="p-2"><input className={field} maxLength={180} value={row.name} onChange={e=>changeBulk(i,"name",e.target.value)}/></td>
@@ -701,7 +701,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
                     onChange={e=>changeBulk(i,row.kind==="lens"?"lens_sph":"frame_size",e.target.value)}/></td>
                   <td className="p-2">{row.kind==="lens"?<input className={field}
                     value={row.lens_cyl} onChange={e=>changeBulk(i,"lens_cyl",e.target.value)}/>: "—"}</td>
-                  <td className="p-2">{row.kind==="lens"?<input className={field} type="number" min="0" max="10" step="0.25" value={row.lens_add} onChange={e=>changeBulk(i,"lens_add",e.target.value)}/>: "—"}</td>
+                  {addV2Enabled?<td className="p-2">{row.kind==="lens"?<input className={field} type="number" min="0" max="10" step="0.25" value={row.lens_add} onChange={e=>changeBulk(i,"lens_add",e.target.value)}/>: "—"}</td>:null}
                   <td className="p-2"><input className={field} type="number" min="0" step={currency==="LAK"?"1":"0.01"}
                     value={row.price} onChange={e=>changeBulk(i,"price",e.target.value)}/></td>
                   <td className="p-2"><input className={field} value={row.unit} maxLength={30} onChange={e=>changeBulk(i,"unit",e.target.value)}/></td>
