@@ -41,6 +41,7 @@ function parseItem(input:ProductInput,currency:string) {
     lens_cyl=numeric(input.lens_cyl,-15,15),lens_axis=numeric(input.lens_axis,0,180);
   const kind=input.kind as Kind;
   const addRaw=input.lens_add;
+  if(process.env.OPTICAL_LENS_ADD_V2_ENABLED!=="true"&&addRaw!=null&&addRaw!=="")throw new PosGuardError("optical_add_not_released","ADD is not enabled yet",403);
   if(addRaw!=null&&addRaw!==""&&(typeof addRaw!=="number"&&(typeof addRaw!=="string"||!/^\+?\d+(\.\d{1,2})?$/.test(addRaw.trim()))))throw new PosGuardError("optical_catalog_prescription_invalid","Invalid ADD power",422);
   const lens_add=numeric(addRaw,0,10);
   if(lens_add!==null&&(kind!=="lens"||Math.round(lens_add*100)/100!==lens_add))throw new PosGuardError("optical_catalog_prescription_invalid","Invalid ADD power",422);
