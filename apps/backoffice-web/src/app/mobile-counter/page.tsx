@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
+import MobileCounterScanner from "./scanner";
 
 type Product = { id: string; name: string; sku: string | null; category: string | null; reference_price: number };
 type Step = "store" | "branch" | "employee" | "device";
@@ -22,6 +23,7 @@ export default function MobileCounterPage() {
   const [message, setMessage] = useState("");
   const [products, setProducts] = useState<Product[]>([]);
   const [query, setQuery] = useState("");
+  const [scanning, setScanning] = useState(false);
   const [cart, setCart] = useState<Record<string, number>>({});
   async function request(path: string, body?: object) {
     const response = await fetch(path, { method: body ? "POST" : "GET", credentials: "same-origin", cache: "no-store",
@@ -47,7 +49,7 @@ export default function MobileCounterPage() {
     });
   }
   function catalog() {
-    setProducts([]); setCart({});
+    setScanning(false); setProducts([]); setCart({});
     void perform(async () => {
       const data = await request("/api/mobile-counter/products");
       if (data.checkout_enabled !== false || !Array.isArray(data.products)) throw new Error("ข้อมูลสินค้าไม่พร้อม");
@@ -57,8 +59,17 @@ export default function MobileCounterPage() {
   function add(id: string, delta: number) {
     setCart(old => ({ ...old, [id]: Math.max(0, (old[id] ?? 0) + delta) }));
   }
+  const scanSku = useCallback((raw: string) => {
+    setScanning(false);
+    const matches = products.filter(p => p.sku === raw.trim());
+    if (matches.length !== 1) { setMessage("ไม่พบ SKU ที่ตรงกันเพียงรายการเดียว"); return; }
+    const id = matches[0].id;
+    setCart(old => ({ ...old, [id]: (old[id] ?? 0) + 1 }));
+    setQuery("");
+    setMessage("เพิ่ม " + matches[0].name + " แล้ว");
+  }, [products]);
   const visible = products.filter(p => (p.name + " " + (p.sku ?? "") + " " + (p.category ?? "")).toLowerCase().includes(query.toLowerCase()));
-  return <main style={{maxWidth:680,margin:"0 auto",padding:16,display:"grid",gap:16,color:"#102b49",background:"#f5f7fa",minHeight:"100dvh"}}>
+  return <main style={{maxWidth:680,margin:"0 auto",padding:16,display:"grid",gap:16,color:"#102b49",background:"#f5f7fa",height:"100dvh",overflowY:"auto",overscrollBehaviorY:"contain"}}>
     <header><h1>CpiPOS Mobile Counter</h1><p>ระบบทดลอง · ยังไม่เปิดรับชำระเงินจริง</p></header>
     <section aria-label="เข้าสู่ระบบ" style={{padding:16,background:"white",borderRadius:12,display:"grid",gap:12}}>
       {!enabled ? <button style={button} disabled={busy} onClick={()=>void perform(async()=>{await request("/api/mobile-counter/login");setEnabled(true)})}>ตรวจสอบสิทธิ์เปิดใช้งาน</button> :
@@ -74,7 +85,9 @@ export default function MobileCounterPage() {
       <p>ต้องมี Session และกะของเครื่องมือถือที่ได้รับอนุญาตก่อนโหลดข้อมูล</p>
       <button style={button} disabled={busy||!enabled} onClick={catalog}>โหลดสินค้าจากระบบ</button>
       <input style={field} aria-label="ค้นหาสินค้า หรือ SKU" placeholder="ชื่อสินค้า / SKU" value={query} onChange={e=>setQuery(e.target.value)}
-       onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const matches=products.filter(p=>p.sku===query.trim());if(matches.length===1){add(matches[0].id,1);setQuery("")}else setMessage("ไม่พบ SKU ที่ตรงกันเพียงรายการเดียว")}}}/>
+       onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();scanSku(query)}}}/>
+      <button style={button} disabled={busy||products.length===0||scanning} onClick={()=>setScanning(true)}>สแกนบาร์โค้ดด้วยกล้อง</button>
+      {scanning && <MobileCounterScanner onScan={scanSku} onClose={()=>setScanning(false)}/> }
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:8}}>
         {visible.slice(0,100).map(p=><button style={button} key={p.id} onClick={()=>add(p.id,1)}>{p.name}<br/>ราคาอ้างอิง {p.reference_price.toFixed(2)} บาท</button>)}
       </div>
