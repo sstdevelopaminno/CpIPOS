@@ -1,5 +1,6 @@
 import {describe,it,expect} from "vitest";
 import {readFileSync} from "node:fs";
+import {RW_SCAN_IDLE_MS} from "../../src/lib/retail-wholesale/windows-scan-bridge";
 import {rwKeyboardAction,rwWindowsKeyboardEnabled,type RwKeyboardStage} from "../../src/lib/retail-wholesale/windows-checkout-keyboard";
 const key=(key:string,code:string,extra:Partial<Parameters<typeof rwKeyboardAction>[1]>={})=>({key,code,shiftKey:false,ctrlKey:false,altKey:false,metaKey:false,isComposing:false,repeat:false,...extra});
 describe("CUSTOM RW Windows checkout shortcuts",()=>{
@@ -47,6 +48,14 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
    expect(rwKeyboardAction("cash",key(letter.toLowerCase(),"Key"+letter))).toBeNull();
   }
  });
+ it("gives slow RW HID bursts a longer idle window without delaying explicit terminators",()=>{
+  expect(RW_SCAN_IDLE_MS).toBe(350);
+  const source=readFileSync(new URL("../../src/components/pos/pos-general-sale-table-controller.tsx",import.meta.url),"utf8");
+  expect(source).toContain("if (code && !event.repeat) void submitScan(code, status, input, submit)");
+  expect(source).toContain("paste ? 0 : rw ? RW_SCAN_IDLE_MS : OPTICAL_SCAN_IDLE_MS");
+  expect(source).toContain("input.value.trim() !== raw");
+  expect(source).toContain("if (groceryScanTimer !== null) window.clearTimeout(groceryScanTimer)");
+ });
  it("preserves native Enter activation on focused payment controls",()=>{
   const source=readFileSync(new URL("../../src/components/pos/pos-general-sale-table-controller.tsx",import.meta.url),"utf8");
   const handler=source.slice(source.indexOf("      if (dialog) {",source.indexOf("const onRwCheckoutKey =")),source.indexOf("const onRwCheckoutKeyUp ="));
@@ -75,7 +84,7 @@ describe("CUSTOM RW Windows checkout shortcuts",()=>{
    "if (event.repeat || scanBusy || scanQueue.length > 0 || groceryScanTimer !== null) return;",
    "const rw = rwWindowsScannerMode();",
    "rw ? groceryFastKeyCount < 4 : groceryFastKeyCount < 5",
-   "paste ? 0 : rw ? 120 : OPTICAL_SCAN_IDLE_MS",
+   "paste ? 0 : rw ? RW_SCAN_IDLE_MS : OPTICAL_SCAN_IDLE_MS",
    "rwCheckoutQuietUntil = rwIdleBurst ? window.performance.now() + RW_LATE_SUFFIX_MS : 0",
    "lateSuffixUntil:rwCheckoutQuietUntil,now:window.performance.now()",
    "field.value !== expected",
