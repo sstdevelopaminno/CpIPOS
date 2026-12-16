@@ -1,6 +1,7 @@
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { mobileCounterDeploymentAction } from "@/lib/mobile-counter-deployment-policy";
 
 type SupabaseCookieToSet = {
   name: string;
@@ -74,6 +75,23 @@ async function refreshControlPlaneSession(request: NextRequest) {
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
 
+  if (process.env.MOBILE_COUNTER_ONLY_DEPLOYMENT === "true") {
+    const origin = process.env.MOBILE_COUNTER_LOGIN_ORIGIN?.trim();
+    if (!origin || request.nextUrl.origin !== origin) {
+      return new NextResponse(null, { status: 404, headers: { "Cache-Control": "private, no-store" } });
+    }
+    const action = mobileCounterDeploymentAction(pathname, request.method);
+    if (action === "redirect") return NextResponse.redirect(new URL("/mobile-counter", origin));
+    if (action === "deny") return new NextResponse(null, { status: 404, headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.next();
+  }
+
+  // The wider matcher is needed only for a dedicated mobile deployment.
+  // Retain the existing main POS behavior for all original matched routes.
+  if (pathname !== "/preview/pos" && pathname !== "/preview/pos/payments/package" &&
+      pathname !== "/it-admin" && !pathname.startsWith("/it-admin/") &&
+      !POS_BACKOFFICE_AUTH_COMPAT_PATHS.has(pathname)) return NextResponse.next();
+
   if (pathname.startsWith("/it-admin")) {
     return refreshControlPlaneSession(request);
   }
@@ -128,11 +146,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: [
-    "/preview/pos",
-    "/preview/pos/payments/package",
-    "/it-admin/:path*",
-    "/api/backoffice/catalog",
-    "/api/backoffice/stock/settings"
-  ]
+  matcher: ["/((?!_next/static/).*)"]
 };
