@@ -20,6 +20,7 @@ type DeviceRow = {
   device_code: string;
   device_name: string;
   status: "active" | "inactive" | "maintenance";
+  metadata?: Record<string, unknown> | null;
 };
 
 type ActiveSessionRow = {
@@ -123,7 +124,7 @@ async function selectDevice(request: Request, mobile?: MobileSelection) {
         evaluatePosEntryAccess(supabase, flow.tenantId, flow.branchId),
         supabase
           .from("branch_devices")
-          .select("id,device_code,device_name,status")
+          .select("id,device_code,device_name,status,metadata")
           .eq("tenant_id", flow.tenantId)
           .eq("branch_id", flow.branchId)
           .eq("device_code", selectedDeviceCode)
@@ -165,6 +166,9 @@ async function selectDevice(request: Request, mobile?: MobileSelection) {
       return timedJsonError(404, "device_not_found", "ไม่พบเครื่องแคชเชียร์ที่เลือก");
     }
 
+    if (!mobile && device.metadata?.mobile_counter === true) {
+      return timedJsonError(403, "mobile_counter_only", "เครื่องนี้ใช้ผ่านระบบ Mobile Counter เท่านั้น");
+    }
     if (mobile) {
       // Restrict the initial pilot to frontline staff; no manager override or
       // existing-session revocation. Recheck the exact registered device.
