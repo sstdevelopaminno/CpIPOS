@@ -26,7 +26,9 @@ export async function GET(request: Request) {
     }
     return reply({data:{device_code:s.device_code,branch_code:scope.branch?.code ?? null,
       shift_open:shiftOpen,shift_enabled:process.env.MOBILE_COUNTER_SHIFT_ENABLED === "true",
-      checkout_enabled:false}});
+      empty_shift_close_enabled:process.env.MOBILE_COUNTER_SHIFT_ENABLED === "true" &&
+        process.env.MOBILE_COUNTER_EMPTY_SHIFT_CLOSE_ENABLED === "true" &&
+        process.env.MOBILE_COUNTER_CHECKOUT_ENABLED !== "true",checkout_enabled:false}});
   } catch (error) {
     if (error instanceof PosGuardError || error instanceof FeatureGateError) return reply({error:{code:error.code}},error.status);
     return reply({error:{code:"mobile_counter_unavailable"}},503);
