@@ -6,6 +6,7 @@ import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { POST as verifyStore } from "@/app/api/auth/store-code/verify/route";
 import { POST as selectBranch } from "@/app/api/auth/branches/select/route";
 import { POST as verifyEmployee } from "@/app/api/auth/employee/verify-code/route";
+import { selectMobileCounterDevice } from "@/app/api/auth/devices/select/select-handler";
 
 export const dynamic = "force-dynamic";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -37,17 +38,17 @@ async function pilot(request: Request) {
   const row = result.data;
   if (result.error || !row || row.is_active !== true || row.status !== "active" ||
       !row.device_code || row.metadata?.mobile_counter !== true) return null;
-  return { tenant, branch };
+  return { tenant, branch, device, deviceCode: String(row.device_code) };
 }
 
 export async function GET(request: Request) {
   try {
     if (!await pilot(request)) return reply("pilot_not_configured", 403);
-    return noStore(NextResponse.json({ data: { login_preview: true, checkout_enabled: false } }));
+    return noStore(NextResponse.json({ data: { login_preview: true, session_enabled: process.env.MOBILE_COUNTER_SESSION_ENABLED === "true", checkout_enabled: false } }));
   } catch { return reply("pilot_unavailable", 503); }
 }
 
-/** Pre-entry preview only: never creates a POS session or claims a device. */
+/** Device claim is independently disabled until deployment and enrollment review. */
 export async function POST(request: Request) {
   try {
     const config = await pilot(request);
@@ -77,6 +78,13 @@ export async function POST(request: Request) {
       if (result.data?.next_step !== "devices" && result.data?.next_step !== "remembered_device") return reply("cashier_permission_required", 403);
       return noStore(response);
     }
-    return reply("device_claim_not_released", 409);
+    if (body.step === "device") {
+      if (process.env.MOBILE_COUNTER_SESSION_ENABLED !== "true") return reply("device_claim_not_released", 409);
+      if (flow.stage !== "employee_verified") return reply("cashier_permission_required", 403);
+      return noStore(await selectMobileCounterDevice(forward({ device_code: config.deviceCode, force_override: false }), {
+        tenantId: config.tenant, branchId: config.branch, deviceId: config.device
+      }));
+    }
+    return reply("invalid_request", 422);
   } catch { return reply("pilot_unavailable", 503); }
 }
