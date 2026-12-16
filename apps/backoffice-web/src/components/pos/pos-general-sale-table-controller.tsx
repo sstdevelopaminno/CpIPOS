@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { RW_WINDOWS_SCAN_EVENT, RW_LATE_SUFFIX_MS, RW_MAX_WAITING_SCANS, rwCheckoutReady } from "@/lib/retail-wholesale/windows-scan-bridge";
+import { RW_WINDOWS_SCAN_EVENT, RW_LATE_SUFFIX_MS, RW_SCAN_IDLE_MS, RW_MAX_WAITING_SCANS, rwCheckoutReady } from "@/lib/retail-wholesale/windows-scan-bridge";
 import { focusRetailScanner } from "@/lib/retail-wholesale/scanner-focus";
 import { rwKeyboardAction, rwWindowsKeyboardEnabled, type RwKeyboardStage } from "@/lib/retail-wholesale/windows-checkout-keyboard";
 import { formatSalesMoney, normalizeSalesCurrency } from "@/lib/pos-money";
@@ -1196,7 +1196,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
             if (rw && (!rwWindowsShortcutsEnabled() || visibleRwDialogs().length)) return;
             groceryFastKeyCount = 0;
             void submitScan(raw, status, input, submit, undefined, undefined, rw && !paste);
-          }, paste ? 0 : rw ? 120 : OPTICAL_SCAN_IDLE_MS);
+          }, paste ? 0 : rw ? RW_SCAN_IDLE_MS : OPTICAL_SCAN_IDLE_MS);
         });
         input.addEventListener("blur", () => {
           clearRwLetterTimer();
