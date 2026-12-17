@@ -1,7 +1,7 @@
 import {describe,expect,it} from "vitest";
 import {parseRwLiveCashIntent} from "../../src/lib/retail-wholesale/live-cash-contract";
 import {mobileCounterTransactionEnabled} from "../../src/lib/retail-wholesale/mobile-transaction-contract";
-import {MOBILE_JOURNAL_KEY,type MobileJournal,mobileMoneyMinor,parseMobileJournal,readMobileJournal,writeMobileJournal,clearMobileJournal,assertMobileJournalScope,parseMobilePaidStatus,mobileCheckoutEvidence,mobileAckData,verifyMobileAck,verifyMobileClose} from "../../src/lib/retail-wholesale/mobile-payment-journal";
+import {MOBILE_JOURNAL_KEY,type MobileJournal,mobileMoneyMinor,parseMobileJournal,readMobileJournal,writeMobileJournal,clearMobileJournal,assertMobileJournalScope,parseMobilePaidStatus,mobileCheckoutEvidence,mobileAckData,verifyMobileAck,verifyMobileClose,recoverMobileClose} from "../../src/lib/retail-wholesale/mobile-payment-journal";
 
 const id=(n:number)=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
 const revision="2026-12-03T06:00:00Z",shiftId=id(1),requestId=id(2),orderId=id(3);
@@ -67,4 +67,17 @@ describe("mobile client cash journal",()=>{
   expect(verifyMobileClose(receipt,j)).toMatchObject({closed:true,actualMinor:11840});
   clearMobileJournal(store,j);expect(readMobileJournal(store)).toBeNull();
  });
+ it("only exact read-only server recovery clears a lost close marker",async()=>{
+  const j:Extract<MobileJournal,{kind:"close"}>={version:1,shiftId,kind:"close",actualMinor:11840};
+  const store=storage();writeMobileJournal(store,j);
+  const receipt={status:"closed",readOnly:true,closed:true,shiftId,actualMinor:11840,expectedMinor:11840,openingMinor:10000,cashSalesMinor:1840,closedAt:revision};
+  expect(await recoverMobileClose(store,j,async()=>({status:"unknown",readOnly:true,shiftId}))).toBeNull();
+  await expect(recoverMobileClose(store,j,async()=>({...receipt,actualMinor:11839}))).rejects.toThrow();
+  await expect(recoverMobileClose(store,j,async()=>({...receipt,readOnly:false}))).rejects.toThrow();
+  await expect(recoverMobileClose(store,j,async()=>({...receipt,shiftId:id(99)}))).rejects.toThrow();
+  expect(readMobileJournal(store)).toEqual(j);
+  expect(await recoverMobileClose(store,j,async()=>receipt)).toMatchObject({closed:true,actualMinor:11840});
+  expect(readMobileJournal(store)).toBeNull();
+ });
+
 });

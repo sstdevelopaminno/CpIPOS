@@ -4,7 +4,7 @@ import {useEffect,useState,useRef} from "react";
 import {parseRwLiveCashIntent} from "@/lib/retail-wholesale/live-cash-contract";
 import {type RwAtomicStatus,type RwAtomicPaid} from "@/lib/retail-wholesale/live-reconciliation";
 import {rwUuid} from "@/lib/retail-wholesale/canonical-boundary";
-import {MOBILE_JOURNAL_KEY,type MobileJournal,type MobileCashDraft,mobileMoneyMinor,readMobileJournal,writeMobileJournal,clearMobileJournal,assertMobileJournalScope,parseMobilePaidStatus,mobileCheckoutEvidence,mobileAckData,verifyMobileAck,verifyMobileClose} from "@/lib/retail-wholesale/mobile-payment-journal";
+import {MOBILE_JOURNAL_KEY,type MobileJournal,type MobileCashDraft,mobileMoneyMinor,readMobileJournal,writeMobileJournal,clearMobileJournal,assertMobileJournalScope,parseMobilePaidStatus,mobileCheckoutEvidence,mobileAckData,verifyMobileAck,verifyMobileClose,recoverMobileClose} from "@/lib/retail-wholesale/mobile-payment-journal";
 const btn={padding:12,border:"1px solid #b5c4d4",borderRadius:8,fontSize:16};
 const baht=(n:number)=>(n/100).toFixed(2);
 type Props={shiftId:string;draft:MobileCashDraft|null;canClose:boolean;parentBusy:boolean;onBlock:(blocked:boolean)=>void;onSettled:()=>void;onClosed:()=>void};
@@ -52,7 +52,14 @@ export default function MobilePaymentPanel({shiftId,draft,canClose,parentBusy,on
  }
  async function discover(releaseWhenEmpty=true){
   let j=readMobileJournal(localStorage);
-  if(j){assertMobileJournalScope(j,shiftId);setJournal(j);if(j.kind==="close")throw new Error("มีการปิดกะที่ยังยืนยันผลไม่ได้ ห้ามปิดซ้ำ กรุณาตรวจสอบกับผู้ดูแล");}
+  if(j){
+   assertMobileJournalScope(j,shiftId);setJournal(j);
+   if(j.kind==="close"){
+    const receipt=await recoverMobileClose(localStorage,j,()=>rpc("close_status",{}));
+    if(!receipt)throw new Error("Server ยังยืนยันผลปิดกะไม่ได้ ห้ามปิดซ้ำ กรุณาตรวจสอบกับผู้ดูแล");
+    setJournal(null);setMessage("กู้หลักฐานปิดกะแล้ว "+baht(receipt.actualMinor)+" บาท");onClosed();return null;
+   }
+  }
   const requestId=await pending();
   if(j&&j.kind==="cash"&&requestId&&requestId!==j.requestId)throw new Error("พบรายการค้างไม่ตรงกัน กรุณาติดต่อผู้ดูแล");
   if(!j&&requestId){j={version:1,shiftId,kind:"cash",requestId,intent:null};writeMobileJournal(localStorage,j);}

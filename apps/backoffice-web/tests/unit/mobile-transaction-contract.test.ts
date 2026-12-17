@@ -54,6 +54,17 @@ describe("isolated mobile transaction binding",()=>{
   await expect(dispatchMobileTransaction(scope,raw,rpc)).rejects.toMatchObject({status:503});
   await expect(dispatchMobileTransaction(scope,raw,rpc)).rejects.toMatchObject({status:503});
  });
+
+ it("recovers historical close by read-only RPC, never by resending close",async()=>{
+  const evidence={status:"closed",closed:true,readOnly:true,shiftId:scope.shift_id,openingMinor:10000,cashSalesMinor:1840,expectedMinor:11840,actualMinor:11840,differenceMinor:0,saleCount:1,cashMatches:true,closedAt:revision};
+  const rpc=vi.fn().mockResolvedValueOnce({data:evidence,error:null}).mockResolvedValueOnce({data:{status:"unknown",readOnly:true,shiftId:scope.shift_id},error:null}).mockResolvedValueOnce({data:{...evidence,shiftId:id(99)},error:null});
+  const raw={action:"close_status",input:{}};
+  expect(await dispatchMobileTransaction(scope,raw,rpc)).toMatchObject({status:"closed",readOnly:true,actualMinor:11840});
+  expect(await dispatchMobileTransaction(scope,raw,rpc)).toEqual({status:"unknown",readOnly:true,shiftId:scope.shift_id});
+  await expect(dispatchMobileTransaction(scope,raw,rpc)).rejects.toMatchObject({status:503});
+  expect(rpc.mock.calls).toEqual(Array.from({length:3},()=>["rw_mobile_close_receipt_v1",{p_tenant:scope.tenant_id,p_branch:scope.branch_id,p_actor:scope.user_id,p_session:scope.id,p_shift:scope.shift_id}]));
+  expect(()=>parseMobileTransaction({action:"close_status",input:{shiftId:id(99)}})).toThrow();
+ });
  it("rejects unexpected action and body",()=>{
   expect(()=>parseMobileTransaction({action:"refund",input:{}})).toThrow();
   expect(()=>parseMobileTransaction({action:"pending",input:{},branchId:id(99)})).toThrow();

@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useState, useRef, type FormEvent } from "react";
 import MobileCounterScanner from "./scanner";
 import MobilePaymentPanel from "./payment-panel";
-import {readMobileJournal,type MobileCashDraft} from "@/lib/retail-wholesale/mobile-payment-journal";
+import {readMobileJournal,recoverMobileClose,MOBILE_JOURNAL_KEY,type MobileCashDraft} from "@/lib/retail-wholesale/mobile-payment-journal";
 
 
 type Unit = "piece" | "pack" | "carton";
@@ -47,6 +47,8 @@ export default function MobileCounterPage() {
   const [quote,setQuote] = useState<Quote|null>(null);
   const [transactionShift,setTransactionShift]=useState<string|null>(null);
   const [paymentBlocked,setPaymentBlocked]=useState(false);
+  const [recoveryShift,setRecoveryShift]=useState<string|null>(null);
+  const recovering=useRef(false);
   const locked=busy||paymentBlocked;
   const clearPaidCart=useCallback(()=>{setCart({});setUnits({});setQuote(null);setScanning(false);},[]);
   async function request(path: string, body?: object) {
@@ -70,12 +72,41 @@ export default function MobileCounterPage() {
     const activeShift=data.checkout_enabled===true&&typeof data.transaction_shift_id==="string"?data.transaction_shift_id:null;
     setTransactionShift(activeShift);
     let journalExists=false;
-    try{journalExists=readMobileJournal(localStorage)!==null;}catch{journalExists=true;}
+    setRecoveryShift(null);
+    try{
+      const j=readMobileJournal(localStorage);
+      journalExists=j!==null;
+      if(!activeShift&&data.shift_open!==true&&data.close_recovery_enabled===true&&j?.kind==="close")setRecoveryShift(j.shiftId);
+    }catch{journalExists=true;}
     setPaymentBlocked(Boolean(activeShift)||journalExists||data.checkout_enabled===true);
-    if(journalExists&&!activeShift)setMessage("มีรายการเดิมที่ยังยืนยันผลไม่ได้ กรุณาตรวจสอบกับผู้ดูแลก่อนเปิดหรือปิดกะ");
+    if(journalExists&&!activeShift)setMessage("มีรายการเดิมที่ยังยืนยันผลไม่ได้ ตรวจสอบหลักฐานปิดกะก่อนเปิดกะใหม่ หรือติดต่อผู้ดูแล");
     if (data.shift_open !== true) { setScanning(false); setProducts([]); setCart({}); setQuery(""); setQuote(null); setUnits({}); setQuoteEnabled(false); }
     setDeviceCode(data.device_code ?? "");
     setStep(data.shift_open === true ? "ready" : "shift");
+  }
+  function recoverClosedShift(){
+    if(recovering.current||!recoveryShift||busy)return;
+    recovering.current=true;
+    void perform(async()=>{
+      try{
+        if(!navigator.locks)throw new Error("เบราว์เซอร์นี้ไม่รองรับการป้องกันรายการซ้ำ");
+        await navigator.locks.request(MOBILE_JOURNAL_KEY,{mode:"exclusive",ifAvailable:true},async lock=>{
+          if(!lock)throw new Error("อีกหน้าต่างกำลังดำเนินรายการ");
+          const j=readMobileJournal(localStorage);
+          if(j?.kind!=="close"||j.shiftId!==recoveryShift)throw new Error("รายการเดิมเปลี่ยน กรุณาตรวจสอบ Session อีกครั้ง");
+          const receipt=await recoverMobileClose(localStorage,j,async()=>{
+            const res=await fetch("/api/mobile-counter/transactions",{method:"POST",credentials:"same-origin",cache:"no-store",
+              headers:{"Content-Type":"application/json","x-mobile-shift":j.shiftId},body:JSON.stringify({action:"close_status",input:{}}),signal:AbortSignal.timeout(20000)});
+            const result=await res.json();
+            if(!res.ok||!Object.hasOwn(result,"data"))throw new Error("ยังยืนยันผลปิดกะไม่ได้");
+            return result.data;
+          });
+          if(!receipt)throw new Error("Server ยังยืนยันผลปิดกะไม่ได้ ห้ามปิดซ้ำ");
+          clearPaidCart();await resumeSession();
+          setMessage("กู้หลักฐานปิดกะสำเร็จ: "+(receipt.actualMinor/100).toFixed(2)+" บาท");
+        });
+      }finally{recovering.current=false;}
+    });
   }
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -157,6 +188,7 @@ export default function MobileCounterPage() {
         {step==="shift" && <><p>เครื่อง {deviceCode} · กรอกยอดเงินสดที่นับจริง</p><input style={field} aria-label="เงินสดเปิดกะ" inputMode="decimal" value={openingCash} required onChange={e=>setOpeningCash(e.target.value)}/></>}
         {step==="ready" ? <p>เครื่อง {deviceCode} · กะเปิดแล้ว {transactionShift?"":"· ยังไม่เปิดชำระเงินจริง"}</p> : <button style={button} disabled={busy||(step==="device"&&!sessionEnabled)||(step==="shift"&&(!shiftEnabled||paymentBlocked))} type="submit">{step==="shift"?"ยืนยันเปิดกะ":step==="device"?"เข้าเครื่องขาย":"ถัดไป"}</button>}
       </form>}
+      {recoveryShift&&<button style={button} disabled={busy} onClick={recoverClosedShift}>กู้หลักฐานปิดกะจาก Server</button>}
       {step!=="ready" && <button style={button} disabled={busy} onClick={()=>void perform(resumeSession)}>ตรวจสอบ Session เดิม</button>}
       {step==="ready" && !transactionShift && <form onSubmit={closeEmptyShift} style={{display:"grid",gap:12}}>
         <h2>ปิดกะทดสอบ (ไม่มีรายการขายจริง)</h2>

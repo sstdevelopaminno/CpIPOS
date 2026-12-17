@@ -71,3 +71,18 @@ export function verifyMobileClose(raw:unknown,j:Extract<MobileJournal,{kind:"clo
     amount(x.openingMinor)+amount(x.cashSalesMinor)!==j.actualMinor||typeof x.closedAt!=="string"||!Number.isFinite(Date.parse(x.closedAt)))throw new Error("close receipt mismatch");
  return {closed:true,actualMinor:j.actualMinor,closedAt:x.closedAt};
 }
+
+/** Unknown is not proof of rollback; only the exact recovered server receipt can
+ * clear the persisted close marker. This operation never dispatches close. */
+export async function recoverMobileClose(store:StorageLike,j:Extract<MobileJournal,{kind:"close"}>,lookup:()=>Promise<unknown>){
+ assertMatchingJournal(store,j);
+ const raw=await lookup();
+ if(!raw||typeof raw!=="object"||Array.isArray(raw))throw new Error("ไม่พบหลักฐานปิดกะ");
+ const r=raw as Record<string,unknown>;
+ if(r.shiftId!==j.shiftId||r.readOnly!==true)throw new Error("หลักฐานปิดกะไม่ตรงกับกะเดิม");
+ if(r.status==="unknown")return null;
+ if(r.status!=="closed")throw new Error("ไม่สามารถยืนยันหลักฐานปิดกะ");
+ const receipt=verifyMobileClose(raw,j);
+ clearMobileJournal(store,j);
+ return receipt;
+}

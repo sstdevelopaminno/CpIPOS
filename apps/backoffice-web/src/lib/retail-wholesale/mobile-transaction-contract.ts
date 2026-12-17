@@ -28,7 +28,8 @@ export function parseMobileTransaction(raw:unknown){
  case "checkout":return {action:x.action,input:parseRwLiveCashIntent(x.input)} as const;
  case "status":return {action:x.action,input:parseRwReconciliationRequest(x.input)} as const;
  case "ack":return {action:x.action,input:parseRwAckInput(x.input)} as const;
- case "pending":{
+ case "pending":
+ case "close_status":{
   if(Object.keys(record(x.input)).length!==0)throw new Error("invalid pending");
   return {action:x.action,input:{}} as const;
  }
@@ -64,6 +65,15 @@ export async function dispatchMobileTransaction(s:MobileTransactionScope,raw:unk
    const rows=await call("rw_cash_pending_v1",base);
    if(!Array.isArray(rows)||rows.length>1)throw new Error("invalid pending");
    return rows.map(v=>{const r=record(v);if(typeof r.createdAt!=="string"||!Number.isFinite(Date.parse(r.createdAt)))throw new Error("invalid pending date");return {requestId:rwUuid(r.requestId),createdAt:r.createdAt};});
+  }
+  case "close_status":{
+   const v=record(await call("rw_mobile_close_receipt_v1",{...base,p_shift:shift}));
+   if(v.readOnly!==true||v.shiftId!==shift)throw new Error("invalid recovery scope");
+   if(v.status==="unknown")return {status:"unknown" as const,shiftId:shift,readOnly:true as const};
+   if(v.status!=="closed"||v.closed!==true||v.cashMatches!==true||!integer(v.actualMinor)||
+      v.expectedMinor!==v.actualMinor||v.differenceMinor!==0||!integer(v.openingMinor)||!integer(v.cashSalesMinor)||
+      v.openingMinor+v.cashSalesMinor!==v.expectedMinor||!integer(v.saleCount)||typeof v.closedAt!=="string"||!Number.isFinite(Date.parse(v.closedAt)))throw new Error("invalid recovered receipt");
+   return {status:"closed" as const,readOnly:true as const,closed:true as const,shiftId:shift,openingMinor:v.openingMinor,cashSalesMinor:v.cashSalesMinor,expectedMinor:v.expectedMinor,actualMinor:v.actualMinor,saleCount:v.saleCount,closedAt:v.closedAt};
   }
   case "close":{
    const v=record(await call("rw_mobile_atomic_close_v1",{...base,p_actual_minor:x.input.actualMinor}));

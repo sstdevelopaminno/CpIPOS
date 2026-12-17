@@ -78,6 +78,7 @@ check "select quantity_on_hand=3 and avg_unit_cost=2 from public.ingredients whe
 check "select count(*)=1 from public.orders o join public.payments pay on pay.order_id=o.id where o.request_id='mobile-race-main' and o.status='completed' and pay.amount=9.30"
 ack "$a2" "$r3"
 # A cash discrepancy cannot mutate shift/session. Correct close wins against registration.
+check "select public.rw_mobile_close_receipt_v1($a1,'$h1') @> '{\"status\":\"unknown\",\"readOnly\":true}'"
 if "${PSQL[@]}" -c "select public.rw_mobile_atomic_close_v1($a1,11839)" >"$tmp/denied" 2>&1;then exit 1;fi
 grep -q RW_MOBILE_CLOSE_CASH_MISMATCH "$tmp/denied"
 race "select public.rw_mobile_atomic_close_v1($a1,11840);" "$(reg "$a1" "$r4")" RW_RECONCILE_SCOPE_DENIED
@@ -90,4 +91,18 @@ check "select app.rw_mobile_shift_reconcile_rehearsal($a2,13680) @> '{\"saleCoun
 check "select status='open' from public.shifts where id='00000000-0000-0000-0000-000000000991'"
 check "select not has_function_privilege('service_role','app.rw_mobile_atomic_close_rehearsal(uuid,uuid,uuid,uuid,bigint)','execute')"
 check "select not has_function_privilege('service_role','public.rw_mobile_atomic_close_v1(uuid,uuid,uuid,uuid,bigint)','execute')"
+# Independent requests recover the same immutable receipt after session unbinding.
+receipt="select public.rw_mobile_close_receipt_v1($a1,'$h1')"
+check "$receipt @> '{\"status\":\"closed\",\"closed\":true,\"readOnly\":true,\"actualMinor\":11840,\"expectedMinor\":11840,\"saleCount\":1}'"
+test "$("${PSQL[@]}" -Atc "$receipt")" = "$("${PSQL[@]}" -Atc "$receipt")"
+if "${PSQL[@]}" -c "select public.rw_mobile_close_receipt_v1($a2,'$h1')" >"$tmp/denied" 2>&1;then exit 1;fi
+grep -q RW_MOBILE_RECEIPT_SCOPE_DENIED "$tmp/denied"
+if "${PSQL[@]}" -c "begin;update public.pos_sessions set revoked_at=clock_timestamp() where id='00000000-0000-0000-0000-000000000b12';$receipt;rollback;" >"$tmp/denied" 2>&1;then exit 1;fi
+grep -q RW_MOBILE_RECEIPT_SCOPE_DENIED "$tmp/denied"
+if "${PSQL[@]}" -c "begin;update public.shifts set actual_cash=118.39 where id='$h1';$receipt;rollback;" >"$tmp/denied" 2>&1;then exit 1;fi
+grep -q RW_MOBILE_RECEIPT_EVIDENCE_CONFLICT "$tmp/denied"
+check "select not has_function_privilege('service_role','public.rw_mobile_close_receipt_v1(uuid,uuid,uuid,uuid,uuid)','execute') and not has_function_privilege('authenticated','public.rw_mobile_close_receipt_v1(uuid,uuid,uuid,uuid,uuid)','execute') and not has_function_privilege('anon','public.rw_mobile_close_receipt_v1(uuid,uuid,uuid,uuid,uuid)','execute')"
+check "select count(*)=1 from app.rw_mobile_close_receipt_rehearsal where shift_id='$h1'"
+check "select quantity_on_hand=3 and avg_unit_cost=2 from public.ingredients where id='$i'"
+echo 'RW MOBILE LOST CLOSE RESPONSE / EXACT RECEIPT / CROSS-DEVICE DENIAL (DISPOSABLE CLONE) PASSED'
 echo 'RW MOBILE TWO DEVICES / MAIN COUNTER / ATOMIC CLOSE VS NEW INTENT PASSED (DISPOSABLE CLONE)'

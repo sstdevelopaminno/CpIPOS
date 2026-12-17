@@ -27,12 +27,13 @@ export async function GET(request: Request) {
       if (result.error || !result.data || !mobileCounterShiftOwned(result.data,s)) return reply({error:{code:"mobile_counter_shift_mismatch"}},409);
       shiftOpen = result.data.status === "open";
     }
-    const checkoutEnabled=shiftOpen&&mobileCounterTransactionEnabled(process.env);
+    const transactionEnabled=mobileCounterTransactionEnabled(process.env);
+    const checkoutEnabled=shiftOpen&&transactionEnabled;
     return reply({data:{device_code:s.device_code,branch_code:scope.branch?.code ?? null,
       shift_open:shiftOpen,shift_enabled:process.env.MOBILE_COUNTER_SHIFT_ENABLED === "true",
       empty_shift_close_enabled:process.env.MOBILE_COUNTER_SHIFT_ENABLED === "true" &&
         process.env.MOBILE_COUNTER_EMPTY_SHIFT_CLOSE_ENABLED === "true" &&
-        process.env.MOBILE_COUNTER_CHECKOUT_ENABLED !== "true",checkout_enabled:checkoutEnabled,transaction_shift_id:checkoutEnabled?shiftId:null}});
+        process.env.MOBILE_COUNTER_CHECKOUT_ENABLED !== "true",checkout_enabled:checkoutEnabled,transaction_shift_id:checkoutEnabled?shiftId:null,close_recovery_enabled:transactionEnabled}});
   } catch (error) {
     if (error instanceof PosGuardError || error instanceof FeatureGateError) return reply({error:{code:error.code}},error.status);
     return reply({error:{code:"mobile_counter_unavailable"}},503);
