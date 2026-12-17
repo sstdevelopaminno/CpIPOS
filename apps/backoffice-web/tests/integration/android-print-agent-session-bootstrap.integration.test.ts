@@ -129,7 +129,14 @@ describe("Android POS session-bound print bootstrap", () => {
     devices=[device({id:device_id,tenant_id,branch_id,device_code:"POS-118"})];
     expect((await POST(request("1.0.35"))).status).toBe(409);
     expect(writes).toHaveLength(0);
+    devices[0].metadata={native_pos_install_id:otherInstall};
+    expect((await POST(request("1.0.35"))).status).toBe(409);
+    expect(writes).toHaveLength(0);
     devices[0].metadata={native_pos_install_id:installId};
+    vi.stubEnv("CPIPOS_ANDROID_PRINT_SETUP_PILOT_SCOPE", "");
+    expect((await POST(request("1.0.35"))).status).toBe(403);
+    expect(writes).toHaveLength(0);
+    vi.stubEnv("CPIPOS_ANDROID_PRINT_SETUP_PILOT_SCOPE", [tenant_id,branch_id,device_id].join(":"));
     expect((await POST(request("1.0.35"))).status).toBe(200);
     expect(agents[0]).toMatchObject({device_id,tenant_id,branch_id,app_version:"1.0.35"});
     expect(devices[0].metadata).toMatchObject({native_pos_install_id:installId});
