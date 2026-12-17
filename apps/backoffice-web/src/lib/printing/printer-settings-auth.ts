@@ -5,6 +5,7 @@ import { PosGuardError, requirePosSession } from "@/lib/pos-session-guard";
 
 export type PrinterSettingsAuthContext = AuthContext & {
   printerSettingsRole?: "kitchen";
+  posDeviceCode?: string | null;
 };
 
 export async function getPrinterSettingsAuthContext(): Promise<PrinterSettingsAuthContext> {
@@ -17,6 +18,7 @@ export async function getPrinterSettingsAuthContext(): Promise<PrinterSettingsAu
         userId: scope.session.user_id,
         tenantId: scope.session.tenant_id,
         branchId: scope.session.branch_id,
+        posDeviceCode: scope.session.device_code ?? null,
         branchRole: role,
         platformRole: "tenant_user"
       };
@@ -27,6 +29,7 @@ export async function getPrinterSettingsAuthContext(): Promise<PrinterSettingsAu
         userId: scope.session.user_id,
         tenantId: scope.session.tenant_id,
         branchId: scope.session.branch_id,
+        posDeviceCode: scope.session.device_code ?? null,
         // Existing printer services intentionally require manager/owner. This
         // compatibility role exists only inside printer routes after the real
         // POS session has been revalidated as Kitchen above; it is never added

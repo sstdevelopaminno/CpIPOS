@@ -1,6 +1,8 @@
 package com.cpipos.pos
 
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
@@ -102,6 +104,21 @@ class PosMdmAgent(
 
     @JavascriptInterface
     fun diagnosticsJson(): String = buildSnapshot("javascript").toString()
+
+    @JavascriptInterface
+    fun printerInventoryJson(): String = diagnostics.printerInventoryJson().toString()
+
+    // Local, user-initiated pairing only. Never expose this as a remote MDM command.
+    @JavascriptInterface
+    fun openBluetoothSettings() {
+        mainHandler.post {
+            runCatching {
+                appContext.startActivity(
+                    Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
 
     @JavascriptInterface
     fun executeCommand(action: String): String = executeSafeCommand(action, "javascript").toString()

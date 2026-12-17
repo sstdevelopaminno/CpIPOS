@@ -37,6 +37,7 @@ type Payload = {
   device_fingerprint?: string | null;
   enabled?: boolean;
   action?: "disconnect" | "reconnect" | null;
+  local_bluetooth_discovery?: boolean;
   metadata?: Record<string, unknown> | null;
 };
 
@@ -119,11 +120,29 @@ function buildFingerprint(body: Payload, mode: CustomerConnectionMode) {
   return [mode, brand, model, runtime ?? ip ?? clean(body.printer_name)?.toLowerCase() ?? "device"].join(":");
 }
 
+// A manually registered Bluetooth printer may already have a verified MAC
+// even though its original registry fingerprint predates MAC discovery.
+function savedBluetoothAddress(metadata: Record<string, unknown>): string | null {
+  const address = clean(metadata.bluetooth_address) ?? clean(metadata.bluetooth_mac);
+  return address ? exactBondedBluetoothAddress(`bluetooth:mac:${address}`) : null;
+}
+
+function exactUsbIdentity(fingerprint: string): Record<string, unknown> {
+  const match = /^usb:(\d{1,5}):(\d{1,5}):(serial|path):(.{1,256})$/.exec(fingerprint);
+  if (!match || Number(match[1]) > 65535 || Number(match[2]) > 65535) return {};
+  return {
+    usb_vendor_id: Number(match[1]), usb_product_id: Number(match[2]),
+    ...(match[3] === "serial" ? { usb_serial_number: match[4] } : { usb_device_name: match[4] })
+  };
+}
+
 function profileMetadata(body: Payload, mode: CustomerConnectionMode, purposes: PrinterPurpose[], assignments: PrinterAssignmentInput[]) {
   const drawer = purposes.includes("cash_drawer");
   const runtimeCode = clean(body.runtime_device_code);
-  const base = body.metadata && typeof body.metadata === "object" ? body.metadata : {};
-  const bondedAddress = mode === "bluetooth" ? exactBondedBluetoothAddress(buildFingerprint(body, mode)) : null;
+  const base = asRecord(body.metadata);
+  const bondedAddress = mode === "bluetooth"
+    ? exactBondedBluetoothAddress(buildFingerprint(body, mode)) ?? savedBluetoothAddress(base)
+    : null;
   return {
     ...base,
     setup_version: "printer_settings_v3",
@@ -144,8 +163,12 @@ function profileMetadata(body: Payload, mode: CustomerConnectionMode, purposes: 
     processing_mode: "print_agent",
     queue_only: true,
     bridge_url: mode === "usb" || mode === "bluetooth" ? "native-agent://android-pos" : undefined,
-    bluetooth_name: mode === "bluetooth" ? (clean(body.model) ?? clean(body.printer_name)) : undefined,
-    ...(bondedAddress ? { bluetooth_address: bondedAddress } : {}),
+    bluetooth_name: mode === "bluetooth"
+      ? (clean(base.bluetooth_name) ?? (bondedAddress ? clean(body.printer_name) : clean(body.model)) ?? clean(body.printer_name))
+      : undefined,
+    bluetooth_address: bondedAddress ?? undefined,
+    bluetooth_mac: undefined,
+    ...(mode === "usb" ? exactUsbIdentity(buildFingerprint(body, mode)) : {}),
     cash_drawer_enabled: drawer,
     cash_drawer: drawer ? { enabled: true, connectionMode: "printer-kick", openSupported: true, statusSupported: false, kickPin: 0, pulseOnMs: 50, pulseOffMs: 250, autoOpenOnCashPayment: true } : { enabled: false },
     capabilities: {
@@ -378,7 +401,7 @@ export async function GET() {
       loadAutoDiscoveredDevices(auth.tenantId!, auth.branchId!),
       requireOpticalRetailEntitlement(auth.tenantId!)
     ]);
-    return ok({ ...registry, optical_mode, devices: [...discovered, ...registry.devices] });
+    return ok({ ...registry, optical_mode, pos_device_code: auth.posDeviceCode ?? null, devices: [...discovered, ...registry.devices] });
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown";
     if (message === "forbidden_role") return fail("forbidden_role", "Only manager, owner, or Kitchen can access printer settings.", 403);
@@ -393,7 +416,25 @@ export async function POST(req: Request) {
     const { name, mode, paper, purposes, assignments } = validate(body);
     await validatePrinterPurposes(auth.tenantId!, assignments);
     await validateKitchenZones(auth.tenantId!, auth.branchId!, assignments);
+    // Local discovery is an explicit manager/owner/kitchen selection, never MDM enrollment.
+    // A selected printer must be tied to the authenticated POS, not a caller-selected POS.
+    if (body.local_bluetooth_discovery && (mode !== "bluetooth" ||
+        !exactBondedBluetoothAddress(body.device_fingerprint) ||
+        !auth.posDeviceCode || clean(body.runtime_device_code) !== auth.posDeviceCode)) {
+      return fail("printer_physical_target_runtime_mismatch", "กรุณาเลือกเครื่องพิมพ์จาก POS ที่เข้าสู่ระบบอยู่", 409);
+    }
     const target = await resolveCreatePhysicalTarget(auth.tenantId!, auth.branchId!, body, mode);
+    const selectedMac = mode === "bluetooth" ? exactBondedBluetoothAddress(target.fingerprint) : null;
+    if (selectedMac) {
+      // Prevent creating a second profile for a verified address stored by legacy setup.
+      const { data: existing, error: lookupError } = await getSupabaseServiceClient().from("printer_profiles")
+        .select("id,metadata").eq("tenant_id", auth.tenantId!).eq("branch_id", auth.branchId!);
+      if (lookupError) throw new Error(lookupError.message);
+      if ((existing ?? []).some((profile) => savedBluetoothAddress(asRecord(profile.metadata)) === selectedMac ||
+          exactBondedBluetoothAddress(asRecord(profile.metadata).device_fingerprint) === selectedMac)) {
+        return fail("printer_conflict", "เครื่อง Bluetooth นี้ถูกบันทึกไว้แล้ว กรุณาเลือกจากรายการเครื่องพิมพ์", 409);
+      }
+    }
     const bodyWithFingerprint: Payload = { ...body, device_fingerprint: target.fingerprint };
     const metadata = await resolvePrinterProfileMetadata(auth, bodyWithFingerprint, mode, purposes, assignments);
     const profile = await createPrinterProfile(auth, { printer_name: name, printer_role: roleFor(purposes), connection_type: connectionTypeFor(mode), ip_address: mode === "lan" ? clean(body.ip_address) : null, port: mode === "lan" ? Number(body.port || 9100) : null, paper_width_mm: paper, enabled: body.enabled ?? true, metadata });
@@ -486,10 +527,22 @@ export async function PATCH(req: Request) {
         (body.device_fingerprint && exactBondedBluetoothAddress(body.device_fingerprint) !== priorBondedAddress))) {
       return fail("bluetooth_printer_target_change_requires_new_profile", "เครื่อง Bluetooth ผูกกับอุปกรณ์จริงแล้ว กรุณาเพิ่มโปรไฟล์ใหม่หากต้องการเปลี่ยนเครื่อง", 409);
     }
+    const storedBluetoothAddress = savedBluetoothAddress(existingMetadata);
+    const existingFingerprint = clean(existingMetadata.device_fingerprint);
+    const previousBluetooth = existingMetadata.transport_mode === "bluetooth" || existingMetadata.user_connection_mode === "bluetooth";
+    if (!priorBondedAddress && previousBluetooth && storedBluetoothAddress && (mode !== "bluetooth" ||
+        (body.device_fingerprint && clean(body.device_fingerprint)?.toLowerCase() !== existingFingerprint?.toLowerCase()))) {
+      return fail("bluetooth_printer_target_change_requires_new_profile", "เครื่อง Bluetooth ผูกกับอุปกรณ์จริงแล้ว กรุณาเพิ่มโปรไฟล์ใหม่หากต้องการเปลี่ยนเครื่อง", 409);
+    }
     const metadataInput: Payload = previouslyWindowsBound
       ? { ...body, metadata: { ...existingMetadata, ...asRecord(body.metadata), target_runtime: "windows_native" } }
-      : priorBondedAddress
-        ? { ...body, device_fingerprint: String(existingMetadata.device_fingerprint), metadata: { ...existingMetadata, ...asRecord(body.metadata) } }
+      : priorBondedAddress || (previousBluetooth && storedBluetoothAddress)
+        ? { ...body, device_fingerprint: existingFingerprint ?? body.device_fingerprint, metadata: {
+            ...(priorBondedAddress ? existingMetadata : {}),
+            ...asRecord(body.metadata),
+            bluetooth_address: priorBondedAddress ?? storedBluetoothAddress,
+            bluetooth_name: clean(existingMetadata.bluetooth_name)
+          } }
         : body;
     const metadata = await resolvePrinterProfileMetadata(auth, metadataInput, mode, purposes, assignments);
     const profile = await updatePrinterProfile(auth, printerId, { printer_name: name, printer_role: roleFor(purposes), connection_type: connectionTypeFor(mode), ip_address: mode === "lan" ? clean(body.ip_address) : null, port: mode === "lan" ? Number(body.port || 9100) : null, paper_width_mm: paper, enabled: body.enabled ?? true, metadata });
