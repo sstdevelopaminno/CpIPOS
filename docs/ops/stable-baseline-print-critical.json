@@ -624,6 +624,10 @@
     {
       "path": "apps/backoffice-web/src/lib/server/android-print-setup-registry.ts",
       "blob": "3ad421e7eb754fa5026f6b123b11e1f7f1f523cf"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/native-printer-test-wake.ts",
+      "blob": "3822d160e1e3c809991774c7dedda112c37eb8ac"
     }
   ]
 }
