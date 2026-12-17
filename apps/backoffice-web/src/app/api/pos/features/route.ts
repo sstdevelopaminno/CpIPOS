@@ -1,6 +1,6 @@
 import { isRetailWholesaleProfile, resolveRetailRuntimeModes } from "@/lib/retail-wholesale/profile";
 import { isFeatureUnlockEnabled } from "@/lib/feature-unlock";
-import { hasCustomSalesModeFeatureGrant, hasCustomRecyclingManagementMenuGrant, hasCustomGroceryModuleGrant, hasCustomGroceryNotificationSettingsGrant } from "@/lib/custom-sales-entitlements";
+import { isCustomRestaurantCashierModeEnabled, hasCustomSalesModeFeatureGrant, hasCustomRecyclingManagementMenuGrant, hasCustomGroceryModuleGrant, hasCustomGroceryNotificationSettingsGrant } from "@/lib/custom-sales-entitlements";
 import { fail, ok } from "@/lib/http";
 import { allPosMenuFeatureCodes } from "@/lib/pos-feature-map";
 import { requirePosSession, PosGuardError } from "@/lib/pos-session-guard";
@@ -226,7 +226,7 @@ async function loadTenantFeatureSnapshot(tenantId: string, branchId: string, men
   // Keep pre-entry cashier validation, actual server feature gates, and
   // the browser snapshot consistent for explicit IT-authorized CUSTOM modes.
   // Never override a denied tenant/branch feature.
-  if (isCustom && (salesModes.general_sale || salesModes.optical_retail || salesModes.recycling)) {
+  if (isCustom && (salesModes.general_sale || salesModes.optical_retail || salesModes.recycling || isCustomRestaurantCashierModeEnabled(metadata.sales_modes))) {
     for (const feature of ["core_pos_sales", "barcode_scanner_mode", "stock_management"] as const) {
       // Match hasBranchFeature(): a branch override supersedes a tenant
       // override. Any explicit override has already been applied above.
