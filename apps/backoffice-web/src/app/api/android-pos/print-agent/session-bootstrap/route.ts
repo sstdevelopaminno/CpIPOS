@@ -72,9 +72,9 @@ async function assertInstallAvailable(installId: string, deviceId: string) {
 async function findSessionBoundDevice(installId: string, appVersion: string): Promise<BranchDeviceRow> {
   const scope = await requirePosSession();
   assertAndroidPrintSetupPilot(scope.session);
-  // Version 1.0.35 is a private upgrade for the already-bound POS-118 only.
+  // Versions 1.0.35 and 1.0.36 are private upgrades for the already-bound POS-118 only.
   // Even a future change to the general pilot scope cannot authorize this QA build elsewhere.
-  if (appVersion === "1.0.35" && (scope.session.tenant_id !== "81c69db0-930a-4312-9319-80fcf61b4449" ||
+  if ((appVersion === "1.0.35" || appVersion === "1.0.36") && (scope.session.tenant_id !== "81c69db0-930a-4312-9319-80fcf61b4449" ||
       scope.session.branch_id !== "98845064-c288-42ad-bf7c-80185e40c90b" ||
       scope.session.device_id !== "03af6b52-18e3-4a55-a480-8d10ba51d354")) {
     throw new PosGuardError("print_setup_pilot_not_enabled", "รุ่นทดสอบนี้ใช้ได้เฉพาะ POS-118", 403);
@@ -106,7 +106,7 @@ async function findSessionBoundDevice(installId: string, appVersion: string): Pr
       throw new PosGuardError("print_agent_install_conflict", "เครื่อง POS ถูกผูกกับอุปกรณ์อื่นแล้ว กรุณาติดต่อเจ้าหน้าที่", 409);
     }
   }
-  if (appVersion === "1.0.35" && metadata.native_pos_install_id !== installId) {
+  if ((appVersion === "1.0.35" || appVersion === "1.0.36") && metadata.native_pos_install_id !== installId) {
     throw new PosGuardError("print_agent_install_conflict", "รุ่นทดสอบนี้ใช้ได้กับเครื่องที่ลงทะเบียนไว้แล้วเท่านั้น", 409);
   }
   await assertInstallAvailable(installId, device.id);
@@ -163,7 +163,7 @@ export async function POST(request: Request) {
     const appVersion = String(request.headers.get("x-cpipos-app-version") ?? "").trim().slice(0, 40) || null;
     if (!installId) return noStore(fail("android_install_id_required", "Android install id is required.", 401));
 
-    if (request.headers.get("x-cpipos-print-bootstrap") !== POS_SESSION_BOOTSTRAP || (appVersion !== "1.0.34" && appVersion !== "1.0.35")) {
+    if (request.headers.get("x-cpipos-print-bootstrap") !== POS_SESSION_BOOTSTRAP || (appVersion !== "1.0.34" && appVersion !== "1.0.35" && appVersion !== "1.0.36")) {
       return noStore(fail("print_agent_session_bootstrap_required", "Authenticated POS pilot bootstrap is required.", 401));
     }
     if (!INSTALL_ID_PATTERN.test(installId)) {

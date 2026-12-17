@@ -116,33 +116,33 @@ describe("Android POS session-bound print bootstrap", () => {
     expect((await POST(request())).status).toBe(403);
     expect(writes).toHaveLength(0);
   });
-  it("rejects private 1.0.35 on any other scoped POS before touching registry", async () => {
-    expect((await POST(request("1.0.35"))).status).toBe(403);
+  it.each(["1.0.35","1.0.36"])("rejects private %s on any other scoped POS before touching registry", async version => {
+    expect((await POST(request(version))).status).toBe(403);
     expect(writes).toHaveLength(0);
   });
-  it("accepts private 1.0.35 only for the exact already-bound POS-118 installation", async () => {
+  it.each(["1.0.35","1.0.36"])("accepts private %s only for the exact already-bound POS-118 installation", async version => {
     const tenant_id = "81c69db0-930a-4312-9319-80fcf61b4449";
     const branch_id = "98845064-c288-42ad-bf7c-80185e40c90b";
     const device_id = "03af6b52-18e3-4a55-a480-8d10ba51d354";
     vi.stubEnv("CPIPOS_ANDROID_PRINT_SETUP_PILOT_SCOPE", [tenant_id,branch_id,device_id].join(":"));
     mocks.requirePosSession.mockResolvedValue({session:{tenant_id,branch_id,device_id}});
     devices=[device({id:device_id,tenant_id,branch_id,device_code:"POS-118"})];
-    expect((await POST(request("1.0.35"))).status).toBe(409);
+    expect((await POST(request(version))).status).toBe(409);
     expect(writes).toHaveLength(0);
     devices[0].metadata={native_pos_install_id:otherInstall};
-    expect((await POST(request("1.0.35"))).status).toBe(409);
+    expect((await POST(request(version))).status).toBe(409);
     expect(writes).toHaveLength(0);
     devices[0].metadata={native_pos_install_id:installId};
     vi.stubEnv("CPIPOS_ANDROID_PRINT_SETUP_PILOT_SCOPE", "");
-    expect((await POST(request("1.0.35"))).status).toBe(403);
+    expect((await POST(request(version))).status).toBe(403);
     expect(writes).toHaveLength(0);
     vi.stubEnv("CPIPOS_ANDROID_PRINT_SETUP_PILOT_SCOPE", [tenant_id,branch_id,device_id].join(":"));
-    expect((await POST(request("1.0.35"))).status).toBe(200);
-    expect(agents[0]).toMatchObject({device_id,tenant_id,branch_id,app_version:"1.0.35"});
+    expect((await POST(request(version))).status).toBe(200);
+    expect(agents[0]).toMatchObject({device_id,tenant_id,branch_id,app_version:version});
     expect(devices[0].metadata).toMatchObject({native_pos_install_id:installId});
   });
-  it("rejects unknown 1.0.36 before touching registry", async () => {
-    expect((await POST(request("1.0.36"))).status).toBe(401);
+  it("rejects unknown 1.0.37 before touching registry", async () => {
+    expect((await POST(request("1.0.37"))).status).toBe(401);
     expect(writes).toHaveLength(0);
   });
   it("does not fall back to legacy bootstrap without the new capability header", async () => {

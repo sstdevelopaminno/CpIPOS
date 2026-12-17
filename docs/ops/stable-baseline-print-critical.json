@@ -607,7 +607,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/android-pos/print-agent/session-bootstrap/route.ts",
-      "blob": "740d1a8cac74b7291f1cfd15a42e824652f3f918"
+      "blob": "dca78b3a3eb9882d7c9fbdb4fdc4acb4c8f5b437"
     },
     {
       "path": "apps/backoffice-web/src/app/api/backoffice/printers/devices/session-setup/route.ts",
