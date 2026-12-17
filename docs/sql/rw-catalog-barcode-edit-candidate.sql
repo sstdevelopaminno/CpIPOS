@@ -1,6 +1,6 @@
--- Candidate only: preserve the product identity, recipe and stock when correcting an unused SKU.
+-- Candidate: preserve product and ingredient identity even with existing ingredient stock.
 -- Do not deploy before the live-schema, history and concurrent-writer review.
-create function public.rw_catalog_edit_barcode_v1(
+create or replace function public.rw_catalog_edit_barcode_v1(
  p_tenant uuid,p_branch uuid,p_actor uuid,p_product uuid,p_expected_updated_at timestamptz,
  p_sku text,p_name text,p_category text,p_store_price numeric,p_online_price numeric,
  p_special_price numeric,p_wholesale_price numeric,p_recommended boolean,p_unit text default null
@@ -19,16 +19,13 @@ begin
   select i.id into v_ingredient from public.recipes r join public.ingredients i on i.id=r.ingredient_id
    where r.product_id=p_product and r.tenant_id=p_tenant and r.branch_id=p_branch and i.tenant_id=p_tenant and i.branch_id=p_branch and i.base_unit='piece' and i.name like 'STOCK:%' and r.quantity_per_item=1 and not r.applies_when_takeaway_only for update of i;
   if not found or (select count(*) from public.recipes where product_id=p_product)<>1 or (select count(*) from public.recipes where ingredient_id=v_ingredient)<>1 then raise exception 'RW_MAPPING_REVIEW';end if;
-  -- First release permits correction before transactional use. Existing sales and
-  -- SKU-keyed warehouse histories require a separately reviewed identity workflow.
+  -- Ingredient-keyed stock movements and balances remain attached to the same IDs.
+  -- Keep sales, desktop and SKU-keyed warehouse history fences intact.
   if v_product.metadata->>'rw_opening_valuation_status'='pending_cost'
-    or exists(select 1 from public.stock_movements where ingredient_id=v_ingredient)
     or exists(select 1 from public.order_items where product_id=p_product)
     -- Native desktop receipts may not be represented in canonical order_items.
     -- A branch with desktop order history needs reconciliation before re-keying.
     or exists(select 1 from public.desktop_sales_orders where tenant_id=p_tenant and branch_id=p_branch)
-    -- Fail closed if balance or valuation was initialized but history was purged.
-    or exists(select 1 from public.ingredients where id=v_ingredient and (quantity_on_hand<>0 or avg_unit_cost<>0))
     or exists(select 1 from public.rw_warehouse_balances where tenant_id=p_tenant and upper(sku) in (upper(v_product.sku),p_sku))
     or exists(select 1 from public.rw_warehouse_ledger where tenant_id=p_tenant and upper(sku) in (upper(v_product.sku),p_sku))
     or exists(select 1 from public.rw_warehouse_transfer_lines where tenant_id=p_tenant and (destination_product_id=p_product or destination_ingredient_id=v_ingredient or upper(sku) in (upper(v_product.sku),p_sku)))
@@ -48,7 +45,7 @@ begin
   if v_role is null then raise exception 'RW_FORBIDDEN';end if;
   update public.products set sku=p_sku,updated_at=clock_timestamp() where id=p_product and tenant_id=p_tenant and branch_id=p_branch;
   insert into public.audit_logs(tenant_id,branch_id,actor_user_id,actor_role,action,target_table,target_id,metadata,before_data,after_data)
-   values(p_tenant,p_branch,p_actor,v_role,'rw_catalog_barcode_edit','products',p_product,jsonb_build_object('ingredient_id',v_ingredient),jsonb_build_object('sku',v_product.sku),jsonb_build_object('sku',p_sku));
+   values(p_tenant,p_branch,p_actor,v_role,'rw_catalog_barcode_edit','products',p_product,jsonb_build_object('ingredient_id',v_ingredient,'stock_identity_preserved',true),jsonb_build_object('sku',v_product.sku),jsonb_build_object('sku',p_sku));
  end if;
  return (select jsonb_build_object('id',id,'sku',sku,'updated_at',updated_at,'sell_unit',sell_unit) from public.products where id=p_product and tenant_id=p_tenant and branch_id=p_branch);
 end $edit$;
