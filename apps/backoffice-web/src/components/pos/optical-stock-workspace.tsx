@@ -1,5 +1,5 @@
 "use client";
-import {downloadOpticalXlsx} from "@/lib/optical/optical-xlsx";
+import {OpticalStockBarcode} from "@/components/pos/optical-stock-barcode";
 
 import {useEffect,useMemo,useState} from "react";
 import {ProductMediaManager} from "@/components/pos-preview/product-media-manager";
@@ -323,40 +323,47 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
   const pages=Array.from({length:totalPages},(_,i)=>i+1).filter(p=>
     totalPages<=7||p===1||p===totalPages||Math.abs(p-currentPage)<=2);
   return <main className="mx-auto h-full min-h-0 min-w-0 w-full max-w-7xl flex-1 self-stretch space-y-4 overflow-auto overscroll-auto px-3 pb-12 pt-3 lg:px-6" data-testid="custom-optical-inventory">
-    <header className="rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-100 via-green-50 to-white p-5 shadow-sm">
-      <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-x-4" data-testid="optical-inventory-toolbar">
-        <PosBackButton lang={lang} href="/preview/pos/more" label={T("กลับเมนูเพิ่มเติม")}/>
-        <div className="flex w-full min-w-0 flex-wrap items-center justify-start gap-3 lg:justify-end" data-testid="optical-inventory-actions">
-          <label className="flex min-w-0 items-center gap-2 text-xs font-bold text-slate-700">
-            <span className="shrink-0">{T("เลือกสาขา")}</span>
-            <select aria-label={T("เลือกสาขาสต๊อก")} value={branchId}
-              className={field+" !w-40 min-w-0"}
-              disabled={branches.length<=1}
-              onChange={e=>window.location.assign("/preview/pos/stock/custom?branch_id="+encodeURIComponent(e.target.value))}>
-              {branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}
-            </select>
-          </label>
-          {canManage?<button type="button" className={btn} onClick={()=>downloadOpticalXlsx("optical-stock.xlsx",[[ "SKU","Name","Kind","SPH","CYL","ADD","On hand","Reserved","Available","Price","Currency","Active"],...rows.map(r=>[r.sku,r.name,kind(r),detail(r,"lens_sph"),detail(r,"lens_cyl"),r.metadata?.optical_lens_add==null?null:String(r.metadata.optical_lens_add),r.opticalBin?.on_hand??null,r.opticalBin?.reserved??null,remaining(r),r.opticalBin?.unit_price??r.price,currency,r.is_active?"yes":"no"])])}>{tr("Excel สต๊อกที่โหลดแล้ว","Export loaded stock XLSX","ສົ່ງອອກສາງ XLSX")}</button>:null}
-          <button type="button" className={btn} onClick={()=>show("summary")}>
-            {T("ดูสรุปสต๊อก")}
-          </button>
-          {canManage?<button type="button" className="min-h-10 rounded-xl border border-emerald-700 bg-white px-4 py-2 text-sm font-bold text-emerald-800"
-            onClick={()=>show("scan")}>{T("สแกนเพิ่ม/ลดสต๊อก")}</button>:null}
-          <button type="button" className="min-h-10 rounded-xl border border-amber-400 bg-amber-50 px-4 py-2 text-sm font-bold text-amber-900"
-            onClick={()=>show("best")}>{T("★ สินค้าขายดี")}</button>
-          {canManage?<div className="flex flex-wrap items-center gap-3">
-            <button type="button" className="min-h-10 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-bold text-white" onClick={()=>show("add")}>{T("+ เพิ่มสินค้า")}</button>
-            <button type="button" className="min-h-10 rounded-xl border border-emerald-600 bg-white px-4 py-2 text-sm font-bold text-emerald-800" onClick={()=>show("bulk")}>{T("+ สร้างสินค้าหลายรายการ")}</button>
-          </div>:null}
+    <header className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 bg-emerald-50 px-4 py-3" data-testid="optical-inventory-toolbar">
+        <div className="flex flex-wrap items-center gap-3">
+          <PosBackButton lang={lang} href="/preview/pos/more" label={T("กลับเมนูเพิ่มเติม")}/>
+          <h1 className="text-lg font-extrabold text-emerald-950">{T("สต๊อกกรอบแว่นและเลนส์")}</h1>
         </div>
+        <label className="flex min-w-0 items-center gap-2 text-xs font-bold text-slate-700">
+          <span className="shrink-0">{T("เลือกสาขา")}</span>
+          <select aria-label={T("เลือกสาขาสต๊อก")} value={branchId} className={field+" !w-44 min-w-0"}
+            disabled={branches.length<=1} onChange={e=>window.location.assign("/preview/pos/stock/custom?branch_id="+encodeURIComponent(e.target.value))}>
+            {branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="grid grid-cols-1 divide-y divide-slate-100 sm:grid-cols-2 sm:divide-y-0 sm:divide-x xl:grid-cols-3" data-testid="optical-inventory-actions">
+        {canManage?<section className="min-w-0 space-y-2 p-3">
+          <p className="text-xs font-bold text-slate-500">{tr("จัดการสินค้า","Products","ຈັດການສິນຄ້າ")}</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="min-h-10 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-bold text-white" onClick={()=>show("add")}>{T("+ เพิ่มสินค้า")}</button>
+            <button type="button" className={btn} onClick={()=>show("bulk")}>{T("+ สร้างสินค้าหลายรายการ")}</button>
+            <a href={"/preview/pos/stock/custom?branch_id="+encodeURIComponent(branchId)+(showInactive?"":"&show_inactive=1")} className={btn+" inline-flex items-center"}>
+              {T(showInactive?"ซ่อนรายการหยุดขาย":"แสดงรายการหยุดขาย")}
+            </a>
+          </div>
+        </section>:null}
+        <section className="min-w-0 space-y-2 p-3">
+          <p className="text-xs font-bold text-slate-500">{tr("จัดการสต๊อก","Inventory","ຈັດການສາງ")}</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={btn} onClick={()=>show("summary")}>{T("ดูสรุปสต๊อก")}</button>
+            {canManage?<button type="button" className={btn} onClick={()=>show("scan")}>{T("สแกนเพิ่ม/ลดสต๊อก")}</button>:null}
+          </div>
+        </section>
+        <section className="min-w-0 space-y-2 p-3">
+          <p className="text-xs font-bold text-slate-500">{tr("รายงาน","Reports","ບົດລາຍງານ")}</p>
+          <div className="flex flex-wrap gap-2">
+            {canManage?<a href={"/api/pos/optical/stock/export?branch_id="+encodeURIComponent(branchId)+(showInactive?"&show_inactive=1":"")} download="optical-stock.xlsx" className={btn+" inline-flex items-center border-emerald-300 text-emerald-800"}>{tr("ดาวน์โหลด Excel","Download Excel","ດາວໂຫຼດ Excel")}</a>:null}
+            <button type="button" className={btn} onClick={()=>show("best")}>{T("★ สินค้าขายดี")}</button>
+          </div>
+        </section>
       </div>
     </header>
-    {canManage?<div className="flex justify-end">
-      <a href={"/preview/pos/stock/custom?branch_id="+encodeURIComponent(branchId)+(showInactive?"":"&show_inactive=1")}
-        className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">
-        {T(showInactive?"ซ่อนรายการหยุดขาย":"แสดงรายการหยุดขาย")}
-      </a>
-    </div>:null}
     {error&&!modal?<p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</p>:null}
     <nav role="tablist" aria-label={T("สลับประเภทสต๊อก Optical")} className="flex flex-wrap gap-2">
       {stockTabs.map(value=><button key={value} role="tab" type="button" aria-selected={tab===value}
@@ -401,8 +408,12 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
           </tr></thead>
           <tbody>{subset.map(row=><tr key={row.id} className={"border-t border-slate-100 hover:bg-slate-50 "+(row.is_active?"":"bg-amber-50/60")}>
             <td className="px-3 py-3">
-              <button type="button" className="whitespace-nowrap rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs font-bold text-emerald-800"
-                onClick={()=>show("sku",row)}>{T("ดูรหัส")}</button>
+              <button type="button" className="rounded-lg border border-emerald-200 bg-white p-2 text-xs font-bold text-emerald-800"
+                onClick={()=>show("sku",row)}>
+                <OpticalStockBarcode sku={row.sku}/>
+                <span className="block max-w-40 break-all text-slate-900">{row.sku??"—"}</span>
+                <span className="mt-1 block">{T("ดูรหัส")}</span>
+              </button>
             </td>
             <td className="px-3 py-3">
               <button type="button" title={T("ดูหรืออัปโหลดรูปสินค้า")} className="rounded-lg border border-slate-200 p-1"
@@ -594,6 +605,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
             products={[{id:selected.id,sku:selected.sku??"",name:selected.name,category:selected.category??"Optical"}]}/>:null}
           {modal==="sku"?<div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5">
             <p className="text-sm text-slate-600">{selected?.name}</p>
+            <div className="mt-3"><OpticalStockBarcode sku={selected?.sku} large/></div>
             <code className="mt-3 block break-all text-lg font-bold text-slate-900">{selected?.sku??"—"}</code>
             <button type="button" className="mt-4 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-bold text-white"
               onClick={()=>void navigator.clipboard?.writeText(selected?.sku??"")}>{T("คัดลอกรหัส")}</button>
