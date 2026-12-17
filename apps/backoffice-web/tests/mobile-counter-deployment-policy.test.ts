@@ -4,7 +4,7 @@ import { mobileCounterDeploymentAction } from "@/lib/mobile-counter-deployment-p
 describe("dedicated mobile counter deployment", () => {
   it.each([["/", "GET", "redirect"], ["/mobile-counter", "GET", "allow"],
     ["/api/mobile-counter/login", "GET", "allow"], ["/api/mobile-counter/login", "POST", "allow"],
-    ["/api/mobile-counter/products", "GET", "allow"],
+    ["/api/mobile-counter/products", "GET", "allow"], ["/api/mobile-counter/quote", "POST", "allow"], ["/api/mobile-counter/quote", "GET", "deny"],
     ["/api/mobile-counter/session", "GET", "allow"], ["/api/mobile-counter/shifts/open", "POST", "allow"], ["/api/pos/shifts/open", "POST", "deny"], ["/api/mobile-counter/shifts/open", "GET", "deny"],
     ["/api/pos/shifts/open", "GET", "deny"], ["/api/pos/shifts/close", "POST", "deny"], ["/api/mobile-counter/shifts/close", "POST", "allow"], ["/api/mobile-counter/shifts/close", "GET", "deny"],
     ["/api/mobile-counter/products", "POST", "deny"], ["/api/mobile-counter/products", "PATCH", "deny"],
