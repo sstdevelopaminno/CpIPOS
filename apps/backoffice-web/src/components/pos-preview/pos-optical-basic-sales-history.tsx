@@ -1,4 +1,5 @@
 "use client";
+import {downloadOpticalXlsx} from "@/lib/optical/optical-xlsx";
 import {OpticalListPager,useOpticalListPage} from "@/components/pos/optical-list-pager";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -117,6 +118,7 @@ export function PosOpticalBasicSalesHistory({ lang, initialRecords, initialBranc
           <option value="all">{th ? "ทุกสาขาที่มีสิทธิ์" : "Accessible branches"}</option>
           {history.branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select> : null}
+        {canManage?<button type="button" disabled={busy} className="rounded-lg border border-emerald-600 px-3 py-2 text-sm font-bold text-emerald-800" onClick={()=>downloadOpticalXlsx("optical-loaded-sales.xlsx",[["Bill","Date","Branch","Status","Payment status","Total","Currency"],...rows.map(r=>[r.billNo,r.openedAt,branches.get(r.branchId)??"-",r.saleStatus,r.paymentStatus,r.total,r.currencyCode])])}>{tr("Excel รายการที่โหลดแล้ว (สูงสุด 500 บิล)","Export loaded sales XLSX (up to 500 bills)","ສົ່ງອອກ XLSX (ສູງສຸດ 500 ບິນ)")}</button>:null}
         <span className="text-sm text-slate-500">{th ? "จำนวนบิล" : "Bills"}: {rows.length}</span>
       </div>
       {history.records.length>=500?<p className="text-xs text-amber-800">{th?"แสดงข้อมูลล่าสุดที่ระบบโหลดมาได้ (สูงสุด 500 บิล)":"Showing the latest loaded sales (up to 500 bills)."}</p>:null}
