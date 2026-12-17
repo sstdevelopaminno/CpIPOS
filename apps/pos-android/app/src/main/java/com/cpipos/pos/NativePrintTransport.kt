@@ -77,7 +77,7 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optBoolean("android_thermal_compatibility", true) &&
             job.metadata.optString("command", "").trim().lowercase() != "open_cash_drawer" &&
             job.payloadText.trim() != "OPEN_CASH_DRAWER"
-        val framed = (BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32" || BuildConfig.VERSION_NAME == "1.0.33") && compatibility && job.metadata.optString("payload_html", "").isNotBlank() &&
+        val framed = ((BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32" || BuildConfig.VERSION_NAME == "1.0.33") && compatibility || (BuildConfig.VERSION_NAME == "1.0.34" && compatibility)) && job.metadata.optString("payload_html", "").isNotBlank() &&
             resolveHtmlPaperWidth(intOrNull(job.metadata, "paper_width_mm"),intOrNull(job.metadata, "html_paper_width_mm"),job.printer.paperWidthMm)==80
         // Only this supervised QA build and the named 80mm Bluetooth profile get the new finishing sequence.
         val finishingPilot = framed && ThermalCompatibility.useSeparateFinishing(

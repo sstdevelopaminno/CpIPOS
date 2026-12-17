@@ -81,7 +81,12 @@ class ThermalCompatibilityTest {
         assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.32","glprinter"))
         assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.33","GLPrinter"))
         assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.33","OtherPrinter"))
-        for (version in listOf("1.0.30","1.0.31","1.0.34","1.0.12")) {
+        // 1.0.34 QA deliberately carries forward the exact GLPrinter path from 1.0.32/33.
+        assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.34","GLPrinter"))
+        assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.34","glprinter"))
+        assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.34","OtherPrinter"))
+        assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.34",""))
+        for (version in listOf("1.0.30","1.0.31","1.0.35","1.0.12")) {
             assertFalse(ThermalCompatibility.useSeparateFinishing(version,"GLPrinter"))
         }
         assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.32","OtherPrinter"))
