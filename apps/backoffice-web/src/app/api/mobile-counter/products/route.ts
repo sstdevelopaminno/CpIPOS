@@ -4,7 +4,7 @@ import { PosGuardError } from "@/lib/pos-session-guard";
 import { FeatureGateError } from "@/lib/feature-gate";
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { resolveBranchProducts } from "@/lib/services/pos-sales-mvp-service";
-import { strictLiveRwRule } from "@/lib/retail-wholesale/live-checkout";
+import { mobileRwRule } from "@/lib/retail-wholesale/mobile-legacy-quote";
 
 export const dynamic = "force-dynamic";
 function reply(data: unknown, status = 200) {
@@ -33,7 +33,7 @@ export async function GET(request: Request) {
     const result = await resolveBranchProducts({ tenantId: s.tenant_id, branchId: s.branch_id });
     if (result.error) return reply({ error: { code: "catalog_unavailable" } }, 503);
     // Read only the displayed product IDs, in bounded batches; never expose raw metadata.
-    const rules = new Map<string, ReturnType<typeof strictLiveRwRule>>();
+    const rules = new Map<string, ReturnType<typeof mobileRwRule>>();
     const ids = result.products.map(p => p.id);
     for(let i=0;i<ids.length;i+=100){
       const rows=await getPrimarySupabaseServiceClient().from("products")
@@ -41,7 +41,7 @@ export async function GET(request: Request) {
         .eq("branch_id",s.branch_id).eq("is_active",true).in("id",ids.slice(i,i+100));
       if(rows.error)return reply({error:{code:"catalog_unavailable"}},503);
       for(const row of rows.data??[]){
-        try{const rule=strictLiveRwRule(row);rules.set(rule.id,rule);}catch{/* Unconfigured products remain visible but not quotable. */}
+        try{const rule=mobileRwRule(row);rules.set(rule.id,rule);}catch{/* Unconfigured products remain visible but not quotable. */}
       }
     }
     return reply({ data: { checkout_enabled: false, quote_enabled:process.env.MOBILE_COUNTER_RW_QUOTE_ENABLED==="true", products: result.products.map(p => {
