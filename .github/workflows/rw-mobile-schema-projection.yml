@@ -1,0 +1,53 @@
+name: RW Mobile schema-only migration rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/rw-mobile-schema-projection.yml'
+      - 'scripts/rehearse-rw-mobile-schema-projection.py'
+      - 'scripts/rehearse-rw-canonical-dormant-local.sh'
+      - 'docs/ops/rw-mobile-schema-projection-20261217.json'
+      - 'docs/sql/release/rw-mobile-schema-projection-catalog.sql'
+      - 'docs/sql/release/rw-canonical-production-preflight.sql'
+      - 'docs/sql/tests/rw-canonical-rpc-fixture.sql'
+      - 'supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql'
+      - 'supabase/migrations/20261203162532_rw_checkout_cash_rpc_dormant.sql'
+permissions:
+  contents: read
+jobs:
+  schema-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: rw_mobile_schema_source
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_mobile_schema_source"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGDATABASE: rw_mobile_schema_source
+      PGPASSWORD: synthetic-only
+      RW_SCHEMA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Restore production-derived catalog subset, clone schema-only, apply A1/A2 and roll back
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS DATABASE_URL SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD
+          printf 'Exact rehearsal HEAD: %s\n' "$(git rev-parse HEAD)"
+          python3 scripts/rehearse-rw-mobile-schema-projection.py --validate-only
+          python3 scripts/rehearse-rw-mobile-schema-projection.py
