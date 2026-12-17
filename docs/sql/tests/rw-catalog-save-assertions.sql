@@ -229,6 +229,21 @@ begin
  if r->>'id'<>p::text or r->>'sku'<>'0000007654321' or not exists(select 1 from public.ingredients where id=i and quantity_on_hand=6 and avg_unit_cost=3) or not exists(select 1 from public.recipes where product_id=p and ingredient_id=i) or (select count(*) from public.stock_movements where ingredient_id=i)<>1 or (select count(*) from public.audit_logs where target_id=p and action='rw_catalog_barcode_edit')<>2 then raise exception 'RW_BARCODE_HISTORY_IDENTITY';end if;
 end $barcode$;
 reset role;
+-- Synthetic historical orders must still block re-keying, with no side effects.
+insert into public.order_items(id,tenant_id,branch_id,order_id,product_id)
+ select gen_random_uuid(),tenant_id,branch_id,gen_random_uuid(),id from public.products where sku='0000007654321';
+set local role service_role;
+do $history$
+declare p public.products%rowtype;a uuid:='00000000-0000-0000-0000-000000000031';
+begin
+ select * into strict p from public.products where sku='0000007654321';
+ begin
+  perform public.rw_catalog_edit_barcode_v1(p.tenant_id,p.branch_id,a,p.id,p.updated_at,'HISTORY-BLOCK','Barcode edit fixture','Catalog',10,null,null,8,false,null);
+  raise exception 'EXPECTED_FAILURE';
+ exception when others then if sqlerrm<>'RW_BARCODE_HISTORY_REVIEW' then raise;end if;end;
+ if not exists(select 1 from public.products where id=p.id and sku=p.sku and updated_at=p.updated_at) or (select count(*) from public.audit_logs where target_id=p.id and action='rw_catalog_barcode_edit')<>2 then raise exception 'RW_HISTORY_BLOCK_SIDE_EFFECT';end if;
+end $history$;
+reset role;
 select 'RW BARCODE EDIT IDENTITY / AUDIT / LEADING ZERO / HISTORY GUARD PASSED (DISPOSABLE)';
 
 rollback;
