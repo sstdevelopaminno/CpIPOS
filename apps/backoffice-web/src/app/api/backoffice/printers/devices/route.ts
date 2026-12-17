@@ -127,6 +127,16 @@ function savedBluetoothAddress(metadata: Record<string, unknown>): string | null
   return address ? exactBondedBluetoothAddress(`bluetooth:mac:${address}`) : null;
 }
 
+// Preserve only physical output preferences for a legacy verified Bluetooth
+// profile. Do not carry old agent IDs or routing assignments into a new route.
+function legacyBluetoothPrintOptions(metadata: Record<string, unknown>): Record<string, unknown> {
+  const keys = [
+    "android_centered_raster", "android_thermal_compatibility", "auto_cut", "cut_mode",
+    "cut_command_variant", "feed_lines_before_cut", "escpos_charset", "escpos_code_table", "feed_lines"
+  ];
+  return Object.fromEntries(keys.filter(key => Object.prototype.hasOwnProperty.call(metadata, key)).map(key => [key, metadata[key]]));
+}
+
 function exactUsbIdentity(fingerprint: string): Record<string, unknown> {
   const match = /^usb:(\d{1,5}):(\d{1,5}):(serial|path):(.{1,256})$/.exec(fingerprint);
   if (!match || Number(match[1]) > 65535 || Number(match[2]) > 65535) return {};
@@ -538,7 +548,7 @@ export async function PATCH(req: Request) {
       ? { ...body, metadata: { ...existingMetadata, ...asRecord(body.metadata), target_runtime: "windows_native" } }
       : priorBondedAddress || (previousBluetooth && storedBluetoothAddress)
         ? { ...body, device_fingerprint: existingFingerprint ?? body.device_fingerprint, metadata: {
-            ...(priorBondedAddress ? existingMetadata : {}),
+            ...(priorBondedAddress ? existingMetadata : legacyBluetoothPrintOptions(existingMetadata)),
             ...asRecord(body.metadata),
             bluetooth_address: priorBondedAddress ?? storedBluetoothAddress,
             bluetooth_name: clean(existingMetadata.bluetooth_name)
