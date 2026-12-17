@@ -14,6 +14,15 @@ describe("RW stock quantity editing", () => {
     expect(rwCountedStockDelta("5", null)).toBeNaN();
     expect(rwCountedStockDelta("5", 1.5)).toBeNaN();
   });
+  it("does not reuse an optimistic stock value when the server balance returns to an old number", () => {
+    const popup = read("components/pos-preview/rw-product-popup.tsx");
+    const adjustment = read("components/pos-preview/rw-branch-stock-adjustment.tsx");
+    expect(popup).not.toContain("stockResult");
+    expect(popup).toContain("stockChoice=initialProduct?.is_active===true?{...initialProduct,is_active:true}:null");
+    expect(popup).toContain("onReconciled={()=>refreshStock(()=>router.refresh())}");
+    expect(popup).toContain("disabled={locked||categoryBusy||imageBusy||stockRefreshing}");
+    expect(adjustment).toContain("else if(onReconciled)onReconciled();else router.refresh()");
+  });
   it("uses the existing session adjustment endpoint and locks the exact product", () => {
     const ui = read("components/pos-preview/rw-branch-stock-adjustment.tsx");
     expect(ui).toContain("rwCountedStockDelta(quantity,stock)");
