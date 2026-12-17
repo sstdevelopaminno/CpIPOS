@@ -3,13 +3,14 @@ import {useEffect,useId,useMemo,useRef,useState} from "react";
 import {createPortal} from "react-dom";
 import {useRouter} from "next/navigation";
 import {parseRwSessionStockAdjustment,type RwBranchStockKind} from "@/lib/retail-wholesale/branch-stock-adjustment";
+import {rwCountedStockDelta} from "@/lib/retail-wholesale/counted-stock";
 import {rwStockSearch} from "@/lib/retail-wholesale/stock-toolbar";
 import {RwMobileBarcodeCamera} from "@/components/pos-preview/rw-mobile-barcode-camera";
 import {fetchCatalogJson} from "@/lib/retail-wholesale/catalog-batch-client";
 export type RwStockChoice={id:string;name:string;sku:string|null;is_active:boolean;stock_on_hand_units?:number|null;rw_cost?:number|null};
-type Props={th:boolean;branchId:string;products:RwStockChoice[];enabled:boolean;mobile?:boolean;portrait?:boolean;preferred?:RwStockChoice|null;triggerClassName?:string;triggerContent?:React.ReactNode;onCommitted?:(id:string,quantity:number,cost:number|null)=>void};
+type Props={th:boolean;branchId:string;products:RwStockChoice[];enabled:boolean;mobile?:boolean;portrait?:boolean;preferred?:RwStockChoice|null;targetCount?:boolean;triggerRef?:React.Ref<HTMLButtonElement>;onUncertainChange?:(uncertain:boolean)=>void;triggerClassName?:string;triggerContent?:React.ReactNode;onCommitted?:(id:string,quantity:number,cost:number|null)=>void};
 const field="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100";
-export function RwBranchStockAdjustment({th,branchId,products,enabled,portrait=false,preferred=null,mobile=false,onCommitted,triggerClassName,triggerContent}:Props){
+export function RwBranchStockAdjustment({th,branchId,products,enabled,portrait=false,preferred=null,mobile=false,onCommitted,onUncertainChange,targetCount=false,triggerRef,triggerClassName,triggerContent}:Props){
  const t=(a:string,b:string)=>th?a:b;
  const router=useRouter(),id=useId(),dialog=useRef<HTMLDialogElement>(null),running=useRef(false);
  const request=useRef<{id:string;fingerprint:string}|null>(null);
@@ -18,8 +19,9 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,portrait=f
  const matches=useMemo(()=>rwStockSearch(products,query),[products,query]);
  const productId=selected?.id??"",name=selected?.name??"",stock=selected?.stock_on_hand_units??null,unitCost=selected?.rw_cost??null;
  const openingAllowed=stock===0&&unitCost===null,correctionAllowed=stock!==null&&unitCost!==null&&unitCost>0;
- const canAdjust=enabled&&!!selected&&(openingAllowed||correctionAllowed);
+ const canAdjust=enabled&&!!selected&&(!targetCount||selected.id===preferred?.id)&&(openingAllowed||correctionAllowed);
  const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ useEffect(()=>{onUncertainChange?.(uncertain);},[uncertain,onUncertainChange]);
  const [kind,setKind]=useState<RwBranchStockKind>("count_adjustment"),[direction,setDirection]=useState<"add"|"subtract">("add");
  const [quantity,setQuantity]=useState(""),[cost,setCost]=useState("");
  useEffect(()=>{if(mobile&&enabled)setOpen(true);},[mobile,enabled]);
@@ -27,17 +29,17 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,portrait=f
  function begin(){
   if(!enabled)return;
   if(!uncertain){setSelected(null);setQuery("");setKind("count_adjustment");setDirection("add");setQuantity("");setCost("");setError("");setNotice("");request.current=null;}
-  if(portrait&&preferred&&!uncertain)choose(preferred);
+  if((portrait||targetCount)&&preferred&&!uncertain)choose(preferred);
   setOpen(true);
  }
  function close(){if(running.current)return;setOpen(false);}
  function choose(item:RwStockChoice){
   if(running.current||uncertain||!enabled)return;
-  setSelected(item);setQuery(item.sku??item.name);setKind(item.stock_on_hand_units===0&&item.rw_cost==null?"opening_balance":"count_adjustment");setDirection("add");setQuantity("");setCost("");setError("");request.current=null;
+  setSelected(item);setQuery(item.sku??item.name);setKind(item.stock_on_hand_units===0&&item.rw_cost==null?"opening_balance":"count_adjustment");setDirection("add");setQuantity(targetCount&&item.stock_on_hand_units!=null?String(item.stock_on_hand_units):"");setCost("");setError("");request.current=null;
  }
  useEffect(()=>{if(!open||selected||busy||uncertain||!matches.exact)return;const item=matches.exact;const timer=setTimeout(()=>choose(item),180);return()=>clearTimeout(timer);},[open,selected,busy,uncertain,matches.exact,enabled]); // eslint-disable-line react-hooks/exhaustive-deps
  useEffect(()=>{if(open&&selected&&!uncertain)quantityRef.current?.focus();},[open,selected,uncertain]);
- const delta=Number(quantity)*(kind==="count_adjustment"&&direction==="subtract"?-1:1);
+ const delta=targetCount&&kind==="count_adjustment"?rwCountedStockDelta(quantity,stock):Number(quantity)*(kind==="count_adjustment"&&direction==="subtract"?-1:1);
  const nextQty=(stock??0)+delta;
  const locked=busy||uncertain;
  async function save(event:React.FormEvent){
@@ -79,22 +81,23 @@ export function RwBranchStockAdjustment({th,branchId,products,enabled,portrait=f
   finally{running.current=false;setBusy(false);}
  }
  return <div className="grid gap-1">
-  <button data-rw-key="T" aria-keyshortcuts="T" type="button" disabled={!enabled} onClick={begin} title={!enabled?t("ยังไม่สามารถปรับสต๊อกได้ในขณะนี้","Stock adjustment is currently unavailable."):undefined} className={triggerClassName??(portrait?"min-h-12 rounded-xl bg-teal-700 px-3 font-bold text-white disabled:opacity-50":"min-h-8 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-2 text-xs font-bold text-blue-800 disabled:opacity-50")}>{triggerContent??t("เพิ่ม/ตัดสต๊อก","Adjust stock")}{!mobile&&!portrait&&<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">T</kbd>}</button>
+  <button ref={triggerRef} data-rw-key={targetCount?undefined:"T"} aria-keyshortcuts={targetCount?undefined:"T"} type="button" disabled={!enabled} onClick={begin} title={!enabled?t("ยังไม่สามารถปรับสต๊อกได้ในขณะนี้","Stock adjustment is currently unavailable."):undefined} className={triggerClassName??(portrait?"min-h-12 rounded-xl bg-teal-700 px-3 font-bold text-white disabled:opacity-50":"min-h-8 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-2 text-xs font-bold text-blue-800 disabled:opacity-50")}>{triggerContent??t("เพิ่ม/ตัดสต๊อก","Adjust stock")}{!mobile&&!portrait&&!targetCount&&<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">T</kbd>}</button>
   {notice&&<span role="status" className="text-[10px] text-emerald-700">{notice}</span>}
-  {open&&createPortal(<dialog ref={dialog} aria-labelledby={id} onCancel={e=>{e.preventDefault();close();}} className="m-auto w-[calc(100%-1rem)] max-w-lg rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-900/50"><form onSubmit={save} className="flex max-h-[92dvh] min-h-0 flex-col">
+  {open&&createPortal(<dialog data-rw-stock-adjustment="1" ref={dialog} aria-labelledby={id} onCancel={e=>{e.preventDefault();close();}} className="m-auto w-[calc(100%-1rem)] max-w-lg rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-900/50"><form onSubmit={save} className="flex max-h-[92dvh] min-h-0 flex-col">
    <header className="shrink-0 border-b p-4"><h3 id={id} className="text-lg font-extrabold">{t("ปรับสต๊อกสินค้า","Branch stock adjustment")}</h3>{selected&&<><p className="text-sm">{name} · {selected.sku}</p><p className="mt-1 text-xs text-slate-600">{t("คงเหลือ","Current balance")}: {stock??"—"} · {t("ต้นทุนเฉลี่ย","Average cost")}: {unitCost??"—"}</p></>}</header>
    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-    <label className="grid gap-1 text-sm font-semibold">{t("สแกนบาร์โค้ด / ค้นหาชื่อสินค้า","Scan barcode / search product")}<input ref={searchRef} type="search" name="rw-stock-search" autoComplete="off" value={query} disabled={locked} onChange={e=>{setQuery(e.target.value);setSelected(null);setError("");}} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const item=matches.exact??(!/^\d+$/.test(query.normalize("NFKC").trim())&&matches.items.length===1?matches.items[0]:null);if(item)choose(item);}}} placeholder={t("ยิงบาร์โค้ดหรือพิมพ์ชื่อสินค้า","Scan or type product name")} className={field}/></label>
-    {(mobile||portrait)&&!selected&&<RwMobileBarcodeCamera th={th} disabled={locked} onScan={value=>{if(locked)return;const found=rwStockSearch(products,value);setQuery(value);if(found.exact)choose(found.exact);else {setSelected(null);setError(t("ไม่พบรหัสสินค้าที่ตรงกันในสาขานี้","No exact matching barcode in this branch."));}}}/>}
-    {!selected&&<div className="max-h-44 space-y-1 overflow-y-auto">{query.trim()&&!matches.items.length?<p role="status" className="text-sm text-slate-500">{t("ไม่พบสินค้า","No products found")}</p>:matches.items.map(item=><button type="button" key={item.id} onClick={()=>choose(item)} disabled={locked} className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 p-2 text-left text-sm hover:bg-blue-50"><span><strong>{item.name}</strong><small className="block text-slate-500">{item.sku}</small></span><span>{t("คงเหลือ","Stock")}: {item.stock_on_hand_units??"—"}</span></button>)}</div>}
+    {!targetCount&&<label className="grid gap-1 text-sm font-semibold">{t("สแกนบาร์โค้ด / ค้นหาชื่อสินค้า","Scan barcode / search product")}<input ref={searchRef} type="search" name="rw-stock-search" autoComplete="off" value={query} disabled={locked} onChange={e=>{setQuery(e.target.value);setSelected(null);setError("");}} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const item=matches.exact??(!/^\d+$/.test(query.normalize("NFKC").trim())&&matches.items.length===1?matches.items[0]:null);if(item)choose(item);}}} placeholder={t("ยิงบาร์โค้ดหรือพิมพ์ชื่อสินค้า","Scan or type product name")} className={field}/></label>}
+    {!targetCount&&(mobile||portrait)&&!selected&&<RwMobileBarcodeCamera th={th} disabled={locked} onScan={value=>{if(locked)return;const found=rwStockSearch(products,value);setQuery(value);if(found.exact)choose(found.exact);else {setSelected(null);setError(t("ไม่พบรหัสสินค้าที่ตรงกันในสาขานี้","No exact matching barcode in this branch."));}}}/>}
+    {!targetCount&&!selected&&<div className="max-h-44 space-y-1 overflow-y-auto">{query.trim()&&!matches.items.length?<p role="status" className="text-sm text-slate-500">{t("ไม่พบสินค้า","No products found")}</p>:matches.items.map(item=><button type="button" key={item.id} onClick={()=>choose(item)} disabled={locked} className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 p-2 text-left text-sm hover:bg-blue-50"><span><strong>{item.name}</strong><small className="block text-slate-500">{item.sku}</small></span><span>{t("คงเหลือ","Stock")}: {item.stock_on_hand_units??"—"}</span></button>)}</div>}
     {selected&&!canAdjust&&!uncertain&&<p role="status" className="text-sm text-slate-600">{t("กรุณาตรวจสอบข้อมูลสต๊อกและต้นทุนของสินค้านี้","Verify product stock and cost.")}</p>}
     {selected&&(canAdjust||uncertain)&&<>
     <p className="rounded-lg bg-slate-50 p-2 text-xs text-slate-700">{t("บันทึกการตรวจนับด้วยบัญชีที่เข้าสู่ระบบ ไม่ใช่ใบรับซื้อสินค้า","Count recorded under your signed-in account; not a purchase receipt.")}</p>
     <label className="grid gap-1 text-sm font-semibold">{t("ประเภท","Type")}<select value={kind} disabled={locked} onChange={e=>setKind(e.target.value as RwBranchStockKind)} className={field}>{openingAllowed&&<option value="opening_balance">{t("ยอดสต๊อกยกมา","Opening balance")}</option>}{correctionAllowed&&<option value="count_adjustment">{t("ปรับยอดจากการตรวจนับ","Count correction")}</option>}</select></label>
-    {kind==="count_adjustment"&&<div className="grid grid-cols-2 gap-2"><button type="button" disabled={locked} aria-pressed={direction==="add"} onClick={()=>setDirection("add")} className="min-h-11 rounded-lg border border-emerald-300 px-2 font-semibold text-emerald-800 aria-pressed:bg-emerald-100">+ {t("เพิ่มสต๊อก","Add")}</button><button type="button" disabled={locked} aria-pressed={direction==="subtract"} onClick={()=>setDirection("subtract")} className="min-h-11 rounded-lg border border-red-300 px-2 font-semibold text-red-800 aria-pressed:bg-red-100">− {t("ตัดสต๊อก","Subtract")}</button></div>}
-    <label className="grid gap-1 text-sm font-semibold">{t("จำนวน (ชิ้น)","Quantity (pieces)")}<span className="flex items-center gap-2"><button type="button" aria-label={t("ลดจำนวน","Decrease quantity")} disabled={locked||Number(quantity||0)<=1} onClick={()=>setQuantity(String(Math.max(1,Number(quantity||1)-1)))} className="min-h-11 min-w-11 rounded-lg border text-lg font-bold">−</button><input ref={quantityRef} value={quantity} onChange={e=>{if(/^\d{0,9}$/.test(e.target.value))setQuantity(e.target.value);}} inputMode="numeric" maxLength={9} disabled={locked} className={field+" text-center"}/><button type="button" aria-label={t("เพิ่มจำนวน","Increase quantity")} disabled={locked||Number(quantity||0)>=999999999} onClick={()=>setQuantity(String(Math.min(999999999,Number(quantity||0)+1)))} className="min-h-11 min-w-11 rounded-lg border text-lg font-bold">+</button></span></label>
+    {kind==="count_adjustment"&&!targetCount&&<div className="grid grid-cols-2 gap-2"><button type="button" disabled={locked} aria-pressed={direction==="add"} onClick={()=>setDirection("add")} className="min-h-11 rounded-lg border border-emerald-300 px-2 font-semibold text-emerald-800 aria-pressed:bg-emerald-100">+ {t("เพิ่มสต๊อก","Add")}</button><button type="button" disabled={locked} aria-pressed={direction==="subtract"} onClick={()=>setDirection("subtract")} className="min-h-11 rounded-lg border border-red-300 px-2 font-semibold text-red-800 aria-pressed:bg-red-100">− {t("ตัดสต๊อก","Subtract")}</button></div>}
+    <label className="grid gap-1 text-sm font-semibold">{targetCount?t("จำนวนที่ตรวจนับได้","Counted quantity"):t("จำนวน (ชิ้น)","Quantity (pieces)")}<span className="flex items-center gap-2"><button type="button" aria-label={t("ลดจำนวน","Decrease quantity")} disabled={locked||Number(quantity||0)<=(targetCount?0:1)} onClick={()=>setQuantity(String(Math.max(targetCount?0:1,Number(quantity||1)-1)))} className="min-h-11 min-w-11 rounded-lg border text-lg font-bold">−</button><input ref={quantityRef} value={quantity} onChange={e=>{if(/^\d{0,9}$/.test(e.target.value))setQuantity(e.target.value);}} inputMode="numeric" maxLength={9} disabled={locked} className={field+" text-center"}/><button type="button" aria-label={t("เพิ่มจำนวน","Increase quantity")} disabled={locked||Number(quantity||0)>=999999999} onClick={()=>setQuantity(String(Math.min(999999999,Number(quantity||0)+1)))} className="min-h-11 min-w-11 rounded-lg border text-lg font-bold">+</button></span></label>
     {kind==="opening_balance"&&<label className="grid gap-1 text-sm font-semibold">{t("ต้นทุนยกมาต่อชิ้น (บาท)","Opening unit cost (THB)")}<input value={cost} onChange={e=>setCost(e.target.value)} inputMode="decimal" disabled={locked} className={field}/></label>}
-    {!uncertain&&quantity&&Number.isSafeInteger(delta)&&<p className="text-sm font-semibold">{t("ยอดหลังปรับโดยประมาณ","Estimated balance after adjustment")}: {nextQty}</p>}
+    {targetCount&&kind==="count_adjustment"&&<p className="text-xs text-slate-600">{t("ระบบจะบันทึกเฉพาะผลต่างจากยอดที่แสดง ไม่ทับยอดขายที่เกิดขึ้นระหว่างตรวจนับ","Only the difference from the displayed balance is recorded; sales during counting are not overwritten.")}</p>}
+    {!uncertain&&quantity&&Number.isSafeInteger(delta)&&<p className="text-sm font-semibold">{targetCount?t("ผลต่างที่จะบันทึก","Adjustment to record"):t("ยอดหลังปรับโดยประมาณ","Estimated balance after adjustment")}: {targetCount?(delta>0?"+"+delta:delta):nextQty}</p>}
     </>}
     {error&&<p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-2 text-sm text-red-800">{error}</p>}
    </div>
