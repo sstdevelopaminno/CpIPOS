@@ -600,6 +600,30 @@
     {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/WarmHtmlReceiptPrinter.cs",
       "blob": "960ba3b469f8a9ba182ce3bfe689186687d5d0ba"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/(backoffice)/backoffice/settings/printers/session-setup/page.tsx",
+      "blob": "b4b2bcbe2c294d40abe3fa4d6aa1e8cc2e2422e0"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/android-pos/print-agent/session-bootstrap/route.ts",
+      "blob": "307d864c7978dea72225c7b214db1e727c45d107"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/backoffice/printers/devices/session-setup/route.ts",
+      "blob": "a7ce7eefa2fdce8612eca88f5f2c9defce130517"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/backoffice/printer-connection-manager-session-setup.tsx",
+      "blob": "335e2e63375ed334ee99373db839a96e1789ec95"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/server/android-print-setup-pilot.ts",
+      "blob": "ad7bd00a0dff0141e931b0a62de2f535c4a32fb0"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/server/android-print-setup-registry.ts",
+      "blob": "3ad421e7eb754fa5026f6b123b11e1f7f1f523cf"
     }
   ]
 }
