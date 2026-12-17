@@ -2,6 +2,13 @@
 
 Scope: separate mobile sales counter for the approved SUPHALAK 001 pilot, not a global RW release.
 
+## Owner direction: reuse the existing production system (2026-12-17 ICT)
+
+- Use only the existing Primary CpiPOS-001 data plane and the approved existing SUPHALAK branch, employee login, products and registered mobile-device entitlement. Do not provision a new Supabase project/database or copy production business data. The earlier isolated schema-only rehearsal was only for proposed SQL, not a separate runtime database; it is not a prerequisite for a PWA-only source change.
+- Prefer the existing reviewed transaction, payment and shift services on Primary. First verify server-authoritative per-selling-unit wholesale prices (including legacy prices without minimum quantities), device/session/shift scope, idempotency, stock/cost and reconciliation alongside the existing counter. Reuse proven shared services rather than duplicate the database or implement a parallel ledger. A mobile-only adapter must not bypass existing write fences. The canonical mobile-only writer is still blocked; its seven required cash/close RPCs were absent in the latest read-only check. No new SQL is authorized by this direction. If an unavoidable SQL change is identified later, retain the separate migration/review gates below for that change only.
+- Dedicated PWA metadata and install guidance: the mobile manifest launches /mobile-counter in standalone mode; the dedicated host allows only the exact manifest/icon GET/HEAD paths in addition to existing mobile routes. No root service worker, offline sales or private-data caching is enabled on the dedicated host. Standalone display is not operating-system kiosk enforcement; server-side session/device entitlement and sales-only route isolation are the security boundary.
+- A dedicated frontend at the proposed mobile subdomain may reuse the same Primary credentials through the existing server configuration; do not change the main POS environment/domain. Confirm CI, host isolation and sales integration before activating the existing inactive mobile device. No production database, DNS, hosting or activation changes are made by this source change.
+
 ## Verified before this change
 
 - PR #749 head `682672d8586a7ae664fa2c46c6fbdbda129d0a66`: CI run 50008200554 and isolated Auth run 50008200539 completed successfully.

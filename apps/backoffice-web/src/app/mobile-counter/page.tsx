@@ -2,6 +2,7 @@
 
 import { useCallback, useState, useRef, type FormEvent } from "react";
 import MobileCounterScanner from "./scanner";
+import MobileCounterInstall from "./install";
 import MobilePaymentPanel from "./payment-panel";
 import {readMobileJournal,recoverMobileClose,MOBILE_JOURNAL_KEY} from "@/lib/retail-wholesale/mobile-payment-journal";
 
@@ -199,6 +200,7 @@ export default function MobileCounterPage() {
   const visible=pageIds.flatMap(id=>{const p=products.find(row=>row.id===id);return p?[p]:[];});
   return <main style={{maxWidth:680,margin:"0 auto",padding:16,display:"grid",gap:16,color:"#102b49",background:"#f5f7fa",height:"100dvh",overflowY:"auto",overscrollBehaviorY:"contain"}}>
     <header><h1>CpiPOS Mobile Counter</h1><p>{transactionShift?"เคาน์เตอร์มือถือ · เงินสด":"ระบบทดลอง · ยังไม่เปิดรับชำระเงินจริง"}</p></header>
+    {step !== "ready" && <MobileCounterInstall />}
     <section aria-label="เข้าสู่ระบบ" style={{padding:16,background:"white",borderRadius:12,display:"grid",gap:12}}>
       {!enabled ? <button style={button} disabled={busy} onClick={()=>void perform(async()=>{const data=await request("/api/mobile-counter/login");setSessionEnabled(data.session_enabled===true);setEnabled(true)})}>ตรวจสอบสิทธิ์เปิดใช้งาน</button> :
       <form onSubmit={submit} style={{display:"grid",gap:12}}>

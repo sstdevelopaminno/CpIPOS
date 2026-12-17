@@ -3,6 +3,11 @@ import { mobileCounterDeploymentAction } from "@/lib/mobile-counter-deployment-p
 
 describe("dedicated mobile counter deployment", () => {
   it.each([["/", "GET", "redirect"], ["/mobile-counter", "GET", "allow"],
+    ["/mobile-counter/app-manifest", "GET", "allow"], ["/mobile-counter/app-manifest", "HEAD", "allow"],
+    ["/mobile-counter/app-manifest", "POST", "deny"], ["/icons/cpipos-icon-192.png", "GET", "allow"],
+    ["/icons/cpipos-icon-512.png", "HEAD", "allow"], ["/icons/cpipos-browser-icon.png", "GET", "allow"],
+    ["/icons/cpipos-icon-192.png", "POST", "deny"], ["/icons/other.png", "GET", "deny"],
+    ["/manifest.webmanifest", "GET", "deny"], ["/sw.js", "GET", "deny"], ["/mobile/stock", "GET", "deny"],
     ["/api/mobile-counter/login", "GET", "allow"], ["/api/mobile-counter/login", "POST", "allow"],
     ["/api/mobile-counter/products", "GET", "allow"], ["/api/mobile-counter/quote", "POST", "allow"], ["/api/mobile-counter/quote", "GET", "deny"],
     ["/api/mobile-counter/transactions", "POST", "allow"], ["/api/mobile-counter/transactions", "GET", "deny"],
