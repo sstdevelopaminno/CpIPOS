@@ -3,6 +3,13 @@ on:
   push:
     branches: [rw/production-migration-packaging-20261205]
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/rw-scoped-canonical-baseline.yml'
+      - 'scripts/prepare-rw-mobile-dormant-draft.py'
+      - 'docs/sql/release/rw-mobile-counter-dormant-draft.sql'
+      - 'docs/sql/tests/rw-mobile-dormant-install-assertions.sql'
 permissions:
   contents: read
 concurrency:
@@ -35,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Reconstruct scoped baseline from tracked DDL and existing synthetic fixtures
         shell: bash
@@ -261,6 +268,15 @@ jobs:
           "${local_psql[@]}" -f docs/sql/tests/rw-recovery-dormant-install-assertions.sql
           test "$trigger_hash" = "$("${local_psql[@]}" -Atc "select md5(coalesce(string_agg(pg_get_triggerdef(t.oid),E'\\n' order by t.tgname,t.tgrelid),'') ) from pg_trigger t where not t.tgisinternal and t.tgrelid in ('public.orders'::regclass,'public.payments'::regclass,'public.order_items'::regclass,'public.rw_checkout_quotes'::regclass)")"
           echo 'RW_RECOVERY_DORMANT_SHARED_TRIGGER_HASH_UNCHANGED'
+          # Review payload A6: rollback-only, no CLI link, no shared trigger
+          # attachment, no enrollment and no EXECUTE grants.
+          python3 scripts/prepare-rw-mobile-dormant-draft.py --check
+          sha256sum docs/sql/release/rw-mobile-counter-dormant-draft.sql
+          before_a6="$( "${local_psql[@]}" -Atc "select md5(pg_get_functiondef('public.rw_checkout_cash_v1(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,uuid,text)'::regprocedure)) || ':' || md5(pg_get_functiondef('app.rw_cash_current_scope_v1(uuid,uuid,uuid,uuid)'::regprocedure))")"
+          "${local_psql[@]}" -f docs/sql/tests/rw-mobile-dormant-install-assertions.sql
+          test "$before_a6" = "$( "${local_psql[@]}" -Atc "select md5(pg_get_functiondef('public.rw_checkout_cash_v1(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,uuid,text)'::regprocedure)) || ':' || md5(pg_get_functiondef('app.rw_cash_current_scope_v1(uuid,uuid,uuid,uuid)'::regprocedure))")"
+          test "$trigger_hash" = "$( "${local_psql[@]}" -Atc "select md5(coalesce(string_agg(pg_get_triggerdef(t.oid),E'\\n' order by t.tgname,t.tgrelid),'') ) from pg_trigger t where not t.tgisinternal and t.tgrelid in ('public.orders'::regclass,'public.payments'::regclass,'public.order_items'::regclass,'public.rw_checkout_quotes'::regclass)")"
+          echo 'RW_MOBILE_A6_DORMANT_BEFORE_AFTER_RPC_AND_TRIGGER_HASH_UNCHANGED'
           psql -X -v ON_ERROR_STOP=1 -c "drop database $clone"
           trap - EXIT
           test "$(psql -X -Atc "select count(*) from pg_database where datname='rw_registered_migration_test'")" = 0
@@ -272,3 +288,45 @@ jobs:
           set -euo pipefail
           test "$(cat /tmp/rw-scoped-baseline-result)" = 0
           echo 'RW_SCOPED_BASELINE_MATCH; complete production schema equivalence remains unverified.'
+  package-mobile-draft:
+    needs: scoped-baseline
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Generate an offline A6 migration review artifact using Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOST PGHOSTADDR PGDATABASE PGSERVICE PGPASSWORD PGOPTIONS
+          test ! -e supabase/.temp/project-ref
+          python3 scripts/prepare-rw-mobile-dormant-draft.py --check
+          name=rw_mobile_counter_dormant
+          if compgen -G "supabase/migrations/*_${name}.sql" >/dev/null; then
+            echo 'A6 already exists; never regenerate registered migration IDs.'
+            exit 3
+          fi
+          cli=(npx --yes supabase@2.122.1)
+          "${cli[@]}" --version
+          "${cli[@]}" migration new --help >/dev/null
+          "${cli[@]}" migration new "$name"
+          files=(supabase/migrations/*_"${name}".sql)
+          test "${#files[@]}" = 1 && test -f "${files[0]}" && test ! -s "${files[0]}"
+          [[ "${files[0]}" =~ ^supabase/migrations/([0-9]{14})_rw_mobile_counter_dormant\.sql$ ]]
+          version="${BASH_REMATCH[1]}"
+          latest="$(git ls-files supabase/migrations/ | sed -nE 's@^supabase/migrations/([0-9]{12,17})_.*\.sql$@\1@p' | LC_ALL=C sort | tail -1)"
+          [[ "$version" > "20261217051519" && "$version" > "$latest" ]]
+          { printf 'begin;\n'; cat docs/sql/release/rw-mobile-counter-dormant-draft.sql; printf '\ncommit;\n'; } >"${files[0]}"
+          cmp <({ printf 'begin;\n'; cat docs/sql/release/rw-mobile-counter-dormant-draft.sql; printf '\ncommit;\n'; }) "${files[0]}"
+          sha256sum "${files[0]}"
+          echo "REVIEW_ARTIFACT_ONLY=${files[0]} source=$(git rev-parse HEAD)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rw-mobile-a6-migration-review-only
+          path: supabase/migrations/*_rw_mobile_counter_dormant.sql
+          if-no-files-found: error
+          retention-days: 7
