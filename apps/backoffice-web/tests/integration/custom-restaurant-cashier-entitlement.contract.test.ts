@@ -8,7 +8,7 @@ describe("CUSTOM restaurant cashier entitlement wiring", () => {
   it("uses the same explicit contract decision at register entry and server feature gate", () => {
     const entry = source("src/lib/server/pos-entry-access-service.ts");
     const gate = source("src/lib/feature-gate.ts");
-    expect(entry).toContain("isCustomCashierModeEnabled(");
+    expect(entry).toContain("!isCustomCashierModeEnabled(rawModes) && !isCustomRestaurantCashierModeEnabled(rawModes)");
     expect(entry).toContain('["active","trial"].includes(contract.status)');
     expect(entry).toContain('String(plan.data?.code??"").toLowerCase()!=="custom"');
     expect(entry).toContain("row.is_enabled===false");

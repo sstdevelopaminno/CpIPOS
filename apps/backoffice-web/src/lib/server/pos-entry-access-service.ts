@@ -3,6 +3,7 @@ import {getSupabaseServiceClient} from "@/lib/supabase-admin";
 import {isFeatureUnlockEnabled} from "@/lib/feature-unlock";
 import {hasBranchFeatureSafe} from "@/lib/server/feature-gate-safe";
 import {isCustomCashierModeEnabled} from "@/lib/pos-sales-modes";
+import {isCustomRestaurantCashierModeEnabled} from "@/lib/custom-sales-entitlements";
 import {classifyPosEntryDenial,unavailablePosFeatureDenial,type PosEntryContract,type PosEntryLifecycle} from "@/lib/server/pos-entry-denial-reasons";
 type SupabaseServiceClient=ReturnType<typeof getSupabaseServiceClient>;
 type BranchFeatureOverrideRow={enabled:boolean|null};
@@ -84,15 +85,14 @@ async function hasFreshItApprovedCustomCashierMode(
    .limit(1).maybeSingle();
  if(contractResult.error)throw new PosFeatureLookupUnavailable();
  const contract=contractResult.data;
+ const rawModes = contract?.metadata && typeof contract.metadata==="object" &&
+   !Array.isArray(contract.metadata)
+   ? (contract.metadata as Record<string,unknown>).sales_modes : null;
  if(!contract || !["active","trial"].includes(contract.status) ||
      (contract.ended_at && (!Number.isFinite(Date.parse(contract.ended_at)) ||
          Date.parse(contract.ended_at)<=Date.now())) ||
      !contract.package_id ||
-     !isCustomCashierModeEnabled(
-       (contract.metadata && typeof contract.metadata==="object" &&
-        !Array.isArray(contract.metadata)
-          ? (contract.metadata as Record<string,unknown>).sales_modes : null)
-     )) return false;
+     (!isCustomCashierModeEnabled(rawModes) && !isCustomRestaurantCashierModeEnabled(rawModes))) return false;
 
  const [plan,tenantOverrides,branchOverrides]=await Promise.all([
    supabase.from("subscription_packages").select("code")

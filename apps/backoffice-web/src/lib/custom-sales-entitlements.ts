@@ -1,8 +1,19 @@
 import { isRetailWholesaleProfile } from "@/lib/retail-wholesale/profile";
-import { isCustomRestaurantCashierModeEnabled, normalizeCustomPosSalesModes } from "@/lib/pos-sales-modes";
+import { normalizeCustomPosSalesModes } from "@/lib/pos-sales-modes";
 import { isCustomPosMenuVisible } from "@/lib/pos-menu-policy";
 
 const POS_CASHIER_CODES = new Set(["core_pos_sales", "pos.sales.access", "pos_sales"]);
+
+/** Authorize only the explicit restaurant CUSTOM cashier profile. Keep shared
+ * sales-mode normalization and the print-critical mode engine unchanged. */
+export function isCustomRestaurantCashierModeEnabled(rawSalesModes: unknown): boolean {
+  const raw = rawSalesModes && typeof rawSalesModes === "object" && !Array.isArray(rawSalesModes)
+    ? rawSalesModes as Record<string, unknown> : {};
+  const modes = normalizeCustomPosSalesModes(raw);
+  return modes.takeaway && modes.dine_in &&
+    !modes.buffet_table && !modes.delivery && !modes.general_sale &&
+    !modes.optical_retail && !modes.recycling && raw.retail_wholesale !== true;
+}
 
 /**
  * An explicit sales-mode assignment on a current CUSTOM contract is the IT
