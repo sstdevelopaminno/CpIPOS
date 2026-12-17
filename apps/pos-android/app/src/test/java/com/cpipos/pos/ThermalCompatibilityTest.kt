@@ -86,7 +86,9 @@ class ThermalCompatibilityTest {
         assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.34","glprinter"))
         assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.34","OtherPrinter"))
         assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.34",""))
-        for (version in listOf("1.0.30","1.0.31","1.0.35","1.0.12")) {
+        assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.35","GLPrinter"))
+        assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.35","OtherPrinter"))
+        for (version in listOf("1.0.30","1.0.31","1.0.36","1.0.12")) {
             assertFalse(ThermalCompatibility.useSeparateFinishing(version,"GLPrinter"))
         }
         assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.32","OtherPrinter"))
@@ -126,6 +128,48 @@ class ThermalCompatibilityTest {
         catch(expected:IllegalArgumentException){assertEquals(0,out.size())}
         try { ThermalCompatibility.writeFramedRaster(out,payload){};fail("Old writer must reject new suffix") }
         catch(expected:IllegalArgumentException){assertEquals(0,out.size())}
+    }
+    @Test fun fastPilotOnlyForExactApprovedProfileAndMac() {
+        val id = "684da171-58d4-40b8-a298-74bc14676693"
+        val mac = "AB:0A:8B:7E:2E:6D"
+        fun active(version: String = "1.0.35", profile: String = id, name: String = "GLPrinter",
+                   address: String = mac, enabled: Boolean = true, autoCut: Boolean = true) =
+            ThermalCompatibility.usePos118FastFinishing(version,profile,name,address,enabled,autoCut)
+        assertTrue(active())
+        assertFalse(active(version="1.0.34"))
+        assertFalse(active(version="1.0.36"))
+        assertFalse(active(profile="other"))
+        assertFalse(active(name="OtherPrinter"))
+        assertFalse(active(address="AB:00:00:00:00:00"))
+        assertFalse(active(enabled=false))
+        assertFalse(active(autoCut=false))
+    }
+    @Test fun fastPilotKeepsEveryPixelAndSingleCutWithBoundedFrames() {
+        val pixels = ByteArray(72*65){(it*37).toByte()}
+        val raster = byteArrayOf(0x1D,0x76,0x30,0,72,0,65,0)+pixels+byteArrayOf(10,10,10)
+        val suffix = ThermalCompatibility.separateFinishingSuffix(true,"full","legacy")
+        val old = ThermalCompatibility.finishRaster(raster,suffix,framedPilot=true)
+        val fast = ThermalCompatibility.finishRaster(raster,suffix,framedPilot=true,fastPilot=true)
+        val frames = ThermalCompatibility.rasterFrameEnds(fast,separateFinishing=true,fastPilot=true)
+        assertEquals(6,frames.size)
+        assertEquals(9,ThermalCompatibility.rasterFrameEnds(old,separateFinishing=true).size)
+        val decoded = ByteArrayOutputStream()
+        var start=5
+        for(end in frames) {
+            assertTrue(end-start<=872)
+            decoded.write(fast,start+8,end-start-8)
+            start=end
+        }
+        assertArrayEquals(pixels,decoded.toByteArray())
+        assertArrayEquals(byteArrayOf(10,10,10)+suffix,fast.copyOfRange(start,fast.size))
+        val output=ByteArrayOutputStream()
+        val waits=mutableListOf<Long>()
+        ThermalCompatibility.writeSeparateFinishingRaster(output,fast,fastPilot=true){waits.add(it)}
+        assertArrayEquals(fast,output.toByteArray())
+        assertEquals(listOf(200L)+List(6){20L}+listOf(600L,600L,1200L),waits)
+        val rejected=ByteArrayOutputStream()
+        try { ThermalCompatibility.writeSeparateFinishingRaster(rejected,fast){};fail("Old writer must reject larger frames") }
+        catch(expected:IllegalArgumentException) { assertEquals(0,rejected.size()) }
     }
     @Test fun pacingPreservesByteSequenceAndFlushes() {
         val original=ByteArray(86107){it.toByte()}
