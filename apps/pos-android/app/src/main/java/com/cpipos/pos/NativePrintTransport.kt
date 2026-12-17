@@ -77,19 +77,26 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optBoolean("android_thermal_compatibility", true) &&
             job.metadata.optString("command", "").trim().lowercase() != "open_cash_drawer" &&
             job.payloadText.trim() != "OPEN_CASH_DRAWER"
-        val framed = ((BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32" || BuildConfig.VERSION_NAME == "1.0.33") && compatibility || (BuildConfig.VERSION_NAME == "1.0.34" && compatibility)) && job.metadata.optString("payload_html", "").isNotBlank() &&
+        val framed = ((BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32" || BuildConfig.VERSION_NAME == "1.0.33") && compatibility || ((BuildConfig.VERSION_NAME == "1.0.34" || BuildConfig.VERSION_NAME == "1.0.35") && compatibility)) && job.metadata.optString("payload_html", "").isNotBlank() &&
             resolveHtmlPaperWidth(intOrNull(job.metadata, "paper_width_mm"),intOrNull(job.metadata, "html_paper_width_mm"),job.printer.paperWidthMm)==80
         // Only this supervised QA build and the named 80mm Bluetooth profile get the new finishing sequence.
         val finishingPilot = framed && ThermalCompatibility.useSeparateFinishing(
             BuildConfig.VERSION_NAME, job.printer.metadata.optString("bluetooth_name", "").trim()
         )
+        val fastPilot = finishingPilot && ThermalCompatibility.usePos118FastFinishing(
+            BuildConfig.VERSION_NAME, job.printer.id,
+            job.printer.metadata.optString("bluetooth_name", "").trim(),
+            job.printer.metadata.optString("bluetooth_address", "").trim(),
+            job.printer.metadata.optBoolean("android_fast_raster_pilot", false),
+            job.printer.metadata.optBoolean("auto_cut", false)
+        )
         val buildStartedAt = SystemClock.elapsedRealtime()
         var renderMs: Long? = null
-        val payload = buildPayload(job, compatibility, framed, finishingPilot) { renderMs = it }
+        val payload = buildPayload(job, compatibility, framed, finishingPilot, fastPilot) { renderMs = it }
         val buildMs = (SystemClock.elapsedRealtime() - buildStartedAt).coerceAtLeast(0L)
         if (framed) try {
             // Reserve time for connect, pacing and ACK; reject oversized pilot jobs before I/O.
-            require(ThermalCompatibility.rasterFrameEnds(payload, finishingPilot).size <= 900)
+            require(ThermalCompatibility.rasterFrameEnds(payload, finishingPilot, fastPilot).size <= 900)
         } catch (error: IllegalArgumentException) {
             throw NativePrintException("thermal_raster_invalid", false, "Invalid framed raster; no bytes sent", error)
         }
@@ -97,7 +104,7 @@ internal class NativePrintTransport(context: Context) {
         val result = when {
             job.printer.connectionType == "NETWORK_ESC_POS" || mode == "lan" -> printLan(job.printer, payload)
             job.printer.connectionType == "LOCAL_BRIDGE" || mode == "usb" -> printUsb(job.printer, payload)
-            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot)
+            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot, fastPilot)
             else -> throw NativePrintException(
                 "unsupported_transport",
                 false,
@@ -108,7 +115,7 @@ internal class NativePrintTransport(context: Context) {
             transportMs = (SystemClock.elapsedRealtime() - transportStartedAt).coerceAtLeast(0L))
     }
 
-    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean, finishingPilot: Boolean, onRenderMeasured: (Long) -> Unit): ByteArray {
+    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean, finishingPilot: Boolean, fastPilot: Boolean, onRenderMeasured: (Long) -> Unit): ByteArray {
         val command = job.metadata.optString("command", "").trim().lowercase()
         if (command == "open_cash_drawer" || job.payloadText.trim() == "OPEN_CASH_DRAWER") {
             val pin = job.metadata.optInt("drawer_kick_pin", 0).coerceIn(0, 1)
@@ -146,7 +153,7 @@ internal class NativePrintTransport(context: Context) {
                             profile.optString("cut_mode", "full"),
                             profile.optString("cut_command_variant", "legacy")
                         ) else cutSuffix(profile),
-                        framedPilot
+                        framedPilot, fastPilot
                     )
                 } catch (error: IllegalArgumentException) {
                     throw NativePrintException("thermal_raster_invalid", false, "Raster framing or cutter profile invalid; no bytes sent", error)
@@ -414,7 +421,7 @@ internal class NativePrintTransport(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean): NativePrintResult {
+    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean, fastPilot: Boolean): NativePrintResult {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -465,7 +472,7 @@ internal class NativePrintTransport(context: Context) {
                 val writeStartedAt = SystemClock.elapsedRealtime()
                 socket.outputStream.use { output ->
                     writeStarted.set(true)
-                    if (finishingPilot) ThermalCompatibility.writeSeparateFinishingRaster(output, payload)
+                    if (finishingPilot) ThermalCompatibility.writeSeparateFinishingRaster(output, payload, fastPilot)
                     else if (framed) ThermalCompatibility.writeFramedRaster(output, payload)
                     else if (compatibility) ThermalCompatibility.writePaced(output, payload)
                     else {
