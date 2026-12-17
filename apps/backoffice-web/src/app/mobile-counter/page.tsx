@@ -3,12 +3,15 @@
 import { useCallback, useState, useRef, type FormEvent } from "react";
 import MobileCounterScanner from "./scanner";
 import MobilePaymentPanel from "./payment-panel";
-import {readMobileJournal,recoverMobileClose,MOBILE_JOURNAL_KEY,type MobileCashDraft} from "@/lib/retail-wholesale/mobile-payment-journal";
+import {readMobileJournal,recoverMobileClose,MOBILE_JOURNAL_KEY} from "@/lib/retail-wholesale/mobile-payment-journal";
 
+
+import {bindMobilePaymentQuote,mobileCashDraftFromQuote,type BoundMobileQuote} from "@/lib/retail-wholesale/mobile-payment-quote";
+import {MOBILE_CATALOG_PAGE_SIZE} from "@/lib/retail-wholesale/mobile-catalog-query";
 
 type Unit = "piece" | "pack" | "carton";
 const unitLabels: Record<Unit,string> = {piece:"ชิ้น",pack:"แพ็ก",carton:"ลัง"};
-type Quote = {lines:Array<{productId:string;name:string;baseQuantity:number;lineTotalSatang:number}>;fiscal:{subtotalMinor:number;vatMinor:number;grandTotalMinor:number;discountMinor:number;vat:{mode:string};checkoutEligible:boolean};policyId:string;policyRevision:string;readOnly:true;checkoutEnabled:false;stockReserved:false};
+
 type Product = { id: string; name: string; sku: string | null; category: string | null; reference_price: number; thumbnail_url: string | null; revision: string|null; units: Unit[]; wholesale_ready: boolean };
 type Step = "store" | "branch" | "employee" | "device" | "shift" | "ready";
 const titles: Record<Step, string> = { store: "รหัสร้าน", branch: "ยืนยันสาขาที่ได้รับอนุญาต", employee: "รหัสพนักงาน", device: "ยืนยันเข้าเครื่องขายมือถือ", shift: "เปิดกะขาย", ready: "พร้อมทดสอบรายการสินค้า" };
@@ -21,6 +24,8 @@ const errors: Record<string, string> = {
   mobile_close_cash_mismatch: "เงินสดปิดกะไม่ตรงกับเงินสดเปิดกะ กรุณาตรวจนับอีกครั้ง",
   mobile_close_financial_reconciliation_required: "พบรายการขาย ต้องกระทบยอดก่อนปิดกะ",
   mobile_close_not_released: "ยังไม่เปิดสิทธิ์ทดสอบปิดกะ",
+  mobile_catalog_barcode_ambiguous: "บาร์โค้ดซ้ำมากกว่าหนึ่งสินค้า กรุณาให้ผู้ดูแลตรวจสอบ",
+  mobile_catalog_invalid: "รหัสหรือคำค้นหาไม่ถูกต้อง",
   mobile_close_binding_recovery_required: "สถานะกะเปลี่ยนแล้ว กรุณาตรวจสอบ Session ก่อนลองใหม่"
 };
 const button = { padding: 14, borderRadius: 10, border: "1px solid #b5c4d4", fontSize: 16, cursor: "pointer" };
@@ -36,34 +41,39 @@ export default function MobileCounterPage() {
   const [step, setStep] = useState<Step>("store");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const actionBusy=useRef(false);
   const [message, setMessage] = useState("");
   const [products, setProducts] = useState<Product[]>([]);
   const [query, setQuery] = useState("");
+  const [pageIds,setPageIds]=useState<string[]>([]);
+  const [catalogFilter,setCatalogFilter]=useState("");
+  const [catalogOffset,setCatalogOffset]=useState(0);
+  const [nextOffset,setNextOffset]=useState<number|null>(null);
   const [scanning, setScanning] = useState(false);
   const [cart, setCart] = useState<Record<string, number>>({});
   const [units, setUnits] = useState<Record<string,Unit>>({});
   const [priceMode,setPriceMode] = useState<"retail"|"wholesale">("retail");
   const [quoteEnabled,setQuoteEnabled] = useState(false);
-  const [quote,setQuote] = useState<Quote|null>(null);
+  const [quote,setQuote] = useState<BoundMobileQuote|null>(null);
   const [transactionShift,setTransactionShift]=useState<string|null>(null);
   const [paymentBlocked,setPaymentBlocked]=useState(false);
   const [recoveryShift,setRecoveryShift]=useState<string|null>(null);
   const recovering=useRef(false);
   const locked=busy||paymentBlocked;
   const clearPaidCart=useCallback(()=>{setCart({});setUnits({});setQuote(null);setScanning(false);},[]);
-  async function request(path: string, body?: object) {
-    const response = await fetch(path, { method: body ? "POST" : "GET", credentials: "same-origin", cache: "no-store",
+  const request=useCallback(async(path: string, body?: object)=> {
+    const response = await fetch(path, { method: body ? "POST" : "GET", credentials: "same-origin", cache: "no-store", signal:AbortSignal.timeout(25000),
       ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
     const result = await response.json();
     if (!response.ok) throw new Error(errors[result.error?.code] ?? "ไม่สามารถดำเนินการได้ โปรดตรวจสอบสิทธิ์และลองใหม่");
     return result.data;
-  }
-  async function perform(action: () => Promise<void>) {
-    if (busy) return;
-    setBusy(true); setMessage("");
+  },[]);
+  const perform=useCallback(async(action: () => Promise<void>)=> {
+    if (actionBusy.current) return;
+    actionBusy.current=true;setBusy(true); setMessage("");
     try { await action(); } catch (e) { setMessage(e instanceof Error ? e.message : "เกิดข้อผิดพลาด"); }
-    finally { setBusy(false); }
-  }
+    finally { actionBusy.current=false;setBusy(false); }
+  },[]);
   async function resumeSession() {
     const data = await request("/api/mobile-counter/session");
     setEnabled(true); setSessionEnabled(true);
@@ -80,12 +90,12 @@ export default function MobileCounterPage() {
     }catch{journalExists=true;}
     setPaymentBlocked(Boolean(activeShift)||journalExists||data.checkout_enabled===true);
     if(journalExists&&!activeShift)setMessage("มีรายการเดิมที่ยังยืนยันผลไม่ได้ ตรวจสอบหลักฐานปิดกะก่อนเปิดกะใหม่ หรือติดต่อผู้ดูแล");
-    if (data.shift_open !== true) { setScanning(false); setProducts([]); setCart({}); setQuery(""); setQuote(null); setUnits({}); setQuoteEnabled(false); }
+    if (data.shift_open !== true) { setScanning(false); setProducts([]); setPageIds([]);setCatalogFilter("");setCatalogOffset(0);setNextOffset(null);setCart({}); setQuery(""); setQuote(null); setUnits({}); setQuoteEnabled(false); }
     setDeviceCode(data.device_code ?? "");
     setStep(data.shift_open === true ? "ready" : "shift");
   }
   function recoverClosedShift(){
-    if(recovering.current||!recoveryShift||busy)return;
+    if(recovering.current||!recoveryShift||actionBusy.current)return;
     recovering.current=true;
     void perform(async()=>{
       try{
@@ -138,13 +148,18 @@ export default function MobileCounterPage() {
       setMessage("ยืนยันปิดกะทดสอบแล้ว");
     });
   }
-  function catalog() {
-    if(locked)return;
-    setScanning(false); setProducts([]); setCart({}); setUnits({}); setQuote(null); setQuoteEnabled(false);
+  function catalog(filter="",offset=0) {
+    if(locked||step!=="ready")return;
+    setScanning(false);
     void perform(async () => {
-      const data = await request("/api/mobile-counter/products");
-      if (data.checkout_enabled !== false || !Array.isArray(data.products)) throw new Error("ข้อมูลสินค้าไม่พร้อม");
-      setProducts(data.products); setQuoteEnabled(data.quote_enabled === true);
+      const params=new URLSearchParams({q:filter,offset:String(offset)});
+      const data=await request("/api/mobile-counter/products?"+params);
+      if(data.checkout_enabled!==false||!Array.isArray(data.products)||data.products.length>MOBILE_CATALOG_PAGE_SIZE||
+        (data.next_offset!==null&&data.next_offset!==offset+MOBILE_CATALOG_PAGE_SIZE))throw new Error("ข้อมูลสินค้าไม่พร้อม");
+      const rows=data.products as Product[];
+      setProducts(old=>[...old.filter(p=>(cart[p.id]??0)>0&&!rows.some(row=>row.id===p.id)),...rows]);
+      setPageIds(rows.map(p=>p.id));setCatalogOffset(offset);setCatalogFilter(filter);setNextOffset(data.next_offset);
+      setQuote(null);setQuoteEnabled(data.quote_enabled===true);
     });
   }
   function add(id: string, delta: number) {
@@ -153,14 +168,20 @@ export default function MobileCounterPage() {
     setCart(old => ({ ...old, [id]: Math.max(0, (old[id] ?? 0) + delta) }));
   }
   const scanSku = useCallback((raw: string) => {
-    setScanning(false); if(locked)return;setQuote(null);
-    const matches = products.filter(p => p.sku === raw.trim());
-    if (matches.length !== 1) { setMessage("ไม่พบ SKU ที่ตรงกันเพียงรายการเดียว"); return; }
-    const id = matches[0].id;
-    setCart(old => ({ ...old, [id]: (old[id] ?? 0) + 1 }));
-    setQuery("");
-    setMessage("เพิ่ม " + matches[0].name + " แล้ว");
-  }, [products,locked]);
+    setScanning(false);if(locked||step!=="ready")return;
+    void perform(async()=>{
+      const barcode=raw.trim();
+      if(!barcode)throw new Error("กรุณากรอกหรือสแกนบาร์โค้ด");
+      const data=await request("/api/mobile-counter/products?"+new URLSearchParams({barcode}));
+      if(data.checkout_enabled!==false||!Array.isArray(data.products)||data.products.length!==1||data.products[0].sku!==barcode)
+        throw new Error("ไม่พบบาร์โค้ดที่ตรงกันเพียงรายการเดียว");
+      const p=data.products[0] as Product;
+      setProducts(old=>[...old.filter(row=>row.id!==p.id),p]);
+      setCart(old=>({...old,[p.id]:(old[p.id]??0)+1}));
+      setQuote(null);setQuoteEnabled(data.quote_enabled===true);setQuery("");
+      setMessage("เพิ่ม "+p.name+" แล้ว");
+    });
+  }, [locked,step,perform,request]);
   function previewQuote() {
     setQuote(null);
     void perform(async()=>{
@@ -168,15 +189,14 @@ export default function MobileCounterPage() {
       const selected=products.filter(p=>(cart[p.id]??0)>0);
       if(!selected.length||selected.some(p=>!p.revision||!p.units.includes(units[p.id]??"piece")))throw new Error("มีสินค้าที่ยังไม่ได้กำหนดเงื่อนไขราคา RW");
       if(priceMode==="wholesale"&&selected.some(p=>p.wholesale_ready!==true))throw new Error("มีสินค้าที่ยังไม่รองรับราคาส่งบน Mobile Counter กรุณาเลือกราคาปลีกหรือนำสินค้าออก");
-      const data=await request("/api/mobile-counter/quote",{priceMode,lines:selected.map(p=>({productId:p.id,unit:units[p.id]??"piece",quantity:cart[p.id],revision:p.revision}))});
-      if(data.readOnly!==true||data.checkoutEnabled!==false||data.stockReserved!==false||!Number.isSafeInteger(data.fiscal?.grandTotalMinor))throw new Error("ไม่สามารถยืนยันราคาทดลอง");
-      setQuote(data);
+      const input={priceMode,lines:selected.map(p=>({productId:p.id,unit:units[p.id]??"piece",quantity:cart[p.id],revision:p.revision}))};
+      const data=await request("/api/mobile-counter/quote",input);
+      setQuote(bindMobilePaymentQuote(data,input,transactionShift));
     });
   }
-  const draft:MobileCashDraft|null=transactionShift&&quote&&quote.fiscal.checkoutEligible===true&&quote.fiscal.vat?.mode==="disabled"&&quote.fiscal.discountMinor===0&&quote.fiscal.vatMinor===0
-    ? {priceMode,expectedMinor:quote.fiscal.grandTotalMinor,policyId:quote.policyId,policyRevision:quote.policyRevision,
-       lines:products.filter(p=>(cart[p.id]??0)>0).map(p=>({productId:p.id,unit:units[p.id]??"piece",quantity:cart[p.id],revision:p.revision??""}))}:null;
-  const visible = products.filter(p => (p.name + " " + (p.sku ?? "") + " " + (p.category ?? "")).toLowerCase().includes(query.toLowerCase()));
+  const currentSelection={priceMode,lines:products.filter(p=>(cart[p.id]??0)>0).map(p=>({productId:p.id,unit:units[p.id]??"piece",quantity:cart[p.id],revision:p.revision??""}))};
+  const draft=mobileCashDraftFromQuote(quote,currentSelection,transactionShift);
+  const visible=pageIds.flatMap(id=>{const p=products.find(row=>row.id===id);return p?[p]:[];});
   return <main style={{maxWidth:680,margin:"0 auto",padding:16,display:"grid",gap:16,color:"#102b49",background:"#f5f7fa",height:"100dvh",overflowY:"auto",overscrollBehaviorY:"contain"}}>
     <header><h1>CpiPOS Mobile Counter</h1><p>{transactionShift?"เคาน์เตอร์มือถือ · เงินสด":"ระบบทดลอง · ยังไม่เปิดรับชำระเงินจริง"}</p></header>
     <section aria-label="เข้าสู่ระบบ" style={{padding:16,background:"white",borderRadius:12,display:"grid",gap:12}}>
@@ -202,21 +222,23 @@ export default function MobileCounterPage() {
     <section aria-label="รายการสินค้า" style={{padding:16,background:"white",borderRadius:12,display:"grid",gap:12}}>
       <h2>รายการสินค้า</h2>
       <p>ต้องมี Session และกะของเครื่องมือถือที่ได้รับอนุญาตก่อนโหลดข้อมูล</p>
-      <button style={button} disabled={locked||step!=="ready"} onClick={catalog}>โหลดสินค้าจากระบบ</button>
-      <input style={field} disabled={locked||step!=="ready"} aria-label="ค้นหาสินค้า หรือ SKU" placeholder="ชื่อสินค้า / SKU" value={query} onChange={e=>setQuery(e.target.value)}
+      <button style={button} disabled={locked||step!=="ready"} onClick={()=>catalog()}>โหลดสินค้าจากระบบ</button>
+      <input style={field} disabled={locked||step!=="ready"} aria-label="ค้นหาชื่อสินค้า หรือบาร์โค้ด" placeholder="ชื่อสินค้า / บาร์โค้ด" value={query} onChange={e=>setQuery(e.target.value)}
        onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();scanSku(query)}}}/>
-      <button style={button} disabled={locked||products.length===0||scanning} onClick={()=>setScanning(true)}>สแกนบาร์โค้ดด้วยกล้อง</button>
+      <div style={{display:"flex",gap:8}}><button style={button} disabled={locked||scanning||step!=="ready"||!query.trim()} onClick={()=>catalog(query.trim())}>ค้นหาชื่อสินค้า</button><button style={button} disabled={locked||scanning||step!=="ready"||!query.trim()} onClick={()=>scanSku(query)}>เพิ่มด้วยบาร์โค้ด</button></div>
+      <button style={button} disabled={locked||step!=="ready"||scanning} onClick={()=>setScanning(true)}>สแกนบาร์โค้ดด้วยกล้อง</button>
       {scanning && <MobileCounterScanner onScan={scanSku} onClose={()=>setScanning(false)}/> }
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:8}}>
-        {visible.slice(0,100).map(p=><button style={button} key={p.id} disabled={locked||step!=="ready"} onClick={()=>add(p.id,1)}>{p.thumbnail_url && <img src={p.thumbnail_url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" width={96} height={96} style={{display:"block",objectFit:"contain",margin:"0 auto 8px",borderRadius:8}} onError={e=>{e.currentTarget.style.display="none"}}/>}{p.name}<br/>ราคาอ้างอิง {p.reference_price.toFixed(2)} บาท</button>)}
+        {visible.map(p=><button style={button} key={p.id} disabled={locked||step!=="ready"} onClick={()=>add(p.id,1)}>{p.thumbnail_url && <img src={p.thumbnail_url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" width={96} height={96} style={{display:"block",objectFit:"contain",margin:"0 auto 8px",borderRadius:8}} onError={e=>{e.currentTarget.style.display="none"}}/>}{p.name}<br/>ราคาอ้างอิง {p.reference_price.toFixed(2)} บาท</button>)}
       </div>
+      <div style={{display:"flex",gap:8,alignItems:"center"}}><button style={button} disabled={locked||scanning||catalogOffset===0} onClick={()=>catalog(catalogFilter,catalogOffset-MOBILE_CATALOG_PAGE_SIZE)}>ก่อนหน้า</button><span>หน้า {catalogOffset/MOBILE_CATALOG_PAGE_SIZE+1}</span><button style={button} disabled={locked||scanning||nextOffset===null} onClick={()=>catalog(catalogFilter,nextOffset??0)}>ถัดไป</button></div>
       <h2>{transactionShift?"ตะกร้าขาย":"ตะกร้าทดลอง"}</h2>
       <label>รูปแบบราคา <select style={field} disabled={locked||scanning||step!=="ready"} value={priceMode} onChange={e=>{setPriceMode(e.target.value==="wholesale"?"wholesale":"retail");setQuote(null)}}><option value="retail">ราคาปลีก</option><option value="wholesale">ราคาส่ง</option></select></label>
       {priceMode==="wholesale"&&products.some(p=>cart[p.id]>0&&p.wholesale_ready!==true)&&<p role="alert">มีสินค้าในตะกร้าที่ยังไม่รองรับราคาส่ง กรุณาเลือกราคาปลีกหรือนำสินค้าออก</p>}
       {products.filter(p=>cart[p.id]>0).map(p=><div key={p.id} style={{display:"flex",gap:8,alignItems:"center"}}><span style={{flex:1}}>{p.name}<select aria-label={"หน่วยขาย "+p.name} style={button} disabled={locked||scanning||step!=="ready"||!p.units.length} value={units[p.id]??"piece"} onChange={e=>{setUnits(old=>({...old,[p.id]:e.target.value as Unit}));setQuote(null)}}>{p.units.length?p.units.map(u=><option key={u} value={u}>{unitLabels[u]}</option>):<option value="piece">ยังไม่พร้อมคำนวณ</option>}</select></span><button style={button} disabled={locked||step!=="ready"} onClick={()=>add(p.id,-1)}>−</button>{cart[p.id]}<button style={button} disabled={locked||step!=="ready"} onClick={()=>add(p.id,1)}>+</button></div>)}
       <button style={button} disabled={locked||scanning||step!=="ready"||!Object.values(cart).some(q=>q>0)} onClick={()=>{setCart({});setUnits({});setQuote(null)}}>ล้างตะกร้า</button>
       <button style={button} disabled={locked||scanning||step!=="ready"||!quoteEnabled||!Object.values(cart).some(q=>q>0)||(priceMode==="wholesale"&&products.some(p=>cart[p.id]>0&&p.wholesale_ready!==true))} onClick={previewQuote}>คำนวณราคา RW จาก Server</button>
-      {quote && <div aria-live="polite"><p>ยอดก่อนภาษี {(quote.fiscal.subtotalMinor/100).toFixed(2)} บาท</p><p>ภาษี {(quote.fiscal.vatMinor/100).toFixed(2)} บาท</p><strong>ยอดรวม {(quote.fiscal.grandTotalMinor/100).toFixed(2)} บาท</strong><p>ยังไม่ได้จองสต๊อกหรือรับชำระเงินจริง</p></div>}
+      {quote && <div aria-live="polite"><p>ยอดก่อนภาษี {(quote.fiscal.subtotalMinor/100).toFixed(2)} บาท</p><p>ภาษี {(quote.fiscal.vatMinor/100).toFixed(2)} บาท</p><strong>ยอดรวม {(quote.fiscal.grandTotalMinor/100).toFixed(2)} บาท</strong><p>ราคานี้ยังไม่ได้จองสต๊อกหรือรับชำระเงิน</p></div>}
       {transactionShift&&step==="ready" ? <MobilePaymentPanel key={transactionShift} shiftId={transactionShift} draft={scanning?null:draft}
          canClose={!scanning&&!Object.values(cart).some(q=>q>0)} parentBusy={busy} onBlock={setPaymentBlocked} onSettled={clearPaidCart}
          onClosed={()=>{clearPaidCart();setPaymentBlocked(true);void perform(async()=>{await resumeSession();setMessage("ยืนยันปิดกะแล้ว");});}}/>
