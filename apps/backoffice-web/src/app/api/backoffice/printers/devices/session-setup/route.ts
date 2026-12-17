@@ -7,12 +7,12 @@ import { PosGuardError } from "@/lib/pos-session-guard";
 import { createPrinterProfile, deletePrinterProfile, updatePrinterProfile } from "@/lib/printing/print-service";
 import {
   getPrinterSettingsRegistry,
-  syncPrinterDevice,
   type CustomerConnectionMode,
   type PrinterAssignmentInput,
   type PrinterPurpose
 } from "@/lib/printing/printer-device-registry";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { assertPilotProfileEditable, syncPilotPrinterDevice } from "@/lib/server/android-print-setup-registry";
 import {requireOpticalRetailEntitlement} from "@/lib/server/optical-entitlement";
 
 type Payload = {
@@ -264,17 +264,6 @@ async function validatePrinterPurposes(tenantId:string, assignments:PrinterAssig
    : a.purpose==="work_order");
  if(invalid)throw new Error("printer_purpose_incompatible_with_mode");
 }
-async function validateKitchenZones(tenantId: string, branchId: string, assignments: PrinterAssignmentInput[]) {
-  const zoneKeys = Array.from(new Set(assignments.filter((assignment) => ZONED_PURPOSES.has(assignment.purpose)).map((assignment) => clean(assignment.zoneKey)?.toUpperCase() ?? "").filter(Boolean)));
-  if (zoneKeys.length === 0) return;
-  const supabase = getSupabaseServiceClient();
-  const { data, error } = await supabase.from("kitchen_zones").select("zone_code").eq("tenant_id", tenantId).eq("branch_id", branchId).eq("is_active", true).in("zone_code", zoneKeys);
-  if (error) throw new Error(error.message);
-  const found = new Set((data ?? []).map((zone) => String(zone.zone_code).toUpperCase()));
-  const missing = zoneKeys.find((zoneKey) => !found.has(zoneKey));
-  if (missing) throw new Error(`printer_zone_invalid:${missing}`);
-}
-
 function sameDiscoveryIdentity(row: DiscoveredPhysicalRow, body: Payload, mode: CustomerConnectionMode) {
   if (row.connection_mode !== mode) return false;
   const requestedName = clean(body.printer_name)?.toLowerCase();
@@ -306,7 +295,7 @@ async function resolveCreatePhysicalTarget(tenantId: string, branchId: string, b
     if (exact.printer_profile_id) throw new Error("printer_physical_target_already_claimed");
     if (!exact.is_active) throw new Error("printer_physical_target_disconnected");
     if (exact.connection_mode !== mode) throw new Error("printer_physical_target_mode_mismatch");
-    if (runtimeCode && exact.runtime_device_code && exact.runtime_device_code !== runtimeCode) {
+    if (!runtimeCode || exact.runtime_device_code !== runtimeCode) {
       throw new Error("printer_physical_target_runtime_mismatch");
     }
     return {
@@ -344,26 +333,29 @@ async function resolveCreatePhysicalTarget(tenantId: string, branchId: string, b
   };
 }
 
-async function claimDiscoveredDevice(tenantId: string, branchId: string, fingerprint: string, printerProfileId: string) {
+async function claimDiscoveredDevice(tenantId: string, branchId: string, fingerprint: string, printerProfileId: string, runtimeCode: string) {
   const supabase = getSupabaseServiceClient();
   const { data: row, error: lookupError } = await supabase.from("printer_devices")
-    .select("id,is_active,printer_profile_id")
+    .select("id,is_active,printer_profile_id,runtime_device_code,connection_mode")
     .eq("tenant_id", tenantId)
     .eq("branch_id", branchId)
     .eq("device_fingerprint", fingerprint)
-    .maybeSingle<{ id: string; is_active: boolean; printer_profile_id: string | null }>();
+    .maybeSingle<{ id: string; is_active: boolean; printer_profile_id: string | null; runtime_device_code: string | null; connection_mode: string }>();
   if (lookupError) throw new Error(lookupError.message);
-  if (!row) return null;
+  if (!row || row.runtime_device_code !== runtimeCode || row.connection_mode !== "bluetooth") throw new Error("printer_physical_target_runtime_mismatch");
   if (row.printer_profile_id) throw new Error("printer_physical_target_already_claimed");
   if (!row.is_active) throw new Error("printer_physical_target_disconnected");
-  const { error: relinkError } = await supabase.from("printer_devices").update({
+  const { data: claimed, error: relinkError } = await supabase.from("printer_devices").update({
     printer_profile_id: printerProfileId,
     status: "checking",
     disconnected_at: null,
     updated_at: new Date().toISOString()
-  }).eq("tenant_id", tenantId).eq("branch_id", branchId).eq("id", row.id).is("printer_profile_id", null);
+  }).eq("tenant_id", tenantId).eq("branch_id", branchId).eq("id", row.id)
+    .eq("runtime_device_code", runtimeCode).eq("connection_mode", "bluetooth").eq("is_active", true)
+    .is("printer_profile_id", null).select("id").maybeSingle();
   if (relinkError) throw new Error(relinkError.message);
-  return row.id;
+  if (!claimed) throw new Error("printer_physical_target_already_claimed");
+  return claimed.id;
 }
 
 async function loadAutoDiscoveredDevices(tenantId: string, branchId: string) {
@@ -445,8 +437,10 @@ export async function POST(req: Request) {
     if (Object.keys(asRecord(body.metadata)).length) {
       return fail("print_setup_pilot_metadata_not_allowed", "ไม่อนุญาตให้ส่งข้อมูลกำหนดเส้นทางเครื่องพิมพ์เอง", 403);
     }
+    if (assignments.some(assignment => !["receipt", "reprint", "shift_report", "payment_slip", "cash_drawer"].includes(assignment.purpose) || assignment.isDefault || Boolean(assignment.zoneKey))) {
+      return fail("print_setup_pilot_shared_route_protected", "ชุดทดสอบไม่เปลี่ยนเส้นทางครัวหรือเครื่องพิมพ์เริ่มต้นของสาขา", 403);
+    }
     await validatePrinterPurposes(auth.tenantId!, assignments);
-    await validateKitchenZones(auth.tenantId!, auth.branchId!, assignments);
     // Local discovery is an explicit manager/owner/kitchen selection, never MDM enrollment.
     // A selected printer must be tied to the authenticated POS, not a caller-selected POS.
     if ((body.local_bluetooth_discovery || mode === "bluetooth") && (mode !== "bluetooth" ||
@@ -471,9 +465,9 @@ export async function POST(req: Request) {
     const profile = await createPrinterProfile(auth, { printer_name: name, printer_role: roleFor(purposes), connection_type: connectionTypeFor(mode), ip_address: null, port: null, paper_width_mm: paper, enabled: body.enabled ?? true, metadata });
     try {
       if (target.discoveredDeviceId) {
-        await claimDiscoveredDevice(auth.tenantId!, auth.branchId!, target.fingerprint, profile.id);
+        await claimDiscoveredDevice(auth.tenantId!, auth.branchId!, target.fingerprint, profile.id, auth.posDeviceCode);
       }
-      const device = await syncPrinterDevice(auth, {
+      const device = await syncPilotPrinterDevice(auth, {
         printerProfileId: profile.id,
         displayName: name,
         brand: clean(body.brand),
@@ -523,8 +517,10 @@ export async function PATCH(req: Request) {
     if (Object.keys(asRecord(body.metadata)).length) {
       return fail("print_setup_pilot_metadata_not_allowed", "ไม่อนุญาตให้ส่งข้อมูลกำหนดเส้นทางเครื่องพิมพ์เอง", 403);
     }
+    if (assignments.some(assignment => !["receipt", "reprint", "shift_report", "payment_slip", "cash_drawer"].includes(assignment.purpose) || assignment.isDefault || Boolean(assignment.zoneKey))) {
+      return fail("print_setup_pilot_shared_route_protected", "ชุดทดสอบไม่เปลี่ยนเส้นทางครัวหรือเครื่องพิมพ์เริ่มต้นของสาขา", 403);
+    }
     await validatePrinterPurposes(auth.tenantId!, assignments);
-    await validateKitchenZones(auth.tenantId!, auth.branchId!, assignments);
     // Editing an already bound Windows printer must not erase its native
     // runtime identity. PrinterConnectionManagerV3 does not send metadata on
     // PATCH; rebuilding it from the form alone silently routed Windows USB
@@ -550,6 +546,7 @@ export async function PATCH(req: Request) {
         existingCodes.some(code => code !== auth.posDeviceCode)) {
       return fail("print_setup_pilot_target_invalid", "ไม่อนุญาตให้เปลี่ยนเส้นทางเครื่องพิมพ์เดิม", 403);
     }
+    await assertPilotProfileEditable(auth, printerId);
     const priorBondedAddress = exactBondedBluetoothAddress(existingMetadata.device_fingerprint);
     if (priorBondedAddress && (mode !== "bluetooth" ||
         (body.device_fingerprint && exactBondedBluetoothAddress(body.device_fingerprint) !== priorBondedAddress))) {
@@ -571,7 +568,7 @@ export async function PATCH(req: Request) {
         : body;
     const metadata = await resolvePrinterProfileMetadata(auth, metadataInput, mode, purposes, assignments);
     const profile = await updatePrinterProfile(auth, printerId, { printer_name: name, printer_role: roleFor(purposes), connection_type: connectionTypeFor(mode), ip_address: null, port: null, paper_width_mm: paper, enabled: body.enabled ?? true, metadata });
-    const device = await syncPrinterDevice(auth, { printerProfileId: profile.id, displayName: name, brand: clean(body.brand), model: clean(body.model), connectionMode: mode, paperWidthMm: paper, purposes, assignments, deviceFingerprint: buildFingerprint(metadataInput, mode), runtimeDeviceCode: clean(body.runtime_device_code), capabilities: (metadata.capabilities ?? {}) as Record<string, unknown>, metadata: { source: "printer_settings_v3" }, eventType: "updated" });
+    const device = await syncPilotPrinterDevice(auth, { printerProfileId: profile.id, displayName: name, brand: clean(body.brand), model: clean(body.model), connectionMode: mode, paperWidthMm: paper, purposes, assignments, deviceFingerprint: buildFingerprint(metadataInput, mode), runtimeDeviceCode: clean(body.runtime_device_code), capabilities: (metadata.capabilities ?? {}) as Record<string, unknown>, metadata: { source: "printer_settings_v3" }, eventType: "updated" });
     return ok({ profile, device });
   } catch (error) {
     if (error instanceof PosGuardError) return fail(error.code, error.message, error.status);

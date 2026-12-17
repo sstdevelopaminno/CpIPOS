@@ -300,8 +300,8 @@ export function PrinterConnectionManagerSessionSetup({lang="th"}:{lang?:"th"|"en
   const tr=(value:string)=>lang==="th"?value:printerText[value]?.[lang]??printerExtraText[value]?.[lang]??missingPrinterText[value]?.[lang]??opticalLabels[value]?.[lang]??value;
   const [registry, setRegistry] = useState<Registry | null>(null);
   const [activeSection,setActiveSection]=useState<PrinterSection>("discovery");
-  const opticalMode=registry?.optical_mode===true;
-  const visiblePurposes=opticalMode?purposes.filter(p=>!["kitchen","drink","bar"].includes(p.value)):purposes.filter(p=>p.value!=="work_order");
+  const pilotPurposes = ["receipt", "reprint", "shift_report", "payment_slip", "cash_drawer"];
+  const visiblePurposes=purposes.filter(p=>pilotPurposes.includes(p.value));
   const [mode, setMode] = useState<Mode>("bluetooth");
   const [purposeFilter, setPurposeFilter] = useState<Purpose | "all">("all");
   const [page, setPage] = useState(1);
@@ -451,7 +451,7 @@ export function PrinterConnectionManagerSessionSetup({lang="th"}:{lang?:"th"|"en
     setThermalPrintableMm(Number.isFinite(device.windows_receipt_printable_mm)
       ? Math.max(56,Math.min(70,Number(device.windows_receipt_printable_mm))):56);
     const enabledAssignments = device.printer_device_assignments.filter((assignment) => assignment.is_enabled);
-    const assignments = Array.from(new Set(enabledAssignments.map((assignment) => assignment.purpose))).filter(p=>opticalMode?!["kitchen","drink","bar"].includes(p):p!=="work_order");
+    const assignments = Array.from(new Set(enabledAssignments.map((assignment) => assignment.purpose))).filter(p=>pilotPurposes.includes(p));
     setSelectedPurposes(!device.printer_profile_id && !assignments.length ? ["receipt"] : assignments);
     const nextZones = emptyZoneSelections();
     for (const purpose of zonedPurposes) {
@@ -648,7 +648,7 @@ export function PrinterConnectionManagerSessionSetup({lang="th"}:{lang?:"th"|"en
         {section[lang]}
       </button>)}
     </nav>
-    {opticalMode?<p className={styles.opticalHint}>{tr("ใช้งานสำหรับโหมดร้านแว่นตา")} · {tr("ใบสั่งงาน")}</p>:null}
+
     {notice ? <div className={styles.notice}>{notice}</div> : null}
     {error ? <div className={styles.error}>{error}</div> : null}
 

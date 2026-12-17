@@ -22,6 +22,9 @@ vi.mock("@/lib/server/optical-entitlement", () => ({
 vi.mock("@/lib/printing/print-service", () => ({
   createPrinterProfile: vi.fn(), deletePrinterProfile: vi.fn(), updatePrinterProfile: mocks.update,
 }));
+vi.mock("@/lib/server/android-print-setup-registry", () => ({
+  assertPilotProfileEditable: vi.fn(), syncPilotPrinterDevice: mocks.sync,
+}));
 vi.mock("@/lib/printing/printer-device-registry", () => ({
   disconnectPrinterDevice: vi.fn(), getPrinterSettingsRegistry: vi.fn(), markPrinterDeviceDeleted: vi.fn(),
   reconnectPrinterDevice: vi.fn(), syncPrinterDevice: mocks.sync,
@@ -109,6 +112,16 @@ describe("legacy verified Bluetooth profile edit", () => {
   ])("rejects client-supplied routing metadata: %j", async metadata => {
     const response = await PATCH(request({ metadata }));
     expect(response.status).toBe(403);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { purpose: "kitchen", zone_key: "HOT" },
+    { purpose: "receipt", is_default: true },
+    { purpose: "bar" },
+  ])("rejects branch-wide/default assignment changes before writing: %j", async assignment => {
+    expect((await PATCH(request({ assignments: [assignment] }))).status).toBe(403);
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.sync).not.toHaveBeenCalled();
   });

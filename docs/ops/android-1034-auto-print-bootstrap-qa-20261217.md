@@ -49,3 +49,7 @@ Existing non-pilot Android agent keys are protected from rotation; Windows/brows
 
 ### Pilot typecheck follow-up
 - CI 50090567334 failed typecheck in the isolated Bluetooth-only route due to unreachable LAN/Windows comparisons, not the shared routes. Set the pilot IP/port fields to null and remove unreachable Windows profile mutation logic. Reject all client-supplied profile metadata (agent/runtime IDs or output tuning); preserve trusted existing physical preferences. Added three negative integration cases. No manifest, production, native, delivery or database changes. Full CI pending.
+
+### Owner protection review — kitchen defaults
+- Author-side review found the shared registry synchronizer also rewrites branch-wide kitchen-zone default printer IDs. The pilot must not run that shared mutation path. Added a dedicated, exact-POS registry synchronizer, which does not write kitchen_zones. It accepts only local receipt/reprint/shift/payment/cash-drawer assignments (no zone or branch-default assignments), refuses existing profiles already used by a zone/default/other POS, and requires an exact runtime/active/unclaimed physical row when linking. Old registry, printer settings, queue, sales and Windows paths remain unchanged. New full CI and independent review still required; not hardware-tested.
+Local executable mocked registry checks: 8/8 PASS; route scope/metadata/default guards and 58/80mm repeated PASS. Prior commit 742e757 typecheck PASS; not evidence for this new commit.
