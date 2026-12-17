@@ -154,7 +154,14 @@ def compare(s, db):
         for key in ("columns", "rls", "force_rls", "table_grants", "column_grants"):
             if a[key] != t[key]:
                 raise RuntimeError(f"{db}: {t['name']} {key} differs")
-        if a["constraints"] != [c for c in t["constraints"] if not c["outside_scope"]]:
+        # Constraint names are unique per table; collation-specific catalog row
+        # ordering is not a structural difference. Compare each definition exactly.
+        expected_constraints = {c["name"]: c for c in t["constraints"] if not c["outside_scope"]}
+        actual_constraints = {c["name"]: c for c in a["constraints"]}
+        if actual_constraints != expected_constraints:
+            for name in sorted(set(actual_constraints) | set(expected_constraints)):
+                if actual_constraints.get(name) != expected_constraints.get(name):
+                    print(f"Constraint mismatch {t['name']}.{name}: expected={expected_constraints.get(name)!r}; actual={actual_constraints.get(name)!r}", flush=True)
             raise RuntimeError(f"{db}: {t['name']} in-scope constraints differ")
         assert a["policies"] == 0
         assert a["triggers"] == sum(1 for item in s["canonical_triggers"] if item[0] == t["name"])
