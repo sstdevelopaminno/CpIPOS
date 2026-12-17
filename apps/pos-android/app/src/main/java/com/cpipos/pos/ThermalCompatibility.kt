@@ -8,6 +8,7 @@ internal object ThermalCompatibility {
     private const val WIDTH_BYTES = 72
     private const val LEGACY_STRIP_ROWS = 32
     private const val PILOT_STRIP_ROWS = 8
+    private const val POS118_FAST_STRIP_ROWS = 12
     private const val CHUNK_BYTES = 1024
     private const val MAX_ROWS = 16_000
 
@@ -25,7 +26,14 @@ internal object ThermalCompatibility {
     // New pilot only. Exact profile name is a narrow compatibility selector, not a proof of cutter hardware.
     fun useSeparateFinishing(version: String, bluetoothName: String): Boolean =
         ((version == "1.0.32" || version == "1.0.33") && bluetoothName.equals("GLPrinter", ignoreCase = true)) ||
-            (version == "1.0.34" && bluetoothName.equals("GLPrinter", ignoreCase = true))
+            ((version == "1.0.34" || version == "1.0.35") && bluetoothName.equals("GLPrinter", ignoreCase = true))
+
+    // Private POS-118 QA only; owner can disable without installing another APK.
+    fun usePos118FastFinishing(version: String, profileId: String, bluetoothName: String, address: String, enabled: Boolean, autoCut: Boolean): Boolean =
+        version == "1.0.35" && enabled && autoCut &&
+            profileId == "684da171-58d4-40b8-a298-74bc14676693" &&
+            bluetoothName.equals("GLPrinter", ignoreCase = true) &&
+            address.equals("AB:0A:8B:7E:2E:6D", ignoreCase = true)
 
     // ESC J 160: nominally ~20 mm at 203 dpi; actual vertical motion unit is firmware-dependent.
     // Feed even without a cutter; preserve explicit cut mode and variant and emit at most one cut.
@@ -35,8 +43,9 @@ internal object ThermalCompatibility {
 
     // Renderer contract: complete GS v 0 frames and exactly three trailing LF.
     // Split only at row boundaries and recalculate each header; retain every pixel.
-    fun finishRaster(raster: ByteArray, suffix: ByteArray, framedPilot: Boolean = false): ByteArray {
-        val stripRows = if (framedPilot) PILOT_STRIP_ROWS else LEGACY_STRIP_ROWS
+    fun finishRaster(raster: ByteArray, suffix: ByteArray, framedPilot: Boolean = false, fastPilot: Boolean = false): ByteArray {
+        require(!fastPilot || framedPilot)
+        val stripRows = if (fastPilot) POS118_FAST_STRIP_ROWS else if (framedPilot) PILOT_STRIP_ROWS else LEGACY_STRIP_ROWS
         require(raster.size >= 11 && raster.takeLast(3) == listOf<Byte>(10, 10, 10))
         val end = raster.size - 3
         val out = ByteArrayOutputStream()
@@ -68,9 +77,11 @@ internal object ThermalCompatibility {
     }
 
     // Preflight the complete framed output before opening a transport.
-    // Each raster command is <= 584 bytes (8 rows * 72 bytes + header).
+    // Existing framed commands are <=584 bytes; the private opt-in pilot is <=872 bytes.
     // Keep the cutter suffix separate from raster writes; never resend on failure.
-    fun rasterFrameEnds(payload: ByteArray, separateFinishing: Boolean = false): List<Int> {
+    fun rasterFrameEnds(payload: ByteArray, separateFinishing: Boolean = false, fastPilot: Boolean = false): List<Int> {
+        require(!fastPilot || separateFinishing)
+        val maxStripRows = if (fastPilot) POS118_FAST_STRIP_ROWS else PILOT_STRIP_ROWS
         val prefix = byteArrayOf(0x1B,0x40,0x1B,0x61,0)
         require(payload.size >= 16 && payload.copyOfRange(0,5).contentEquals(prefix))
         fun u(i: Int) = payload[i].toInt() and 255
@@ -80,7 +91,7 @@ internal object ThermalCompatibility {
         while (pos+8 <= payload.size && u(pos)==0x1D && u(pos+1)==0x76 && u(pos+2)==0x30) {
             require(u(pos+3)==0 && u(pos+4)==WIDTH_BYTES && u(pos+5)==0 && u(pos+7)==0)
             val rows=u(pos+6)
-            require(rows in 1..PILOT_STRIP_ROWS)
+            require(rows in 1..maxStripRows)
             totalRows+=rows
             require(totalRows<=MAX_ROWS)
             pos+=8+WIDTH_BYTES*rows
@@ -122,8 +133,8 @@ internal object ThermalCompatibility {
     // Preserve exact raster bytes and use separate paced finishing writes on the same connection.
     // Reset settle + slower framed writes reduce pressure; physical firmware acceptance is still required.
     // No retries, no duplicate cut, no second socket. Caller enforces the 30s transport timeout.
-    fun writeSeparateFinishingRaster(output: OutputStream, payload: ByteArray, pause: (Long) -> Unit = { Thread.sleep(it) }) {
-        val ends = rasterFrameEnds(payload, separateFinishing = true)
+    fun writeSeparateFinishingRaster(output: OutputStream, payload: ByteArray, fastPilot: Boolean = false, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        val ends = rasterFrameEnds(payload, separateFinishing = true, fastPilot = fastPilot)
         require(ends.size <= 900)
         output.write(payload, 0, 5)
         output.flush()
@@ -133,7 +144,7 @@ internal object ThermalCompatibility {
             output.write(payload, start, end - start)
             output.flush()
             start = end
-            pause(25L)
+            pause(if (fastPilot) 20L else 25L)
         }
         pause(600L)
         val feedEnd = start + 3 + SEPARATE_FEED.size
