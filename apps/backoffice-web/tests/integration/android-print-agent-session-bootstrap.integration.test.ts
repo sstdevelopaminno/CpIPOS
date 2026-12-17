@@ -36,11 +36,11 @@ function device(overrides: Row = {}): Row {
     ...overrides
   };
 }
-function request() {
+function request(appVersion = "1.0.34") {
   return new Request("https://pos.example.invalid/api/android-pos/print-agent/session-bootstrap", {
     method: "POST", headers: {
       "x-cpipos-android-pos": "true", "x-cpipos-install-id": installId,
-      "x-cpipos-app-version": "1.0.34", "x-cpipos-print-bootstrap": "pos-session-v1"
+      "x-cpipos-app-version": appVersion, "x-cpipos-print-bootstrap": "pos-session-v1"
     }
   });
 }
@@ -114,6 +114,28 @@ describe("Android POS session-bound print bootstrap", () => {
   it.each(["", "t1:b1:*", "t1:b1:d2", "t2:b1:d1", "t1:b2:d1"])("rejects a non-pilot scope before touching the registry: %s", async configured => {
     vi.stubEnv("CPIPOS_ANDROID_PRINT_SETUP_PILOT_SCOPE", configured);
     expect((await POST(request())).status).toBe(403);
+    expect(writes).toHaveLength(0);
+  });
+  it("rejects private 1.0.35 on any other scoped POS before touching registry", async () => {
+    expect((await POST(request("1.0.35"))).status).toBe(403);
+    expect(writes).toHaveLength(0);
+  });
+  it("accepts private 1.0.35 only for the exact already-bound POS-118 installation", async () => {
+    const tenant_id = "81c69db0-930a-4312-9319-80fcf61b4449";
+    const branch_id = "98845064-c288-42ad-bf7c-80185e40c90b";
+    const device_id = "03af6b52-18e3-4a55-a480-8d10ba51d354";
+    vi.stubEnv("CPIPOS_ANDROID_PRINT_SETUP_PILOT_SCOPE", [tenant_id,branch_id,device_id].join(":"));
+    mocks.requirePosSession.mockResolvedValue({session:{tenant_id,branch_id,device_id}});
+    devices=[device({id:device_id,tenant_id,branch_id,device_code:"POS-118"})];
+    expect((await POST(request("1.0.35"))).status).toBe(409);
+    expect(writes).toHaveLength(0);
+    devices[0].metadata={native_pos_install_id:installId};
+    expect((await POST(request("1.0.35"))).status).toBe(200);
+    expect(agents[0]).toMatchObject({device_id,tenant_id,branch_id,app_version:"1.0.35"});
+    expect(devices[0].metadata).toMatchObject({native_pos_install_id:installId});
+  });
+  it("rejects unknown 1.0.36 before touching registry", async () => {
+    expect((await POST(request("1.0.36"))).status).toBe(401);
     expect(writes).toHaveLength(0);
   });
   it("does not fall back to legacy bootstrap without the new capability header", async () => {
