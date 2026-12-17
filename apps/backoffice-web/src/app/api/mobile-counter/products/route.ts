@@ -4,6 +4,7 @@ import { PosGuardError } from "@/lib/pos-session-guard";
 import { FeatureGateError } from "@/lib/feature-gate";
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { resolveBranchProducts } from "@/lib/services/pos-sales-mvp-service";
+import { strictLiveRwRule } from "@/lib/retail-wholesale/live-checkout";
 import { mobileRwRule } from "@/lib/retail-wholesale/mobile-legacy-quote";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +35,7 @@ export async function GET(request: Request) {
     if (result.error) return reply({ error: { code: "catalog_unavailable" } }, 503);
     // Read only the displayed product IDs, in bounded batches; never expose raw metadata.
     const rules = new Map<string, ReturnType<typeof mobileRwRule>>();
+    const wholesaleReady = new Set<string>();
     const ids = result.products.map(p => p.id);
     for(let i=0;i<ids.length;i+=100){
       const rows=await getPrimarySupabaseServiceClient().from("products")
@@ -41,13 +43,13 @@ export async function GET(request: Request) {
         .eq("branch_id",s.branch_id).eq("is_active",true).in("id",ids.slice(i,i+100));
       if(rows.error)return reply({error:{code:"catalog_unavailable"}},503);
       for(const row of rows.data??[]){
-        try{const rule=mobileRwRule(row);rules.set(rule.id,rule);}catch{/* Unconfigured products remain visible but not quotable. */}
+        try{const rule=mobileRwRule(row);rules.set(rule.id,rule);try{strictLiveRwRule(row);wholesaleReady.add(rule.id);}catch{/* Retail only until verified wholesale rules exist. */}}catch{/* Unconfigured products remain visible but not quotable. */}
       }
     }
     return reply({ data: { checkout_enabled: false, quote_enabled:process.env.MOBILE_COUNTER_RW_QUOTE_ENABLED==="true", products: result.products.map(p => {
       const rule=rules.get(p.id);
       return {id:p.id,name:p.name,sku:p.sku,category:p.category,reference_price:p.price,
-        revision:rule?.revision??null,units:rule?["piece",...(rule.pack?["pack"]:[]),...(rule.carton?["carton"]:[])]:[]};
+        revision:rule?.revision??null,wholesale_ready:wholesaleReady.has(p.id),units:rule?["piece",...(rule.pack?["pack"]:[]),...(rule.carton?["carton"]:[])]:[]};
     }) } });
   } catch (e) {
     if (e instanceof PosGuardError || e instanceof FeatureGateError) {
