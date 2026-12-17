@@ -6,7 +6,7 @@ import MobileCounterScanner from "./scanner";
 type Unit = "piece" | "pack" | "carton";
 const unitLabels: Record<Unit,string> = {piece:"ชิ้น",pack:"แพ็ก",carton:"ลัง"};
 type Quote = {lines:Array<{productId:string;name:string;baseQuantity:number;lineTotalSatang:number}>;fiscal:{subtotalMinor:number;vatMinor:number;grandTotalMinor:number};readOnly:true;checkoutEnabled:false;stockReserved:false};
-type Product = { id: string; name: string; sku: string | null; category: string | null; reference_price: number; revision: string|null; units: Unit[]; wholesale_ready: boolean };
+type Product = { id: string; name: string; sku: string | null; category: string | null; reference_price: number; thumbnail_url: string | null; revision: string|null; units: Unit[]; wholesale_ready: boolean };
 type Step = "store" | "branch" | "employee" | "device" | "shift" | "ready";
 const titles: Record<Step, string> = { store: "รหัสร้าน", branch: "ยืนยันสาขาที่ได้รับอนุญาต", employee: "รหัสพนักงาน", device: "ยืนยันเข้าเครื่องขายมือถือ", shift: "เปิดกะขาย", ready: "พร้อมทดสอบรายการสินค้า" };
 const errors: Record<string, string> = {
@@ -157,7 +157,7 @@ export default function MobileCounterPage() {
       <button style={button} disabled={busy||products.length===0||scanning} onClick={()=>setScanning(true)}>สแกนบาร์โค้ดด้วยกล้อง</button>
       {scanning && <MobileCounterScanner onScan={scanSku} onClose={()=>setScanning(false)}/> }
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:8}}>
-        {visible.slice(0,100).map(p=><button style={button} key={p.id} disabled={busy||step!=="ready"} onClick={()=>add(p.id,1)}>{p.name}<br/>ราคาอ้างอิง {p.reference_price.toFixed(2)} บาท</button>)}
+        {visible.slice(0,100).map(p=><button style={button} key={p.id} disabled={busy||step!=="ready"} onClick={()=>add(p.id,1)}>{p.thumbnail_url && <img src={p.thumbnail_url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" width={96} height={96} style={{display:"block",objectFit:"contain",margin:"0 auto 8px",borderRadius:8}} onError={e=>{e.currentTarget.style.display="none"}}/>}{p.name}<br/>ราคาอ้างอิง {p.reference_price.toFixed(2)} บาท</button>)}
       </div>
       <h2>ตะกร้าทดลอง</h2>
       <label>รูปแบบราคา <select style={field} disabled={busy||scanning||step!=="ready"} value={priceMode} onChange={e=>{setPriceMode(e.target.value==="wholesale"?"wholesale":"retail");setQuote(null)}}><option value="retail">ราคาปลีก</option><option value="wholesale">ราคาส่ง</option></select></label>

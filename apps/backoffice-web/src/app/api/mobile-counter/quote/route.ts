@@ -22,7 +22,7 @@ export async function POST(request:Request){
   const db=getPrimarySupabaseServiceClient();
   const [catalog,tax]=await Promise.all([
     db.from("products").select("id,sku,name,price,metadata,updated_at")
-      .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("is_active",true)
+      .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("is_active",true).is("deleted_at",null)
       .in("id",input.lines.map(l=>l.productId)),
     db.from("tenant_tax_settings").select("id,is_enabled,calculation_base,settings,updated_at")
       .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).maybeSingle()
