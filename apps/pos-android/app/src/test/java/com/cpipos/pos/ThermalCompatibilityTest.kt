@@ -88,7 +88,9 @@ class ThermalCompatibilityTest {
         assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.34",""))
         assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.35","GLPrinter"))
         assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.35","OtherPrinter"))
-        for (version in listOf("1.0.30","1.0.31","1.0.36","1.0.12")) {
+        assertTrue(ThermalCompatibility.useSeparateFinishing("1.0.36","GLPrinter"))
+        assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.36","OtherPrinter"))
+        for (version in listOf("1.0.30","1.0.31","1.0.37","1.0.12")) {
             assertFalse(ThermalCompatibility.useSeparateFinishing(version,"GLPrinter"))
         }
         assertFalse(ThermalCompatibility.useSeparateFinishing("1.0.32","OtherPrinter"))
@@ -137,7 +139,8 @@ class ThermalCompatibilityTest {
             ThermalCompatibility.usePos118FastFinishing(version,profile,name,address,enabled,autoCut)
         assertTrue(active())
         assertFalse(active(version="1.0.34"))
-        assertFalse(active(version="1.0.36"))
+        assertTrue(active(version="1.0.36"))
+        assertFalse(active(version="1.0.37"))
         assertFalse(active(profile="other"))
         assertFalse(active(name="OtherPrinter"))
         assertFalse(active(address="AB:00:00:00:00:00"))
@@ -170,6 +173,63 @@ class ThermalCompatibilityTest {
         val rejected=ByteArrayOutputStream()
         try { ThermalCompatibility.writeSeparateFinishingRaster(rejected,fast){};fail("Old writer must reject larger frames") }
         catch(expected:IllegalArgumentException) { assertEquals(0,rejected.size()) }
+    }
+    @Test fun groupModesRequireExactFastPilotAndNewBuild() {
+        assertEquals(32,ThermalCompatibility.pos118GroupRows("1.0.36",true,"group32"))
+        assertEquals(64,ThermalCompatibility.pos118GroupRows("1.0.36",true,"group64"))
+        assertEquals(96,ThermalCompatibility.pos118GroupRows("1.0.36",true,"group96"))
+        for(version in listOf("1.0.34","1.0.35","1.0.37"))
+            assertEquals(0,ThermalCompatibility.pos118GroupRows(version,true,"group64"))
+        assertEquals(0,ThermalCompatibility.pos118GroupRows("1.0.36",false,"group64"))
+        assertEquals(0,ThermalCompatibility.pos118GroupRows("1.0.36",true,"unbounded"))
+    }
+    @Test fun groupsKeepLongerLogicalFramesButSameBoundedPhysicalWritesAndCut() {
+        val pixels=ByteArray(72*192){(it*37).toByte()}
+        val raster=byteArrayOf(0x1D,0x76,0x30,0,72,0,192.toByte(),0)+pixels+byteArrayOf(10,10,10)
+        val suffix=ThermalCompatibility.separateFinishingSuffix(true,"full","legacy")
+        for(group in listOf(32,64,96)) {
+            val payload=ThermalCompatibility.finishRaster(raster,suffix,framedPilot=true,fastPilot=true,groupRows=group)
+            val ends=ThermalCompatibility.validateRasterBudget(payload,true,true,group)
+            assertEquals(192/group,ends.size)
+            var pos=5
+            val decoded=ByteArrayOutputStream()
+            for(end in ends){
+                assertEquals(group,payload[pos+6].toInt() and 255)
+                decoded.write(payload,pos+8,end-pos-8)
+                pos=end
+            }
+            assertArrayEquals(pixels,decoded.toByteArray())
+            assertArrayEquals(byteArrayOf(10,10,10)+suffix,payload.copyOfRange(pos,payload.size))
+            val chunks=mutableListOf<ByteArray>()
+            val waits=mutableListOf<Long>()
+            val output=object:java.io.OutputStream(){
+                override fun write(value:Int){throw AssertionError("Unexpected single byte write")}
+                override fun write(bytes:ByteArray,offset:Int,length:Int){chunks.add(bytes.copyOfRange(offset,offset+length))}
+            }
+            ThermalCompatibility.writeSeparateFinishingRaster(output,payload,fastPilot=true,groupRows=group){waits.add(it)}
+            assertArrayEquals(payload,chunks.fold(byteArrayOf()){acc,b->acc+b})
+            assertTrue(chunks.all{it.size<=872})
+            assertArrayEquals(byteArrayOf(10,10,10,0x1B,0x4A,160.toByte()),chunks[chunks.size-2])
+            assertArrayEquals(byteArrayOf(0x1D,0x56,0),chunks.last())
+            assertEquals(200L,waits.first())
+            assertEquals(listOf(600L,600L,1200L),waits.takeLast(3))
+            assertTrue(waits.drop(1).dropLast(3).all{it==20L})
+            val rejected=ByteArrayOutputStream()
+            try { ThermalCompatibility.writeSeparateFinishingRaster(rejected,payload,fastPilot=true){};fail("Ungrouped mode must reject long frame") }
+            catch(expected:IllegalArgumentException) { assertEquals(0,rejected.size()) }
+        }
+    }
+    @Test fun groupedBudgetIsPacketBasedBeforeAnyOutput() {
+        val original=ByteArrayOutputStream()
+        repeat(57) {
+            original.write(byteArrayOf(0x1D,0x76,0x30,0,72,0,192.toByte(),0))
+            original.write(ByteArray(72*192))
+        }
+        original.write(byteArrayOf(10,10,10))
+        val payload=ThermalCompatibility.finishRaster(original.toByteArray(),ThermalCompatibility.separateFinishingSuffix(true,"full","legacy"),framedPilot=true,fastPilot=true,groupRows=96)
+        val output=ByteArrayOutputStream()
+        try { ThermalCompatibility.writeSeparateFinishingRaster(output,payload,fastPilot=true,groupRows=96){};fail("Too many actual packets") }
+        catch(expected:IllegalArgumentException) { assertEquals(0,output.size()) }
     }
     @Test fun pacingPreservesByteSequenceAndFlushes() {
         val original=ByteArray(86107){it.toByte()}
