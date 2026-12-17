@@ -95,29 +95,4 @@ describe("printer settings v3 regression coverage", () => {
     expect(route).toContain("await resolvePrinterProfileMetadata(auth, metadataInput, mode, purposes, assignments)");
   });
 
-  it("preserves the verified MAC of an older Bluetooth profile when editing routing", () => {
-    const route = source("src/app/api/backoffice/printers/devices/route.ts");
-    expect(route).toContain("savedBluetoothAddress(existingMetadata)");
-    expect(route).toContain("bluetooth_address: priorBondedAddress ?? storedBluetoothAddress");
-    expect(route).toContain("bluetooth_name: clean(existingMetadata.bluetooth_name)");
-    expect(route).toContain("bluetooth_printer_target_change_requires_new_profile");
-    expect(route).toContain("exactUsbIdentity(buildFingerprint(body, mode))");
-  });
-  it("shows physical inventory separately from Android transport capabilities", () => {
-    const ui = source("src/components/backoffice/printer-connection-manager-v3.tsx");
-    expect(ui).toContain('device.status === "online" || device.metadata?.local_bluetooth_discovery === true');
-    expect(ui).toContain("diagnosticsJson?.()");
-    expect(ui).toContain("bridge.printerInventoryJson()");
-    expect(ui).toContain('local_bluetooth_discovery: true');
-    const route = source("src/app/api/backoffice/printers/devices/route.ts");
-    expect(route).toContain("clean(body.runtime_device_code) !== auth.posDeviceCode");
-    expect(route).toContain("savedBluetoothAddress(asRecord(profile.metadata)) === selectedMac");
-    expect(ui).toContain("physicalCandidates.map");
-    expect(ui).toContain('reported.runtime_device_code !== device.runtime_device_code');
-    expect(ui).toContain("onClick={() => edit(device)}");
-    expect(ui).toContain('item.source === "android_mdm" && item.mode !== "lan"');
-    expect(ui).toContain('executeCommand?.("collect_diagnostics")');
-    expect(ui).toContain("bridge.openBluetoothSettings()");
-  });
-
 });

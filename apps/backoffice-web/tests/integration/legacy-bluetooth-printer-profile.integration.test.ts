@@ -7,12 +7,13 @@ const mocks = vi.hoisted(() => ({
   sync: vi.fn(),
 }));
 
+vi.mock("@/lib/pos-session-guard", () => ({ PosGuardError: class extends Error {} }));
 vi.mock("@/lib/supabase-admin", () => ({
   getSupabaseServiceClient: () => ({ from: mocks.from }),
 }));
-vi.mock("@/lib/printing/printer-settings-auth", () => ({
-  getPrinterSettingsAuthContext: async () => ({
-    userId: "user-test", tenantId: "tenant-test", branchId: "branch-test", branchRole: "owner",
+vi.mock("@/lib/server/android-print-setup-pilot", () => ({
+  getPilotPrinterSettingsAuthContext: async () => ({
+    userId: "user-test", tenantId: "tenant-test", branchId: "branch-test", branchRole: "owner", posDeviceCode: "OLD-POS",
   }),
 }));
 vi.mock("@/lib/server/optical-entitlement", () => ({
@@ -29,7 +30,7 @@ vi.mock("@/lib/printing/print-api-errors", () => ({
   loggedPrintApiFail: (_message: string, error: unknown) => { throw error; },
 }));
 
-import { PATCH } from "@/app/api/backoffice/printers/devices/route";
+import { PATCH } from "@/app/api/backoffice/printers/devices/session-setup/route";
 
 const fingerprint = "bluetooth:phomark:jhp-a1:glprinter";
 const outputOptions = {
@@ -40,7 +41,7 @@ const outputOptions = {
 const existingMetadata = {
   ...outputOptions, bluetooth_name: "GLPrinter", bluetooth_address: "AA:BB:CC:DD:EE:FF",
   device_fingerprint: fingerprint, transport_mode: "bluetooth",
-  assigned_agent_ids: ["old-agent"], agent_device_code: "OLD-POS", printer_assignments: [{ purpose: "receipt" }],
+  agent_device_code: "OLD-POS", printer_assignments: [{ purpose: "receipt" }],
 };
 function request(overrides: Record<string, unknown> = {}) {
   return new Request("https://example.test/api/backoffice/printers/devices", {
@@ -48,7 +49,7 @@ function request(overrides: Record<string, unknown> = {}) {
     body: JSON.stringify({
       printer_id: "printer-test", printer_name: "GLPrinter", brand: "PHOMARK", model: "JHP-A1",
       connection_mode: "bluetooth", device_fingerprint: fingerprint,
-      runtime_device_code: "NEW-POS", paper_width_mm: 80, purposes: ["receipt"],
+      runtime_device_code: "OLD-POS", paper_width_mm: 80, purposes: ["receipt"],
       ...overrides,
     }),
   });
@@ -67,7 +68,7 @@ describe("legacy verified Bluetooth profile edit", () => {
     mocks.sync.mockResolvedValue({ id: "device-test" });
   });
 
-  it.each([58, 80])("preserves physical output settings while selecting %i mm and recalculating routing", async paper => {
+  it.each([58, 80])("preserves physical output settings while selecting %i mm for the same POS", async paper => {
     const response = await PATCH(request({ paper_width_mm: paper }));
     expect(response.status).toBe(200);
     expect(mocks.query.eq).toHaveBeenCalledWith("tenant_id", "tenant-test");
@@ -77,14 +78,28 @@ describe("legacy verified Bluetooth profile edit", () => {
         paper_width_mm: paper,
         metadata: expect.objectContaining({
           ...outputOptions, bluetooth_address: "AA:BB:CC:DD:EE:FF", bluetooth_name: "GLPrinter",
-          device_fingerprint: fingerprint, agent_device_code: "NEW-POS", agent_device_codes: ["NEW-POS"],
+          device_fingerprint: fingerprint, agent_device_code: "OLD-POS", agent_device_codes: ["OLD-POS"],
           capabilities: expect.objectContaining({ paper_58: paper === 58, paper_80: paper === 80 }),
         }),
       }));
     expect(mocks.update.mock.calls[0][2].metadata.assigned_agent_ids).toBeUndefined();
     expect(mocks.sync).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      paperWidthMm: paper, runtimeDeviceCode: "NEW-POS", deviceFingerprint: fingerprint,
+      paperWidthMm: paper, runtimeDeviceCode: "OLD-POS", deviceFingerprint: fingerprint,
     }));
+  });
+
+  it("rejects a different POS before any profile change", async () => {
+    const response = await PATCH(request({ runtime_device_code: "ANOTHER-POS" }));
+    expect(response.status).toBe(403);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  });
+
+  it("refuses to replace any already assigned agent", async () => {
+    mocks.query.maybeSingle.mockResolvedValueOnce({ data: { id: "printer-test", metadata: { ...existingMetadata, assigned_agent_ids: ["existing-agent"] } }, error: null });
+    expect((await PATCH(request())).status).toBe(403);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.sync).not.toHaveBeenCalled();
   });
 
   it("still refuses retargeting the legacy verified printer", async () => {

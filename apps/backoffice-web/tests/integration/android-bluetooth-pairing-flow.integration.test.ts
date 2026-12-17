@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isSameBluetoothProfile, readPairedBluetoothPrinters } from "@/components/backoffice/printer-connection-manager-v3";
+import { isSameBluetoothProfile, readPairedBluetoothPrinters } from "@/components/backoffice/printer-connection-manager-session-setup";
 
 const printer = {
   address: "AA:BB:CC:DD:EE:FF", physical_fingerprint: "bluetooth:mac:aa:bb:cc:dd:ee:ff",

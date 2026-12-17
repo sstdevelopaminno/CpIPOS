@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/android-pos/print-agent/session-bootstrap/route";
 
 const mocks = vi.hoisted(() => ({
@@ -12,6 +12,8 @@ vi.mock("@/lib/pos-session-guard", () => ({
     constructor(public code: string, message: string, public status: number) { super(message); }
   }
 }));
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/printing/printer-settings-auth", () => ({ getPrinterSettingsAuthContext: vi.fn() }));
 vi.mock("@/lib/supabase-admin", () => ({
   getPrimarySupabaseServiceClient: mocks.getPrimarySupabaseServiceClient
 }));
@@ -94,7 +96,9 @@ class Query {
   then(resolve: (result: { data: Row[]; error: null }) => void) { resolve({ data: this.execute(), error: null }); }
 }
 
+afterEach(() => vi.unstubAllEnvs());
 beforeEach(() => {
+  vi.stubEnv("CPIPOS_ANDROID_PRINT_SETUP_PILOT_SCOPE", "t1:b1:d1");
   devices = [device()];
   agents = [];
   writes = [];
@@ -107,6 +111,11 @@ beforeEach(() => {
 });
 
 describe("Android POS session-bound print bootstrap", () => {
+  it.each(["", "t1:b1:*", "t1:b1:d2", "t2:b1:d1", "t1:b2:d1"])("rejects a non-pilot scope before touching the registry: %s", async configured => {
+    vi.stubEnv("CPIPOS_ANDROID_PRINT_SETUP_PILOT_SCOPE", configured);
+    expect((await POST(request())).status).toBe(403);
+    expect(writes).toHaveLength(0);
+  });
   it("does not fall back to legacy bootstrap without the new capability header", async () => {
     const oldClient = new Request("https://pos.example.invalid/api/android-pos/print-agent/session-bootstrap", {
       method: "POST", headers: { "x-cpipos-android-pos": "true", "x-cpipos-install-id": installId }
@@ -192,7 +201,7 @@ describe("Android POS session-bound print bootstrap", () => {
   it.each([{ status: "inactive" }, { status: "blocked" }, { device_id: "other-device" }])(
     "does not rotate or reactivate an agent changed concurrently: %j", async (change) => {
       devices[0].metadata = { native_pos_install_id: installId };
-      agents.push({ id: "android", tenant_id: "t1", branch_id: "b1", device_code: "POS-01", device_id: "d1", agent_name: "Android POS · Counter", status: "active", api_key_hash: "old", metadata: { source: "android_pos_native_print_agent" } });
+      agents.push({ id: "android", tenant_id: "t1", branch_id: "b1", device_code: "POS-01", device_id: "d1", agent_name: "Android POS · Counter", status: "active", api_key_hash: "old", metadata: { source: "android_pos_native_print_agent", session_bootstrap_pilot: true } });
       beforeAgentUpdate = () => Object.assign(agents[0], change);
       expect((await POST(request())).status).toBe(409);
       expect(agents[0].api_key_hash).toBe("old");
@@ -200,6 +209,13 @@ describe("Android POS session-bound print bootstrap", () => {
       expect(writes).toHaveLength(0);
     }
   );
+  it("preserves an existing Android key not created by this pilot", async () => {
+    devices[0].metadata = { native_pos_install_id: installId };
+    agents.push({ id: "existing-android", tenant_id: "t1", branch_id: "b1", device_code: "POS-01", device_id: "d1", agent_name: "Android POS · Counter", status: "active", api_key_hash: "original-android-key", metadata: { source: "android_pos_native_print_agent" } });
+    expect((await POST(request())).status).toBe(409);
+    expect(agents[0].api_key_hash).toBe("original-android-key");
+    expect(writes).toHaveLength(0);
+  });
   it("returns a conflict instead of invalidating the key of a concurrent insert winner", async () => {
     devices[0].metadata = { native_pos_install_id: installId };
     insertConflict = true;
