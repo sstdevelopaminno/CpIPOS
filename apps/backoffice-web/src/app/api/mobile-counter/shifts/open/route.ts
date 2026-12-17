@@ -4,6 +4,7 @@ import { PosGuardError, requirePermission, updateCachedPosSessionShift, withPosS
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
+import { mobileCounterShiftOwned } from "@/lib/mobile-counter-shift-identity";
 import { appendAuditLog } from "@/lib/audit-log";
 
 export const dynamic = "force-dynamic";
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
     if (optical.enabled || recycling) return fail("mobile_shift_mode_denied",403);
     const db = getPrimarySupabaseServiceClient();
     const code=s.device_code;
-    const lookup=()=>db.from("shifts").select("id,status,device_code,opening_cash,metadata")
+    const lookup=()=>db.from("shifts").select("id,status,device_code,opening_cash,opened_by,metadata")
       .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("device_code",code)
       .eq("status","open").maybeSingle();
     let result=await lookup();
@@ -45,14 +46,13 @@ export async function POST(request: Request) {
         tenant_id:s.tenant_id,branch_id:s.branch_id,device_code:code,
         opened_by:s.user_id,status:"open",opening_cash:amount,
         metadata:{opened_via:"mobile_counter_pilot",session_id:s.id}
-      }).select("id,status,device_code,opening_cash,metadata").single();
+      }).select("id,status,device_code,opening_cash,opened_by,metadata").single();
       if(insert.error?.code==="23505") result=await lookup();
       else {result=insert;created=!insert.error && !!insert.data;}
     }
     if(result.error || !result.data) return fail("mobile_shift_open_failed",503);
     const shift=result.data;
-    if(shift.device_code!==code || shift.status!=="open" ||
-       shift.metadata?.opened_via!=="mobile_counter_pilot") return fail("mobile_shift_mismatch",409);
+    if(shift.status!=="open" || !mobileCounterShiftOwned(shift,s)) return fail("mobile_shift_mismatch",409);
     if(created) await appendAuditLog({
       tenantId:s.tenant_id,branchId:s.branch_id,actorUserId:s.user_id,actorRole:"staff",
       action:"pos_shift_opened",targetTable:"shifts",targetId:shift.id,
@@ -61,7 +61,7 @@ export async function POST(request: Request) {
     const bound=await db.from("pos_sessions").update({shift_id:shift.id})
       .eq("id",s.id).eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id)
       .eq("device_id",s.device_id).eq("device_code",code).eq("user_id",s.user_id)
-      .eq("status","active").gt("expires_at",new Date().toISOString()).select("id").maybeSingle();
+      .eq("status","active").is("revoked_at",null).gt("expires_at",new Date().toISOString()).select("id").maybeSingle();
     if(bound.error||!bound.data) return fail("mobile_shift_binding_failed",409);
     updateCachedPosSessionShift(s.id,shift.id);
     const response=NextResponse.json({data:{shift_open:true,reused_existing_shift:!created},error:null},

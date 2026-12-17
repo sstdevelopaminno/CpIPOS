@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireMobileCounterSession } from "@/lib/server/mobile-counter-pilot-guard";
 import { PosGuardError } from "@/lib/pos-session-guard";
 import { FeatureGateError } from "@/lib/feature-gate";
+import { mobileCounterShiftOwned } from "@/lib/mobile-counter-shift-identity";
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
@@ -18,10 +19,10 @@ export async function GET(request: Request) {
     const s = scope.session;
     let shiftOpen = false;
     if (shiftId) {
-      const result = await getPrimarySupabaseServiceClient().from("shifts").select("id,status")
+      const result = await getPrimarySupabaseServiceClient().from("shifts").select("id,status,device_code,opened_by,metadata")
         .eq("id",shiftId).eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id)
         .eq("device_code",s.device_code!).maybeSingle();
-      if (result.error || !result.data) return reply({error:{code:"mobile_counter_shift_mismatch"}},409);
+      if (result.error || !result.data || !mobileCounterShiftOwned(result.data,s)) return reply({error:{code:"mobile_counter_shift_mismatch"}},409);
       shiftOpen = result.data.status === "open";
     }
     return reply({data:{device_code:s.device_code,branch_code:scope.branch?.code ?? null,
