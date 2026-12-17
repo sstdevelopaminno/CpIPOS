@@ -5,6 +5,8 @@ import { loggedPrintApiFail } from "@/lib/printing/print-api-errors";
 import { recordPrinterDeviceActionHistory } from "@/lib/printing/printer-device-registry";
 import { getPrinterSettingsAuthContext } from "@/lib/printing/printer-settings-auth";
 import { listPrinterProfiles, queueAndProcessTestPrint } from "@/lib/printing/print-service";
+import { requirePosSession } from "@/lib/pos-session-guard";
+import { isAndroidPrintSetupPilot } from "@/lib/server/android-print-setup-pilot";
 
 type JsonRecord = Record<string, unknown>;
 const PRINT_AGENT_FRESH_MS = 5 * 60 * 1000;
@@ -43,6 +45,27 @@ async function assertPrinterReadyForTest(auth: Awaited<ReturnType<typeof getPrin
   if (compatibleAgents.length === 0) throw new Error("printer_agent_not_configured"); if (!compatibleAgents.some(isFreshAgent)) throw new Error("printer_agent_offline"); return profile;
 }
 
+// This only requests an immediate claim from the existing local Android agent.
+// It cannot enqueue, reroute, or replay a job. Non-pilot sessions retain the old path.
+async function shouldWakeLocalPilot(auth: Awaited<ReturnType<typeof getPrinterSettingsAuthContext>>, profile: Awaited<ReturnType<typeof listPrinterProfiles>>[number]) {
+  const parts = process.env.CPIPOS_ANDROID_PRINT_SETUP_PILOT_SCOPE?.trim().split(":");
+  const metadata = asRecord(profile.metadata);
+  if (parts?.length !== 3 || parts[0] !== auth.tenantId || parts[1] !== auth.branchId ||
+      profile.connection_type !== "BLUETOOTH_BRIDGE" || metadata.bridge_url !== "native-agent://android-pos") return false;
+  try {
+    const { session } = await requirePosSession();
+    if (!isAndroidPrintSetupPilot(session) || session.user_id !== auth.userId ||
+        session.tenant_id !== auth.tenantId || session.branch_id !== auth.branchId || !session.device_code) return false;
+    if ([metadata.assigned_agent_id, metadata.assigned_agent_ids, metadata.agent_id, metadata.agent_ids].some(value => readStringArray(value).length > 0)) return false;
+    const codes = new Set([metadata.agent_device_code, metadata.agent_device_codes, metadata.device_code, metadata.device_codes]
+      .flatMap(readStringArray).map(code => code.toUpperCase()));
+    return codes.size === 1 && codes.has(session.device_code.toUpperCase());
+  } catch {
+    // Keep the already-queued job intact and fall back to the existing claim cadence.
+    return false;
+  }
+}
+
 export async function POST(req: Request) {
   let auth: Awaited<ReturnType<typeof getPrinterSettingsAuthContext>> | null = null;
   let printerId: string | null = null;
@@ -50,11 +73,12 @@ export async function POST(req: Request) {
     auth = await getPrinterSettingsAuthContext();
     const body = await req.json() as { printer_id?: string }; printerId = body.printer_id?.trim() || null;
     if (!printerId) return fail("invalid_printer_id", "printer_id is required.", 422);
-    await assertPrinterReadyForTest(auth, printerId);
+    const profile = await assertPrinterReadyForTest(auth, printerId);
     const result = await queueAndProcessTestPrint(auth, printerId);
     await recordPrinterDeviceActionHistory(auth, printerId, "test_print_requested", { source: "printer_settings_v3", outcome: "accepted", job_status: result?.status ?? null }).catch(() => undefined);
     const message = result?.status === "printed" ? "Print Agent รายงานว่าพิมพ์แล้ว (โปรดยืนยันกระดาษจริง)" : "ส่งงานพิมพ์เข้าคิวแล้ว ยังไม่ยืนยันว่ากระดาษออก";
-    return ok({ printer_id: printerId, job: result, message });
+    const nativePrintWake = result?.status === "pending" && await shouldWakeLocalPilot(auth, profile);
+    return ok({ printer_id: printerId, job: result, message, ...(nativePrintWake ? { native_print_wake: true } : {}) });
   } catch (error) {
     if (auth && printerId) await recordPrinterDeviceActionHistory(auth, printerId, "test_print_requested", { source: "printer_settings_v3", outcome: "failed", error_code: error instanceof Error ? error.message : "unknown" }).catch(() => undefined);
     const message = error instanceof Error ? error.message : "Unknown error";

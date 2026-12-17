@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { hasLocalWindowsPrintBridge, testInstalledWindowsPrinter } from "@/lib/printing/windows-local-printer-test";
+import { wakeQueuedPilotPrinterTest } from "@/lib/printing/native-printer-test-wake";
 import styles from "./printer-connection-manager-v3.module.css";
 
 type Mode = "lan" | "usb" | "bluetooth";
@@ -500,11 +501,12 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
         } else if (/windows/i.test(device.display_name)) {
           throw new Error("นี่เป็นเครื่องพิมพ์ Windows กรุณาเปิดหน้าเดียวกันในโปรแกรม CpiPOS Windows Web POS เพื่อทดสอบผ่าน XP-80C โดยตรง");
         } else {
-          const result = await api<{ job?: { status?: string } }>("/api/backoffice/printers/test", {
+          const result = await api<{ job?: { status?: string }; native_print_wake?: boolean }>("/api/backoffice/printers/test", {
             method: "POST",
             body: JSON.stringify({ printer_id: device.printer_profile_id })
           });
           if (result.job?.status === "failed") throw new Error("งานพิมพ์ทดสอบล้มเหลว โปรดตรวจประวัติงานพิมพ์");
+          if (device.connection_mode === "bluetooth") wakeQueuedPilotPrinterTest(result);
         }
       }
       if (action === "drawer") await api("/api/backoffice/printers/drawer-test", { method: "POST", body: JSON.stringify({ printer_id: device.printer_profile_id }) });
