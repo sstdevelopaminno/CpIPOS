@@ -106,6 +106,23 @@ const POS_SESSION_BOOTSTRAP = "pos-session-v1";
 const INSTALL_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SESSION_DEVICE_FIELDS = "id,tenant_id,branch_id,device_code,device_name,metadata,updated_at";
 
+// Check for a competing active binding without exposing another tenant's data.
+async function assertInstallAvailable(installId: string, deviceId: string) {
+  const supabase = getPrimarySupabaseServiceClient();
+  for (const key of ["android_mdm_install_id", "native_pos_install_id"] as const) {
+    const match = await supabase.from("branch_devices").select("id")
+      .eq("is_active", true)
+      .neq("id", deviceId)
+      .contains("metadata", { [key]: installId })
+      .limit(1)
+      .maybeSingle<{ id: string }>();
+    if (match.error) throw new Error(match.error.message);
+    if (match.data) {
+      throw new PosGuardError("print_agent_install_conflict", "เครื่อง POS ถูกผูกกับอุปกรณ์อื่นแล้ว กรุณาติดต่อเจ้าหน้าที่", 409);
+    }
+  }
+}
+
 async function findSessionBoundDevice(installId: string): Promise<BranchDeviceRow> {
   const scope = await requirePosSession();
   if (!scope.session.device_id) {
@@ -125,7 +142,8 @@ async function findSessionBoundDevice(installId: string): Promise<BranchDeviceRo
   if (error) throw new Error(error.message);
   if (!device) throw new PosGuardError("print_agent_device_unavailable", "เครื่อง POS ไม่พร้อมใช้งาน กรุณาตรวจสอบการเข้าสู่ระบบ", 403);
 
-  const metadata = asRecord(device.metadata);
+  const originalMetadata = device.metadata;
+  const metadata = asRecord(originalMetadata);
   // Never replace an existing MDM or native installation binding implicitly.
   for (const key of ["android_mdm_install_id", "native_pos_install_id"] as const) {
     const storedBinding = metadata[key];
@@ -133,17 +151,8 @@ async function findSessionBoundDevice(installId: string): Promise<BranchDeviceRo
     if (binding && binding !== installId) {
       throw new PosGuardError("print_agent_install_conflict", "เครื่อง POS ถูกผูกกับอุปกรณ์อื่นแล้ว กรุณาติดต่อเจ้าหน้าที่", 409);
     }
-    // Check active devices across tenants for duplicate install IDs, without
-    // returning any information about other tenants to this caller.
-    const match = await supabase.from("branch_devices").select("id")
-      .eq("is_active", true)
-      .contains("metadata", { [key]: installId })
-      .maybeSingle<{id: string}>();
-    if (match.error) throw new Error(match.error.message);
-    if (match.data && match.data.id !== device.id) {
-      throw new PosGuardError("print_agent_install_conflict", "เครื่อง POS ถูกผูกกับอุปกรณ์อื่นแล้ว กรุณาติดต่อเจ้าหน้าที่", 409);
-    }
   }
+  await assertInstallAvailable(installId, device.id);
 
   if (metadata.native_pos_install_id === installId) return device;
   if (!device.updated_at) throw new Error("Device revision unavailable");
@@ -160,6 +169,25 @@ async function findSessionBoundDevice(installId: string): Promise<BranchDeviceRo
     .select(SESSION_DEVICE_FIELDS).maybeSingle<BranchDeviceRow>();
   if (bindError) throw new Error(bindError.message);
   if (!bound) throw new PosGuardError("print_agent_device_changed", "กำลังตรวจสอบเครื่อง POS กรุณาลองใหม่", 409);
+
+  // The row revision prevents same-POS races, but there is no unique database
+  // constraint on installation metadata across different POS rows. A second
+  // authorized request may have bound the same installation after our initial
+  // read. Recheck on the primary after the write and do not issue a key if a
+  // competing binding now exists. Undo only our own unchanged metadata write.
+  try {
+    await assertInstallAvailable(installId, device.id);
+  } catch (conflict) {
+    if (bound.updated_at) {
+      const { error: rollbackError } = await supabase.from("branch_devices")
+        .update({ metadata: originalMetadata, updated_at: new Date().toISOString() })
+        .eq("id", device.id).eq("tenant_id", device.tenant_id).eq("branch_id", device.branch_id)
+        .eq("updated_at", bound.updated_at)
+        .contains("metadata", { native_pos_install_id: installId });
+      if (rollbackError) console.error("[android-pos-print-agent] conditional binding cleanup failed");
+    }
+    throw conflict;
+  }
   return bound;
 }
 

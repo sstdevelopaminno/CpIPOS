@@ -23,6 +23,7 @@ let devices: Row[];
 let agents: Row[];
 let writes: Array<{ table: string; row: Row }>;
 let beforeAgentUpdate: (() => void) | null;
+let beforeDeviceUpdate: (() => void) | null;
 let insertConflict: boolean;
 
 function device(overrides: Row = {}): Row {
@@ -48,6 +49,7 @@ class Query {
   constructor(private table: string) {}
   select() { return this; }
   eq(key: string, value: unknown) { this.predicates.push(row => row[key] === value); return this; }
+  neq(key: string, value: unknown) { this.predicates.push(row => row[key] !== value); return this; }
   is(key: string, value: null) { this.predicates.push(row => row[key] === value); return this; }
   contains(key: string, entries: Row) {
     this.predicates.push(row => Object.entries(entries).every(([k, v]) => (row[key] as Row | null)?.[k] === v));
@@ -63,6 +65,11 @@ class Query {
       const row = { id: "agent-new", ...this.payload };
       table.push(row); writes.push({ table: this.table, row: { ...row } });
       return [row];
+    }
+    if (this.table === "branch_devices" && this.operation === "update") {
+      const hook = beforeDeviceUpdate;
+      beforeDeviceUpdate = null;
+      hook?.();
     }
     if (this.table === "print_agents" && this.operation === "update") {
       const hook = beforeAgentUpdate;
@@ -92,6 +99,7 @@ beforeEach(() => {
   agents = [];
   writes = [];
   beforeAgentUpdate = null;
+  beforeDeviceUpdate = null;
   insertConflict = false;
   mocks.requirePosSession.mockReset();
   mocks.requirePosSession.mockResolvedValue({ session: { tenant_id: "t1", branch_id: "b1", device_id: "d1" } });
@@ -140,6 +148,30 @@ describe("Android POS session-bound print bootstrap", () => {
     devices.push(device({ id: "d2", tenant_id: "t2", branch_id: "b2", metadata: { native_pos_install_id: installId } }));
     expect((await POST(request())).status).toBe(409);
     expect(writes).toHaveLength(0);
+  });
+  it.each(["native_pos_install_id", "android_mdm_install_id"])(
+    "does not issue an agent key if another POS binds the install during registration: %s", async (key) => {
+      beforeDeviceUpdate = () => {
+        devices.push(device({ id: "d2", tenant_id: "t2", branch_id: "b2", metadata: { [key]: installId } }));
+      };
+      const result = await POST(request());
+      expect(result.status).toBe(409);
+      expect(agents).toHaveLength(0);
+      expect(devices[0].metadata).toEqual({});
+      expect(devices[1].metadata).toEqual({ [key]: installId });
+    }
+  );
+  it("preserves a concurrent administrative metadata update during conflict cleanup", async () => {
+    beforeDeviceUpdate = () => {
+      devices.push(device({ id: "d2", tenant_id: "t2", branch_id: "b2", metadata: { native_pos_install_id: installId } }));
+      beforeDeviceUpdate = () => {
+        devices[0].metadata = { native_pos_install_id: installId, admin_note: "newer" };
+        devices[0].updated_at = "revision-newer";
+      };
+    };
+    expect((await POST(request())).status).toBe(409);
+    expect(agents).toHaveLength(0);
+    expect(devices[0].metadata).toMatchObject({ admin_note: "newer" });
   });
   it("provisions exactly the session device without creating MDM authority or rotating Windows/browser keys", async () => {
     agents.push({ id: "windows", tenant_id: "t1", branch_id: "b1", device_code: "POS-01", device_id: "d1", agent_name: "Windows Native POS · Counter", status: "active", api_key_hash: "windows-original", metadata: { runtime: "windows_native_print_agent_v1" } });
