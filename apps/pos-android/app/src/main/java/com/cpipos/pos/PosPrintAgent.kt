@@ -115,7 +115,7 @@ class PosPrintAgent(
 
     private fun readBootstrapSession(): BootstrapSession? {
         val header = runCatching {
-            CookieManager.getInstance().getCookie(BOOTSTRAP_URL)
+            CookieManager.getInstance().getCookie(SESSION_BOOTSTRAP_URL)
         }.getOrNull()
         val cookie = PrintBootstrapSession.posCookies(header) ?: return null
         return BootstrapSession(cookie, PrintBootstrapSession.fingerprint(cookie))
@@ -287,7 +287,7 @@ class PosPrintAgent(
         if (now < bootstrapRetryAfterElapsedMs) return null
 
         val response = postJson(
-            url = BOOTSTRAP_URL,
+            url = if (sessionBootstrapPilot) SESSION_BOOTSTRAP_URL else BOOTSTRAP_URL,
             body = JSONObject().put("runtime", "android_native_print_agent"),
             bootstrap = true,
             posSessionCookie = session?.cookie
@@ -577,7 +577,7 @@ class PosPrintAgent(
                     if (posSessionCookie != null) {
                         // Session cookies are scoped to this exact configured HTTPS endpoint.
                         // Never follow a redirect with credentials or copy them to print jobs.
-                        require(url == BOOTSTRAP_URL && URL(url).protocol == "https")
+                        require(url == SESSION_BOOTSTRAP_URL && URL(url).protocol == "https")
                         instanceFollowRedirects = false
                         setRequestProperty("X-CpIPOS-Print-Bootstrap", "pos-session-v1")
                         setRequestProperty("Cookie", posSessionCookie)
@@ -616,6 +616,7 @@ class PosPrintAgent(
 
     companion object {
         private val BOOTSTRAP_URL = "${BuildConfig.CPIPOS_API_BASE_URL}/api/android-pos/print-agent/bootstrap"
+        private val SESSION_BOOTSTRAP_URL = "${BuildConfig.CPIPOS_API_BASE_URL}/api/android-pos/print-agent/session-bootstrap"
         private const val PREF_SESSION_FINGERPRINT = "pos_print_session_fingerprint_v1"
         private const val PREF_AGENT_KEY = "agent_key"
         private const val PREF_AGENT_ID = "agent_id"

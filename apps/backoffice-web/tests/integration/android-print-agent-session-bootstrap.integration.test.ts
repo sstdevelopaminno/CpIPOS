@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { POST } from "@/app/api/android-pos/print-agent/bootstrap/route";
+import { POST } from "@/app/api/android-pos/print-agent/session-bootstrap/route";
 
 const mocks = vi.hoisted(() => ({
   requirePosSession: vi.fn(),
@@ -32,7 +32,7 @@ function device(overrides: Row = {}): Row {
   };
 }
 function request() {
-  return new Request("https://pos.example.invalid/api/android-pos/print-agent/bootstrap", {
+  return new Request("https://pos.example.invalid/api/android-pos/print-agent/session-bootstrap", {
     method: "POST", headers: {
       "x-cpipos-android-pos": "true", "x-cpipos-install-id": installId,
       "x-cpipos-app-version": "1.0.34", "x-cpipos-print-bootstrap": "pos-session-v1"
@@ -86,6 +86,13 @@ beforeEach(() => {
 });
 
 describe("Android POS session-bound print bootstrap", () => {
+  it("does not fall back to legacy bootstrap without the new capability header", async () => {
+    const oldClient = new Request("https://pos.example.invalid/api/android-pos/print-agent/session-bootstrap", {
+      method: "POST", headers: { "x-cpipos-android-pos": "true", "x-cpipos-install-id": installId }
+    });
+    expect((await POST(oldClient)).status).toBe(401);
+    expect(writes).toHaveLength(0);
+  });
   it("rejects missing or invalid authenticated sessions before touching the registry", async () => {
     const { PosGuardError } = await import("@/lib/pos-session-guard");
     mocks.requirePosSession.mockRejectedValueOnce(new PosGuardError("missing_pos_session", "POS session required", 401));

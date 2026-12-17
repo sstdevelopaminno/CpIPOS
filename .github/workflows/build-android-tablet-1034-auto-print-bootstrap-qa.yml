@@ -8,6 +8,10 @@ on:
       - 'apps/pos-android/**'
   workflow_dispatch:
 
+concurrency:
+  group: android-1034-auto-print-qa-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
