@@ -1,4 +1,5 @@
 "use client";
+import {OpticalStockBarcode} from "@/components/pos/optical-stock-barcode";
 import {downloadOpticalXlsx} from "@/lib/optical/optical-xlsx";
 
 import {useEffect,useMemo,useState} from "react";
@@ -401,8 +402,12 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
           </tr></thead>
           <tbody>{subset.map(row=><tr key={row.id} className={"border-t border-slate-100 hover:bg-slate-50 "+(row.is_active?"":"bg-amber-50/60")}>
             <td className="px-3 py-3">
-              <button type="button" className="whitespace-nowrap rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs font-bold text-emerald-800"
-                onClick={()=>show("sku",row)}>{T("ดูรหัส")}</button>
+              <button type="button" className="rounded-lg border border-emerald-200 bg-white p-2 text-xs font-bold text-emerald-800"
+                onClick={()=>show("sku",row)}>
+                <OpticalStockBarcode sku={row.sku}/>
+                <span className="block max-w-40 break-all text-slate-900">{row.sku??"—"}</span>
+                <span className="mt-1 block">{T("ดูรหัส")}</span>
+              </button>
             </td>
             <td className="px-3 py-3">
               <button type="button" title={T("ดูหรืออัปโหลดรูปสินค้า")} className="rounded-lg border border-slate-200 p-1"
@@ -594,6 +599,7 @@ export function OpticalStockWorkspace({rows,branch,branchId,branches,manageBranc
             products={[{id:selected.id,sku:selected.sku??"",name:selected.name,category:selected.category??"Optical"}]}/>:null}
           {modal==="sku"?<div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5">
             <p className="text-sm text-slate-600">{selected?.name}</p>
+            <div className="mt-3"><OpticalStockBarcode sku={selected?.sku} large/></div>
             <code className="mt-3 block break-all text-lg font-bold text-slate-900">{selected?.sku??"—"}</code>
             <button type="button" className="mt-4 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-bold text-white"
               onClick={()=>void navigator.clipboard?.writeText(selected?.sku??"")}>{T("คัดลอกรหัส")}</button>
