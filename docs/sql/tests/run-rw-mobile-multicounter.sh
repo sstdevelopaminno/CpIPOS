@@ -66,7 +66,7 @@ check "select quantity_on_hand=6 and avg_unit_cost=2 from public.ingredients whe
 check "select count(*)=2 from public.rw_checkout_quotes q join public.payments pay on pay.order_id=q.order_id where q.request_id in ('$r1','$r2') and pay.amount=18.40 and pay.status='paid'"
 check "select count(*)=2 from public.stock_movements m join public.rw_checkout_quotes q on q.order_id=m.ref_id where q.request_id in ('$r1','$r2') and m.quantity_delta=-2 and m.movement_type='sale_deduction'"
 # A receipt cannot be closed before pending payment acknowledgement.
-if "${PSQL[@]}" -c "select app.rw_mobile_atomic_close_rehearsal($a1,11840)" >"$tmp/denied" 2>&1;then exit 1;fi
+if "${PSQL[@]}" -c "select public.rw_mobile_atomic_close_v1($a1,11840)" >"$tmp/denied" 2>&1;then exit 1;fi
 grep -q RW_MOBILE_SHIFT_PENDING_INTENT "$tmp/denied"
 ack "$a1" "$r1"
 ack "$a2" "$r2"
@@ -78,9 +78,9 @@ check "select quantity_on_hand=3 and avg_unit_cost=2 from public.ingredients whe
 check "select count(*)=1 from public.orders o join public.payments pay on pay.order_id=o.id where o.request_id='mobile-race-main' and o.status='completed' and pay.amount=9.30"
 ack "$a2" "$r3"
 # A cash discrepancy cannot mutate shift/session. Correct close wins against registration.
-if "${PSQL[@]}" -c "select app.rw_mobile_atomic_close_rehearsal($a1,11839)" >"$tmp/denied" 2>&1;then exit 1;fi
+if "${PSQL[@]}" -c "select public.rw_mobile_atomic_close_v1($a1,11839)" >"$tmp/denied" 2>&1;then exit 1;fi
 grep -q RW_MOBILE_CLOSE_CASH_MISMATCH "$tmp/denied"
-race "select app.rw_mobile_atomic_close_rehearsal($a1,11840);" "$(reg "$a1" "$r4")" RW_RECONCILE_SCOPE_DENIED
+race "select public.rw_mobile_atomic_close_v1($a1,11840);" "$(reg "$a1" "$r4")" RW_RECONCILE_SCOPE_DENIED
 check "select count(*)=1 from public.shifts where id='$h1' and status='closed' and actual_cash=118.40 and closing_cash=118.40"
 check "select shift_id is null from public.pos_sessions where id='00000000-0000-0000-0000-000000000b12'"
 check "select count(*)=1 from app.rw_mobile_close_receipt_rehearsal where shift_id='$h1' and evidence @> '{\"saleCount\":1,\"cashSalesMinor\":1840}'"
@@ -89,4 +89,5 @@ check "select status='open' from public.shifts where id='$h2'"
 check "select app.rw_mobile_shift_reconcile_rehearsal($a2,13680) @> '{\"saleCount\":2,\"cashMatches\":true}'"
 check "select status='open' from public.shifts where id='00000000-0000-0000-0000-000000000991'"
 check "select not has_function_privilege('service_role','app.rw_mobile_atomic_close_rehearsal(uuid,uuid,uuid,uuid,bigint)','execute')"
+check "select not has_function_privilege('service_role','public.rw_mobile_atomic_close_v1(uuid,uuid,uuid,uuid,bigint)','execute')"
 echo 'RW MOBILE TWO DEVICES / MAIN COUNTER / ATOMIC CLOSE VS NEW INTENT PASSED (DISPOSABLE CLONE)'

@@ -7,6 +7,7 @@ export function mobileCounterDeploymentAction(path: string, method: string): "al
   if (path === "/api/mobile-counter/login" && (method === "GET" || method === "POST")) return "allow";
   if (path === "/api/mobile-counter/products" && method === "GET") return "allow";
   if (path === "/api/mobile-counter/quote" && method === "POST") return "allow";
+  if (path === "/api/mobile-counter/transactions" && method === "POST") return "allow";
   if (path === "/api/mobile-counter/session" && method === "GET") return "allow";
   if (path === "/api/mobile-counter/shifts/open" && method === "POST") return "allow";
   if (path === "/api/mobile-counter/shifts/close" && method === "POST") return "allow";

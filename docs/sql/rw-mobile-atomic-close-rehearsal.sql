@@ -49,3 +49,8 @@ begin
  return v||jsonb_build_object('readOnly',false,'closed',true,'closedAt',stamp);
 end $close$;
 revoke all on function app.rw_mobile_atomic_close_rehearsal(uuid,uuid,uuid,uuid,bigint) from public,anon,authenticated,service_role;
+create function public.rw_mobile_atomic_close_v1(p_tenant uuid,p_branch uuid,p_actor uuid,p_session uuid,p_actual_minor bigint)
+returns jsonb language sql volatile security invoker set search_path=pg_catalog,public,app as $$
+ select app.rw_mobile_atomic_close_rehearsal(p_tenant,p_branch,p_actor,p_session,p_actual_minor);
+$$;
+revoke all on function public.rw_mobile_atomic_close_v1(uuid,uuid,uuid,uuid,bigint) from public,anon,authenticated,service_role;
