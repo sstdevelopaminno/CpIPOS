@@ -102,6 +102,17 @@ describe("legacy verified Bluetooth profile edit", () => {
     expect(mocks.sync).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { target_runtime: "windows_native" },
+    { assigned_agent_ids: ["another-agent"] },
+    { windows_device_code: "ANOTHER-POS" },
+  ])("rejects client-supplied routing metadata: %j", async metadata => {
+    const response = await PATCH(request({ metadata }));
+    expect(response.status).toBe(403);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  });
+
   it("still refuses retargeting the legacy verified printer", async () => {
     const response = await PATCH(request({ device_fingerprint: "bluetooth:mac:11:22:33:44:55:66" }));
     expect(response.status).toBe(409);

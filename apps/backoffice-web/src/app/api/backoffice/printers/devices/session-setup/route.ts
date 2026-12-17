@@ -442,6 +442,9 @@ export async function POST(req: Request) {
     if (mode !== "bluetooth" || clean(body.runtime_device_code) !== auth.posDeviceCode) {
       return fail("print_setup_pilot_target_invalid", "เลือก Bluetooth ของเครื่อง POS ทดสอบนี้เท่านั้น", 403);
     }
+    if (Object.keys(asRecord(body.metadata)).length) {
+      return fail("print_setup_pilot_metadata_not_allowed", "ไม่อนุญาตให้ส่งข้อมูลกำหนดเส้นทางเครื่องพิมพ์เอง", 403);
+    }
     await validatePrinterPurposes(auth.tenantId!, assignments);
     await validateKitchenZones(auth.tenantId!, auth.branchId!, assignments);
     // Local discovery is an explicit manager/owner/kitchen selection, never MDM enrollment.
@@ -465,7 +468,7 @@ export async function POST(req: Request) {
     }
     const bodyWithFingerprint: Payload = { ...body, device_fingerprint: target.fingerprint };
     const metadata = await resolvePrinterProfileMetadata(auth, bodyWithFingerprint, mode, purposes, assignments);
-    const profile = await createPrinterProfile(auth, { printer_name: name, printer_role: roleFor(purposes), connection_type: connectionTypeFor(mode), ip_address: mode === "lan" ? clean(body.ip_address) : null, port: mode === "lan" ? Number(body.port || 9100) : null, paper_width_mm: paper, enabled: body.enabled ?? true, metadata });
+    const profile = await createPrinterProfile(auth, { printer_name: name, printer_role: roleFor(purposes), connection_type: connectionTypeFor(mode), ip_address: null, port: null, paper_width_mm: paper, enabled: body.enabled ?? true, metadata });
     try {
       if (target.discoveredDeviceId) {
         await claimDiscoveredDevice(auth.tenantId!, auth.branchId!, target.fingerprint, profile.id);
@@ -517,6 +520,9 @@ export async function PATCH(req: Request) {
     if (mode !== "bluetooth" || clean(body.runtime_device_code) !== auth.posDeviceCode) {
       return fail("print_setup_pilot_target_invalid", "เลือก Bluetooth ของเครื่อง POS ทดสอบนี้เท่านั้น", 403);
     }
+    if (Object.keys(asRecord(body.metadata)).length) {
+      return fail("print_setup_pilot_metadata_not_allowed", "ไม่อนุญาตให้ส่งข้อมูลกำหนดเส้นทางเครื่องพิมพ์เอง", 403);
+    }
     await validatePrinterPurposes(auth.tenantId!, assignments);
     await validateKitchenZones(auth.tenantId!, auth.branchId!, assignments);
     // Editing an already bound Windows printer must not erase its native
@@ -544,26 +550,6 @@ export async function PATCH(req: Request) {
         existingCodes.some(code => code !== auth.posDeviceCode)) {
       return fail("print_setup_pilot_target_invalid", "ไม่อนุญาตให้เปลี่ยนเส้นทางเครื่องพิมพ์เดิม", 403);
     }
-    const previouslyWindowsBound = existingMetadata.target_runtime === "windows_native";
-    const proposedOffset=body.metadata?.windows_receipt_offset_mm;
-    if(proposedOffset!==undefined &&
-      (!previouslyWindowsBound || typeof proposedOffset!=="number" ||
-        !Number.isFinite(proposedOffset) || proposedOffset < -6 || proposedOffset > 6 ||
-        !Number.isInteger(proposedOffset*2))) {
-      return fail("windows_printer_offset_invalid",
-        "ระยะปรับตำแหน่งพิมพ์ Windows ต้องอยู่ระหว่าง -6 ถึง +6 มม. ทีละ 0.5 มม.",422);
-    }
-    const proposedWidth=body.metadata?.windows_receipt_printable_mm;
-    if(proposedWidth!==undefined &&
-       (!previouslyWindowsBound || paper!==80 ||
-        typeof proposedWidth!=="number" || !Number.isInteger(proposedWidth) ||
-        proposedWidth<56 || proposedWidth>70)) {
-      return fail("windows_printer_printable_width_invalid",
-        "พื้นที่พิมพ์บนกระดาษ 80 มม. ต้องอยู่ระหว่าง 56 ถึง 70 มม.",422);
-    }
-    if (previouslyWindowsBound && mode !== "usb") {
-      return fail("windows_printer_transport_change_requires_new_profile", "โปรไฟล์ Windows ผูกกับเครื่อง POS แล้ว กรุณาเพิ่มโปรไฟล์ใหม่หากต้องการเปลี่ยนเป็น Bluetooth/LAN", 409);
-    }
     const priorBondedAddress = exactBondedBluetoothAddress(existingMetadata.device_fingerprint);
     if (priorBondedAddress && (mode !== "bluetooth" ||
         (body.device_fingerprint && exactBondedBluetoothAddress(body.device_fingerprint) !== priorBondedAddress))) {
@@ -576,18 +562,15 @@ export async function PATCH(req: Request) {
         (body.device_fingerprint && clean(body.device_fingerprint)?.toLowerCase() !== existingFingerprint?.toLowerCase()))) {
       return fail("bluetooth_printer_target_change_requires_new_profile", "เครื่อง Bluetooth ผูกกับอุปกรณ์จริงแล้ว กรุณาเพิ่มโปรไฟล์ใหม่หากต้องการเปลี่ยนเครื่อง", 409);
     }
-    const metadataInput: Payload = previouslyWindowsBound
-      ? { ...body, metadata: { ...existingMetadata, ...asRecord(body.metadata), target_runtime: "windows_native" } }
-      : priorBondedAddress || (previousBluetooth && storedBluetoothAddress)
+    const metadataInput: Payload = priorBondedAddress || (previousBluetooth && storedBluetoothAddress)
         ? { ...body, device_fingerprint: existingFingerprint ?? body.device_fingerprint, metadata: {
             ...(priorBondedAddress ? existingMetadata : legacyBluetoothPrintOptions(existingMetadata)),
-            ...asRecord(body.metadata),
             bluetooth_address: priorBondedAddress ?? storedBluetoothAddress,
             bluetooth_name: clean(existingMetadata.bluetooth_name)
           } }
         : body;
     const metadata = await resolvePrinterProfileMetadata(auth, metadataInput, mode, purposes, assignments);
-    const profile = await updatePrinterProfile(auth, printerId, { printer_name: name, printer_role: roleFor(purposes), connection_type: connectionTypeFor(mode), ip_address: mode === "lan" ? clean(body.ip_address) : null, port: mode === "lan" ? Number(body.port || 9100) : null, paper_width_mm: paper, enabled: body.enabled ?? true, metadata });
+    const profile = await updatePrinterProfile(auth, printerId, { printer_name: name, printer_role: roleFor(purposes), connection_type: connectionTypeFor(mode), ip_address: null, port: null, paper_width_mm: paper, enabled: body.enabled ?? true, metadata });
     const device = await syncPrinterDevice(auth, { printerProfileId: profile.id, displayName: name, brand: clean(body.brand), model: clean(body.model), connectionMode: mode, paperWidthMm: paper, purposes, assignments, deviceFingerprint: buildFingerprint(metadataInput, mode), runtimeDeviceCode: clean(body.runtime_device_code), capabilities: (metadata.capabilities ?? {}) as Record<string, unknown>, metadata: { source: "printer_settings_v3" }, eventType: "updated" });
     return ok({ profile, device });
   } catch (error) {
