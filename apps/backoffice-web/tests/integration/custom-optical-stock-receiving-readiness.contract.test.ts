@@ -5,11 +5,14 @@ const view=readFileSync(resolve(process.cwd(),"src/components/pos/optical-stock-
 const db=readFileSync(resolve(process.cwd(),"src/app/preview/pos/stock/custom/page.tsx"),"utf8");
 const locale=readFileSync(resolve(process.cwd(),"src/lib/optical-stock-i18n.ts"),"utf8");
 describe("CUSTOM Optical inventory presentation",()=>{
-it("aligns the responsive action group with the back button instead of wrapping below it",()=>{
+it("groups responsive actions below a compact branch and back-button toolbar",()=>{
 expect(view).toContain('data-testid="optical-inventory-toolbar"');
-expect(view).toContain("lg:grid-cols-[auto_minmax(0,1fr)]");
+expect(view).toContain("flex flex-wrap items-center justify-between");
 expect(view).toContain('data-testid="optical-inventory-actions"');
-expect(view).toContain("flex w-full min-w-0 flex-wrap items-center justify-start gap-3 lg:justify-end");
+expect(view).toContain("grid grid-cols-1 divide-y divide-slate-100 sm:grid-cols-2");
+expect(view).toContain("xl:grid-cols-3");
+for(const group of ["จัดการสินค้า","จัดการสต๊อก","รายงาน"])expect(view).toContain(group);
+expect(view).toContain("/api/pos/optical/stock/export?branch_id=");
 expect(view).toContain("flex min-w-0 items-center gap-2");
 expect(view).toContain('aria-label={T("เลือกสาขาสต๊อก")}');
 });
