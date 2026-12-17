@@ -37,13 +37,14 @@ jobs:
       PGPORT: 5432
       PGDATABASE: rw_mobile_schema_source
       PGPASSWORD: synthetic-only
-      RW_SCHEMA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Restore production-derived catalog subset, clone schema-only, apply A1/A2 and roll back
+        env:
+          RW_SCHEMA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         shell: bash
         run: |
           set -euo pipefail
