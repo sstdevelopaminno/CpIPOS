@@ -40,7 +40,7 @@ class PosPrintAgent(
     private var idleBackoffIndex = 0
     @Volatile private var bootstrapRetryAfterElapsedMs: Long = 0L
     // Only the controlled QA build opts into the new session-bound bootstrap contract.
-    private val sessionBootstrapPilot = BuildConfig.VERSION_NAME == "1.0.34"
+    private val sessionBootstrapPilot = BuildConfig.VERSION_NAME == "1.0.34" || BuildConfig.VERSION_NAME == "1.0.35"
     private data class BootstrapSession(val cookie: String, val fingerprint: String)
     private var observedSessionFingerprint: String? = null
 
