@@ -1,5 +1,6 @@
 import type { AuthContext } from "@/lib/auth-context";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { exactBondedBluetoothAddress } from "@/lib/printing/optical-runtime-printer-binding";
 
 type JsonRecord = Record<string, unknown>;
 export type PrinterPurpose = "receipt" | "kitchen" | "drink" | "bar" | "reprint" | "shift_report" | "payment_slip" | "cash_drawer" | "work_order";
@@ -171,8 +172,14 @@ export async function getPrinterSettingsRegistry(auth: AuthContext) {
       !Array.isArray(profile.metadata) ? profile.metadata as Record<string,unknown> : {};
     const offset = Number(profileMetadata.windows_receipt_offset_mm);
     const rawPrintable = Number(profileMetadata.windows_receipt_printable_mm);
+    const storedBluetoothMac = device.connection_mode === "bluetooth" ?
+      exactBondedBluetoothAddress(profileMetadata.device_fingerprint) ??
+      exactBondedBluetoothAddress(`bluetooth:mac:${clean(profileMetadata.bluetooth_address) ?? clean(profileMetadata.bluetooth_mac) ?? ""}`) : null;
+    // Expose only a normalized identity in the current authorized branch, not profile metadata.
+    const bluetoothProfileFingerprint = storedBluetoothMac ? `bluetooth:mac:${storedBluetoothMac.toLowerCase()}` : null;
     return [{
       ...device,
+      bluetooth_profile_fingerprint: bluetoothProfileFingerprint,
       windows_native_printer: profileMetadata.target_runtime === "windows_native",
       windows_receipt_offset_mm: Number.isFinite(offset) ? Math.max(-6,Math.min(6,offset)) : 0,
       windows_receipt_printable_mm: device.paper_width_mm===80 &&

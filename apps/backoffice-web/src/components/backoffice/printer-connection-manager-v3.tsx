@@ -31,6 +31,7 @@ type Device = {
   ip_address: string | null;
   port: number | null;
   profile_enabled: boolean;
+  bluetooth_profile_fingerprint?: string | null;
   windows_native_printer?: boolean;
   windows_receipt_offset_mm?: number;
   windows_receipt_printable_mm?: number;
@@ -63,6 +64,10 @@ type Envelope<T> = { data?: T; error?: { code?: string; message?: string } };
 const printerExtraText:Record<string,{lo:string;en:string}>={"เชื่อมต่อผ่านเครือข่ายร้าน":{"lo":"ເຊື່ອມຕໍ່ຜ່ານເຄືອຂ່າຍຮ້ານ","en":"Connect via store network"},"เหมาะกับครัวและเครื่องพิมพ์ประจำจุด":{"lo":"ເໝາະກັບເຮືອນຄົວ ແລະເຄື່ອງພິມປະຈຳຈຸດ","en":"For kitchen and fixed-location printers"},"ต่อสายตรงกับเครื่อง POS":{"lo":"ເຊື່ອມສາຍໂດຍກົງກັບ POS","en":"Directly connected to POS"},"Modern Runtime ตรวจพบอัตโนมัติเมื่ออุปกรณ์ยืนยันตัวตนได้":{"lo":"Modern Runtime ກວດພົບເມື່ອອຸປະກອນຢືນຢັນແລ້ວ","en":"Detected automatically by Modern Runtime after verification"},"เชื่อมต่อไร้สายใกล้เครื่อง":{"lo":"ເຊື່ອມຕໍ່ໄຮ້ສາຍໃກ້ເຄື່ອງ","en":"Wireless nearby connection"},"Modern Runtime แสดงอุปกรณ์ printer ที่จับคู่ไว้โดยใช้ physical fingerprint":{"lo":"Modern Runtime ສະແດງເຄື່ອງພິມທີ່ຈັບຄູ່ແລ້ວ","en":"Modern Runtime lists paired printers"},"Modern Runtime ตรวจพบเครื่องพิมพ์อัตโนมัติ; ลูกค้าเป็นผู้กำหนดเส้นทางพิมพ์ตาม สาขา → เครื่อง POS → หน้าที่/โซนครัว":{"lo":"Modern Runtime ກວດພົບເຄື່ອງພິມອັດຕະໂນມັດ; ກຳນົດເສັ້ນທາງພິມຕາມ ສາຂາ → POS → ເຮືອນຄົວ","en":"Modern Runtime discovers printers; assign print routes by branch, POS device, and purpose"},"✣ ค้นหาอุปกรณ์ที่ระบบรองรับ":{"lo":"✣ ຄົ້ນຫາອຸປະກອນ","en":"Find supported devices"},"Modern Android 1.0.17+ ส่ง USB/Bluetooth inventory เข้าระบบอัตโนมัติและรายการด้านล่างรีเฟรชทุก 15 วินาที; ปุ่มนี้ใช้ตรวจ Runtime/โปรไฟล์เพิ่มเติม ส่วน LAN ยังคงกรอก IP/Port เอง":{"lo":"Modern Android ກວດພົບ USB/Bluetooth ທຸກ 15 ວິນາທີ; ສຳລັບ LAN ໃຫ້ປ້ອນ IP/Port ເອງ","en":"Modern Android discovers USB/Bluetooth devices automatically every 15 seconds; enter LAN IP/port manually"},"เครื่องที่ Modern Runtime ตรวจพบอัตโนมัติจะแสดงใน “รายการเครื่องพิมพ์” ด้านล่าง ส่วนปุ่มค้นหาใช้ดู Runtime/Agent/โปรไฟล์ที่ระบบรู้จักเพิ่มเติม":{"lo":"ເຄື່ອງພິມທີ່ກວດພົບຈະສະແດງໃນລາຍການຂ້າງລຸ່ມ; ປຸ່ມຄົ້ນຫາໃຊ້ຄົ້ນຫາ Runtime/Agent ເພີ່ມ","en":"Auto-detected printers appear below; search checks additional Runtime/Agent devices"},"การตั้งค่านี้มีผลเฉพาะสาขาปัจจุบัน เครื่อง POS และเครื่องพิมพ์ของสาขาอื่นไม่ถูกแก้ไข":{"lo":"ການຕັ້ງຄ່າມີຜົນສະເພາະສາຂານີ້ ບໍ່ປ່ຽນເຄື່ອງພິມສາຂາອື່ນ","en":"Changes apply only to the selected branch"},"ระบบล็อก physical fingerprint ของเครื่องนี้ไว้แล้ว การเลือกด้านล่างเป็นการตั้ง routing เท่านั้นและไม่เปลี่ยนเครื่องพิมพ์ตัวอื่น":{"lo":"ລັອກ physical fingerprint ແລ້ວ; ປ່ຽນພຽງການກຳນົດເສັ້ນທາງພິມ","en":"Device fingerprint is locked; only print routing changes"},"เครื่อง Modern ที่ตรวจพบจะขึ้น Online ก่อนโดยยังไม่มี routing; ลูกค้าเป็นผู้เลือกเส้นทางพิมพ์เอง":{"lo":"ເຄື່ອງ Modern ທີ່ພົບຈະອອນລາຍກ່ອນ; ໃຫ້ກຳນົດເສັ້ນທາງພິມຕາມຕ້ອງການ","en":"Discovered printers appear online before a route is assigned"},"ยังไม่มีประวัติการเชื่อมต่อ":{"lo":"ຍັງບໍ່ມີປະຫວັດການເຊື່ອມຕໍ່","en":"No connection history yet"},"เช่น เคาน์เตอร์ 1, ครัวร้อน":{"lo":"ຕົວຢ່າງ: ເຄົາເຕີ 1, ເຮືອນຄົວ","en":"e.g. Counter 1, Hot kitchen"},"เช่น Epson, Xprinter":{"lo":"ຕົວຢ່າງ: Epson, Xprinter","en":"e.g. Epson, Xprinter"},"เช่น TM-T82, XP-58":{"lo":"ຕົວຢ່າງ: TM-T82, XP-58","en":"e.g. TM-T82, XP-58"},"เก็บทั้งการตรวจพบอัตโนมัติ การเชื่อมต่อ/ยกเลิก และการทดสอบ โดยการยกเลิกของลูกค้าจะไม่ถูก auto-discovery เปิดกลับเอง":{"lo":"ເກັບປະຫວັດການພົບ ເຊື່ອມຕໍ່ ຕັດການເຊື່ອມຕໍ່ ແລະທົດສອບ; ບໍ່ກັບມາເຊື່ອມເອງ","en":"Connection, disconnect and test history are preserved; explicitly disconnected printers won't auto-reconnect"}};
 const printerText:Record<string,{lo:string;en:string}>={"ตั้งค่าเครื่องพิมพ์":{"lo":"ຕັ້ງຄ່າເຄື່ອງພິມ","en":"Printer settings"},"สาขา":{"lo":"ສາຂາ","en":"Branch"},"สาขาปัจจุบัน":{"lo":"ສາຂາປັດຈຸບັນ","en":"Current branch"},"รีเฟรช":{"lo":"ໂຫຼດໃໝ່","en":"Refresh"},"คำสั่งพิมพ์ / วัตถุประสงค์":{"lo":"ວຽກພິມ / ຈຸດປະສົງ","en":"Printing purpose"},"ทั้งหมด":{"lo":"ທັງໝົດ","en":"All"},"ใบเสร็จหน้าขาย":{"lo":"ໃບຮັບເງິນໜ້າຂາຍ","en":"Sales receipt"},"ครัว":{"lo":"ເຮືອນຄົວ","en":"Kitchen"},"เครื่องดื่ม":{"lo":"ເຄື່ອງດື່ມ","en":"Drinks"},"บาร์":{"lo":"ບາ","en":"Bar"},"ใบเสร็จย้อนหลัง":{"lo":"ໃບຮັບເງິນຍ້ອນຫຼັງ","en":"Receipt reprint"},"ปิดกะ / รายงานกะ":{"lo":"ປິດກະ / ລາຍງານກະ","en":"Shift report"},"สลิปชำระเงิน":{"lo":"ສະລິບຊຳລະເງິນ","en":"Payment slip"},"ลิ้นชักเงินสด":{"lo":"ລິ້ນຊັກເງິນສົດ","en":"Cash drawer"},"ชื่อเครื่องพิมพ์":{"lo":"ຊື່ເຄື່ອງພິມ","en":"Printer name"},"ยี่ห้อ":{"lo":"ຍີ່ຫໍ້","en":"Brand"},"รุ่น":{"lo":"ຮຸ່ນ","en":"Model"},"รูปแบบเชื่อมต่อ":{"lo":"ຮູບແບບເຊື່ອມຕໍ່","en":"Connection mode"},"ขนาดกระดาษ":{"lo":"ຂະໜາດເຈ້ຍ","en":"Paper size"},"รหัสเครื่อง POS / Runtime":{"lo":"ລະຫັດເຄື່ອງ POS / Runtime","en":"POS / Runtime code"},"IP เครื่องพิมพ์":{"lo":"IP ເຄື່ອງພິມ","en":"Printer IP"},"ล้างค่า":{"lo":"ລ້າງຄ່າ","en":"Clear"},"เพิ่มเครื่องพิมพ์":{"lo":"ເພີ່ມເຄື່ອງພິມ","en":"Add printer"},"รายการเครื่องพิมพ์":{"lo":"ລາຍການເຄື່ອງພິມ","en":"Printers"},"สถานะ":{"lo":"ສະຖານະ","en":"Status"},"ชื่อเครื่อง":{"lo":"ຊື່ເຄື່ອງ","en":"Device name"},"รุ่น / ยี่ห้อ":{"lo":"ຮຸ່ນ / ຍີ່ຫໍ້","en":"Model / Brand"},"โหมด / POS":{"lo":"ໂໝດ / POS","en":"Mode / POS"},"โซน / หน้าที่":{"lo":"ໂຊນ / ໜ້າທີ່","en":"Zone / Purpose"},"กระดาษ":{"lo":"ເຈ້ຍ","en":"Paper"},"ออนไลน์ล่าสุด":{"lo":"ອອນລາຍຫຼ້າສຸດ","en":"Last online"},"การทำงาน":{"lo":"ການເຮັດວຽກ","en":"Operations"},"จัดการ":{"lo":"ຈັດການ","en":"Actions"},"พิมพ์ทดสอบ":{"lo":"ທົດສອບພິມ","en":"Test print"},"เปิดลิ้นชักทดสอบ":{"lo":"ທົດສອບລິ້ນຊັກ","en":"Test cash drawer"},"แก้ไข":{"lo":"ແກ້ໄຂ","en":"Edit"},"ตั้งค่าเส้นทางพิมพ์":{"lo":"ຕັ້ງຄ່າເສັ້ນທາງພິມ","en":"Configure print route"},"ตั้งค่าเส้นทาง":{"lo":"ຕັ້ງຄ່າເສັ້ນທາງ","en":"Configure route"},"ยกเลิกเชื่อมต่อ":{"lo":"ຕັດການເຊື່ອມຕໍ່","en":"Disconnect"},"ลบ":{"lo":"ລຶບ","en":"Delete"},"บันทึกการเปลี่ยนแปลง":{"lo":"ບັນທຶກການປ່ຽນແປງ","en":"Save changes"},"บันทึกเส้นทางพิมพ์":{"lo":"ບັນທຶກເສັ້ນທາງພິມ","en":"Save print route"},"เชื่อมต่อและบันทึก":{"lo":"ເຊື່ອມຕໍ່ ແລະບັນທຶກ","en":"Connect and save"},"กำลังบันทึก...":{"lo":"ກຳລັງບັນທຶກ...","en":"Saving..."},"กำลังค้นหา...":{"lo":"ກຳລັງຄົ້ນຫາ...","en":"Searching..."},"⌕ ค้นหาอุปกรณ์":{"lo":"⌕ ຄົ້ນຫາອຸປະກອນ","en":"⌕ Find devices"},"เชื่อมต่อใหม่":{"lo":"ເຊື່ອມຕໍ່ໃໝ່","en":"Reconnect"},"กำลังเชื่อมต่อ...":{"lo":"ກຳລັງເຊື່ອມຕໍ່...","en":"Connecting..."},"บันทึกไว้แล้ว":{"lo":"ບັນທຶກແລ້ວ","en":"Saved"},"ใช้เครื่องนี้":{"lo":"ໃຊ້ເຄື່ອງນີ້","en":"Use this printer"},"ยกเลิก":{"lo":"ຍົກເລີກ","en":"Cancel"},"ออนไลน์":{"lo":"ອອນລາຍ","en":"Online"},"ออฟไลน์":{"lo":"ອອຟລາຍ","en":"Offline"},"กำลังตรวจสอบ":{"lo":"ກຳລັງກວດສອບ","en":"Checking"},"กำลังเชื่อมต่อ":{"lo":"ກຳລັງເຊື່ອມຕໍ່","en":"Connecting"},"ต้องตรวจสอบ":{"lo":"ຕ້ອງກວດສອບ","en":"Needs checking"},"ปิดใช้งาน":{"lo":"ປິດໃຊ້ງານ","en":"Disabled"},"ยกเลิกการเชื่อมต่อ":{"lo":"ຕັດການເຊື່ອມຕໍ່","en":"Disconnected"},"ทั่วไป":{"lo":"ທົ່ວໄປ","en":"Generic"},"ไม่ระบุรุ่น":{"lo":"ບໍ່ລະບຸຮຸ່ນ","en":"Model unspecified"},"ทั้งสาขา":{"lo":"ທັງສາຂາ","en":"Entire branch"},"พร้อมเข้าคิวพิมพ์":{"lo":"ພ້ອມເຂົ້າຄິວພິມ","en":"Ready for print queue"},"รอลูกค้ากำหนดเส้นทาง":{"lo":"ລໍຖ້າກຳນົດເສັ້ນທາງ","en":"Awaiting print routing"},"ยังไม่มีเครื่องพิมพ์ในตัวกรองนี้":{"lo":"ບໍ່ມີເຄື່ອງພິມຕາມຕົວກອງ","en":"No printers match these filters"},"ประวัติเครื่องที่เคยเชื่อมต่อ":{"lo":"ປະຫວັດເຄື່ອງພິມທີ່ເຄີຍເຊື່ອມຕໍ່","en":"Connection history"},"เชื่อมต่อ":{"lo":"ເຊື່ອມຕໍ່","en":"Connected"},"ตรวจพบอัตโนมัติ":{"lo":"ກວດພົບອັດຕະໂນມັດ","en":"Auto discovered"},"บันทึกไม่สำเร็จ":{"lo":"ບັນທຶກບໍ່ສຳເລັດ","en":"Could not save"},"ดำเนินการไม่สำเร็จ":{"lo":"ດຳເນີນການບໍ່ສຳເລັດ","en":"Operation failed"}};
 const missingPrinterText:Record<string,{lo:string;en:string}>={
+ "ค้นหาและจับคู่ Bluetooth":{lo:"ຄົ້ນຫາແລະຈັບຄູ່ Bluetooth",en:"Find and pair Bluetooth"},
+ "แสดงเครื่องที่จับคู่แล้ว":{lo:"ສະແດງເຄື່ອງທີ່ຈັບຄູ່ແລ້ວ",en:"Show paired printers"},
+ "เลือกเครื่องพิมพ์ในหน้าบลูทูธของ Android เมื่อกลับมา CpiPOS จะแสดงเครื่องที่จับคู่แล้ว":{lo:"ເລືອກເຄື່ອງພິມໃນ Bluetooth ຂອງ Android ແລ້ວກັບມາ CpiPOS",en:"Select a printer in Android Bluetooth settings; CpiPOS refreshes paired printers when you return"},
+ "จับคู่แล้ว · บันทึกไว้แล้ว":{lo:"ຈັບຄູ່ແລ້ວ · ບັນທຶກແລ້ວ",en:"Paired · already saved"},
  "ค้นหาเครื่องพิมพ์":{lo:"ຄົ້ນຫາເຄື່ອງພິມ",en:"Find printers"},
  "จับคู่ Bluetooth ใหม่":{lo:"ຈັບຄູ່ Bluetooth ໃໝ່",en:"Pair Bluetooth device"},
  "เลือกประเภท แล้วค้นหาเครื่องที่เชื่อมต่ออยู่":{lo:"ເລືອກປະເພດ ແລະຄົ້ນຫາເຄື່ອງພິມ",en:"Select the connection type and find connected printers"},
@@ -258,6 +263,41 @@ const opticalLabels:Record<string,{en:string;lo:string}>={
  "ใบสั่งงาน":{en:"Work order",lo:"ໃບສັ່ງງານ"},
  "ใช้งานสำหรับโหมดร้านแว่นตา":{en:"Optical retail printer settings",lo:"ຕັ້ງຄ່າພິມຮ້ານແວ່ນຕາ"}
 };
+// Local read only: this does not start radio discovery, pair, write profiles or print jobs.
+// Android handles discovery and the PIN dialog through its own settings activity.
+export function readPairedBluetoothPrinters(localPosCode: string, branchId: string): Device[] {
+  const bridge = (window as unknown as { CpiposMdm?: { printerInventoryJson?: () => string; diagnosticsJson?: () => string } }).CpiposMdm;
+  try {
+    const inventory = typeof bridge?.printerInventoryJson === "function"
+      ? JSON.parse(bridge.printerInventoryJson())
+      : JSON.parse(bridge?.diagnosticsJson?.() ?? "{}")?.printer?.inventory;
+    const bluetooth = inventory?.bluetooth;
+    if (bluetooth?.enabled !== true || bluetooth?.connect_permission_granted !== true || !Array.isArray(bluetooth.bonded_devices)) return [];
+    const devices: Device[] = [];
+    for (const row of bluetooth.bonded_devices.slice(0, 50)) {
+      if (!row || row.printer_name_hint !== true || row.native_transport_candidate !== true ||
+          typeof row.address !== "string" || !/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(row.address)) continue;
+      const address = row.address.toLowerCase();
+      if (["00:00:00:00:00:00","02:00:00:00:00:00","ff:ff:ff:ff:ff:ff"].includes(address)) continue;
+      const fingerprint = `bluetooth:mac:${address}`;
+      if (row.physical_fingerprint !== fingerprint || devices.some((device) => device.device_fingerprint === fingerprint)) continue;
+      const name = typeof row.name === "string" && row.name.trim() ? row.name.trim().slice(0, 120) : "Bluetooth Printer";
+      const now = new Date().toISOString();
+      devices.push({ id: `local:${fingerprint}`, printer_profile_id:null, display_name:name, brand:null, model:null,
+        connection_mode:"bluetooth", paper_width_mm:/80/.test(name)?80:58, device_fingerprint:fingerprint,
+        runtime_device_code:localPosCode, status:"checking", capabilities:{}, last_seen_at:now,
+        disconnected_at:null, is_active:true, metadata:{local_bluetooth_discovery:true, local_branch_id:branchId}, created_at:now, updated_at:now,
+        printer_device_assignments:[], ip_address:null, port:null, profile_enabled:false });
+    }
+    return devices;
+  } catch { return []; }
+}
+
+export function isSameBluetoothProfile(reported: Device, local: Device) {
+  return reported.connection_mode === "bluetooth" && Boolean(reported.printer_profile_id && local.device_fingerprint) &&
+    (reported.device_fingerprint === local.device_fingerprint || reported.bluetooth_profile_fingerprint === local.device_fingerprint);
+}
+
 export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
   const tr=(value:string)=>lang==="th"?value:printerText[value]?.[lang]??printerExtraText[value]?.[lang]??missingPrinterText[value]?.[lang]??opticalLabels[value]?.[lang]??value;
   const [registry, setRegistry] = useState<Registry | null>(null);
@@ -270,6 +310,11 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
   const [discovering, setDiscovering] = useState(false);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [localBluetooth, setLocalBluetooth] = useState<Device[]>([]);
+  const [bluetoothPairingDeadline, setBluetoothPairingDeadline] = useState(0);
+  const [canOpenNativeBluetoothSettings, setCanOpenNativeBluetoothSettings] = useState(false);
+  const localPosCode = registry?.pos_device_code ?? null;
+  const localBranchId = registry?.branch?.id ?? null;
+  const nativeBluetoothPairing = mode === "bluetooth" && canOpenNativeBluetoothSettings && Boolean(localPosCode && localBranchId);
   const [isLocalBluetooth, setIsLocalBluetooth] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -313,6 +358,41 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
     };
   }, [load]);
 
+  useEffect(() => {
+    const bridge = (window as unknown as { CpiposMdm?: { openBluetoothSettings?: () => void } }).CpiposMdm;
+    setCanOpenNativeBluetoothSettings(typeof bridge?.openBluetoothSettings === "function");
+  }, []);
+
+  // Android Settings may pause the WebView. Re-read local bonded printers on
+  // return, and briefly while waiting for the user-initiated pairing to complete.
+  // This never starts scanning, calls the backend, or enables a disabled profile.
+  useEffect(() => {
+    if (activeSection !== "discovery" || mode !== "bluetooth" || !localPosCode || !localBranchId) {
+      setLocalBluetooth([]);
+      return;
+    }
+    const refresh = () => {
+      if (document.visibilityState !== "hidden") {
+        setLocalBluetooth(readPairedBluetoothPrinters(localPosCode, localBranchId));
+      }
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const intervalId = bluetoothPairingDeadline > Date.now() ? window.setInterval(() => {
+      if (Date.now() >= bluetoothPairingDeadline) {
+        window.clearInterval(intervalId);
+      } else {
+        refresh();
+      }
+    }, 2000) : undefined;
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      if (intervalId !== undefined) window.clearInterval(intervalId);
+    };
+  }, [activeSection, mode, localPosCode, localBranchId, bluetoothPairingDeadline]);
+
   const filtered = useMemo(() => (registry?.devices ?? []).filter((device) => {
     if (purposeFilter === "all") return true;
     return device.printer_device_assignments.some((assignment) => assignment.is_enabled && assignment.purpose === purposeFilter);
@@ -320,13 +400,19 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
   const reportedDevices = registry?.devices ?? [];
   // If the same local device has only an unverified registry observation, let the
   // operator explicitly select the bonded device. Never override another POS or a claimed profile.
-  const physicalCandidates = [...reportedDevices, ...localBluetooth.filter((device) => !reportedDevices.some((reported) =>
-    reported.device_fingerprint === device.device_fingerprint &&
-    (Boolean(reported.printer_profile_id) || reported.status === "online" || reported.runtime_device_code !== device.runtime_device_code)
+  const localScopedBluetooth = localBluetooth.filter((device) =>
+    localPosCode && localBranchId && device.runtime_device_code === localPosCode && device.metadata?.local_branch_id === localBranchId
+  );
+  const alreadySavedBluetooth = mode === "bluetooth" ? reportedDevices.filter((reported) =>
+    localScopedBluetooth.some((local) => isSameBluetoothProfile(reported, local))
+  ) : [];
+  const physicalCandidates = [...reportedDevices, ...localScopedBluetooth.filter((device) => !reportedDevices.some((reported) =>
+    isSameBluetoothProfile(reported, device) || (reported.device_fingerprint === device.device_fingerprint &&
+    (Boolean(reported.printer_profile_id) || reported.status === "online" || reported.runtime_device_code !== device.runtime_device_code))
   ))].filter((device) =>
     device.connection_mode === mode && !device.printer_profile_id &&
     device.is_active && (device.status === "online" || device.metadata?.local_bluetooth_discovery === true) && Boolean(device.device_fingerprint) &&
-    Boolean(device.runtime_device_code)
+    Boolean(device.runtime_device_code) && !alreadySavedBluetooth.some((saved) => isSameBluetoothProfile(saved, device))
   );
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pageItems = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -433,12 +519,17 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
 
   function pairBluetooth() {
     const bridge = (window as unknown as { CpiposMdm?: { openBluetoothSettings?: () => void } }).CpiposMdm;
-    if (typeof bridge?.openBluetoothSettings !== "function") {
+    if (typeof bridge?.openBluetoothSettings !== "function" || !localPosCode || !localBranchId) {
       setNotice(tr("เปิด Bluetooth และจับคู่เครื่องพิมพ์ใน Android ก่อน แล้วกลับมากดค้นหา"));
       return;
     }
-    setNotice(tr("เปิด Bluetooth และจับคู่เครื่องพิมพ์ใน Android ก่อน แล้วกลับมากดค้นหา"));
-    try { bridge.openBluetoothSettings(); } catch { /* The user can still open Android settings directly. */ }
+    setError(null);
+    setNotice(tr("เลือกเครื่องพิมพ์ในหน้าบลูทูธของ Android เมื่อกลับมา CpiPOS จะแสดงเครื่องที่จับคู่แล้ว"));
+    setBluetoothPairingDeadline(Date.now() + 120_000);
+    try { bridge.openBluetoothSettings(); } catch {
+      setBluetoothPairingDeadline(0);
+      setNotice(tr("เปิด Bluetooth และจับคู่เครื่องพิมพ์ใน Android ก่อน แล้วกลับมากดค้นหา"));
+    }
   }
 
   async function discover() {
@@ -447,36 +538,9 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
     setNotice(null);
     try {
       setLocalBluetooth([]);
-      // Read bonded printer inventory directly on this Android POS. MDM enrollment
-      // is not required for an authorized user to select a printer already paired locally.
-      const localPosCode = registry?.pos_device_code;
-      if (mode === "bluetooth" && localPosCode) {
-        const bridge = (window as unknown as { CpiposMdm?: { printerInventoryJson?: () => string; diagnosticsJson?: () => string } }).CpiposMdm;
-        try {
-          const inventory = typeof bridge?.printerInventoryJson === "function"
-            ? JSON.parse(bridge.printerInventoryJson())
-            : JSON.parse(bridge?.diagnosticsJson?.() ?? "{}")?.printer?.inventory;
-          const bluetooth = inventory?.bluetooth;
-          if (bluetooth?.enabled === true && bluetooth?.connect_permission_granted === true && Array.isArray(bluetooth.bonded_devices)) {
-            const devices: Device[] = [];
-            for (const row of bluetooth.bonded_devices.slice(0, 50)) {
-              if (!row || row.printer_name_hint !== true || row.native_transport_candidate !== true ||
-                  typeof row.address !== "string" || !/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(row.address)) continue;
-              const address = row.address.toLowerCase();
-              if (["00:00:00:00:00:00","02:00:00:00:00:00","ff:ff:ff:ff:ff:ff"].includes(address)) continue;
-              const fingerprint = `bluetooth:mac:${address}`;
-              if (row.physical_fingerprint !== fingerprint || devices.some((device) => device.device_fingerprint === fingerprint)) continue;
-              const name = typeof row.name === "string" && row.name.trim() ? row.name.trim().slice(0, 120) : "Bluetooth Printer";
-              const now = new Date().toISOString();
-              devices.push({ id: `local:${fingerprint}`, printer_profile_id:null, display_name:name, brand:null, model:null,
-                connection_mode:"bluetooth", paper_width_mm:/80/.test(name)?80:58, device_fingerprint:fingerprint,
-                runtime_device_code:localPosCode, status:"checking", capabilities:{}, last_seen_at:now,
-                disconnected_at:null, is_active:true, metadata:{local_bluetooth_discovery:true}, created_at:now, updated_at:now,
-                printer_device_assignments:[], ip_address:null, port:null, profile_enabled:false });
-            }
-            setLocalBluetooth(devices);
-          }
-        } catch { /* Local inventory unavailable; use the scoped server registry. */ }
+      // On Android this reads the current local bonded inventory. No extra scan or login.
+      if (mode === "bluetooth" && localPosCode && localBranchId) {
+        setLocalBluetooth(readPairedBluetoothPrinters(localPosCode, localBranchId));
       }
       // Request one native inventory refresh, not a background scanning loop.
       if (mode === "usb" || mode === "bluetooth") {
@@ -675,9 +739,19 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
             <option value="bluetooth">Bluetooth</option><option value="usb">USB</option><option value="lan">LAN</option>
           </select>
         </div>
-        <button className={styles.primary} onClick={() => void discover()} disabled={discovering}>{discovering ? tr("กำลังค้นหา...") : tr("⌕ ค้นหาอุปกรณ์")}</button>
+        <button className={styles.primary} onClick={() => nativeBluetoothPairing ? pairBluetooth() : void discover()} disabled={discovering}>{discovering ? tr("กำลังค้นหา...") : nativeBluetoothPairing ? tr("ค้นหาและจับคู่ Bluetooth") : tr("⌕ ค้นหาอุปกรณ์")}</button>
       </div>
-      {mode === "bluetooth" ? <button className={styles.secondary} onClick={pairBluetooth}>{tr("จับคู่ Bluetooth ใหม่")}</button> : null}
+      {nativeBluetoothPairing ? <button className={styles.secondary} onClick={() => void discover()} disabled={discovering}>{tr("แสดงเครื่องที่จับคู่แล้ว")}</button> : null}
+      {alreadySavedBluetooth.length ? <div className={styles.candidateGrid}>
+        {alreadySavedBluetooth.map((device) => <div className={styles.candidate} key={device.id}>
+          <div className={styles.candidateIcon}>▤</div>
+          <div className={styles.candidateInfo}>
+            <div className={styles.candidateName}>{device.display_name}</div>
+            <div className={styles.meta}>{tr("จับคู่แล้ว · บันทึกไว้แล้ว")} · {device.runtime_device_code ?? tr("ทั้งสาขา")}</div>
+          </div>
+          <button className={styles.secondary} onClick={() => setActiveSection("devices")}>{tr("รายการเครื่องพิมพ์")}</button>
+        </div>)}
+      </div> : null}
       {physicalCandidates.length ? <div className={styles.candidateGrid}>
         {physicalCandidates.map((device) => <div className={styles.candidate} key={device.id}>
           <div className={styles.candidateIcon}>▤</div>
@@ -687,7 +761,7 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
           </div>
           <button className={styles.secondary} onClick={() => edit(device)}>{tr("เลือกและตั้งค่า")}</button>
         </div>)}
-      </div> : <div className={styles.empty}>{tr("ยังไม่พบเครื่องพิมพ์ที่พร้อมตั้งค่า")} · {tr(mode === "bluetooth" ? "เปิด Bluetooth และจับคู่เครื่องพิมพ์ใน Android ก่อน แล้วกลับมากดค้นหา" : mode === "usb" ? "เสียบสาย USB และอนุญาตการเข้าถึงอุปกรณ์บนเครื่อง POS แล้วค้นหาอีกครั้ง" : "LAN: เพิ่มเครื่องด้วย IP/Port หากยังไม่พบอุปกรณ์")}</div>}
+      </div> : alreadySavedBluetooth.length ? null : <div className={styles.empty}>{tr("ยังไม่พบเครื่องพิมพ์ที่พร้อมตั้งค่า")} · {tr(mode === "bluetooth" ? nativeBluetoothPairing ? "เลือกเครื่องพิมพ์ในหน้าบลูทูธของ Android เมื่อกลับมา CpiPOS จะแสดงเครื่องที่จับคู่แล้ว" : "เปิด Bluetooth และจับคู่เครื่องพิมพ์ใน Android ก่อน แล้วกลับมากดค้นหา" : mode === "usb" ? "เสียบสาย USB และอนุญาตการเข้าถึงอุปกรณ์บนเครื่อง POS แล้วค้นหาอีกครั้ง" : "LAN: เพิ่มเครื่องด้วย IP/Port หากยังไม่พบอุปกรณ์")}</div>}
       {candidates.length ? <div className={styles.candidateGrid}>
         {candidates.map((item) => <div className={styles.candidate} key={item.id}>
           <div className={styles.candidateIcon}>▤</div>
