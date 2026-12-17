@@ -143,6 +143,27 @@ def psql(db, *args, input=None):
                            "-v", "ON_ERROR_STOP=1", *args], input=input, text=True,
                           check=True, stdout=subprocess.PIPE).stdout
 
+def restored_constraint(c):
+    # PostgreSQL reparses a nested AND condition into one flattened AND.
+    # Allow ONLY the three catalog expressions observed in this snapshot;
+    # preserve the operands and every other field exactly.
+    flatten = {
+        "rw_ap_payment_proposals_evidence_ref_check": ("evidence_ref", 8, 120),
+        "rw_supplier_invoices_evidence_ref_check": ("evidence_ref", 8, 120),
+        "rw_supplier_invoices_invoice_no_check": ("invoice_no", 1, 90),
+    }
+    if c["name"] not in flatten:
+        return c
+    col, low, high = flatten[c["name"]]
+    left = f"(length({col}) >= {low})"
+    right = f"(length({col}) <= {high})"
+    last = f"({col} = btrim({col}))"
+    nested = f"CHECK ((({left} AND {right}) AND {last}))"
+    flat = f"CHECK (({left} AND {right} AND {last}))"
+    assert c["definition"] == nested, c["name"]
+    return {**c, "definition": flat}
+
+
 def compare(s, db):
     observed = json.loads(psql(db, "-At", "-f", str(CATALOG)))
     assert observed["server_major"] == s["server_major"]
@@ -156,7 +177,7 @@ def compare(s, db):
                 raise RuntimeError(f"{db}: {t['name']} {key} differs")
         # Constraint names are unique per table; collation-specific catalog row
         # ordering is not a structural difference. Compare each definition exactly.
-        expected_constraints = {c["name"]: c for c in t["constraints"] if not c["outside_scope"]}
+        expected_constraints = {c["name"]: restored_constraint(c) for c in t["constraints"] if not c["outside_scope"]}
         actual_constraints = {c["name"]: c for c in a["constraints"]}
         if actual_constraints != expected_constraints:
             for name in sorted(set(actual_constraints) | set(expected_constraints)):
@@ -210,7 +231,7 @@ def main():
     compare(snapshot, CLONE)
     psql(CLONE, "-c", "comment on database " + CLONE + " is 'CPI_RW_DISPOSABLE_SCHEMA_ONLY'")
     subprocess.run(["bash", "scripts/rehearse-rw-canonical-dormant-local.sh"], cwd=ROOT, check=True,
-                   env={**os.environ, "RW_LOCAL_PGPORT": "5432"})
+                   env={**os.environ, "PGUSER": "postgres", "RW_LOCAL_PGPORT": "5432"})
     compare(snapshot, CLONE)
     print("A1/A2 SCOPED LIVE-CATALOG SCHEMA-ONLY RESTORE AND ROLLBACK PASS; FULL SCHEMA/POLICIES/EXTERNAL FKS NOT REHEARSED")
     print("RELEASE BLOCKED: 8 external FKs, 46 other triggers, 43 policies, nonunique indexes and out-of-scope schema were not restored.")
