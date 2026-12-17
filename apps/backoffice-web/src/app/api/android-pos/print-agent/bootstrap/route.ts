@@ -235,7 +235,7 @@ export async function POST(request: Request) {
       // active row during bootstrap therefore collided with the unique constraint and caused
       // a retrying Android runtime to generate a 500 storm.
       const stableAgentName = String(existing.agent_name ?? "").trim() || canonicalAgentName;
-      const { data, error } = await supabase
+      const agentUpdate = supabase
         .from("print_agents")
         .update({
           device_id: device.id,
@@ -249,10 +249,22 @@ export async function POST(request: Request) {
         })
         .eq("id", existing.id)
         .eq("tenant_id", device.tenant_id)
-        .eq("branch_id", device.branch_id)
-        .select("id,tenant_id,branch_id,device_id,device_code,agent_name,status,metadata")
-        .single<PrintAgentRow>();
+        .eq("branch_id", device.branch_id);
+      // A concurrent administrative revocation or device reassignment must
+      // win over a new session bootstrap. The pre-update read is not authority.
+      if (sessionBootstrap) {
+        agentUpdate.eq("status", "active").eq("device_code", device.device_code);
+        if (existing.device_id === null) agentUpdate.is("device_id", null);
+        else agentUpdate.eq("device_id", existing.device_id);
+      }
+      const result = agentUpdate.select("id,tenant_id,branch_id,device_id,device_code,agent_name,status,metadata");
+      const { data, error } = sessionBootstrap
+        ? await result.maybeSingle<PrintAgentRow>()
+        : await result.single<PrintAgentRow>();
       if (error) throw new Error(error.message);
+      if (!data) {
+        return noStore(fail("print_agent_conflict", "สถานะเครื่องพิมพ์เปลี่ยนแปลง กรุณาลองใหม่หรือติดต่อเจ้าหน้าที่", 409));
+      }
       agent = data;
     } else {
       const insertResult = await supabase
@@ -275,6 +287,11 @@ export async function POST(request: Request) {
       if (!insertResult.error) {
         agent = insertResult.data;
       } else if (isUniqueViolation(insertResult.error)) {
+        // Session-mode callers must not immediately invalidate a fresh key
+        // provisioned by a concurrent winner. Retry with a new scoped read.
+        if (sessionBootstrap) {
+          return noStore(fail("print_agent_conflict", "กำลังตรวจสอบเครื่องพิมพ์ กรุณาลองใหม่", 409));
+        }
         // Concurrent bootstrap requests can both observe no row before one wins the insert.
         // Recover by updating the winner instead of surfacing a transient 500.
         const { data: winner, error: winnerError } = await supabase
@@ -286,11 +303,6 @@ export async function POST(request: Request) {
           .eq("agent_name", canonicalAgentName)
           .maybeSingle<PrintAgentRow>();
         if (winnerError || !winner) throw new Error(winnerError?.message ?? insertResult.error.message);
-        if (sessionBootstrap && (!isAndroidAgent(winner) || winner.status !== "active" ||
-            (winner.device_id && winner.device_id !== device.id))) {
-          return noStore(fail("print_agent_conflict", "ระบบพิมพ์ของเครื่องนี้ต้องตรวจสอบโดยเจ้าหน้าที่", 409));
-        }
-
         const { data: recovered, error: recoverError } = await supabase
           .from("print_agents")
           .update({

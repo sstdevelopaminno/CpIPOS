@@ -204,4 +204,3 @@ jobs:
             artifacts/${{ env.ANDROID_RUNTIME_APK_ASSET_NAME }}
             artifacts/${{ env.ANDROID_RUNTIME_MANIFEST_ASSET_NAME }}
           if-no-files-found: error
-

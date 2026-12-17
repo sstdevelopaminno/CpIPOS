@@ -22,6 +22,8 @@ type Row = Record<string, unknown>;
 let devices: Row[];
 let agents: Row[];
 let writes: Array<{ table: string; row: Row }>;
+let beforeAgentUpdate: (() => void) | null;
+let insertConflict: boolean;
 
 function device(overrides: Row = {}): Row {
   return {
@@ -46,6 +48,7 @@ class Query {
   constructor(private table: string) {}
   select() { return this; }
   eq(key: string, value: unknown) { this.predicates.push(row => row[key] === value); return this; }
+  is(key: string, value: null) { this.predicates.push(row => row[key] === value); return this; }
   contains(key: string, entries: Row) {
     this.predicates.push(row => Object.entries(entries).every(([k, v]) => (row[key] as Row | null)?.[k] === v));
     return this;
@@ -61,6 +64,11 @@ class Query {
       table.push(row); writes.push({ table: this.table, row: { ...row } });
       return [row];
     }
+    if (this.table === "print_agents" && this.operation === "update") {
+      const hook = beforeAgentUpdate;
+      beforeAgentUpdate = null;
+      hook?.();
+    }
     const matches = table.filter(row => this.predicates.every(predicate => predicate(row)));
     if (this.operation === "update") {
       matches.forEach(row => { Object.assign(row, this.payload); writes.push({ table: this.table, row: { ...row } }); });
@@ -68,6 +76,9 @@ class Query {
     return matches;
   }
   async maybeSingle<T>() {
+    if (this.table === "print_agents" && this.operation === "insert" && insertConflict) {
+      return { data: null, error: { code: "23505", message: "duplicate key value" } };
+    }
     const rows = this.execute();
     return rows.length > 1 ? { data: null, error: { message: "multiple rows" } } : { data: (rows[0] ?? null) as T | null, error: null };
   }
@@ -80,6 +91,8 @@ beforeEach(() => {
   devices = [device()];
   agents = [];
   writes = [];
+  beforeAgentUpdate = null;
+  insertConflict = false;
   mocks.requirePosSession.mockReset();
   mocks.requirePosSession.mockResolvedValue({ session: { tenant_id: "t1", branch_id: "b1", device_id: "d1" } });
   mocks.getPrimarySupabaseServiceClient.mockReturnValue({ from: (table: string) => new Query(table) });
@@ -143,6 +156,23 @@ describe("Android POS session-bound print bootstrap", () => {
     expect(agents[0].api_key_hash).toBe("windows-original");
     expect(agents[1].api_key_hash).toBe("browser-original");
     expect(writes.every(write => ["branch_devices", "print_agents"].includes(write.table))).toBe(true);
+  });
+  it.each([{ status: "inactive" }, { status: "blocked" }, { device_id: "other-device" }])(
+    "does not rotate or reactivate an agent changed concurrently: %j", async (change) => {
+      devices[0].metadata = { native_pos_install_id: installId };
+      agents.push({ id: "android", tenant_id: "t1", branch_id: "b1", device_code: "POS-01", device_id: "d1", agent_name: "Android POS · Counter", status: "active", api_key_hash: "old", metadata: { source: "android_pos_native_print_agent" } });
+      beforeAgentUpdate = () => Object.assign(agents[0], change);
+      expect((await POST(request())).status).toBe(409);
+      expect(agents[0].api_key_hash).toBe("old");
+      expect(agents[0]).toMatchObject(change);
+      expect(writes).toHaveLength(0);
+    }
+  );
+  it("returns a conflict instead of invalidating the key of a concurrent insert winner", async () => {
+    devices[0].metadata = { native_pos_install_id: installId };
+    insertConflict = true;
+    expect((await POST(request())).status).toBe(409);
+    expect(writes).toHaveLength(0);
   });
   it("does not reactivate an administratively inactive Android agent", async () => {
     devices[0].metadata = { native_pos_install_id: installId };
