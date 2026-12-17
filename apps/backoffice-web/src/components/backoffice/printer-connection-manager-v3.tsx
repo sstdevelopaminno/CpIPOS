@@ -72,6 +72,7 @@ const missingPrinterText:Record<string,{lo:string;en:string}>={
  "LAN: เพิ่มเครื่องด้วย IP/Port หากยังไม่พบอุปกรณ์":{lo:"LAN: ເພີ່ມເຄື່ອງດ້ວຍ IP/Port",en:"LAN: enter the printer IP/port if it is not discovered"},
  "ตัวกลางการพิมพ์ ไม่ใช่เครื่องพิมพ์":{lo:"ຕົວກາງການພິມ ບໍ່ແມ່ນເຄື່ອງພິມ",en:"Print service, not a printer"},
  "เลือกและตั้งค่า":{lo:"ເລືອກ ແລະຕັ້ງຄ່າ",en:"Select and configure"},
+ "จับคู่แล้ว ยังไม่ได้ทดสอบพิมพ์":{lo:"ຈັບຄູ່ແລ້ວ ຍັງບໍ່ທົດສອບພິມ",en:"Paired; print not tested"},
  "กำลังอัปเดตรายการเครื่องพิมพ์ที่เชื่อมต่อ":{lo:"ກຳລັງອັບເດດລາຍການເຄື່ອງພິມ",en:"Refreshing connected printers"},
 "Modern Runtime ตรวจพบเครื่องพิมพ์อัตโนมัติ; ลูกค้าเป็นผู้กำหนดเส้นทางพิมพ์ตาม สาขา → เครื่อง POS → หน้าที่/โซนครัว":{lo:"Modern Runtime ກວດພົບເຄື່ອງພິມອັດຕະໂນມັດ; ລູກຄ້າກຳນົດການພິມຕາມສາຂາ → POS → ໜ້າທີ່/ໂຊນຄົວ",en:"Modern Runtime discovers printers automatically. Set print routing by branch → POS → purpose/kitchen zone."},
 "✣ ค้นหาอุปกรณ์ที่ระบบรองรับ":{lo:"✣ ຄົ້ນຫາອຸປະກອນທີ່ຮອງຮັບ",en:"Find supported devices"},
@@ -317,7 +318,12 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
     return device.printer_device_assignments.some((assignment) => assignment.is_enabled && assignment.purpose === purposeFilter);
   }), [registry, purposeFilter]);
   const reportedDevices = registry?.devices ?? [];
-  const physicalCandidates = [...reportedDevices, ...localBluetooth.filter((device) => !reportedDevices.some((reported) => reported.device_fingerprint === device.device_fingerprint))].filter((device) =>
+  // If the same local device has only an unverified registry observation, let the
+  // operator explicitly select the bonded device. Never override another POS or a claimed profile.
+  const physicalCandidates = [...reportedDevices, ...localBluetooth.filter((device) => !reportedDevices.some((reported) =>
+    reported.device_fingerprint === device.device_fingerprint &&
+    (Boolean(reported.printer_profile_id) || reported.status === "online" || reported.runtime_device_code !== device.runtime_device_code)
+  ))].filter((device) =>
     device.connection_mode === mode && !device.printer_profile_id &&
     device.is_active && (device.status === "online" || device.metadata?.local_bluetooth_discovery === true) && Boolean(device.device_fingerprint) &&
     Boolean(device.runtime_device_code)
@@ -677,7 +683,7 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
           <div className={styles.candidateIcon}>▤</div>
           <div className={styles.candidateInfo}>
             <div className={styles.candidateName}>{device.display_name}</div>
-            <div className={styles.meta}>{device.connection_mode.toUpperCase()} · {device.runtime_device_code}</div>
+            <div className={styles.meta}>{device.connection_mode.toUpperCase()} · {device.runtime_device_code}{device.metadata?.local_bluetooth_discovery === true ? ` · ${tr("จับคู่แล้ว ยังไม่ได้ทดสอบพิมพ์")}` : ""}</div>
           </div>
           <button className={styles.secondary} onClick={() => edit(device)}>{tr("เลือกและตั้งค่า")}</button>
         </div>)}
@@ -689,7 +695,7 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
             <div className={styles.candidateName}>{item.name}</div>
             <div className={styles.meta}>{item.mode.toUpperCase()} · {item.source === "android_mdm" || item.source === "windows_runtime" ? tr("ตัวกลางการพิมพ์ ไม่ใช่เครื่องพิมพ์") : `${item.paper_width_mm}mm`} · {item.helper}</div>
           </div>
-          {item.printer_profile_id ? item.status === "disabled" ? <button className={styles.secondary} onClick={() => void reconnectPrinter(item.printer_profile_id!, item.id)} disabled={busy === `reconnect:${item.id}`}>{busy === `reconnect:${item.id}` ? tr("กำลังเชื่อมต่อ...") : tr("เชื่อมต่อใหม่")}</button> : <button className={styles.secondary} disabled>{tr("บันทึกไว้แล้ว")}</button> : (item.source === "android_mdm" && item.mode !== "lan") || (item.source === "windows_runtime" && item.mode === "bluetooth") ? null : <button className={styles.secondary} onClick={() => applyCandidate(item)}>{tr("ใช้เครื่องนี้")}</button>}
+          {item.printer_profile_id ? item.status === "disabled" ? <button className={styles.secondary} onClick={() => void reconnectPrinter(item.printer_profile_id!, item.id)} disabled={busy === `reconnect:${item.id}`}>{busy === `reconnect:${item.id}` ? tr("กำลังเชื่อมต่อ...") : tr("เชื่อมต่อใหม่")}</button> : <button className={styles.secondary} disabled>{tr("บันทึกไว้แล้ว")}</button> : item.source === "android_mdm" && item.mode !== "lan" ? null : <button className={styles.secondary} onClick={() => applyCandidate(item)}>{tr("ใช้เครื่องนี้")}</button>}
         </div>)}
       </div> : null}
     </section>:null}

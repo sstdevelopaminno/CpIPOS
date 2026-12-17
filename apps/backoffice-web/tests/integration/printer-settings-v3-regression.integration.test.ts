@@ -113,6 +113,7 @@ describe("printer settings v3 regression coverage", () => {
     expect(route).toContain("clean(body.runtime_device_code) !== auth.posDeviceCode");
     expect(route).toContain("savedBluetoothAddress(asRecord(profile.metadata)) === selectedMac");
     expect(ui).toContain("physicalCandidates.map");
+    expect(ui).toContain('reported.runtime_device_code !== device.runtime_device_code');
     expect(ui).toContain("onClick={() => edit(device)}");
     expect(ui).toContain('item.source === "android_mdm" && item.mode !== "lan"');
     expect(ui).toContain('executeCommand?.("collect_diagnostics")');
