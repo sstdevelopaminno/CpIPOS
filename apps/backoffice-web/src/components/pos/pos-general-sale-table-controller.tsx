@@ -421,6 +421,8 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     let pendingStartupRetryTimer: number | null = null;
     let scannerPanel: HTMLElement | null = null;
     let scannerInput: HTMLInputElement | null = null;
+    let rwNameMode = false;
+    let rwNameRequest: AbortController | null = null;
     let scannerSubmit: HTMLButtonElement | null = null;
     let scannerStatus: HTMLElement | null = null;
     let scannerNeedsInitialFocus = false;
@@ -550,6 +552,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         clickRwButton(button);
         return;
       }
+      if (rwNameMode && active === scannerInput) return;
       const action = rwKeyboardAction("sales", event);
       if (!action) return;
       // Enter activates the focused sales control normally. Only the scanner
@@ -648,6 +651,9 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     };
 
     const removeScanner = () => {
+      rwNameRequest?.abort();
+      rwNameRequest = null;
+      rwNameMode = false;
       if (opticalAutoScanTimer !== null) {
         window.clearTimeout(opticalAutoScanTimer);
         opticalAutoScanTimer = null;
@@ -880,7 +886,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       tableRenderTimer = window.setTimeout(renderTable, delayMs);
     };
 
-    const submitScan = async (rawCode: string, status: HTMLElement, input: HTMLInputElement, submit: HTMLButtonElement, requestedQuantity?: number, requestedQuantityRevision?: number, rwIdleBurst = false) => {
+    const submitScan = async (rawCode: string, status: HTMLElement, input: HTMLInputElement, submit: HTMLButtonElement, requestedQuantity?: number, requestedQuantityRevision?: number, rwIdleBurst = false, expectedProductId?: string) => {
       const amountInput = scannerPanel?.querySelector<HTMLInputElement>('[data-pos-grocery-scan-quantity="1"]');
       const acceptedQuantityRevision = requestedQuantityRevision ?? quantityRevision;
       const quantity = opticalActive ? 1 : (requestedQuantity ?? validatedGroceryScanQuantity(amountInput?.value ?? "1"));
@@ -949,6 +955,11 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
           return;
         }
         const product = body.data.product;
+        if (expectedProductId && product.id !== expectedProductId) {
+          status.textContent = lang === "th" ? "ข้อมูลสินค้ามีการเปลี่ยนแปลง กรุณาค้นหาใหม่" : "Product changed. Search again.";
+          status.dataset.tone = "error";
+          return;
+        }
         lookupProductsById.set(product.id, product);
         if (product.is_active === false || product.is_out_of_stock === true) {
           status.textContent = lang === "lo" ? `ສິນຄ້າ ${product.name || scanCode} ບໍ່ພ້ອມຂາຍ/ໝົດສະຕັອກ` : lang === "th" ? `สินค้า ${product.name || scanCode} ไม่พร้อมขาย/หมดสต๊อก` : `${product.name || scanCode} is unavailable or out of stock.`;
@@ -1120,8 +1131,98 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       if (!opticalActive) input.classList.add("min-w-[150px]", "flex-[1_1_210px]");
       form.append(input, submit);
       if (!opticalActive) submit.classList.add("sr-only", "focus:not-sr-only");
+      // Keep the original HID field and its numeric mapping as the default.
+      // Name mode is explicit: no physical-key remapping, idle scan or
+      // global checkout from the text field, and no automatic cart addition.
+      const nameResults = document.createElement("div");
+      nameResults.className = "mt-2 grid max-h-56 gap-1 overflow-y-auto";
+      nameResults.hidden = true;
+      const nameToggle = document.createElement("button");
+      nameToggle.type = "button";
+      nameToggle.className = "posui-btn shrink-0";
+      nameToggle.textContent = lang === "th" ? "ค้นหาชื่อสินค้า" : "Search by name";
+      nameToggle.setAttribute("aria-pressed", "false");
+      const scanPlaceholder = input.placeholder;
+      const resetNameResults = () => {
+        rwNameRequest?.abort();
+        rwNameRequest = null;
+        nameResults.replaceChildren();
+        nameResults.hidden = true;
+      };
+      const setNameMode = (enabled: boolean) => {
+        resetNameResults();
+        clearRwLetterTimer();
+        if (groceryScanTimer !== null) window.clearTimeout(groceryScanTimer);
+        groceryScanTimer = null;
+        groceryFastKeyCount = 0;
+        rwNameMode = enabled;
+        input.value = "";
+        input.lang = enabled ? (lang === "th" ? "th" : lang) : "en";
+        input.setAttribute("autocapitalize", enabled ? "none" : "characters");
+        input.placeholder = enabled ? (lang === "th" ? "พิมพ์ชื่อสินค้าไทย / อังกฤษ" : "Type product name") : scanPlaceholder;
+        input.setAttribute("aria-label", enabled ? (lang === "th" ? "ค้นหาชื่อสินค้า" : "Search by name") : copy.skuAria);
+        nameToggle.textContent = enabled ? (lang === "th" ? "กลับไปยิงบาร์โค้ด" : "Back to barcode") : (lang === "th" ? "ค้นหาชื่อสินค้า" : "Search by name");
+        nameToggle.setAttribute("aria-pressed", String(enabled));
+        submit.textContent = enabled ? (lang === "th" ? "ค้นหา" : "Search") : copy.add;
+        submit.classList.toggle("sr-only", !enabled);
+        submit.classList.toggle("focus:not-sr-only", !enabled);
+        status.textContent = "";
+        input.focus();
+      };
+      if (!opticalActive && retailWholesale) {
+        form.append(nameToggle);
+        nameToggle.addEventListener("click", () => {
+          if (scanBusy || scanQueue.length || groceryScanTimer !== null || (!rwNameMode && !rwKeyboardGrantCurrent)) return;
+          setNameMode(!rwNameMode);
+        });
+      }
+      const searchName = async () => {
+        resetNameResults();
+        const query = input.value.trim();
+        if (query.length < 2 || query.length > 80) {
+          status.textContent = lang === "th" ? "กรอกชื่อสินค้า 2–80 ตัวอักษร" : "Enter 2–80 characters.";
+          return;
+        }
+        if (!rwKeyboardGrantCurrent) return;
+        const controller = new AbortController();
+        rwNameRequest = controller;
+        const timeout = window.setTimeout(() => controller.abort(), PRODUCT_LOOKUP_TIMEOUT_MS);
+        status.textContent = lang === "th" ? "กำลังค้นหาชื่อสินค้า..." : "Searching products...";
+        try {
+          const response = await fetch(`/api/pos/products/rw-name-search?q=${encodeURIComponent(query)}`, {
+            credentials: "same-origin", cache: "no-store", signal: controller.signal
+          });
+          const body = await response.json() as { data?: { products: Array<{ id: string; sku: string; name: string }>; more: boolean } };
+          if (rwNameRequest !== controller || !rwNameMode || !rwKeyboardGrantCurrent || !input.isConnected || input.value.trim() !== query) return;
+          if (!response.ok || !body.data) throw new Error("name_search_failed");
+          status.textContent = body.data.products.length ? (lang === "th" ? "เลือกสินค้าที่ต้องการขาย" : "Select a product") : (lang === "th" ? "ไม่พบสินค้า" : "No products found");
+          for (const product of body.data.products) {
+            if (!product.id || !product.sku) continue;
+            const choice = document.createElement("button");
+            choice.type = "button";
+            choice.className = "rounded-lg border bg-white p-2 text-left text-sm";
+            choice.textContent = `${product.name} · ${product.sku}`;
+            choice.addEventListener("click", () => {
+              if (!rwNameMode || !rwKeyboardGrantCurrent || scanBusy || scanQueue.length || !input.isConnected || input.value.trim() !== query || visibleRwDialogs().length) return;
+              setNameMode(false);
+              // Revalidate against the same exact scanner lookup, including
+              // branch, availability and identity before adding to the cart.
+              void submitScan(product.sku, status, input, submit, undefined, undefined, false, product.id);
+            });
+            nameResults.append(choice);
+          }
+          if (body.data.more) status.textContent += lang === "th" ? " · ระบุชื่อให้ละเอียดขึ้น" : " · Refine the search";
+          nameResults.hidden = !nameResults.childElementCount;
+        } catch {
+          if (rwNameRequest === controller && input.isConnected) status.textContent = lang === "th" ? "ค้นหาไม่สำเร็จ กรุณาลองใหม่" : "Search failed. Try again.";
+        } finally {
+          window.clearTimeout(timeout);
+          if (rwNameRequest === controller) rwNameRequest = null;
+        }
+      };
       form.addEventListener("submit", (event) => {
         event.preventDefault();
+        if (rwNameMode) { void searchName(); return; }
         if (opticalAutoScanTimer !== null) {
           window.clearTimeout(opticalAutoScanTimer);
           opticalAutoScanTimer = null;
@@ -1139,6 +1240,10 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         // KeyA/KeyB/Digit0 codes. Translate only inside this ASCII barcode field.
         input.addEventListener("keydown", (event) => {
           if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+          if (rwNameMode) {
+            if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); if (!event.repeat) void searchName(); }
+            return;
+          }
           if (event.key === "Escape" && rwWindowsShortcutsEnabled() && !input.value.trim() && !scanBusy && scanQueue.length === 0) {
             event.preventDefault(); event.stopPropagation(); input.blur(); return;
           }
@@ -1178,6 +1283,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
           if (event.key === "Enter") event.stopPropagation();
         });
         input.addEventListener("input", (event) => {
+          if (rwNameMode) { resetNameResults(); status.textContent = ""; return; }
           if (rwLetterTimer !== null && input.value.length !== 1) clearRwLetterTimer();
           if (groceryScanTimer !== null) window.clearTimeout(groceryScanTimer);
           groceryScanTimer = null;
@@ -1255,6 +1361,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         });
       }
       productGroup.append(form, status);
+      if (!opticalActive && retailWholesale) productGroup.append(nameResults);
       row.appendChild(productGroup);
 
       if (opticalActive) {
