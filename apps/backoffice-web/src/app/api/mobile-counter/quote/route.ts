@@ -3,7 +3,8 @@ import { requireMobileCounterPilot } from "@/lib/server/mobile-counter-pilot-gua
 import { PosGuardError } from "@/lib/pos-session-guard";
 import { FeatureGateError } from "@/lib/feature-gate";
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
-import { parseLiveRwQuote, strictLiveRwRule, parseLiveRwTax, quoteLiveRwCart } from "@/lib/retail-wholesale/live-checkout";
+import { parseLiveRwQuote, parseLiveRwTax } from "@/lib/retail-wholesale/live-checkout";
+import { quoteMobileRwCart } from "@/lib/retail-wholesale/mobile-legacy-quote";
 
 export const dynamic="force-dynamic";
 function reply(data:unknown,status=200){return NextResponse.json(data,{status,headers:{"Cache-Control":"private, no-store"}});}
@@ -28,7 +29,7 @@ export async function POST(request:Request){
   ]);
   if(catalog.error||tax.error)return reply({error:{code:"mobile_quote_unavailable"}},503);
   try{
-    const quote=quoteLiveRwCart(input,(catalog.data??[]).map(strictLiveRwRule),parseLiveRwTax(tax.data));
+    const quote=quoteMobileRwCart(input,catalog.data??[],parseLiveRwTax(tax.data));
     return reply({data:quote});
   }catch{return reply({error:{code:"mobile_quote_catalog_or_tax_conflict"}},409);}
  }catch(e){
