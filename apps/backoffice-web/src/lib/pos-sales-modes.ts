@@ -119,13 +119,25 @@ export function isAuthorizedOpticalRetailMode(snapshot: {
   return normalizeCustomPosSalesModes(snapshot.sales_modes).optical_retail === true;
 }
 
+/** The restaurant CUSTOM profile reuses the existing dine-in and takeaway
+ * cashier only. Require both explicit IT selections; do not infer restaurant
+ * access from standard package defaults or mixed specialist profiles. */
+export function isCustomRestaurantCashierModeEnabled(rawSalesModes: unknown): boolean {
+  const raw = asRecord(rawSalesModes);
+  const modes = normalizeCustomPosSalesModes(raw);
+  return modes.takeaway && modes.dine_in &&
+    !modes.buffet_table && !modes.delivery && !modes.general_sale &&
+    !modes.optical_retail && !modes.recycling && raw.retail_wholesale !== true;
+}
+
 /** An explicit IT-selected mode is required for CUSTOM cashier access.
  * Includes Recycling only when its own entitlement is granted; assigning
  * CUSTOM alone never unlocks the cashier.
  */
 export function isCustomCashierModeEnabled(rawSalesModes: unknown): boolean {
   const modes = normalizeCustomPosSalesModes(rawSalesModes);
-  return modes.general_sale || modes.optical_retail || modes.recycling || isRetailWholesaleProfile("custom", rawSalesModes);
+  return modes.general_sale || modes.optical_retail || modes.recycling ||
+    isRetailWholesaleProfile("custom", rawSalesModes) || isCustomRestaurantCashierModeEnabled(rawSalesModes);
 }
 
 /** Optical checkout reuses the general retail scanner only when explicitly enabled by IT. */

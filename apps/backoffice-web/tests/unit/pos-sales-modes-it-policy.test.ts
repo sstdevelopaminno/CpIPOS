@@ -33,6 +33,11 @@ describe("IT controlled POS sales modes", () => {
     expect(isCustomCashierModeEnabled(null)).toBe(false);
     expect(isCustomCashierModeEnabled({ general_sale: false, optical_retail: false, recycling: false })).toBe(false);
     expect(isCustomCashierModeEnabled({ takeaway: true })).toBe(false);
+    expect(isCustomCashierModeEnabled({ dine_in: true })).toBe(false);
+    expect(isCustomCashierModeEnabled({ takeaway: true, dine_in: true })).toBe(true);
+    expect(isCustomCashierModeEnabled({ takeaway: true, dine_in: "true" })).toBe(false);
+    expect(isCustomCashierModeEnabled({ takeaway: true, dine_in: true, retail_wholesale: true })).toBe(false);
+    expect(isCustomCashierModeEnabled({ takeaway: true, dine_in: true, delivery: true })).toBe(false);
     expect(isCustomCashierModeEnabled({ general_sale: true })).toBe(true);
     expect(isCustomCashierModeEnabled({ optical_retail: true })).toBe(true);
     expect(isCustomCashierModeEnabled({ recycling: true })).toBe(true);
