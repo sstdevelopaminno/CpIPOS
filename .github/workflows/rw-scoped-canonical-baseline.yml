@@ -10,6 +10,7 @@ on:
       - 'scripts/prepare-rw-mobile-dormant-draft.py'
       - 'docs/sql/release/rw-mobile-counter-dormant-draft.sql'
       - 'docs/sql/tests/rw-mobile-dormant-install-assertions.sql'
+      - 'supabase/migrations/*_rw_mobile_counter_dormant.sql'
 permissions:
   contents: read
 concurrency:
@@ -298,32 +299,21 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Generate an offline A6 migration review artifact using Supabase CLI
+      - name: Verify exact CLI-generated dormant A6 migration review artifact
         shell: bash
         run: |
           set -euo pipefail
           unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOST PGHOSTADDR PGDATABASE PGSERVICE PGPASSWORD PGOPTIONS
           test ! -e supabase/.temp/project-ref
           python3 scripts/prepare-rw-mobile-dormant-draft.py --check
-          name=rw_mobile_counter_dormant
-          if compgen -G "supabase/migrations/*_${name}.sql" >/dev/null; then
-            echo 'A6 already exists; never regenerate registered migration IDs.'
-            exit 3
-          fi
-          cli=(npx --yes supabase@2.122.1)
-          "${cli[@]}" --version
-          "${cli[@]}" migration new --help >/dev/null
-          "${cli[@]}" migration new "$name"
-          files=(supabase/migrations/*_"${name}".sql)
-          test "${#files[@]}" = 1 && test -f "${files[0]}" && test ! -s "${files[0]}"
-          [[ "${files[0]}" =~ ^supabase/migrations/([0-9]{14})_rw_mobile_counter_dormant\.sql$ ]]
-          version="${BASH_REMATCH[1]}"
-          latest="$(git ls-files supabase/migrations/ | sed -nE 's@^supabase/migrations/([0-9]{12,17})_.*\.sql$@\1@p' | LC_ALL=C sort | tail -1)"
-          [[ "$version" > "20261217051519" && "$version" > "$latest" ]]
-          { printf 'begin;\n'; cat docs/sql/release/rw-mobile-counter-dormant-draft.sql; printf '\ncommit;\n'; } >"${files[0]}"
-          cmp <({ printf 'begin;\n'; cat docs/sql/release/rw-mobile-counter-dormant-draft.sql; printf '\ncommit;\n'; }) "${files[0]}"
-          sha256sum "${files[0]}"
-          echo "REVIEW_ARTIFACT_ONLY=${files[0]} source=$(git rev-parse HEAD)"
+          # CLI filename provenance: run 50067906027, job 154355678814.
+          # Verify the registered exact bytes; never regenerate the version.
+          file=supabase/migrations/20261217134920_rw_mobile_counter_dormant.sql
+          mapfile -t files < <(git ls-files 'supabase/migrations/*_rw_mobile_counter_dormant.sql')
+          test "${#files[@]}" = 1 && test "${files[0]}" = "$file"
+          cmp <({ printf 'begin;\n'; cat docs/sql/release/rw-mobile-counter-dormant-draft.sql; printf '\ncommit;\n'; }) "$file"
+          printf '%s  %s\n' '703ab9b8c9051ad00a799d585237b6b0e38b29612d932f585a160f02593bcafd' "$file" | sha256sum -c -
+          echo "REVIEW_ARTIFACT_ONLY=$file source=$(git rev-parse HEAD)"
       - uses: actions/upload-artifact@v4
         with:
           name: rw-mobile-a6-migration-review-only
