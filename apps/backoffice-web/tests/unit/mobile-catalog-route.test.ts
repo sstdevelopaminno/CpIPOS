@@ -7,7 +7,7 @@ vi.mock("@/lib/supabase-admin",()=>({getPrimarySupabaseServiceClient:()=>({from:
 vi.mock("@/lib/product-media",()=>({loadProductMediaMap:m.media}));
 import {GET} from "@/app/api/mobile-counter/products/route";
 const origin="https://mobile.example.invalid",tenant="tenant-test",branch="branch-test";
-const row={id:"00000000-0000-4000-8000-000000000001",sku:"0012345",name:"Test",category:"Test",price:930,metadata:{rw_wholesale_price:920},updated_at:"2026-12-17T08:00:00Z"};
+const row={id:"00000000-0000-4000-8000-000000000001",sku:"0012345",name:"Test",category:"Test",sell_unit:"ลัง",price:930,metadata:{rw_wholesale_price:920},updated_at:"2026-12-17T08:00:00Z"};
 const request=(query="",host=origin)=>new Request(host+"/api/mobile-counter/products"+query);
 beforeEach(()=>{
  vi.resetAllMocks();
@@ -20,11 +20,11 @@ afterEach(()=>vi.unstubAllEnvs());
 describe("mobile catalog isolated route",()=>{
  it("scans exact barcode on full branch, not just first page",async()=>{
   const res=await GET(request("?barcode=0012345"));
-  expect(res.status).toBe(200);expect(m.from).toHaveBeenCalledWith("products");
+  expect(res.status).toBe(200);expect(m.from).toHaveBeenCalledWith("products");expect(m.select).toHaveBeenCalledWith("id,sku,name,category,price,metadata,updated_at,sell_unit");
   expect(m.eq.mock.calls).toEqual([["tenant_id",tenant],["branch_id",branch],["is_active",true],["sku","0012345"]]);
   expect(m.is).toHaveBeenCalledWith("deleted_at",null);
   expect(m.limit).toHaveBeenCalledWith(2);expect(m.range).not.toHaveBeenCalled();
-  const result=await res.json();expect(result.data.products[0]).toMatchObject({sku:"0012345",wholesale_ready:true,revision:row.updated_at});
+  const result=await res.json();expect(result.data.products[0]).toMatchObject({sku:"0012345",wholesale_ready:true,revision:row.updated_at,sell_unit:"ลัง",retail_unit_price_minor:93000,wholesale_unit_price_minor:92000,wholesale_applied:true,units:["piece"]});
   expect(result.data.products[0]).not.toHaveProperty("metadata");
   expect(result.data.checkout_enabled).toBe(false);
  });

@@ -11,9 +11,16 @@ import {bindMobilePaymentQuote,mobileCashDraftFromQuote,type BoundMobileQuote} f
 import {MOBILE_CATALOG_PAGE_SIZE} from "@/lib/retail-wholesale/mobile-catalog-query";
 
 type Unit = "piece" | "pack" | "carton";
-const unitLabels: Record<Unit,string> = {piece:"ชิ้น",pack:"แพ็ก",carton:"ลัง"};
-
-type Product = { id: string; name: string; sku: string | null; category: string | null; reference_price: number; thumbnail_url: string | null; revision: string|null; units: Unit[]; wholesale_ready: boolean };
+type Product = { id: string; name: string; sku: string | null; category: string | null; reference_price: number; thumbnail_url: string | null; revision: string|null; units: Unit[]; wholesale_ready: boolean; sell_unit:string; retail_unit_price_minor:number|null; wholesale_unit_price_minor:number|null; wholesale_applied:boolean; pack_base_units:number|null; carton_base_units:number|null };
+function unitLabel(p:Product,u:Unit){
+  return u==="piece"?p.sell_unit:u==="pack"?`แพ็ก (${p.pack_base_units} ${p.sell_unit})`:`ลัง (${p.carton_base_units} ${p.sell_unit})`;
+}
+function priceLabel(p:Product,mode:"retail"|"wholesale"){
+  const amount=mode==="wholesale"?p.wholesale_unit_price_minor:p.retail_unit_price_minor;
+  if(amount===null)return "ราคาไม่พร้อม";
+  const label=mode==="retail"?"ปลีก":p.wholesale_applied?"ส่ง":"ปลีก (ยังไม่เข้าเงื่อนไขราคาส่ง)";
+  return `${label} ${(amount/100).toFixed(2)} บาท/${p.sell_unit}`;
+}
 type Step = "store" | "branch" | "employee" | "device" | "shift" | "ready";
 const titles: Record<Step, string> = { store: "รหัสร้าน", branch: "ยืนยันสาขาที่ได้รับอนุญาต", employee: "รหัสพนักงาน", device: "ยืนยันเข้าเครื่องขายมือถือ", shift: "เปิดกะขาย", ready: "พร้อมทดสอบรายการสินค้า" };
 const errors: Record<string, string> = {
@@ -168,6 +175,16 @@ export default function MobileCounterPage() {
     setQuote(null);
     setCart(old => ({ ...old, [id]: Math.max(0, (old[id] ?? 0) + delta) }));
   }
+  function addFromCatalog(p:Product) {
+    if(locked||step!=="ready"||!p.revision||!p.units.includes("piece"))return;
+    if((cart[p.id]??0)>0&&(units[p.id]??"piece")!=="piece"){
+      setMessage("สินค้าอยู่ในตะกร้าเป็นหน่วยรวม กรุณาเลือกหน่วยขายเดิมก่อนเพิ่ม");
+      return;
+    }
+    setUnits(old=>({...old,[p.id]:"piece"}));
+    add(p.id,1);
+    setMessage("เพิ่ม "+p.name+" 1 "+p.sell_unit+" แล้ว");
+  }
   const scanSku = useCallback((raw: string) => {
     setScanning(false);if(locked||step!=="ready")return;
     void perform(async()=>{
@@ -177,12 +194,15 @@ export default function MobileCounterPage() {
       if(data.checkout_enabled!==false||!Array.isArray(data.products)||data.products.length!==1||data.products[0].sku!==barcode)
         throw new Error("ไม่พบบาร์โค้ดที่ตรงกันเพียงรายการเดียว");
       const p=data.products[0] as Product;
+      if(!p.revision||!p.units.includes("piece"))throw new Error("สินค้านี้ยังไม่พร้อมคำนวณราคา");
+      if((cart[p.id]??0)>0&&(units[p.id]??"piece")!=="piece")throw new Error("สินค้าอยู่ในตะกร้าเป็นหน่วยรวม กรุณาเลือกหน่วยขายเดิมก่อนสแกนเพิ่ม");
       setProducts(old=>[...old.filter(row=>row.id!==p.id),p]);
+      setUnits(old=>({...old,[p.id]:"piece"}));
       setCart(old=>({...old,[p.id]:(old[p.id]??0)+1}));
       setQuote(null);setQuoteEnabled(data.quote_enabled===true);setQuery("");
-      setMessage("เพิ่ม "+p.name+" แล้ว");
+      setMessage("เพิ่ม "+p.name+" 1 "+p.sell_unit+" แล้ว");
     });
-  }, [locked,step,perform,request]);
+  }, [locked,step,perform,request,cart,units]);
   function previewQuote() {
     setQuote(null);
     void perform(async()=>{
@@ -223,6 +243,8 @@ export default function MobileCounterPage() {
     </section>
     <section aria-label="รายการสินค้า" style={{padding:16,background:"white",borderRadius:12,display:"grid",gap:12}}>
       <h2>รายการสินค้า</h2>
+      <label>รูปแบบราคา <select style={field} disabled={locked||scanning||step!=="ready"} value={priceMode} onChange={e=>{setPriceMode(e.target.value==="wholesale"?"wholesale":"retail");setQuote(null)}}><option value="retail">ราคาปลีก</option><option value="wholesale">ราคาส่ง</option></select></label>
+      <small>ราคาต่อหน่วยขายเดิม ก่อนภาษี ยอดจริงยืนยันจาก Server ตามจำนวนในตะกร้า</small>
       <p>ต้องมี Session และกะของเครื่องมือถือที่ได้รับอนุญาตก่อนโหลดข้อมูล</p>
       <button style={button} disabled={locked||step!=="ready"} onClick={()=>catalog()}>โหลดสินค้าจากระบบ</button>
       <input style={field} disabled={locked||step!=="ready"} aria-label="ค้นหาชื่อสินค้า หรือบาร์โค้ด" placeholder="ชื่อสินค้า / บาร์โค้ด" value={query} onChange={e=>setQuery(e.target.value)}
@@ -231,13 +253,12 @@ export default function MobileCounterPage() {
       <button style={button} disabled={locked||step!=="ready"||scanning} onClick={()=>setScanning(true)}>สแกนบาร์โค้ดด้วยกล้อง</button>
       {scanning && <MobileCounterScanner onScan={scanSku} onClose={()=>setScanning(false)}/> }
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:8}}>
-        {visible.map(p=><button style={button} key={p.id} disabled={locked||step!=="ready"} onClick={()=>add(p.id,1)}>{p.thumbnail_url && <img src={p.thumbnail_url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" width={96} height={96} style={{display:"block",objectFit:"contain",margin:"0 auto 8px",borderRadius:8}} onError={e=>{e.currentTarget.style.display="none"}}/>}{p.name}<br/>ราคาอ้างอิง {p.reference_price.toFixed(2)} บาท</button>)}
+        {visible.map(p=><button style={button} key={p.id} disabled={locked||step!=="ready"||!p.revision} onClick={()=>addFromCatalog(p)}>{p.thumbnail_url && <img src={p.thumbnail_url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" width={96} height={96} style={{display:"block",objectFit:"contain",margin:"0 auto 8px",borderRadius:8}} onError={e=>{e.currentTarget.style.display="none"}}/>}{p.name}<br/>{priceLabel(p,priceMode)}</button>)}
       </div>
       <div style={{display:"flex",gap:8,alignItems:"center"}}><button style={button} disabled={locked||scanning||catalogOffset===0} onClick={()=>catalog(catalogFilter,catalogOffset-MOBILE_CATALOG_PAGE_SIZE)}>ก่อนหน้า</button><span>หน้า {catalogOffset/MOBILE_CATALOG_PAGE_SIZE+1}</span><button style={button} disabled={locked||scanning||nextOffset===null} onClick={()=>catalog(catalogFilter,nextOffset??0)}>ถัดไป</button></div>
       <h2>{transactionShift?"ตะกร้าขาย":"ตะกร้าทดลอง"}</h2>
-      <label>รูปแบบราคา <select style={field} disabled={locked||scanning||step!=="ready"} value={priceMode} onChange={e=>{setPriceMode(e.target.value==="wholesale"?"wholesale":"retail");setQuote(null)}}><option value="retail">ราคาปลีก</option><option value="wholesale">ราคาส่ง</option></select></label>
       {priceMode==="wholesale"&&products.some(p=>cart[p.id]>0&&p.wholesale_ready!==true)&&<p role="alert">มีสินค้าในตะกร้าที่ยังไม่รองรับราคาส่ง กรุณาเลือกราคาปลีกหรือนำสินค้าออก</p>}
-      {products.filter(p=>cart[p.id]>0).map(p=><div key={p.id} style={{display:"flex",gap:8,alignItems:"center"}}><span style={{flex:1}}>{p.name}<select aria-label={"หน่วยขาย "+p.name} style={button} disabled={locked||scanning||step!=="ready"||!p.units.length} value={units[p.id]??"piece"} onChange={e=>{setUnits(old=>({...old,[p.id]:e.target.value as Unit}));setQuote(null)}}>{p.units.length?p.units.map(u=><option key={u} value={u}>{unitLabels[u]}</option>):<option value="piece">ยังไม่พร้อมคำนวณ</option>}</select></span><button style={button} disabled={locked||step!=="ready"} onClick={()=>add(p.id,-1)}>−</button>{cart[p.id]}<button style={button} disabled={locked||step!=="ready"} onClick={()=>add(p.id,1)}>+</button></div>)}
+      {products.filter(p=>cart[p.id]>0).map(p=><div key={p.id} style={{display:"flex",gap:8,alignItems:"center"}}><span style={{flex:1}}>{p.name}<select aria-label={"หน่วยขาย "+p.name} style={button} disabled={locked||scanning||step!=="ready"||!p.units.length} value={units[p.id]??"piece"} onChange={e=>{setUnits(old=>({...old,[p.id]:e.target.value as Unit}));setQuote(null)}}>{p.units.length?p.units.map(u=><option key={u} value={u}>{unitLabel(p,u)}</option>):<option value="piece">ยังไม่พร้อมคำนวณ</option>}</select></span><button style={button} disabled={locked||step!=="ready"} onClick={()=>add(p.id,-1)}>−</button>{cart[p.id]}<button style={button} disabled={locked||step!=="ready"} onClick={()=>add(p.id,1)}>+</button></div>)}
       <button style={button} disabled={locked||scanning||step!=="ready"||!Object.values(cart).some(q=>q>0)} onClick={()=>{setCart({});setUnits({});setQuote(null)}}>ล้างตะกร้า</button>
       <button style={button} disabled={locked||scanning||step!=="ready"||!quoteEnabled||!Object.values(cart).some(q=>q>0)||(priceMode==="wholesale"&&products.some(p=>cart[p.id]>0&&p.wholesale_ready!==true))} onClick={previewQuote}>คำนวณราคา RW จาก Server</button>
       {quote && <div aria-live="polite"><p>ยอดก่อนภาษี {(quote.fiscal.subtotalMinor/100).toFixed(2)} บาท</p><p>ภาษี {(quote.fiscal.vatMinor/100).toFixed(2)} บาท</p><strong>ยอดรวม {(quote.fiscal.grandTotalMinor/100).toFixed(2)} บาท</strong><p>ราคานี้ยังไม่ได้จองสต๊อกหรือรับชำระเงิน</p></div>}
