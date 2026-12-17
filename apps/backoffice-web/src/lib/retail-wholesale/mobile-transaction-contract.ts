@@ -11,6 +11,11 @@ export class MobileTransactionError extends Error{
 // foundation, shared-counter fences, finance review and scoped EXECUTE grants must
 // be installed and independently verified first.
 export function mobileCounterWriteReleaseAllowed():boolean{return false;}
+export function mobileCounterTransactionEnabled(env:Record<string,string|undefined>){
+ return mobileCounterWriteReleaseAllowed()&&env.MOBILE_COUNTER_ONLY_DEPLOYMENT==="true"&&
+ env.MOBILE_COUNTER_CHECKOUT_ENABLED==="true"&&env.MOBILE_COUNTER_SHIFT_ENABLED==="true"&&
+ env.MOBILE_COUNTER_RW_QUOTE_ENABLED==="true"&&env.MOBILE_COUNTER_EMPTY_SHIFT_CLOSE_ENABLED!=="true";
+}
 function record(v:unknown):Record<string,unknown>{
  if(!v||typeof v!=="object"||Array.isArray(v))throw new Error("invalid object");
  return v as Record<string,unknown>;

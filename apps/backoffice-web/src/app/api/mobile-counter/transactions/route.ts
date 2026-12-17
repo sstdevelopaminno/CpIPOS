@@ -3,15 +3,14 @@ import {requireMobileCounterPilot} from "@/lib/server/mobile-counter-pilot-guard
 import {PosGuardError,requirePermission,updateCachedPosSessionShift} from "@/lib/pos-session-guard";
 import {FeatureGateError} from "@/lib/feature-gate";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
-import {dispatchMobileTransaction,MobileTransactionError,mobileCounterWriteReleaseAllowed,parseMobileTransaction} from "@/lib/retail-wholesale/mobile-transaction-contract";
+import {dispatchMobileTransaction,MobileTransactionError,mobileCounterTransactionEnabled,parseMobileTransaction} from "@/lib/retail-wholesale/mobile-transaction-contract";
 
 export const dynamic="force-dynamic";
 function reply(data:unknown,status=200){return NextResponse.json(data,{status,headers:{"Cache-Control":"private, no-store"}});}
 export async function POST(request:Request){
  try{
   const origin=process.env.MOBILE_COUNTER_LOGIN_ORIGIN?.trim();
-  if(!mobileCounterWriteReleaseAllowed()||process.env.MOBILE_COUNTER_ONLY_DEPLOYMENT!=="true"||
-     process.env.MOBILE_COUNTER_CHECKOUT_ENABLED!=="true"||process.env.MOBILE_COUNTER_EMPTY_SHIFT_CLOSE_ENABLED==="true"||
+  if(!mobileCounterTransactionEnabled(process.env)||
      !origin||new URL(request.url).origin!==origin||request.headers.get("origin")!==origin)
    return reply({error:{code:"mobile_transaction_not_released"}},403);
   const {scope,shift}=await requireMobileCounterPilot();

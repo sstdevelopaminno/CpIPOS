@@ -5,6 +5,8 @@ import { FeatureGateError } from "@/lib/feature-gate";
 import { mobileCounterShiftOwned } from "@/lib/mobile-counter-shift-identity";
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 
+import {mobileCounterTransactionEnabled} from "@/lib/retail-wholesale/mobile-transaction-contract";
+
 export const dynamic = "force-dynamic";
 function reply(data: unknown, status = 200) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -25,11 +27,12 @@ export async function GET(request: Request) {
       if (result.error || !result.data || !mobileCounterShiftOwned(result.data,s)) return reply({error:{code:"mobile_counter_shift_mismatch"}},409);
       shiftOpen = result.data.status === "open";
     }
+    const checkoutEnabled=shiftOpen&&mobileCounterTransactionEnabled(process.env);
     return reply({data:{device_code:s.device_code,branch_code:scope.branch?.code ?? null,
       shift_open:shiftOpen,shift_enabled:process.env.MOBILE_COUNTER_SHIFT_ENABLED === "true",
       empty_shift_close_enabled:process.env.MOBILE_COUNTER_SHIFT_ENABLED === "true" &&
         process.env.MOBILE_COUNTER_EMPTY_SHIFT_CLOSE_ENABLED === "true" &&
-        process.env.MOBILE_COUNTER_CHECKOUT_ENABLED !== "true",checkout_enabled:false}});
+        process.env.MOBILE_COUNTER_CHECKOUT_ENABLED !== "true",checkout_enabled:checkoutEnabled,transaction_shift_id:checkoutEnabled?shiftId:null}});
   } catch (error) {
     if (error instanceof PosGuardError || error instanceof FeatureGateError) return reply({error:{code:error.code}},error.status);
     return reply({error:{code:"mobile_counter_unavailable"}},503);
