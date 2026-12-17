@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.webkit.JavascriptInterface
+import android.webkit.CookieManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -38,6 +39,10 @@ class PosPrintAgent(
     private var executor: ScheduledExecutorService? = null
     private var idleBackoffIndex = 0
     @Volatile private var bootstrapRetryAfterElapsedMs: Long = 0L
+    // Only the controlled QA build opts into the new session-bound bootstrap contract.
+    private val sessionBootstrapPilot = BuildConfig.VERSION_NAME == "1.0.34"
+    private data class BootstrapSession(val cookie: String, val fingerprint: String)
+    private var observedSessionFingerprint: String? = null
 
     @Volatile private var lastError: String? = null
     @Volatile private var lastJobId: String? = null
@@ -86,6 +91,34 @@ class PosPrintAgent(
         if (!started.get()) return
         idleBackoffIndex = 0
         scheduleWakeBurst()
+    }
+
+    // Triggered by the trusted WebView after navigation/resume. Cookie inspection and
+    // bootstrap are serialized on the existing worker; no extra idle polling or UI blocking.
+    fun notifyPosSessionChanged() {
+        if (!sessionBootstrapPilot || !started.get()) return
+        val service = executor ?: return
+        runCatching {
+            service.execute {
+                val session = readBootstrapSession()
+                if (session?.fingerprint != observedSessionFingerprint) {
+                    if (session != null) {
+                        bootstrapRetryAfterElapsedMs = 0L
+                        runCatching { tick() }
+                    } else {
+                        observedSessionFingerprint = null
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readBootstrapSession(): BootstrapSession? {
+        val header = runCatching {
+            CookieManager.getInstance().getCookie(BOOTSTRAP_URL)
+        }.getOrNull()
+        val cookie = PrintBootstrapSession.posCookies(header) ?: return null
+        return BootstrapSession(cookie, PrintBootstrapSession.fingerprint(cookie))
     }
 
     private fun scheduleWakeBurst() {
@@ -164,7 +197,7 @@ class PosPrintAgent(
         sendHeartbeatIfDue(key)
 
         // This supervised pilot processes one job per lease to reserve time for raster, transport and ACK.
-        val framedPilot = BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32" || BuildConfig.VERSION_NAME == "1.0.33"
+        val framedPilot = BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32" || BuildConfig.VERSION_NAME == "1.0.33" || sessionBootstrapPilot
         val claim = postJson(
             url = "${BuildConfig.CPIPOS_API_BASE_URL}/api/print-agent/v1/jobs/claim",
             body = JSONObject()
@@ -230,15 +263,34 @@ class PosPrintAgent(
     }
 
     private fun getOrBootstrapKey(): String? {
+        val session = if (sessionBootstrapPilot) readBootstrapSession() else null
+        if (sessionBootstrapPilot) {
+            if (session?.fingerprint != observedSessionFingerprint) {
+                observedSessionFingerprint = session?.fingerprint
+                bootstrapRetryAfterElapsedMs = 0L
+            }
+            if (session == null) {
+                lastError = "print_agent_waiting_for_pos_login"
+                return null
+            }
+            // A different login must never continue claiming jobs with another
+            // device's cached key. Finish any already-leased job before this
+            // check (all work is serialized), then re-authenticate.
+            if (prefs.getString(PREF_SESSION_FINGERPRINT, null) != session.fingerprint &&
+                !prefs.getString(PREF_AGENT_KEY, null).isNullOrBlank()) {
+                clearAgentKey()
+            }
+        }
         prefs.getString(PREF_AGENT_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
 
         val now = SystemClock.elapsedRealtime()
         if (now < bootstrapRetryAfterElapsedMs) return null
 
         val response = postJson(
-            url = "${BuildConfig.CPIPOS_API_BASE_URL}/api/android-pos/print-agent/bootstrap",
+            url = BOOTSTRAP_URL,
             body = JSONObject().put("runtime", "android_native_print_agent"),
-            bootstrap = true
+            bootstrap = true,
+            posSessionCookie = session?.cookie
         )
         if (response.status !in 200..299) {
             lastError = readApiError(response.body) ?: "print_agent_bootstrap_http_${response.status}"
@@ -262,6 +314,9 @@ class PosPrintAgent(
             .putString(PREF_AGENT_KEY, key)
             .putString(PREF_AGENT_ID, agent?.optString("id", ""))
             .putString(PREF_DEVICE_CODE, agent?.optString("device_code", ""))
+            .apply {
+                if (session != null) putString(PREF_SESSION_FINGERPRINT, session.fingerprint)
+            }
             .apply()
         bootstrapRetryAfterElapsedMs = 0L
         lastHeartbeatElapsedMs = 0L
@@ -501,7 +556,8 @@ class PosPrintAgent(
         url: String,
         body: JSONObject,
         agentKey: String? = null,
-        bootstrap: Boolean = false
+        bootstrap: Boolean = false,
+        posSessionCookie: String? = null
     ): HttpJsonResponse {
         var connection: HttpURLConnection? = null
         return try {
@@ -518,6 +574,14 @@ class PosPrintAgent(
                 if (bootstrap) {
                     setRequestProperty("X-CpIPOS-Android-POS", "true")
                     setRequestProperty("X-CpIPOS-Install-Id", installId)
+                    if (posSessionCookie != null) {
+                        // Session cookies are scoped to this exact configured HTTPS endpoint.
+                        // Never follow a redirect with credentials or copy them to print jobs.
+                        require(url == BOOTSTRAP_URL && URL(url).protocol == "https")
+                        instanceFollowRedirects = false
+                        setRequestProperty("X-CpIPOS-Print-Bootstrap", "pos-session-v1")
+                        setRequestProperty("Cookie", posSessionCookie)
+                    }
                 }
             }
             connection.outputStream.use { output ->
@@ -546,11 +610,13 @@ class PosPrintAgent(
     }
 
     private fun clearAgentKey() {
-        prefs.edit().remove(PREF_AGENT_KEY).remove(PREF_AGENT_ID).apply()
+        prefs.edit().remove(PREF_AGENT_KEY).remove(PREF_AGENT_ID).remove(PREF_SESSION_FINGERPRINT).apply()
         lastHeartbeatElapsedMs = 0L
     }
 
     companion object {
+        private val BOOTSTRAP_URL = "${BuildConfig.CPIPOS_API_BASE_URL}/api/android-pos/print-agent/bootstrap"
+        private const val PREF_SESSION_FINGERPRINT = "pos_print_session_fingerprint_v1"
         private const val PREF_AGENT_KEY = "agent_key"
         private const val PREF_AGENT_ID = "agent_id"
         private const val PREF_DEVICE_CODE = "device_code"

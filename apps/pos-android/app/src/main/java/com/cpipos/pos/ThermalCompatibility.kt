@@ -24,7 +24,8 @@ internal object ThermalCompatibility {
 
     // New pilot only. Exact profile name is a narrow compatibility selector, not a proof of cutter hardware.
     fun useSeparateFinishing(version: String, bluetoothName: String): Boolean =
-        (version == "1.0.32" || version == "1.0.33") && bluetoothName.equals("GLPrinter", ignoreCase = true)
+        ((version == "1.0.32" || version == "1.0.33") && bluetoothName.equals("GLPrinter", ignoreCase = true)) ||
+            (version == "1.0.34" && bluetoothName.equals("GLPrinter", ignoreCase = true))
 
     // ESC J 160: nominally ~20 mm at 203 dpi; actual vertical motion unit is firmware-dependent.
     // Feed even without a cutter; preserve explicit cut mode and variant and emit at most one cut.

@@ -182,6 +182,7 @@ class MainActivity : ComponentActivity() {
                 mdmAgent?.notifyPageFinished(url)
                 applyCustomerDisplayV2Flag()
                 CookieManager.getInstance().flush()
+                nativePrintAgent.notifyPosSessionChanged()
             }
 
             override fun onReceivedError(
@@ -223,6 +224,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (::webView.isInitialized) webView.onResume()
+        printAgent?.notifyPosSessionChanged()
         syncDualScreenPresentation()
     }
 

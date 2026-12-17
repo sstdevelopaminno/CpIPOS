@@ -1,0 +1,147 @@
+import { createHash } from "node:crypto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { POST } from "@/app/api/android-pos/print-agent/bootstrap/route";
+
+const mocks = vi.hoisted(() => ({
+  requirePosSession: vi.fn(),
+  getPrimarySupabaseServiceClient: vi.fn()
+}));
+vi.mock("@/lib/pos-session-guard", () => ({
+  requirePosSession: mocks.requirePosSession,
+  PosGuardError: class PosGuardError extends Error {
+    constructor(public code: string, message: string, public status: number) { super(message); }
+  }
+}));
+vi.mock("@/lib/supabase-admin", () => ({
+  getPrimarySupabaseServiceClient: mocks.getPrimarySupabaseServiceClient
+}));
+
+const installId = "11111111-2222-4333-8444-555555555555";
+const otherInstall = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+type Row = Record<string, unknown>;
+let devices: Row[];
+let agents: Row[];
+let writes: Array<{ table: string; row: Row }>;
+
+function device(overrides: Row = {}): Row {
+  return {
+    id: "d1", tenant_id: "t1", branch_id: "b1", device_code: "POS-01",
+    device_name: "Counter", device_type: "pos_terminal", status: "active",
+    is_active: true, is_locked: false, metadata: {}, updated_at: "revision-1",
+    ...overrides
+  };
+}
+function request() {
+  return new Request("https://pos.example.invalid/api/android-pos/print-agent/bootstrap", {
+    method: "POST", headers: {
+      "x-cpipos-android-pos": "true", "x-cpipos-install-id": installId,
+      "x-cpipos-app-version": "1.0.34", "x-cpipos-print-bootstrap": "pos-session-v1"
+    }
+  });
+}
+class Query {
+  private predicates: Array<(row: Row) => boolean> = [];
+  private operation: "select" | "update" | "insert" = "select";
+  private payload: Row = {};
+  constructor(private table: string) {}
+  select() { return this; }
+  eq(key: string, value: unknown) { this.predicates.push(row => row[key] === value); return this; }
+  contains(key: string, entries: Row) {
+    this.predicates.push(row => Object.entries(entries).every(([k, v]) => (row[key] as Row | null)?.[k] === v));
+    return this;
+  }
+  order() { return this; }
+  limit() { return this; }
+  insert(payload: Row) { this.operation = "insert"; this.payload = payload; return this; }
+  update(payload: Row) { this.operation = "update"; this.payload = payload; return this; }
+  private execute() {
+    const table = this.table === "branch_devices" ? devices : agents;
+    if (this.operation === "insert") {
+      const row = { id: "agent-new", ...this.payload };
+      table.push(row); writes.push({ table: this.table, row: { ...row } });
+      return [row];
+    }
+    const matches = table.filter(row => this.predicates.every(predicate => predicate(row)));
+    if (this.operation === "update") {
+      matches.forEach(row => { Object.assign(row, this.payload); writes.push({ table: this.table, row: { ...row } }); });
+    }
+    return matches;
+  }
+  async maybeSingle<T>() {
+    const rows = this.execute();
+    return rows.length > 1 ? { data: null, error: { message: "multiple rows" } } : { data: (rows[0] ?? null) as T | null, error: null };
+  }
+  async single<T>() { return this.maybeSingle<T>(); }
+  async returns<T>() { return { data: this.execute() as unknown as T, error: null }; }
+  then(resolve: (result: { data: Row[]; error: null }) => void) { resolve({ data: this.execute(), error: null }); }
+}
+
+beforeEach(() => {
+  devices = [device()];
+  agents = [];
+  writes = [];
+  mocks.requirePosSession.mockReset();
+  mocks.requirePosSession.mockResolvedValue({ session: { tenant_id: "t1", branch_id: "b1", device_id: "d1" } });
+  mocks.getPrimarySupabaseServiceClient.mockReturnValue({ from: (table: string) => new Query(table) });
+});
+
+describe("Android POS session-bound print bootstrap", () => {
+  it("rejects missing or invalid authenticated sessions before touching the registry", async () => {
+    const { PosGuardError } = await import("@/lib/pos-session-guard");
+    mocks.requirePosSession.mockRejectedValueOnce(new PosGuardError("missing_pos_session", "POS session required", 401));
+    expect((await POST(request())).status).toBe(401);
+    expect(writes).toHaveLength(0);
+  });
+  it("blocks sessions not assigned to an actual POS device", async () => {
+    mocks.requirePosSession.mockResolvedValueOnce({ session: { tenant_id: "t1", branch_id: "b1", device_id: null } });
+    expect((await POST(request())).status).toBe(403);
+    expect(writes).toHaveLength(0);
+  });
+  it.each([
+    { tenant_id: "another-tenant" },
+    { branch_id: "another-branch" },
+    { is_locked: true },
+    { is_active: false },
+    { status: "blocked" },
+    { device_type: "mobile_scanner" }
+  ])("rejects out-of-scope or unavailable stand: %j", async (override) => {
+    devices = [device(override)];
+    expect((await POST(request())).status).toBe(403);
+    expect(writes).toHaveLength(0);
+  });
+  it("rejects replacement of an existing MDM or native installation binding", async () => {
+    for (const key of ["android_mdm_install_id", "native_pos_install_id"]) {
+      devices = [device({ metadata: { [key]: otherInstall } })];
+      expect((await POST(request())).status).toBe(409);
+    }
+    expect(writes).toHaveLength(0);
+  });
+  it("rejects an installation already bound in another branch or tenant", async () => {
+    devices.push(device({ id: "d2", tenant_id: "t2", branch_id: "b2", metadata: { native_pos_install_id: installId } }));
+    expect((await POST(request())).status).toBe(409);
+    expect(writes).toHaveLength(0);
+  });
+  it("provisions exactly the session device without creating MDM authority or rotating Windows/browser keys", async () => {
+    agents.push({ id: "windows", tenant_id: "t1", branch_id: "b1", device_code: "POS-01", device_id: "d1", agent_name: "Windows Native POS · Counter", status: "active", api_key_hash: "windows-original", metadata: { runtime: "windows_native_print_agent_v1" } });
+    agents.push({ id: "browser", tenant_id: "t1", branch_id: "b1", device_code: "POS-01", device_id: "d1", agent_name: "Browser Agent", status: "active", api_key_hash: "browser-original", metadata: {} });
+    const response = await POST(request());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    const body = await response.json();
+    expect(body.data.agent).toMatchObject({ tenant_id: "t1", branch_id: "b1", device_id: "d1" });
+    expect(body.data.agent_key).toMatch(/^cpi_pa_/);
+    expect(agents[2].api_key_hash).toBe(createHash("sha256").update(body.data.agent_key).digest("hex"));
+    expect(devices[0].metadata).toMatchObject({ native_pos_install_id: installId, android_print_agent_id: "agent-new" });
+    expect(devices[0].metadata).not.toHaveProperty("android_mdm_install_id");
+    expect(agents[0].api_key_hash).toBe("windows-original");
+    expect(agents[1].api_key_hash).toBe("browser-original");
+    expect(writes.every(write => ["branch_devices", "print_agents"].includes(write.table))).toBe(true);
+  });
+  it("does not reactivate an administratively inactive Android agent", async () => {
+    devices[0].metadata = { native_pos_install_id: installId };
+    agents.push({ id: "android", tenant_id: "t1", branch_id: "b1", device_code: "POS-01", device_id: "d1", agent_name: "Android POS · Counter", status: "inactive", api_key_hash: "old", metadata: { source: "android_pos_native_print_agent" } });
+    expect((await POST(request())).status).toBe(403);
+    expect(agents[0].api_key_hash).toBe("old");
+    expect(writes).toHaveLength(0);
+  });
+});

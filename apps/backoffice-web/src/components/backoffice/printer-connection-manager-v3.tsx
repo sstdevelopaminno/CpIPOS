@@ -519,7 +519,17 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
             : "ลบเครื่องพิมพ์แล้ว และเก็บประวัติไว้");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "ดำเนินการไม่สำเร็จ");
+      if (action === "test" && device.connection_mode === "bluetooth" &&
+          err instanceof ApiClientError && err.code === "printer_agent_not_configured" &&
+          Boolean((window as Window & { CpiposPrint?: unknown }).CpiposPrint)) {
+        setError(lang === "en"
+          ? "This POS is not ready to print. Keep Bluetooth on, open CpiPOS with your usual POS login, then refresh and test again. Do not delete the printer."
+          : lang === "lo"
+            ? "ເຄື່ອງ POS ຍັງບໍ່ພ້ອມພິມ. ເປີດ Bluetooth, ເຂົ້າ CpiPOS ຕາມປົກກະຕິ ແລ້ວໂຫຼດໃໝ່ແລະທົດສອບ."
+            : "เครื่อง POS ยังไม่พร้อมรับงานพิมพ์ เปิด Bluetooth และเข้าแอป CpiPOS ด้วยบัญชีขายปกติ แล้วกดรีเฟรชและทดสอบอีกครั้ง ไม่ต้องลบเครื่องพิมพ์");
+      } else {
+        setError(err instanceof Error ? err.message : "ดำเนินการไม่สำเร็จ");
+      }
     } finally {
       setBusy(null);
     }
@@ -721,7 +731,7 @@ export function PrinterConnectionManagerV3({lang="th"}:{lang?:"th"|"en"|"lo"}) {
               <td>{device.paper_width_mm}mm</td>
               <td>{fmt(device.last_seen_at ?? device.updated_at)}</td>
               <td><div className={styles.actions}>
-                {device.printer_profile_id ? <button className={styles.iconButton} title={tr("พิมพ์ทดสอบ")} onClick={() => void runAction(device, "test")}>▤</button> : null}
+                {device.printer_profile_id ? <button className={styles.iconButton} title={tr("พิมพ์ทดสอบ")} disabled={busy !== null} onClick={() => void runAction(device, "test")}>▤</button> : null}
                 {device.printer_profile_id && hasDrawer ? <button className={styles.iconButton} title={tr("เปิดลิ้นชักทดสอบ")} onClick={() => void runAction(device, "drawer")}>⌑</button> : null}
                 <button className={autoDetected ? styles.secondary : styles.iconButton} title={autoDetected ? tr("ตั้งค่าเส้นทางพิมพ์") : tr("แก้ไข")} onClick={() => edit(device)}>{autoDetected ? tr("ตั้งค่าเส้นทาง") : "✎"}</button>
               </div></td>
