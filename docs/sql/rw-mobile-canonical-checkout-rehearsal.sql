@@ -2,7 +2,8 @@
 -- Preserve the existing canonical order/payment/stock writer, test a narrowly
 -- scoped staff/mobile authorization and the approved legacy sell-unit price.
 do $guard$ begin
- if current_database()<>'rw_warehouse_test' or inet_server_addr() is null then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ if inet_server_addr() is null or not (current_database()='rw_warehouse_test'
+  or (current_database()='rw_cash_auth_test' and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is not distinct from 'rw-cash-auth-disposable-v1')) then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
 end $guard$;
 
 create function app.rw_mobile_checkout_actor_rehearsal(t uuid,b uuid,a uuid,session_key uuid)

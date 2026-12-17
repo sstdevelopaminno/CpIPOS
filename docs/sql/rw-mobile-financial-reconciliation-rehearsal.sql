@@ -2,7 +2,8 @@
 -- Reuse the existing canonical recovery/ACK functions. A separate, explicit
 -- shared-counter enrollment confines the legacy fence to mobile shifts.
 do $guard$ begin
- if current_database()<>'rw_warehouse_test' or inet_server_addr() is null then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
+ if inet_server_addr() is null or not (current_database()='rw_warehouse_test'
+  or (current_database()='rw_cash_auth_test' and (select shobj_description(oid,'pg_database') from pg_database where datname=current_database()) is not distinct from 'rw-cash-auth-disposable-v1')) then raise exception 'DISPOSABLE_DATABASE_REQUIRED';end if;
 end $guard$;
 \ir rw-cash-intent-reconciliation-fence-rehearsal.sql
 create table app.rw_mobile_shared_release_rehearsal(tenant_id uuid not null,branch_id uuid not null,primary key(tenant_id,branch_id));
