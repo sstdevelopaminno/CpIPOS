@@ -40,7 +40,7 @@ class PosPrintAgent(
     private var idleBackoffIndex = 0
     @Volatile private var bootstrapRetryAfterElapsedMs: Long = 0L
     // Only the controlled QA build opts into the new session-bound bootstrap contract.
-    private val sessionBootstrapPilot = BuildConfig.VERSION_NAME == "1.0.34" || BuildConfig.VERSION_NAME == "1.0.35"
+    private val sessionBootstrapPilot = BuildConfig.VERSION_NAME == "1.0.34" || BuildConfig.VERSION_NAME == "1.0.35" || BuildConfig.VERSION_NAME == "1.0.36"
     private data class BootstrapSession(val cookie: String, val fingerprint: String)
     private var observedSessionFingerprint: String? = null
 
@@ -393,6 +393,7 @@ class PosPrintAgent(
                     .put("transport_ms", result.transportMs)
                     .put("bluetooth_connect_ms", result.bluetoothConnectMs)
                     .put("bluetooth_write_ms", result.bluetoothWriteMs)
+                    .put("raster_group_rows", result.rasterGroupRows)
                     .put("bytes_sent", result.bytesSent)
                     .put("dedupe_replay", false)
             )
