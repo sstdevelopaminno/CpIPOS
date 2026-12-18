@@ -255,13 +255,6 @@ begin
     if prior.request_payload is distinct from request_payload then raise exception 'RESTAURANT_REQUEST_CONFLICT'; end if;
     return prior.response||jsonb_build_object('duplicate',true);
   end if;
-  if p_order_type='dine_in' then
-    select * into session_row from public.table_bill_sessions s where s.tenant_id=p_tenant and s.branch_id=p_branch
-      and s.table_id=p_table and s.status in ('open','ordering') and s.closed_at is null
-      order by s.opened_at desc limit 1 for update;
-    if not found or (session_row.order_id is not null and session_row.order_id is distinct from p_order_id)
-      then raise exception 'RESTAURANT_TABLE_SESSION_CONFLICT'; end if;
-  end if;
   if p_order_id is null then
     if p_expected_revision<>0 then raise exception 'RESTAURANT_INVALID_NEW_ORDER'; end if;
     v_order_no:=coalesce(p_order_no,public.next_pos_order_no(p_tenant,p_branch,case when p_order_type='dine_in' then 'DIN' else 'TKO' end));
@@ -278,6 +271,16 @@ begin
     if not found or state.revision<>p_expected_revision then raise exception 'RESTAURANT_REVISION_CONFLICT'; end if;
     current_revision:=state.revision;
     update public.custom_restaurant_order_state s set writer_txid=txid_current() where s.tenant_id=p_tenant and s.branch_id=p_branch and s.order_id=p_order_id;
+  end if;
+  -- Existing orders are always locked BEFORE the table session, matching
+  -- canonical cancellation/payment lock order. New orders hold the session
+  -- before inserting the order (no existing order row to lock).
+  if p_order_type='dine_in' then
+    select * into session_row from public.table_bill_sessions s where s.tenant_id=p_tenant and s.branch_id=p_branch
+      and s.table_id=p_table and s.status in ('open','ordering') and s.closed_at is null
+      order by s.opened_at desc limit 1 for update;
+    if not found or (session_row.order_id is not null and session_row.order_id is distinct from p_order_id)
+      then raise exception 'RESTAURANT_TABLE_SESSION_CONFLICT'; end if;
   end if;
   -- Multiple cashier transactions can share the settings lock; manager edits
   -- wait. Lock products and existing recipe rows by stable ID, before quoting.
@@ -362,7 +365,7 @@ begin
     where coalesce(d.amount,0)<>coalesce(a.amount,0) or coalesce(a.amount,0)<0 order by 1
   loop
     if stock.already<0 then raise exception 'RESTAURANT_STOCK_LEDGER_CONFLICT'; end if;
-    update public.ingredients i set quantity_on_hand=round(i.quantity_on_hand-stock.delta,0)
+    update public.ingredients i set quantity_on_hand=round(i.quantity_on_hand-stock.delta,0),updated_at=now()
       where i.tenant_id=p_tenant and i.branch_id=p_branch and i.id=stock.ingredient_id
       and (stock.delta<=0 or coalesce(allow_negative,false) or i.quantity_on_hand>=stock.delta);
     if not found then raise exception 'RESTAURANT_INSUFFICIENT_STOCK:%',stock.ingredient_id; end if;
