@@ -1,18 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { parseHuaCategoryScope, useHuaCategoryOrder } from "@/components/pos/hua-category-order";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { huaCategoryOrderKey, useHuaCategoryOrder } from "@/components/pos/hua-category-order";
 import { HuaCategoryOrderPanel } from "@/components/pos/hua-category-order-panel";
-
-const SALES_SCOPE_KEY = "pos_scope_v001";
-function readSalesScope() {
-  try { return window.localStorage.getItem(SALES_SCOPE_KEY); } catch { return null; }
-}
-function subscribeSalesScope(notify: () => void) {
-  window.addEventListener("storage", notify);
-  return () => window.removeEventListener("storage", notify);
-}
-function serverScope() { return null; }
 
 type CategoryItem = {
   id: string;
@@ -21,6 +11,7 @@ type CategoryItem = {
 
 type Props = {
   items: CategoryItem[];
+  salesScope?: { tenantId: string | null; branchId: string | null };
   activeId: string;
   onSelect: (id: string) => void;
   ariaLabel?: string;
@@ -30,14 +21,16 @@ type Props = {
 
 export function PosCategoryNav({
   items,
+  salesScope,
   activeId,
   onSelect,
   ariaLabel = "Product categories",
   trailingActionLabel,
   onTrailingAction
 }: Props) {
-  const scopeValue = useSyncExternalStore(subscribeSalesScope, readSalesScope, serverScope);
-  const scope = trailingActionLabel && onTrailingAction ? parseHuaCategoryScope(scopeValue) : null;
+  // The rendered sales snapshot owns this scope, never browser-global storage.
+  const scope = trailingActionLabel && onTrailingAction ? salesScope : undefined;
+  const scopeValue = huaCategoryOrderKey(scope?.tenantId ?? null, scope?.branchId ?? null);
   const ids = useMemo(() => items.map((item) => item.id), [items]);
   const order = useHuaCategoryOrder(scope?.tenantId ?? null, scope?.branchId ?? null, ids);
   const orderedItems = order.enabled

@@ -9685,6 +9685,7 @@ export function PosSalesModule({
     if (showTableBrowser || showDeliverySetup) return null;
     return (
       <PosCategoryNav
+        salesScope={posScope}
         items={categories.map((category) => ({ id: category, label: category }))}
         activeId={activeCategory}
         onSelect={setActiveCategory}

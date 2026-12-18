@@ -11,14 +11,6 @@ export function huaCategoryOrderKey(tenantId: string | null, branchId: string | 
     : null;
 }
 
-// This scope is populated by the existing sales snapshot. It is a UI preference,
-// not an authorization boundary; no server-side data or permissions are changed.
-export function parseHuaCategoryScope(value: string | null) {
-  const parts = value?.split(":") ?? [];
-  if (parts.length !== 2 || !huaCategoryOrderKey(parts[0], parts[1])) return null;
-  return { tenantId: parts[0], branchId: parts[1] };
-}
-
 export function orderedCategories(categories: readonly string[], saved: readonly string[]) {
   const available = new Set(categories);
   return [...new Set([...saved.filter((category) => available.has(category)), ...categories])];

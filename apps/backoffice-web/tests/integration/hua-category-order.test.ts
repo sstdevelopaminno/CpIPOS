@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { huaCategoryOrderKey, parseHuaCategoryScope, moveCategory, orderedCategories } from "../../src/components/pos/hua-category-order";
+import { huaCategoryOrderKey, moveCategory, orderedCategories } from "../../src/components/pos/hua-category-order";
 
 const tenant = "81c69db0-930a-4312-9319-80fcf61b4449";
 const first = "46b17f9d-af09-4a2c-ab0c-578277b92476";
@@ -13,12 +13,14 @@ describe("Hua POS category ordering", () => {
     expect(huaCategoryOrderKey(tenant, "other")).toBeNull();
     expect(huaCategoryOrderKey(null, null)).toBeNull();
   });
-  it("fails closed for missing, foreign and malformed sales scope", () => {
-    expect(parseHuaCategoryScope(null)).toBeNull();
-    expect(parseHuaCategoryScope("other:" + first)).toBeNull();
-    expect(parseHuaCategoryScope(tenant + ":other")).toBeNull();
-    expect(parseHuaCategoryScope(tenant + ":" + first + ":extra")).toBeNull();
-    expect(parseHuaCategoryScope(tenant + ":" + second)).toEqual({ tenantId: tenant, branchId: second });
+  it("keeps two rendered branch scopes isolated even with the same category IDs", () => {
+    const firstKey = huaCategoryOrderKey(tenant, first)!;
+    const secondKey = huaCategoryOrderKey(tenant, second)!;
+    const savedByScope = new Map([[firstKey, ["น้ำดื่ม"]], [secondKey, ["เกาเหลา"]]]);
+    expect(orderedCategories(categories, savedByScope.get(firstKey)!)[0]).toBe("น้ำดื่ม");
+    expect(orderedCategories(categories, savedByScope.get(secondKey)!)[0]).toBe("เกาเหลา");
+    expect(huaCategoryOrderKey(null, second)).toBeNull();
+    expect(huaCategoryOrderKey(tenant, null)).toBeNull();
   });
   it("moves categories up and down without changing the source", () => {
     const moved = moveCategory(categories, "น้ำดื่ม", -1);
