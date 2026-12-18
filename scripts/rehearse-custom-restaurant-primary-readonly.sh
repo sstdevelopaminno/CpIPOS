@@ -5,6 +5,86 @@ set -euo pipefail
 umask 077
 mode="${1:-}"
 test "$mode" = smoke || test "$mode" = protected
+# The helper accepts synthetic URLs in the disconnected smoke job, or reads
+# the existing Environment secret only in protected mode. Never log a URL or
+# include it in a command-line argument. Any unexpected syntax fails closed.
+schema_connection_url() {
+  python3 - "${1:-protected}" <<'PY'
+import os, sys, urllib.parse
+
+REF = "deejlitaivfnsbwqdugy"
+DIRECT = "db." + REF + ".supabase.co"
+
+def normalize(raw):
+    if not raw or any(ord(ch) <= 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError()
+    scheme, sep, rest = raw.partition("://")
+    authority, slash, tail = rest.partition("/")
+    creds, at, hostport = authority.rpartition("@")
+    if (sep and slash and at and creds and "@" not in creds
+            and hostport in ("[" + DIRECT + "]", "[" + DIRECT + "]:5432")):
+        # Match only the literal, project-bound DNS hostname in authority.
+        raw = scheme + sep + creds + at + hostport.replace("[", "").replace("]", "") + slash + tail
+    u = urllib.parse.urlsplit(raw)
+    host, user = u.hostname or "", urllib.parse.unquote(u.username or "")
+    q = urllib.parse.parse_qs(u.query, keep_blank_values=True, strict_parsing=True)
+    direct = host == DIRECT
+    pooled = host.endswith(".pooler.supabase.com") and user.endswith("." + REF)
+    if (u.scheme not in ("postgres", "postgresql") or not (direct or pooled)
+        or u.netloc.count("@") != 1 or u.fragment or not user or not u.password
+        or u.path != "/postgres" or set(q) - {"sslmode", "sslrootcert"}
+        or q.get("sslmode") != ["verify-full"]
+        or ("sslrootcert" in q and q["sslrootcert"] != ["system"])
+        or u.port not in (None, 5432)):
+        raise ValueError()
+    return raw
+
+if sys.argv[1] == "smoke":
+    prefix = "postgresql://synthetic_readonly:p%40ss%5B%5D@"
+    suffix = "/postgres?sslmode=verify-full&sslrootcert=system"
+    direct_url = prefix + DIRECT + ":5432" + suffix
+    assert normalize(direct_url) == direct_url
+    assert normalize(prefix + "[" + DIRECT + "]:5432" + suffix) == direct_url
+    assert normalize(prefix + "[" + DIRECT + "]" + suffix) == prefix + DIRECT + suffix
+    pool_url = "postgres://synthetic_readonly." + REF + ":synthetic@aws-0-test.pooler.supabase.com:5432" + suffix
+    assert normalize(pool_url) == pool_url
+    rejected = [
+        prefix + "[not-approved.example]" + suffix,
+        prefix + "[" + DIRECT + "]:6543" + suffix,
+        prefix + "[" + DIRECT + "].evil.example" + suffix,
+        prefix + DIRECT + ".evil.example" + suffix,
+        prefix + "[" + DIRECT + suffix,
+        prefix + DIRECT + "," + DIRECT + suffix,
+        prefix + DIRECT + suffix.replace("verify-full", "require"),
+        prefix + DIRECT + suffix + "&sslmode=disable",
+        prefix + DIRECT + suffix + "&options=-c",
+        prefix + DIRECT + suffix + "#x",
+        prefix + DIRECT + suffix.replace("system", "wrong"),
+        prefix + DIRECT + suffix.replace("/postgres", "/other"),
+        "postgresql://synthetic_readonly@" + DIRECT + suffix,
+        "postgresql://synthetic_readonly:raw@pass@" + DIRECT + suffix,
+        pool_url.replace(REF, "wrong_project"),
+        pool_url.replace("aws-0-test.pooler.supabase.com", "[aws-0-test.pooler.supabase.com]"),
+        prefix + DIRECT + suffix + "\n",
+        prefix + DIRECT + suffix.replace("verify-full", "verify-ca"),
+    ]
+    for bad in rejected:
+        try:
+            normalize(bad)
+        except (ValueError, UnicodeError):
+            continue
+        raise AssertionError("An unapproved synthetic URL was accepted")
+    print("SCHEMA_READONLY_URI_NORMALIZATION_SYNTHETIC_22_PASS")
+elif sys.argv[1] == "protected":
+    try:
+        sys.stdout.write(normalize(os.environ["CPI_SCHEMA_DATABASE_URL"]))
+    except (KeyError, ValueError, UnicodeError):
+        raise SystemExit("Connection target or TLS verification not approved") from None
+else:
+    raise SystemExit("Invalid connection validation mode")
+PY
+}
+if [ "$mode" = smoke ]; then schema_connection_url smoke; fi
 image='supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e'
 work="$(mktemp -d)"
 container="cpi-restaurant-schema-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
@@ -42,25 +122,13 @@ test "$GITHUB_REF" = refs/heads/main
 test "$GITHUB_EVENT_NAME" = workflow_dispatch
 test "${CPI_SCHEMA_PREFLIGHT_ENABLED:-}" = true
 test -n "${CPI_SCHEMA_DATABASE_URL:-}"
-# Validate the exact same TLS/project fence as the existing approved preflight.
-python3 - <<'PY'
-import os, urllib.parse
-u = urllib.parse.urlsplit(os.environ["CPI_SCHEMA_DATABASE_URL"])
-ref = "deejlitaivfnsbwqdugy"
-host, user = u.hostname or "", urllib.parse.unquote(u.username or "")
-q = urllib.parse.parse_qs(u.query, keep_blank_values=True, strict_parsing=True)
-direct = host == "db." + ref + ".supabase.co"
-pooled = host.endswith(".pooler.supabase.com") and user.endswith("." + ref)
-if (u.scheme not in ("postgres", "postgresql") or not (direct or pooled)
-    or u.fragment or not user or not u.password or u.path != "/postgres"
-    or set(q) - {"sslmode", "sslrootcert"} or q.get("sslmode") != ["verify-full"]
-    or ("sslrootcert" in q and q["sslrootcert"] != ["system"])
-    or u.port not in (None, 5432)):
-    raise SystemExit("Connection target or TLS verification not approved")
-PY
-# Never pass the connection URL on a command line. No other ambient PG settings.
+# Validate and normalize only the exact known bracketed DNS form, before libpq
+# sees it. No other host, TLS option, role, credential, or query is rewritten.
+# Shell stdout is captured, never logged; do not enable xtrace for this step.
+set +x
 unset PGHOST PGHOSTADDR PGPORT PGUSER PGPASSWORD PGSERVICE PGSERVICEFILE PGOPTIONS DATABASE_URL SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID
-export PGDATABASE="$CPI_SCHEMA_DATABASE_URL"
+PGDATABASE="$(schema_connection_url)"
+export PGDATABASE
 unset CPI_SCHEMA_DATABASE_URL
 export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000 -c lock_timeout=2000"
 export PGCONNECT_TIMEOUT=10
