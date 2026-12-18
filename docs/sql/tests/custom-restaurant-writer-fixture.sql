@@ -1,0 +1,678 @@
+do $$ begin
+  if current_database()<>'custom_restaurant_test' then raise exception 'SYNTHETIC_DATABASE_REQUIRED'; end if;
+end $$;
+create schema app;
+create schema extensions;
+grant usage on schema app to service_role;
+create type public.order_type as enum('dine_in','takeaway','delivery_manual');
+create type public.stock_movement_type as enum('sale_deduction','sale_void_restore');
+alter table public.orders alter column order_type type public.order_type using order_type::public.order_type;
+alter table public.orders add column channel text,add column subtotal numeric default 0,add column discount_amount numeric default 0,
+  add column gp_amount numeric default 0,add column tax_total numeric default 0,add column total_amount numeric default 0,add column grand_total numeric default 0,
+  add column created_by uuid,add column request_id text,add column metadata jsonb,add column updated_at timestamptz default now(),
+  add column customer_name text,add column notes text,add column cancelled_by uuid,add column cancelled_reason text,
+  add column payment_completed_at timestamptz,add column payment_completed_by uuid,add column cash_received numeric,add column change_amount numeric,add column paid_total numeric;
+alter table public.orders add unique(tenant_id,branch_id,request_id);
+alter table public.order_items add column unit_price numeric,add column line_total numeric;
+alter table public.products add column price numeric default 50,add column name text default 'noodles',add column is_active boolean default true,add column category text default 'food';
+alter table public.recipes add column quantity_per_item numeric default 1;
+alter table public.ingredients add column updated_at timestamptz;
+create table public.table_bill_sessions(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,table_id uuid,order_id uuid,status text,closed_at timestamptz,opened_at timestamptz default now());
+create table public.branch_inventory_settings(tenant_id uuid,branch_id uuid,allow_negative_stock boolean);
+create table public.stock_movements(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,ingredient_id uuid,movement_type public.stock_movement_type,quantity_delta numeric,reason text,ref_table text,ref_id uuid,created_by uuid,request_id text,unique(tenant_id,branch_id,request_id));
+create table public.payments(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid);
+create table public.tenant_feature_subscriptions(tenant_id uuid,branch_id uuid,feature_code text,is_enabled boolean);
+create table public.product_modifier_groups(id uuid,tenant_id uuid,branch_id uuid,product_id uuid,is_active boolean,selection_type text,is_required boolean,min_select integer,max_select integer);
+create table public.product_modifier_options(id uuid,tenant_id uuid,branch_id uuid,group_id uuid,is_active boolean,price_delta numeric);
+create table public.kitchen_zones(id uuid primary key,tenant_id uuid,branch_id uuid,is_active boolean);
+create table public.kitchen_routing_rules(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,product_id uuid,category_name text,zone_id uuid,is_active boolean,priority integer,created_at timestamptz default now());
+create table public.kitchen_tickets(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid,zone_id uuid,event_key text,event_type text,status text,queue_no integer,round_no integer,order_no text,order_type text,table_id uuid,customer_name text,order_notes text,metadata jsonb,created_at timestamptz default now(),constraint kitchen_tickets_tenant_id_branch_id_event_key_zone_id_key unique(tenant_id,branch_id,event_key,zone_id));
+create table public.kitchen_ticket_items(tenant_id uuid,branch_id uuid,kitchen_ticket_id uuid,order_item_id uuid,product_id uuid,action text,product_name text,category_name text,quantity numeric,notes text,metadata jsonb,constraint kitchen_ticket_items_kitchen_ticket_id_order_item_id_action_key unique(kitchen_ticket_id,order_item_id,action));
+grant select,insert,update on public.orders,public.order_items,public.products,public.recipes,public.ingredients,public.stock_movements,public.table_bill_sessions to service_role;
+grant select on public.package_feature_catalog,public.tenant_feature_subscriptions,public.branch_inventory_settings,public.kitchen_tickets to service_role;
+-- Use the exact audited legacy bodies, including all unaffected price checks.
+CREATE OR REPLACE FUNCTION app.enforce_non_delivery_catalog_unit_price()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+AS $function$
+declare
+  v_order_type public.order_type;
+  v_catalog_price numeric;
+  v_product_metadata jsonb;
+  v_special_price numeric;
+  v_native jsonb;
+  v_selected jsonb;
+  v_selected_count int;
+  v_recognized_count int;
+  v_delta numeric;
+  v_expected numeric;
+  v_kind text;
+  v_group record;
+  v_group_count int;
+begin
+  if new.quantity is null or new.quantity < 0 then
+    raise exception 'INVALID_ITEM_QTY';
+  end if;
+
+  if new.quantity = 0 then
+    if tg_op <> 'UPDATE' then
+      raise exception 'INVALID_ITEM_QTY';
+    end if;
+
+    if old.quantity is null
+      or old.quantity <= 0
+      or coalesce(new.metadata->>'bill_line_state', '') <> 'cancelled'
+      or new.tenant_id is distinct from old.tenant_id
+      or new.branch_id is distinct from old.branch_id
+      or new.order_id is distinct from old.order_id
+      or new.product_id is distinct from old.product_id
+      or new.unit_price is distinct from old.unit_price
+    then
+      raise exception 'INVALID_ITEM_QTY';
+    end if;
+
+    new.line_total := 0;
+    return new;
+  end if;
+
+  select o.order_type
+    into v_order_type
+  from public.orders o
+  where o.id = new.order_id
+    and o.tenant_id = new.tenant_id
+    and o.branch_id = new.branch_id;
+
+  if not found then
+    raise exception 'ORDER_NOT_FOUND_FOR_ITEM';
+  end if;
+
+  select p.price, p.metadata
+    into v_catalog_price, v_product_metadata
+  from public.products p
+  where p.id = new.product_id
+    and p.tenant_id = new.tenant_id
+    and p.branch_id = new.branch_id
+    and p.is_active = true;
+
+  if not found then
+    raise exception 'PRODUCT_NOT_FOUND:%', new.product_id;
+  end if;
+
+  if v_order_type <> 'delivery_manual'::public.order_type then
+    v_special_price := case
+      when jsonb_typeof(v_product_metadata->'special_price')='number'
+        and (v_product_metadata->>'special_price')::numeric >= 0
+      then round((v_product_metadata->>'special_price')::numeric, 2)
+      else null
+    end;
+    v_native := coalesce(new.metadata,'{}'::jsonb)->'native_selection';
+    if v_native is not null then
+      if jsonb_typeof(v_native) <> 'object'
+        or coalesce(v_native->>'price_kind','') not in ('regular','special')
+        or jsonb_typeof(v_native->'modifier_option_ids') <> 'array'
+        or jsonb_typeof(v_native->'cart_line_id') <> 'string'
+        or length(coalesce(v_native->>'cart_line_id','')) not between 3 and 150
+      then
+        raise exception 'INVALID_NATIVE_SELECTION';
+      end if;
+      v_kind := v_native->>'price_kind';
+      v_selected := v_native->'modifier_option_ids';
+      v_selected_count := jsonb_array_length(v_selected);
+      if v_selected_count > 24 or exists(
+        select 1 from jsonb_array_elements_text(v_selected) selected(id)
+        where selected.id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      ) then
+        raise exception 'INVALID_NATIVE_MODIFIER_IDS';
+      end if;
+      select count(*), coalesce(sum(mo.price_delta),0)
+        into v_recognized_count, v_delta
+      from jsonb_array_elements_text(v_selected) selected(id)
+      join public.product_modifier_options mo on mo.id=selected.id::uuid
+        and mo.tenant_id=new.tenant_id and mo.branch_id=new.branch_id and mo.is_active
+      join public.product_modifier_groups mg on mg.id=mo.group_id
+        and mg.tenant_id=new.tenant_id and mg.branch_id=new.branch_id
+        and mg.product_id=new.product_id and mg.is_active;
+      if v_recognized_count <> v_selected_count
+        or v_selected_count <> (
+          select count(distinct picked.id) from jsonb_array_elements_text(v_selected) picked(id)
+        )
+      then
+        raise exception 'INVALID_NATIVE_MODIFIER_IDS';
+      end if;
+      for v_group in
+        select id, selection_type, is_required, min_select, max_select
+        from public.product_modifier_groups
+        where tenant_id=new.tenant_id and branch_id=new.branch_id
+          and product_id=new.product_id and is_active
+      loop
+        select count(*) into v_group_count
+        from jsonb_array_elements_text(v_selected) selected(id)
+        join public.product_modifier_options mo on mo.id=selected.id::uuid
+          and mo.group_id=v_group.id and mo.is_active
+          and mo.tenant_id=new.tenant_id and mo.branch_id=new.branch_id;
+        if (v_group.is_required and v_group_count = 0)
+          or (v_group_count > 0 and v_group_count <
+              case when v_group.is_required then greatest(1,v_group.min_select)
+                   else v_group.min_select end)
+          or v_group_count > v_group.max_select
+          or (v_group.selection_type='single' and v_group_count>1)
+        then
+          raise exception 'INVALID_NATIVE_MODIFIER_GROUP:%',v_group.id;
+        end if;
+      end loop;
+      if v_kind='special' and v_special_price is null then
+        raise exception 'SPECIAL_PRICE_NOT_CONFIGURED';
+      end if;
+      v_expected := round((
+        case when v_kind='special' then v_special_price else v_catalog_price end
+      ) + v_delta, 2);
+      if v_expected is null or v_expected < 0
+        or new.unit_price is null
+        or abs(round(new.unit_price::numeric,2)-v_expected) > 0.009
+      then
+        raise exception 'UNTRUSTED_NATIVE_MODIFIER_PRICE:%',new.product_id;
+      end if;
+      new.unit_price := v_expected;
+    else
+      -- Existing Web/tablet sales use regular or exact configured special price.
+      if new.unit_price is null or (
+        abs(round(new.unit_price::numeric,2)-round(v_catalog_price::numeric,2)) > 0.01
+        and (v_special_price is null or
+          abs(round(new.unit_price::numeric,2)-v_special_price) > 0.01)
+      ) then
+        raise exception 'UNTRUSTED_UNIT_PRICE:%', new.product_id;
+      end if;
+      new.unit_price := round(new.unit_price::numeric,2);
+    end if;
+    new.line_total := round(new.unit_price * new.quantity, 2);
+  else
+    if new.unit_price is null or new.unit_price < 0 then
+      raise exception 'INVALID_ITEM_UNIT_PRICE';
+    end if;
+    new.unit_price := round(new.unit_price::numeric, 2);
+    new.line_total := round(new.unit_price * new.quantity, 2);
+  end if;
+
+  return new;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION app.enqueue_kitchen_order(p_tenant_id uuid, p_branch_id uuid, p_order_id uuid, p_event_key text, p_action text DEFAULT 'new'::text, p_order_item_ids uuid[] DEFAULT NULL::uuid[])
+ RETURNS TABLE(kitchen_ticket_id uuid, zone_id uuid, print_job_id uuid, queue_no integer, round_no integer)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+AS $function$
+declare
+  v_order public.orders%rowtype;
+  v_zone_id uuid;
+  v_ticket_id uuid;
+  v_order_queue_no integer;
+  v_round_no integer;
+  v_zone_max_round integer;
+begin
+  if p_event_key is null or btrim(p_event_key) = '' then raise exception 'KITCHEN_EVENT_KEY_REQUIRED'; end if;
+  if p_action not in ('new','add','cancel','reprint') then raise exception 'KITCHEN_ACTION_INVALID'; end if;
+
+  select * into v_order
+  from public.orders o
+  where o.id = p_order_id and o.tenant_id = p_tenant_id and o.branch_id = p_branch_id;
+  if not found then raise exception 'KITCHEN_ORDER_NOT_FOUND'; end if;
+
+  select kt.queue_no into v_order_queue_no
+  from public.kitchen_tickets kt
+  where kt.tenant_id = p_tenant_id and kt.branch_id = p_branch_id and kt.order_id = p_order_id and kt.queue_no is not null
+  order by kt.created_at, kt.id
+  limit 1;
+
+  for v_zone_id in
+    with base_items as (
+      select oi.id as order_item_id, oi.product_id, p.category
+      from public.order_items oi
+      join public.products p on p.id = oi.product_id and p.tenant_id = oi.tenant_id and p.branch_id = oi.branch_id
+      where oi.tenant_id = p_tenant_id and oi.branch_id = p_branch_id and oi.order_id = p_order_id
+        and (p_order_item_ids is null or oi.id = any(p_order_item_ids))
+    ), candidates as (
+      select bi.order_item_id, r.zone_id,
+             case when r.product_id = bi.product_id then 1 when r.product_id is null and r.category_name is not null and lower(r.category_name) = lower(bi.category) then 2 else 3 end as precedence,
+             r.priority, r.created_at, r.id as route_id
+      from base_items bi
+      join public.kitchen_routing_rules r on r.tenant_id = p_tenant_id and r.branch_id = p_branch_id and r.is_active = true
+       and (r.product_id = bi.product_id or (r.product_id is null and r.category_name is not null and lower(r.category_name) = lower(bi.category)) or (r.product_id is null and r.category_name is null))
+      join public.kitchen_zones z on z.id = r.zone_id and z.tenant_id = r.tenant_id and z.branch_id = r.branch_id and z.is_active = true
+    ), ranked as (
+      select c.*, row_number() over (partition by c.order_item_id order by c.precedence, c.priority, c.created_at, c.route_id) as route_rank
+      from candidates c
+    )
+    select distinct r.zone_id from ranked r where r.route_rank = 1
+  loop
+    perform pg_advisory_xact_lock(hashtextextended(p_tenant_id::text || ':' || p_branch_id::text || ':' || p_order_id::text || ':' || v_zone_id::text, 0));
+    v_ticket_id := null;
+    v_round_no := null;
+
+    select kt.id, kt.round_no into v_ticket_id, v_round_no
+    from public.kitchen_tickets kt
+    where kt.tenant_id = p_tenant_id and kt.branch_id = p_branch_id and kt.event_key = p_event_key and kt.zone_id = v_zone_id;
+
+    if v_ticket_id is null and p_action = 'reprint' then
+      select kt.id, kt.round_no into v_ticket_id, v_round_no
+      from public.kitchen_tickets kt
+      where kt.tenant_id = p_tenant_id and kt.branch_id = p_branch_id and kt.order_id = p_order_id and kt.zone_id = v_zone_id
+      order by kt.round_no desc, kt.created_at desc
+      limit 1;
+    end if;
+
+    if v_ticket_id is null and p_action <> 'reprint' then
+      select max(kt.round_no) into v_zone_max_round
+      from public.kitchen_tickets kt
+      where kt.tenant_id = p_tenant_id and kt.branch_id = p_branch_id and kt.order_id = p_order_id and kt.zone_id = v_zone_id;
+
+      if p_action = 'add' then
+        v_round_no := coalesce(v_zone_max_round, 0) + 1;
+      elsif p_action = 'cancel' then
+        v_round_no := greatest(1, coalesce(v_zone_max_round, 1));
+      else
+        v_round_no := case when v_zone_max_round is null then 1 else v_zone_max_round + 1 end;
+      end if;
+
+      insert into public.kitchen_tickets as inserted_ticket(
+        tenant_id, branch_id, order_id, zone_id, event_key, event_type, status,
+        queue_no, round_no, order_no, order_type, table_id, customer_name,
+        order_notes, metadata
+      )
+      values (
+        p_tenant_id, p_branch_id, p_order_id, v_zone_id, p_event_key, p_action,
+        'queued', v_order_queue_no, v_round_no, v_order.order_no,
+        v_order.order_type::text, v_order.table_id, v_order.customer_name,
+        v_order.notes,
+        jsonb_build_object('source','app.enqueue_kitchen_order','queue_source','trg_kitchen_ticket_queue_no')
+      )
+      on conflict on constraint kitchen_tickets_tenant_id_branch_id_event_key_zone_id_key do nothing
+      returning inserted_ticket.id, inserted_ticket.queue_no, inserted_ticket.round_no
+      into v_ticket_id, v_order_queue_no, v_round_no;
+
+      if v_ticket_id is null then
+        select kt.id, kt.queue_no, kt.round_no into v_ticket_id, v_order_queue_no, v_round_no
+        from public.kitchen_tickets kt
+        where kt.tenant_id = p_tenant_id and kt.branch_id = p_branch_id and kt.event_key = p_event_key and kt.zone_id = v_zone_id;
+      end if;
+
+      insert into public.kitchen_ticket_items(
+        tenant_id, branch_id, kitchen_ticket_id, order_item_id, product_id,
+        action, product_name, category_name, quantity, notes, metadata
+      )
+      with base_items as (
+        select oi.id as order_item_id, oi.product_id, oi.quantity, oi.notes, oi.metadata,
+               coalesce(nullif(oi.name,''), p.name) as product_name, p.category
+        from public.order_items oi
+        join public.products p on p.id = oi.product_id and p.tenant_id = oi.tenant_id and p.branch_id = oi.branch_id
+        where oi.tenant_id = p_tenant_id and oi.branch_id = p_branch_id and oi.order_id = p_order_id
+          and (p_order_item_ids is null or oi.id = any(p_order_item_ids))
+      ), candidates as (
+        select bi.*, r.zone_id,
+               case when r.product_id = bi.product_id then 1 when r.product_id is null and r.category_name is not null and lower(r.category_name) = lower(bi.category) then 2 else 3 end as precedence,
+               r.priority, r.created_at, r.id as route_id
+        from base_items bi
+        join public.kitchen_routing_rules r on r.tenant_id = p_tenant_id and r.branch_id = p_branch_id and r.is_active = true
+         and (r.product_id = bi.product_id or (r.product_id is null and r.category_name is not null and lower(r.category_name) = lower(bi.category)) or (r.product_id is null and r.category_name is null))
+      ), ranked as (
+        select c.*, row_number() over (partition by c.order_item_id order by c.precedence, c.priority, c.created_at, c.route_id) as route_rank
+        from candidates c
+      )
+      select p_tenant_id, p_branch_id, v_ticket_id, r.order_item_id, r.product_id,
+             p_action, r.product_name, r.category,
+             case
+               when p_action = 'add' then greatest(coalesce(nullif(r.metadata->>'kitchen_delta_quantity','')::numeric, r.quantity), 0)
+               when p_action = 'cancel' then greatest(coalesce(nullif(r.metadata->>'kitchen_delta_quantity','')::numeric, nullif(r.metadata->>'cancelled_quantity','')::numeric, r.quantity), 0)
+               else r.quantity
+             end,
+             r.notes,
+             jsonb_build_object('source','app.enqueue_kitchen_order','round_no',v_round_no)
+      from ranked r
+      where r.zone_id = v_zone_id and r.route_rank = 1
+      on conflict on constraint kitchen_ticket_items_kitchen_ticket_id_order_item_id_action_key do nothing;
+    end if;
+
+    if v_ticket_id is not null then
+      kitchen_ticket_id := v_ticket_id;
+      zone_id := v_zone_id;
+      print_job_id := null;
+      queue_no := v_order_queue_no;
+      round_no := v_round_no;
+      return next;
+    end if;
+  end loop;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION app.void_order_and_restore_stock_tx(p_tenant_id uuid, p_branch_id uuid, p_order_id uuid, p_actor_user_id uuid, p_reason text DEFAULT 'Cancelled POS bill'::text, p_mark_deleted boolean DEFAULT false)
+ RETURNS TABLE(order_id uuid, already_cancelled boolean, restored_ingredient_count integer, restored_quantity numeric)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+ SET lock_timeout TO '5s'
+AS $function$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_request_id text;
+  v_restored_count integer := 0;
+  v_restored_quantity numeric := 0;
+  v_metadata jsonb;
+  v_now timestamptz := now();
+  rec record;
+BEGIN
+  SELECT o.* INTO v_order
+    FROM public.orders o
+   WHERE o.id = p_order_id
+     AND o.tenant_id = p_tenant_id
+     AND o.branch_id = p_branch_id
+   FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ORDER_NOT_FOUND:%', p_order_id;
+  END IF;
+
+  already_cancelled := (v_order.status = 'cancelled');
+
+  FOR rec IN
+    SELECT sm.ingredient_id,
+           round(sum(-sm.quantity_delta), 0)::numeric AS restore_qty
+      FROM public.stock_movements sm
+     WHERE sm.tenant_id = p_tenant_id
+       AND sm.branch_id = p_branch_id
+       AND sm.ref_table = 'orders'
+       AND sm.ref_id = p_order_id
+       AND sm.movement_type = 'sale_deduction'
+       AND sm.quantity_delta < 0
+     GROUP BY sm.ingredient_id
+    HAVING sum(-sm.quantity_delta) > 0
+  LOOP
+    v_request_id := 'void_restore:' || p_order_id::text || ':' || rec.ingredient_id::text;
+
+    IF NOT EXISTS (
+      SELECT 1 FROM public.stock_movements sm
+       WHERE sm.tenant_id = p_tenant_id
+         AND sm.branch_id = p_branch_id
+         AND sm.request_id = v_request_id
+    ) THEN
+      UPDATE public.ingredients i
+         SET quantity_on_hand = round(i.quantity_on_hand + rec.restore_qty, 0),
+             updated_at = v_now
+       WHERE i.id = rec.ingredient_id
+         AND i.tenant_id = p_tenant_id
+         AND i.branch_id = p_branch_id;
+
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'INGREDIENT_NOT_FOUND:%', rec.ingredient_id;
+      END IF;
+
+      INSERT INTO public.stock_movements (
+        tenant_id, branch_id, ingredient_id, movement_type, quantity_delta,
+        reason, ref_table, ref_id, created_by, request_id
+      ) VALUES (
+        p_tenant_id, p_branch_id, rec.ingredient_id, 'sale_void_restore',
+        rec.restore_qty,
+        coalesce(nullif(trim(p_reason), ''), 'Cancelled POS bill') || ' - stock return',
+        'orders', p_order_id, p_actor_user_id, v_request_id
+      );
+
+      v_restored_count := v_restored_count + 1;
+      v_restored_quantity := v_restored_quantity + rec.restore_qty;
+    END IF;
+  END LOOP;
+
+  DELETE FROM public.payments p
+   WHERE p.tenant_id = p_tenant_id
+     AND p.branch_id = p_branch_id
+     AND p.order_id = p_order_id;
+
+  v_metadata := coalesce(v_order.metadata, '{}'::jsonb)
+    || jsonb_build_object(
+      'stock_restored_at', v_now,
+      'stock_restored_by', p_actor_user_id,
+      'stock_restore_version', 2
+    );
+
+  IF p_mark_deleted THEN
+    v_metadata := v_metadata || jsonb_build_object(
+      'sales_list_deleted', true,
+      'sales_list_deleted_at', v_now,
+      'sales_list_deleted_by', p_actor_user_id
+    );
+  END IF;
+
+  UPDATE public.orders
+     SET status = 'cancelled',
+         cancelled_by = coalesce(cancelled_by, p_actor_user_id),
+         cancelled_reason = coalesce(nullif(trim(p_reason), ''), cancelled_reason, 'Cancelled POS bill'),
+         payment_completed_at = NULL,
+         payment_completed_by = NULL,
+         cash_received = NULL,
+         change_amount = NULL,
+         paid_total = 0,
+         metadata = v_metadata,
+         updated_at = v_now
+   WHERE id = p_order_id
+     AND tenant_id = p_tenant_id
+     AND branch_id = p_branch_id;
+
+  order_id := p_order_id;
+  restored_ingredient_count := v_restored_count;
+  restored_quantity := v_restored_quantity;
+  RETURN NEXT;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION app.route_inserted_order_items_to_kitchen()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+AS $function$
+declare
+  v_batch record;
+  v_action text;
+  v_order_channel text;
+  v_store_enabled boolean;
+  v_override text;
+  v_effective_send boolean;
+begin
+  for v_batch in
+    select
+      ni.tenant_id,
+      ni.branch_id,
+      ni.order_id,
+      array_agg(ni.id order by ni.id) as item_ids,
+      md5(string_agg(ni.id::text, ',' order by ni.id)) as item_hash
+    from new_order_items ni
+    group by ni.tenant_id, ni.branch_id, ni.order_id
+  loop
+    select coalesce(o.channel, '')
+      into v_order_channel
+    from public.orders o
+    where o.id = v_batch.order_id
+      and o.tenant_id = v_batch.tenant_id
+      and o.branch_id = v_batch.branch_id
+    limit 1;
+
+    if v_order_channel = 'table_qr' then
+      select
+        coalesce(s.table_qr_kitchen_auto_send_enabled, true),
+        coalesce(s.table_qr_kitchen_auto_send_override, 'inherit')
+      into v_store_enabled, v_override
+      from public.tenant_pos_notification_settings s
+      where s.tenant_id = v_batch.tenant_id
+        and s.branch_id = v_batch.branch_id
+      limit 1;
+
+      if not found then
+        v_store_enabled := true;
+        v_override := 'inherit';
+      end if;
+
+      v_effective_send := case v_override
+        when 'force_on' then true
+        when 'force_off' then false
+        else coalesce(v_store_enabled, true)
+      end;
+
+      if not v_effective_send then
+        continue;
+      end if;
+    end if;
+
+    if exists (
+      select 1
+      from public.order_items oi
+      where oi.tenant_id = v_batch.tenant_id
+        and oi.branch_id = v_batch.branch_id
+        and oi.order_id = v_batch.order_id
+        and not (oi.id = any(v_batch.item_ids))
+    ) then
+      v_action := 'add';
+    else
+      v_action := 'new';
+    end if;
+
+    perform *
+    from app.enqueue_kitchen_order(
+      v_batch.tenant_id,
+      v_batch.branch_id,
+      v_batch.order_id,
+      'order:' || v_batch.order_id::text || ':items:' || v_batch.item_hash,
+      v_action,
+      v_batch.item_ids
+    );
+  end loop;
+  return null;
+end;
+$function$;
+
+create trigger trg_order_items_enforce_catalog_price before insert or update on public.order_items for each row execute function app.enforce_non_delivery_catalog_unit_price();
+create trigger trg_order_items_kitchen_route after insert on public.order_items referencing new table as new_order_items for each statement execute function app.route_inserted_order_items_to_kitchen();
+-- Synthetic testing only: configure branch 11, and three ingredients.
+update public.shifts set status='open';
+update public.custom_restaurant_ingredient_choices set is_choice=true,extra_price_satang=500,revision=4;
+insert into public.ingredients values
+ ('00000000-0000-0000-0000-000000000024','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','wide noodles',100,null),
+ ('00000000-0000-0000-0000-000000000025','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','broth',100,null);
+insert into public.custom_restaurant_ingredient_choices(tenant_id,branch_id,ingredient_id,is_choice,extra_price_satang,updated_by)
+ values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000024',true,700,'00000000-0000-0000-0000-000000000099');
+insert into public.recipes values
+ ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000024','00000000-0000-0000-0000-000000000061',false,2),
+ ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000025','00000000-0000-0000-0000-000000000061',false,3);
+insert into public.tenant_feature_subscriptions values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','custom_restaurant_franchise',true);
+insert into public.kitchen_zones values('00000000-0000-0000-0000-000000000091','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011',true);
+insert into public.kitchen_routing_rules(tenant_id,branch_id,zone_id,is_active,priority)
+ values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000091',true,1);
+alter table public.table_bill_sessions add column metadata jsonb,add column updated_at timestamptz,add column closed_by uuid;
+alter table public.dining_tables add column status text,add column updated_at timestamptz;
+insert into public.table_bill_sessions(tenant_id,branch_id,table_id,status)
+  values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000041','open');
+CREATE OR REPLACE FUNCTION app.lock_dine_in_order_table_session_before_insert()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+ SET lock_timeout TO '5s'
+AS $function$
+declare
+  v_session public.table_bill_sessions%rowtype;
+begin
+  if new.order_type <> 'dine_in' or new.status <> 'queued' or new.table_id is null then
+    return new;
+  end if;
+
+  select *
+  into v_session
+  from public.table_bill_sessions s
+  where s.tenant_id = new.tenant_id
+    and s.branch_id = new.branch_id
+    and s.table_id = new.table_id
+    and s.status in ('open', 'ordering')
+    and s.closed_at is null
+  order by s.opened_at desc
+  limit 1
+  for update;
+
+  if not found then
+    raise exception 'TABLE_BILL_NOT_OPEN';
+  end if;
+  if v_session.order_id is not null and v_session.order_id <> new.id then
+    raise exception 'TABLE_BILL_ORDER_CONFLICT';
+  end if;
+  return new;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION app.bind_dine_in_order_to_table_session()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'app'
+AS $function$
+declare v_session public.table_bill_sessions%rowtype;
+begin
+  if new.order_type <> 'dine_in' or new.table_id is null or new.status <> 'queued' then return new; end if;
+  select * into v_session from public.table_bill_sessions s
+  where s.tenant_id=new.tenant_id and s.branch_id=new.branch_id and s.table_id=new.table_id
+    and s.status in ('open','ordering') and s.closed_at is null
+  order by s.opened_at desc limit 1 for update;
+  if not found then raise exception 'TABLE_BILL_NOT_OPEN'; end if;
+  if v_session.order_id is not null and v_session.order_id <> new.id then raise exception 'TABLE_BILL_ORDER_CONFLICT'; end if;
+  update public.table_bill_sessions s set order_id=coalesce(s.order_id,new.id), status='ordering',
+    metadata=coalesce(s.metadata,'{}'::jsonb)||jsonb_build_object('last_order_id',new.id,'last_order_no',new.order_no), updated_at=now()
+  where s.id=v_session.id and s.tenant_id=new.tenant_id and s.branch_id=new.branch_id and (s.order_id is null or s.order_id=new.id);
+  update public.dining_tables t set status='ordering',updated_at=now()
+  where t.id=new.table_id and t.tenant_id=new.tenant_id and t.branch_id=new.branch_id;
+  return new;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION app.guard_table_bill_order_item_append()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+ SET lock_timeout TO '5s'
+AS $function$
+declare
+  v_session_status text;
+  v_closed_at timestamptz;
+begin
+  if new.order_id is null then
+    return new;
+  end if;
+
+  select s.status, s.closed_at
+    into v_session_status, v_closed_at
+  from public.table_bill_sessions s
+  where s.tenant_id = new.tenant_id
+    and s.branch_id = new.branch_id
+    and s.order_id = new.order_id
+  order by
+    case when s.status in ('open', 'ordering', 'pending_payment') then 0 else 1 end,
+    s.opened_at desc
+  limit 1
+  for share;
+
+  if found and (v_closed_at is not null or v_session_status not in ('open', 'ordering')) then
+    raise exception 'TABLE_SESSION_CLOSED';
+  end if;
+
+  return new;
+end;
+$function$;
+
+create trigger trg_lock_dine_in_order_table_session_before_insert before insert on public.orders for each row execute function app.lock_dine_in_order_table_session_before_insert();
+create trigger trg_bind_dine_in_order_to_table_session after insert on public.orders for each row execute function app.bind_dine_in_order_to_table_session();
+create trigger trg_order_items_guard_table_bill_append before insert on public.order_items for each row execute function app.guard_table_bill_order_item_append();
+
+-- Local-only allocator stand-in: production writer calls the existing real RPC.
+create sequence public.custom_restaurant_test_order_no;
+create function public.next_pos_order_no(uuid,uuid,text) returns text
+language sql security definer set search_path=pg_catalog,public as $$
+  select 'TEST-'||nextval('public.custom_restaurant_test_order_no')
+$$;
+grant execute on function public.next_pos_order_no(uuid,uuid,text) to service_role;
