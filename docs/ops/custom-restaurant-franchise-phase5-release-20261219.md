@@ -92,3 +92,30 @@ Keep main and prior production unchanged until the change-control gates pass.
   does not assert they passed. Keep release flags off until registered migration
   and cross-package and physical checks pass. Do not refresh protected fingerprints
   merely to get a green CI.
+
+## Offline registered migration packaging and history validation (2026-12-19 ICT)
+
+- Starting reviewed candidate: `e13e962dce2484444b57e741a1a785c7e4b7feb9`.
+  The existing independent review, Auth and synthetic/business regression passed
+  for that SHA; new commits require their own checks. Owner authorized continuing
+  the scoped release, not bypassing a gate.
+- New offline-only workflow uses the repository's previously successful pinned
+  Supabase CLI action and CLI version 2.99.0. It generates a single versioned
+  migration filename (or verifies the existing tracked payload) with five reviewed
+  candidate bodies in order, replacing only their outer transaction boundaries
+  with one atomic transaction and bounded lock/statement timeout. No production
+  credentials, connection, link, reset, push, repair or apply. Generated filename
+  and SHA-256 must be independently verified before tracking; do not regenerate
+  a registered version.
+- Fresh read-only Primary migration version inventory is 401 unique entries;
+  `custom-restaurant-primary-migration-history-20261219.txt` records versions only.
+  The history job compares the exact PR Git tree to this snapshot; any difference
+  blocks full local replay. It is not authorization to repair historical rows.
+- Separate disposable synthetic PostgreSQL 17 rehearsal checks the atomic
+  rollback leaves the schema and data unchanged, then installs the complete
+  package with no entitlement grant, no order/payment/print/stock activity, and
+  no public permissions. This supplements the staged business tests and does
+  not establish equivalence to the production schema. Production-shaped isolated
+  rehearsal, actual current schema/grants/hash preflight, Change Control,
+  independent relevant physical UAT and final CI remain required. Do not apply
+  this migration on Primary merely because the packaging job passes.

@@ -1,0 +1,77 @@
+name: CUSTOM Restaurant offline migration release validation
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - '.github/workflows/custom-restaurant-release-validation.yml'
+      - 'scripts/package-custom-restaurant-migration.py'
+      - 'scripts/rehearse-custom-restaurant-migration.sh'
+      - 'docs/ops/custom-restaurant-primary-migration-history-20261219.txt'
+      - 'docs/sql/custom-restaurant/**'
+      - 'docs/sql/tests/custom-restaurant-*'
+      - 'supabase/migrations/*_custom_restaurant_franchise_dormant.sql'
+permissions:
+  contents: read
+concurrency:
+  group: custom-restaurant-release-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  offline-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13
+        with:
+          version: 2.99.0
+      - name: Generate or verify exact migration package offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS
+          git rev-parse HEAD
+          python3 scripts/package-custom-restaurant-migration.py
+  primary-history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compare read-only Primary inventory against exact Git tree
+        run: python3 scripts/package-custom-restaurant-migration.py --history-check
+  atomic-install-rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: custom_restaurant_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d custom_restaurant_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: custom_restaurant_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Rehearse atomic installation and rollback on disposable PostgreSQL
+        env:
+          RESTAURANT_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash scripts/rehearse-custom-restaurant-migration.sh
