@@ -146,7 +146,8 @@ function DraggableTableNodeComponent({ table, zoom, selected, editable = false, 
         width: `${table.width}px`,
         height: `${table.height}px`,
         borderRadius: table.shape === "circle" ? "999px" : table.shape === "square" ? "8px" : "10px",
-        transform: `rotate(${table.rotation}deg)`
+        transform: `rotate(${table.rotation}deg)`,
+        ...(label.nameOnly ? { padding: 3, gap: 2 } : {})
       }}
       onClick={() => onSelect?.(table)}
       onPointerDown={startDrag}
@@ -155,7 +156,7 @@ function DraggableTableNodeComponent({ table, zoom, selected, editable = false, 
       onPointerCancel={endDrag}
       onPointerEnter={() => onPrefetch?.(table)}
     >
-      <strong style={label.nameOnly ? { fontSize: 20, fontWeight: 800, lineHeight: 1.15, maxWidth: "100%", overflowWrap: "anywhere", textAlign: "center" } : undefined}>{label.primary}</strong>
+      <strong style={label.nameOnly ? { fontSize: label.primary.length > 4 ? 17 : 22, fontWeight: 800, lineHeight: 1.05, maxWidth: "100%", overflowWrap: "anywhere", textAlign: "center" } : undefined}>{label.primary}</strong>
       {table.qr_activity?.latest_event_id ? (
         <span className="floor-node__qr-dot" aria-label={lang === "th" ? "มีรายการล่าสุดจาก QR" : "New QR activity"} />
       ) : null}
