@@ -5,6 +5,7 @@ Scope: current CpiPOS web app, existing domain/IT admin/Primary database, unchan
 ## Entitlement and UI
 - Existing authenticated POS feature response reads branch and tenant overrides in bulk. New capability `custom_restaurant_franchise` is not included in any package; requires explicit tenant/branch override, eligible CUSTOM restaurant mode (takeaway + dine-in exclusively), active contract and active catalog entry. Branch decisions override tenant decisions. Missing/duplicate grant is off; standard packages and test/global unlock paths do not grant it.
 - Only explicitly opted-in branches show immediate provisional checkout items while the existing tax/order request finishes. The provisional amount is hidden and cannot be paid. Final review and settlement stay unchanged. Existing POS-118 ingredient order remains preserved; other authorized branches can reorder linked ingredients locally, scoped to tenant/branch; not cloud-synchronized.
+- Scoped dine-in background draft autosave skips the redundant client tax read before posting. The server still loads current tax on every POST; final checkout still refreshes tax. Existing background sync and kitchen semantics remain unchanged. Device latency is not yet measured.
 - Candidate integer-satang pricing rule has tests, but is not wired into existing orders. Do not activate automatic additional-portion pricing until server config, authorization and stock snapshots are in place.
 
 ## Catalog and enablement (separate approval, not executed by this PR)

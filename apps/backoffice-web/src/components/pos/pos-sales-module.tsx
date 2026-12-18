@@ -420,6 +420,7 @@ type DineInAutoSendJob = {
   summaryDiscount: number;
   taxBaseTotal: number;
   taxSettings: TaxSettings;
+  restaurantDraftScope: string | null;
   member: {
     name: string;
     phone: string;
@@ -6960,6 +6961,7 @@ export function PosSalesModule({
       summaryDiscount,
       taxBaseTotal,
       taxSettings,
+      restaurantDraftScope: customRestaurantEnabled ? restaurantGrantScope : null,
       member: selectedMember
         ? {
             name: selectedMember.name,
@@ -7064,7 +7066,12 @@ export function PosSalesModule({
       }
 
       // The server recalculates tax using current settings; avoid a serial network read before each Windows kitchen round.
-      const latestTaxSettings = hasLocalWindowsPrintBridge() ? job.taxSettings : await refreshTaxSettings();
+      // CUSTOM franchise draft autosave already gets authoritative current tax
+      // from /api/pos/sales. Do not duplicate this serial read on each edit.
+      // The final checkout still refreshes tax before presenting payment.
+      const scopedRestaurantDraft = customRestaurantEnabled && job.restaurantDraftScope !== null &&
+        job.restaurantDraftScope === restaurantGrantScope;
+      const latestTaxSettings = hasLocalWindowsPrintBridge() || scopedRestaurantDraft ? job.taxSettings : await refreshTaxSettings();
       const effectiveTaxBreakdown = calculateClientTaxBreakdown(job.taxBaseTotal, latestTaxSettings ?? job.taxSettings);
       dineInMutationNamespaceRef.current ??= crypto.randomUUID();
       const payload = buildCheckoutSubmitPayload({

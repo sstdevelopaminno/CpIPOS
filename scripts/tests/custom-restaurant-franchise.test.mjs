@@ -55,3 +55,13 @@ test("new capability is explicit, contract/mode checked and on initial preview h
   assert.match(sales, /const immediateRestaurantPreview = customRestaurantEnabled[\s\S]*?provisional: true[\s\S]*?await refreshTaxSettings\(\)/);
   assert.match(modal, /!takeawayCreatingPreview.provisional \? <div/);
 });
+
+test("restaurant draft autosave skips only the redundant tax request, not authoritative calculation or final checkout", () => {
+  const sales = read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
+  const api = read("apps/backoffice-web/src/app/api/pos/sales/route.ts");
+  assert.match(sales, /restaurantDraftScope: customRestaurantEnabled \? restaurantGrantScope : null/);
+  assert.match(sales, /job.restaurantDraftScope === restaurantGrantScope/);
+  assert.match(sales, /hasLocalWindowsPrintBridge\(\) \|\| scopedRestaurantDraft \? job.taxSettings : await refreshTaxSettings\(\)/);
+  assert.match(sales, /async function handleCheckout\(\)[\s\S]*?const latestTaxSettings = await refreshTaxSettings\(\)/);
+  assert.match(api, /async function resolveOrderPricing[\s\S]*?const taxSettings = await loadTaxSettings\(auth\)/);
+});
