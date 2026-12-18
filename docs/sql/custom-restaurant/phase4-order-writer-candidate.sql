@@ -264,7 +264,7 @@ begin
   end if;
   if p_order_id is null then
     if p_expected_revision<>0 then raise exception 'RESTAURANT_INVALID_NEW_ORDER'; end if;
-    v_order_no:=coalesce(p_order_no,public.next_pos_order_no(p_tenant,p_branch,p_order_type));
+    v_order_no:=coalesce(p_order_no,public.next_pos_order_no(p_tenant,p_branch,case when p_order_type='dine_in' then 'DIN' else 'TKO' end));
     if length(coalesce(v_order_no,'')) not between 3 and 80 then raise exception 'RESTAURANT_INVALID_NEW_ORDER'; end if;
     target_order_id:=gen_random_uuid();
     current_revision:=0;
@@ -337,11 +337,11 @@ begin
     where oi.tenant_id=p_tenant and oi.branch_id=p_branch and oi.order_id=target_order_id and oi.quantity>0 and not(oi.id=any(keep_ids));
 
   discount:=(p_financial->>'discountAmount')::numeric; tax:=(p_financial->>'taxTotal')::numeric;
-  total:=round(invoice_subtotal-discount+tax,2);
+  total:=round(greatest(0,invoice_subtotal-discount+tax),2);
   -- Financial inputs are server-calculated by the existing tax/discount rules;
   -- reject stale quote/total, never trust a client subtotal or price.
   if invoice_subtotal is distinct from (p_financial->>'subtotal')::numeric or discount is null or discount<0 or discount>invoice_subtotal
-    or discount<>round(discount,2) or tax is null or tax<0 or tax<>round(tax,2)
+    or discount<>round(discount,2) or tax is null or tax<>round(tax,2)
     or total is distinct from (p_financial->>'grandTotal')::numeric or jsonb_typeof(p_financial->'taxLines') is distinct from 'array'
     then raise exception 'RESTAURANT_FINANCIAL_CONFLICT'; end if;
   select coalesce(b.allow_negative_stock,false) into allow_negative from public.branch_inventory_settings b
@@ -384,4 +384,29 @@ begin
 end $$;
 revoke all on function public.custom_restaurant_write_order_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,text,jsonb,jsonb) from public,anon,authenticated;
 grant execute on function public.custom_restaurant_write_order_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,text,jsonb,jsonb) to service_role;
+-- Single snapshot for restoring the cashier cart or recovering after an
+-- ambiguous HTTP response. A request ID is recoverable by its original actor.
+create function public.custom_restaurant_read_order_v1(
+  p_tenant uuid,p_branch uuid,p_shift uuid,p_actor uuid,p_order_id uuid,p_request_id text
+) returns jsonb language sql stable security invoker set search_path=pg_catalog,public,pg_temp as $$
+  select jsonb_build_object('orderId',o.id,'orderNo',o.order_no,'orderType',o.order_type,'tableId',o.table_id,
+    'revision',s.revision,'subtotal',o.subtotal,'discountAmount',o.discount_amount,'taxTotal',o.tax_total,
+    'grandTotal',o.grand_total,'taxLines',coalesce(o.metadata->'tax_lines','[]'::jsonb),
+    'items',coalesce((select jsonb_agg(jsonb_build_object('cartLineId',oi.id,'productId',oi.product_id,
+      'name',oi.name,'quantity',oi.quantity,'note',coalesce(oi.notes,''),'selection',oi.metadata->'custom_restaurant_selection',
+      'expectedQuote',oi.metadata->'custom_restaurant_choice') order by oi.id)
+      from public.order_items oi where oi.order_id=o.id and oi.tenant_id=o.tenant_id and oi.branch_id=o.branch_id
+      and oi.quantity>0),'[]'::jsonb))
+  from public.orders o join public.custom_restaurant_order_state s
+    on s.order_id=o.id and s.tenant_id=o.tenant_id and s.branch_id=o.branch_id
+  join public.shifts sh on sh.id=o.shift_id and sh.tenant_id=o.tenant_id and sh.branch_id=o.branch_id
+  where o.tenant_id=p_tenant and o.branch_id=p_branch and o.shift_id=p_shift and o.status='queued'
+    and sh.status='open' and (p_order_id is not null and p_request_id is null and o.id=p_order_id
+      or p_order_id is null and p_request_id is not null and exists(select 1 from public.custom_restaurant_order_requests r
+        where r.tenant_id=o.tenant_id and r.branch_id=o.branch_id and r.order_id=o.id and r.request_id=p_request_id
+          and r.request_payload->>'actor'=p_actor::text and r.request_payload->>'shift'=p_shift::text))
+    and exists(select 1 from public.custom_restaurant_writer_release_guard where version=1);
+$$;
+revoke all on function public.custom_restaurant_read_order_v1(uuid,uuid,uuid,uuid,uuid,text) from public,anon,authenticated;
+grant execute on function public.custom_restaurant_read_order_v1(uuid,uuid,uuid,uuid,uuid,text) to service_role;
 commit;

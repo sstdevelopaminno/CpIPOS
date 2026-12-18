@@ -24,6 +24,9 @@ declare
   selection jsonb;
   result jsonb;
   prior jsonb;
+  ticket_state jsonb;
+  ticket_result jsonb;
+  ticket_context jsonb;
 begin
   selection:=jsonb_build_object('priceKind','normal','includedIngredientId',noodle,'extraPortions',jsonb_build_array(jsonb_build_object('ingredientId',wide,'quantity',1)));
   quote:=jsonb_build_object('basePriceSatang',5000,'extraPriceSatang',700,'unitPriceSatang',5700,'includedIngredientId',noodle,'priceKind','normal',
@@ -41,6 +44,11 @@ begin
     then raise exception 'CUSTOM_CREATE_INVARIANT_FAILED'; end if;
   if (public.custom_restaurant_food_ticket_state(t,b,sh,oid)->'items'->0->'choice'->>'unitPriceSatang')::numeric<>5700 then
     raise exception 'PERSISTED_FOOD_CHOICE_MISSING'; end if;
+  if (public.custom_restaurant_read_order_v1(t,b,sh,actor,oid,null)->>'revision')::integer<>1 or
+     (public.custom_restaurant_read_order_v1(t,b,sh,actor,null,'test-new-001')->>'orderId') is distinct from oid::text or
+     public.custom_restaurant_read_order_v1(t,b,sh,'00000000-0000-0000-0000-000000000098',null,'test-new-001') is not null or
+     public.custom_restaurant_read_order_v1(t,'00000000-0000-0000-0000-000000000012',sh,actor,oid,null) is not null
+    then raise exception 'CUSTOM_RESTORE_SCOPE_FAILED'; end if;
   prior:=public.custom_restaurant_write_order_v1(t,b,sh,actor,null,tb,'dine_in','test-new-001',0,'DIN-TEST-1',input,financial);
   if prior->>'orderId'<>oid::text or prior->>'duplicate'<>'true' or (select quantity_on_hand from ingredients where id=noodle)<>98 then
     raise exception 'CUSTOM_REPLAY_DEDUCTED'; end if;
@@ -116,6 +124,32 @@ begin
     perform public.custom_restaurant_write_order_v1(t,'00000000-0000-0000-0000-000000000012',sh,actor,null,null,'takeaway','test-denied-001',0,'TKO-TEST-2',input,financial);
     raise exception 'CROSS_BRANCH_ACCEPTED';
   exception when raise_exception then if SQLERRM<>'RESTAURANT_WRITER_NOT_AUTHORIZED' then raise; end if; end;
+  -- Pending or already-sent food must not silently disappear on full void.
+  ticket_state:=public.custom_restaurant_food_ticket_state(t,b,sh,oid);
+  ticket_context:=jsonb_build_object('orderNo',ticket_state->'orderNo','orderType',ticket_state->'orderType','tableName',ticket_state->'tableName');
+  ticket_result:=public.custom_restaurant_confirm_food_ticket(t,b,sh,oid,actor,0,ticket_state->'items',ticket_context,
+    '00000000-0000-0000-0000-000000000081',80,'food','<html>food</html>');
+  begin
+    perform * from app.void_order_and_restore_stock_tx(t,b,oid,actor,'synthetic pending food',false);
+    raise exception 'PENDING_FOOD_VOID_ALLOWED';
+  exception when raise_exception then if SQLERRM<>'RESTAURANT_FOOD_CANCEL_CONFIRM_REQUIRED' then raise; end if; end;
+  update public.print_jobs set status='printed' where id=(ticket_result->>'jobId')::uuid;
+  begin
+    perform * from app.void_order_and_restore_stock_tx(t,b,oid,actor,'synthetic food sent',false);
+    raise exception 'SENT_FOOD_VOID_ALLOWED';
+  exception when raise_exception then if SQLERRM<>'RESTAURANT_FOOD_CANCEL_CONFIRM_REQUIRED' then raise; end if; end;
+  result:=public.custom_restaurant_write_order_v1(t,b,sh,actor,oid,null,'takeaway','test-empty-001',1,null,'[]',
+    '{"subtotal":0,"discountAmount":0,"taxTotal":0,"grandTotal":0,"taxLines":[]}');
+  ticket_state:=public.custom_restaurant_food_ticket_state(t,b,sh,oid);
+  ticket_result:=public.custom_restaurant_confirm_food_ticket(t,b,sh,oid,actor,1,ticket_state->'items',ticket_context,
+    '00000000-0000-0000-0000-000000000081',80,'cancel food','<html>cancel food</html>');
+  begin
+    perform * from app.void_order_and_restore_stock_tx(t,b,oid,actor,'synthetic pending cancel',false);
+    raise exception 'PENDING_FOOD_CANCEL_VOID_ALLOWED';
+  exception when raise_exception then if SQLERRM<>'RESTAURANT_FOOD_CANCEL_CONFIRM_REQUIRED' then raise; end if; end;
+  update public.print_jobs set status='printed' where id=(ticket_result->>'jobId')::uuid;
+  perform * from app.void_order_and_restore_stock_tx(t,b,oid,actor,'synthetic completed cancel',false);
+  if (select quantity_on_hand from ingredients where id=noodle)<>100 then raise exception 'FOOD_CANCEL_DOUBLE_RESTORE'; end if;
   -- Legacy non-CUSTOM order keeps original exact catalog price and KDS routing.
   insert into public.orders(id,tenant_id,branch_id,shift_id,order_type,status,order_no,channel)
     values('00000000-0000-0000-0000-000000000111',t,b,sh,'takeaway','queued','LEGACY-TEST','main');

@@ -8,7 +8,7 @@ export function calculateRestaurantIngredientPrice(input: {
   normalPriceSatang: number;
   specialPriceSatang: number | null;
   priceKind: "normal" | "special";
-  includedIngredientId: string;
+  includedIngredientId: string | null;
   extraPortions: readonly ExtraPortion[];
   linkedIngredients: readonly RestaurantIngredientChoice[];
 }): { basePriceSatang: number; extraPriceSatang: number; unitPriceSatang: number } {
@@ -20,6 +20,10 @@ export function calculateRestaurantIngredientPrice(input: {
   for (const choice of input.linkedIngredients) {
     if (!choice.ingredientId || choices.has(choice.ingredientId)) throw new Error("invalid_linked_ingredient");
     choices.set(choice.ingredientId, choice.extraPortionPriceSatang);
+  }
+  if (input.includedIngredientId === null) {
+    if (choices.size || input.extraPortions.length) throw new Error("included_ingredient_required");
+    return { basePriceSatang: base, extraPriceSatang: 0, unitPriceSatang: base };
   }
   if (!choices.has(input.includedIngredientId)) throw new Error("included_ingredient_not_linked");
   const seen = new Set<string>();

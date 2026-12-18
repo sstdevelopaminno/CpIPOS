@@ -44,12 +44,14 @@ begin
       'quantity',oi.quantity,'note',coalesce(oi.notes,''),
       'choice',oi.metadata->'custom_restaurant_choice',
       'requiresVariant',exists(select 1 from public.products p where p.id=oi.product_id and p.tenant_id=oi.tenant_id and p.branch_id=oi.branch_id and nullif(p.metadata->>'special_price','') is not null),
-      'requiresChoice',exists(
+      'requiresChoice',case when oi.metadata ? 'custom_restaurant_recipe_snapshot'
+        then jsonb_array_length(oi.metadata->'custom_restaurant_choice'->'portions')>0
+        else exists(
         select 1 from public.recipes r join public.custom_restaurant_ingredient_choices c
           on c.tenant_id=r.tenant_id and c.branch_id=r.branch_id and c.ingredient_id=r.ingredient_id
         where r.tenant_id=oi.tenant_id and r.branch_id=oi.branch_id and r.product_id=oi.product_id
           and c.is_choice and (not coalesce(r.applies_when_takeaway_only,false) or bill.order_type='takeaway')
-      )) item
+      ) end) item
     from public.order_items oi
     where oi.order_id=bill.id and oi.tenant_id=p_tenant_id and oi.branch_id=p_branch_id
       and oi.quantity>0

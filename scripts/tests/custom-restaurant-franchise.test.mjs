@@ -65,3 +65,11 @@ test("restaurant draft autosave skips only the redundant tax request, not author
   assert.match(sales, /async function handleCheckout\(\)[\s\S]*?const latestTaxSettings = await refreshTaxSettings\(\)/);
   assert.match(api, /async function resolveOrderPricing[\s\S]*?const taxSettings = await loadTaxSettings\(auth\)/);
 });
+
+test("plain menu quote allows no selection only when no choices are configured", () => {
+  const plain = { ...input, normalPriceSatang: 1000, specialPriceSatang: null, includedIngredientId: null, linkedIngredients: [] };
+  assert.deepEqual(price(plain), { basePriceSatang: 1000, extraPriceSatang: 0, unitPriceSatang: 1000 });
+  assert.throws(() => price({ ...plain, linkedIngredients: input.linkedIngredients }));
+  assert.throws(() => price({ ...plain, priceKind: "special" }));
+  assert.throws(() => price({ ...plain, extraPortions: [{ ingredientId: "noodle", quantity: 1 }] }));
+});

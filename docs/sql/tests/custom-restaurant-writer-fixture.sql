@@ -673,6 +673,6 @@ create trigger trg_order_items_guard_table_bill_append before insert on public.o
 create sequence public.custom_restaurant_test_order_no;
 create function public.next_pos_order_no(uuid,uuid,text) returns text
 language sql security definer set search_path=pg_catalog,public as $$
-  select 'TEST-'||nextval('public.custom_restaurant_test_order_no')
+  select case when $3 in ('DIN','TKO') then $3||'-TEST-'||nextval('public.custom_restaurant_test_order_no') end
 $$;
 grant execute on function public.next_pos_order_no(uuid,uuid,text) to service_role;

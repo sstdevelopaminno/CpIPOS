@@ -3,7 +3,7 @@ import { calculateRestaurantIngredientPrice, type ExtraPortion } from "./ingredi
 export type RestaurantOrderType = "dine_in" | "takeaway";
 export type RestaurantSaleChoice = {
   productId: string; orderType: RestaurantOrderType; priceKind: "normal" | "special";
-  includedIngredientId: string; extraPortions: ExtraPortion[];
+  includedIngredientId: string | null; extraPortions: ExtraPortion[];
 };
 export type RestaurantLinkedChoice = {
   ingredientId: string; name: string; extraPortionPriceSatang: number | null;
@@ -17,7 +17,7 @@ export function validRestaurantId(value: unknown): value is string {
 export function parseRestaurantSaleChoice(raw: unknown): RestaurantSaleChoice {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("invalid_restaurant_choice");
   const row = raw as Record<string, unknown>;
-  if (!validRestaurantId(row.productId) || !validRestaurantId(row.includedIngredientId) ||
+  if (!validRestaurantId(row.productId) || (row.includedIngredientId !== null && !validRestaurantId(row.includedIngredientId)) ||
       (row.orderType !== "dine_in" && row.orderType !== "takeaway") ||
       (row.priceKind !== "normal" && row.priceKind !== "special") ||
       !Array.isArray(row.extraPortions) || row.extraPortions.length > 20) throw new Error("invalid_restaurant_choice");
@@ -41,6 +41,8 @@ export function authoritativeRestaurantQuote(input: {
     priceKind: input.choice.priceKind, includedIngredientId: input.choice.includedIngredientId,
     extraPortions: input.choice.extraPortions, linkedIngredients: input.linked
   });
+  if (input.choice.includedIngredientId === null)
+    return { ...result, includedIngredientId: null, priceKind: input.choice.priceKind, portions: [] };
   const amounts = new Map<string, number>([[input.choice.includedIngredientId, 1]]);
   for (const extra of input.choice.extraPortions) amounts.set(extra.ingredientId, (amounts.get(extra.ingredientId) ?? 0) + extra.quantity);
   const portions = [...amounts].sort(([a], [b]) => a.localeCompare(b)).map(([id, portionCount]) => {
