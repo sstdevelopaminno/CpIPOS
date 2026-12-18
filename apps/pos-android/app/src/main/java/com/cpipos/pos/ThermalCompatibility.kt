@@ -35,14 +35,14 @@ internal object ThermalCompatibility {
             bluetoothName.equals("GLPrinter", ignoreCase = true) &&
             address.equals("AB:0A:8B:7E:2E:6D", ignoreCase = true)
 
-    // Only the private builds 46/47 and the exact previously qualified profile can opt in.
+    // Only the private builds 46/47/49 and the exact previously qualified profile can opt in.
     fun usePos118Continuous(version: String, versionCode: Int, profileId: String, name: String, address: String,
         fastEnabled: Boolean, autoCut: Boolean, continuousEnabled: Boolean): Boolean =
-        version == "1.0.36" && versionCode in setOf(46, 47) && continuousEnabled &&
+        version == "1.0.36" && versionCode in setOf(46, 47, 49) && continuousEnabled &&
             usePos118FastFinishing(version, profileId, name, address, fastEnabled, autoCut)
 
     // Bounded, named QA presets; never interpret a remote arbitrary byte count or sleep.
-    // Build 46 stays at its verified behavior. Build 47 starts at that same baseline.
+    // Build 46 stays at its verified behavior. Builds 47 and 49 start at that same baseline (49 restores the orientation pilot).
     enum class Pos118RasterTuning(val preset: String, val groupRows: Int, val packetPauseMs: Long) {
         BASELINE("group96-10ms", 96, 10),
         GROUP192_SAFE("group192-10ms", 192, 10),
@@ -53,7 +53,7 @@ internal object ThermalCompatibility {
     }
 
     fun pos118RasterTuning(versionCode: Int, continuousPilot: Boolean, preset: String): Pos118RasterTuning? =
-        if (!continuousPilot || versionCode !in setOf(46, 47)) null
+        if (!continuousPilot || versionCode !in setOf(46, 47, 49)) null
         else if (versionCode == 46) Pos118RasterTuning.BASELINE
         else Pos118RasterTuning.values().firstOrNull { it.preset == preset } ?: Pos118RasterTuning.BASELINE
 
