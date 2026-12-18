@@ -2,6 +2,7 @@
 
 import type { ApprovalAction, BranchRole, PlatformRole } from "@pos/shared-types";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useHuaOrientation } from "./hua-pos-orientation";
 import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
 import { downloadExcelCsv } from "@/lib/excel-csv";
 import { formatSalesMoney, type SalesCurrencyCode } from "@/lib/pos-money";
@@ -76,6 +77,7 @@ export function PosSalesListWorkspace({
   shiftOptions,
   refreshEndpoint = "/api/pos/sales-list"
 }: Props) {
+  const { portraitActive } = useHuaOrientation();
   const th = lang !== "en";
   const laoLabels:Record<string,string> = {"รายการขาย":"ລາຍການຂາຍ","ค้นหาเลขบิล / โต๊ะ / ลูกค้า":"ຄົ້ນຫາບິນ / ໂຕະ / ລູກຄ້າ","วันนี้":"ມື້ນີ້","รายเดือน":"ລາຍເດືອນ","รายปี":"ລາຍປີ","คัดกรอง":"ກັ່ນຕອງ","ทุกสาขา":"ທຸກສາຂາ","จำนวนบิล":"ຈຳນວນບິນ","ชำระแล้ว":"ຊຳລະແລ້ວ","ยกเลิก":"ຍົກເລີກ","ยอดขายสุทธิ":"ຍອດຂາຍສຸດທິ","เลขบิล":"ເລກບິນ","เวลาเปิดบิล":"ເວລາເປີດບິນ","โต๊ะ/ช่องทาง":"ໂຕະ/ຊ່ອງທາງ","จำนวนรายการ":"ຈຳນວນລາຍການ","สาขา":"ສາຂາ","ยอดรวม":"ຍອດລວມ","ชำระเงิน":"ຊຳລະເງິນ","สถานะบิล":"ສະຖານະບິນ","ผู้ทำรายการ":"ຜູ້ເຮັດລາຍການ","จัดการ":"ຈັດການ","ไม่พบข้อมูลตามเงื่อนไขที่เลือก":"ບໍ່ພົບລາຍການຕາມຕົວກອງ","แก้ไข":"ແກ້ໄຂ","ก่อนหน้า":"ກ່ອນໜ້າ","ถัดไป":"ຖັດໄປ","ปิด":"ປິດ","คัดกรองรายการขาย":"ກັ່ນຕອງລາຍການຂາຍ","ทั้งหมด":"ທັງໝົດ","เปิดบิล":"ເປີດບິນ","การชำระเงิน":"ການຊຳລະເງິນ","ยังไม่ชำระ":"ຍັງບໍ່ຊຳລະ","เงินสด":"ເງິນສົດ","โอนเงิน":"ໂອນເງິນ","กะ":"ກະ","ทุกกะ":"ທຸກກະ","ช่วงเวลา":"ໄລຍະເວລາ","เดือนนี้":"ເດືອນນີ້","ปีนี้":"ປີນີ້","วันที่ ถึง วันที่":"ຈາກວັນທີ ຫາ ວັນທີ","จากวันที่":"ຈາກວັນທີ","ถึงวันที่":"ເຖິງວັນທີ","ใช้ตัวกรอง":"ໃຊ້ຕົວກອງ","รายละเอียดรายการขาย":"ລາຍລະອຽດການຂາຍ","ลูกค้า":"ລູກຄ້າ","ยอดสุทธิ":"ຍອດສຸດທິ","ส่วนลด":"ສ່ວນຫຼຸດ","รับเงินสด":"ຮັບເງິນສົດ","เงินทอน":"ເງິນທອນ","สถานะ":"ສະຖານະ","หมายเหตุ":"ໝາຍເຫດ","ดูรายการขายสินค้าต่อบิล":"ເບິ່ງສິນຄ້າໃນບິນ","ยกเลิกบิลและคืนสต๊อก":"ຍົກເລີກບິນ ແລະຄືນສະຕັອກ","รายการสินค้าต่อบิล":"ສິນຄ້າໃນບິນ","สินค้า":"ສິນຄ້າ","หมวดหมู่":"ໝວດໝູ່","ราคา":"ລາຄາ","จำนวน":"ຈຳນວນ","รวม":"ລວມ","กำลังโหลด...":"ກຳລັງໂຫຼດ...","ไม่พบสินค้าในบิล":"ບໍ່ພົບສິນຄ້າໃນບິນ","รวมบิล":"ຍອດລວມບິນ","ยืนยัน PIN ผู้จัดการ/เจ้าของร้าน":"ຢືນຢັນ PIN ຜູ້ຈັດການ/ເຈົ້າຂອງຮ້ານ","กรอก PIN เพื่อยืนยัน":"ປ້ອນ PIN ເພື່ອຢືນຢັນ","PIN ไม่ถูกต้อง":"PIN ບໍ່ຖືກຕ້ອງ","PIN ไม่ถูกต้องหรือไม่มีสิทธิ์":"PIN ບໍ່ຖືກຕ້ອງ ຫຼືບໍ່ມີສິດ","กำลังตรวจสอบ...":"ກຳລັງກວດສອບ...","ล้าง":"ລ້າງ","ลบ":"ລຶບ"};
   const ui=(thai:string,english:string)=>lang==="lo"?(laoLabels[thai]??loUi(lang,thai)):lang==="th"?thai:english;
@@ -332,25 +334,25 @@ export function PosSalesListWorkspace({
   }
 
   return (
-    <main className="h-full min-h-0 overflow-y-auto bg-slate-50 p-3 sm:p-4">
-      <section className="min-h-full rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-[linear-gradient(90deg,#f8fafc,#fff7ed)] p-4">
+    <main className="hua-sales-list-workspace h-full min-h-0 overflow-y-auto bg-slate-50 p-3 sm:p-4">
+      <section className="hua-sales-list-panel min-h-full rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="hua-sales-list-header flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-[linear-gradient(90deg,#f8fafc,#fff7ed)] p-4">
           <h1 className="text-2xl font-black text-slate-950">{ui("รายการขาย","Sales List")}</h1>
-          <div className="flex flex-wrap items-center gap-2">
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={ui("ค้นหาเลขบิล / โต๊ะ / ลูกค้า","Search bill / table / customer")} className="h-10 min-w-[210px] rounded-lg border border-slate-300 bg-white px-3 text-sm" />
+          <div className="hua-sales-list-controls flex flex-wrap items-center gap-2">
+            <input value={query} aria-label={ui("ค้นหาเลขบิล / โต๊ะ / ลูกค้า","Search bill / table / customer")} onChange={(event) => setQuery(event.target.value)} placeholder={ui("ค้นหาเลขบิล / โต๊ะ / ลูกค้า","Search bill / table / customer")} className="h-10 min-w-[210px] rounded-lg border border-slate-300 bg-white px-3 text-sm" />
             <button type="button" onClick={() => setQuickRange("day")} className={`h-10 rounded-lg border px-3 text-sm font-bold ${quickRange === "day" ? "border-orange-500 bg-orange-500 text-white" : "border-slate-300 bg-white text-slate-700"}`}>{ui("วันนี้","Today")}</button>
             <button type="button" onClick={() => setQuickRange("month")} className={`h-10 rounded-lg border px-3 text-sm font-bold ${quickRange === "month" ? "border-orange-500 bg-orange-500 text-white" : "border-slate-300 bg-white text-slate-700"}`}>{ui("รายเดือน","Monthly")}</button>
             <button type="button" onClick={() => setQuickRange("year")} className={`h-10 rounded-lg border px-3 text-sm font-bold ${quickRange === "year" ? "border-orange-500 bg-orange-500 text-white" : "border-slate-300 bg-white text-slate-700"}`}>{ui("รายปี","Yearly")}</button>
             <button type="button" onClick={() => setFilterPopupOpen(true)} className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm font-bold text-slate-700">{ui("คัดกรอง","Filter")}</button>
             <button type="button" onClick={exportCsv} disabled={!sortedRows.length} className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm font-bold text-slate-700 disabled:opacity-40">Export CSV</button>
-            <select value={canViewAllBranches ? selectedBranchId : normalizedBranchId} onChange={(event) => setSelectedBranchId(event.target.value)} disabled={!canViewAllBranches} className="h-10 min-w-[170px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold disabled:bg-slate-100">
+            <select aria-label={ui("สาขา","Branch")} value={canViewAllBranches ? selectedBranchId : normalizedBranchId} onChange={(event) => setSelectedBranchId(event.target.value)} disabled={!canViewAllBranches} className="h-10 min-w-[170px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold disabled:bg-slate-100">
               {canViewAllBranches ? <option value="all">{ui("ทุกสาขา","All branches")}</option> : null}
               {liveBranchOptions.map((branch) => <option key={branch.id} value={branch.id}>{branch.name} ({branch.code || branch.id})</option>)}
             </select>
           </div>
         </div>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="hua-sales-list-metrics mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Metric label={ui("จำนวนบิล","Bills")} value={String(metrics.bills)} />
           <Metric label={ui("ชำระแล้ว","Paid")} value={String(metrics.paid)} />
           <Metric label={ui("ยกเลิก","Cancelled")} value={String(metrics.voided)} />
@@ -377,8 +379,8 @@ export function PosSalesListWorkspace({
         ) : null}
         {notice || mutationError ? <div className={`mt-3 rounded-xl border px-3 py-2 text-sm font-semibold ${mutationError ? "border-red-200 bg-red-50 text-red-700" : "border-green-200 bg-green-50 text-green-700"}`}>{mutationError || notice}</div> : null}
 
-        <div className="mt-4 overflow-hidden rounded-xl border border-slate-200">
-          <div className="max-h-[calc(100vh-330px)] min-h-[300px] overflow-auto">
+        <div className="hua-sales-list-results mt-4 overflow-hidden rounded-xl border border-slate-200">
+          <div className="hua-sales-list-table-scroll max-h-[calc(100vh-330px)] min-h-[300px] overflow-auto">
             <table className="min-w-[1200px] w-full text-sm">
               <thead className="sticky top-0 z-10 bg-slate-100 text-left text-xs font-bold text-slate-600">
                 <tr><th className="px-3 py-3">{ui("เลขบิล","Bill")}</th><th className="px-3 py-3">{ui("เวลาเปิดบิล","Opened")}</th><th className="px-3 py-3">{ui("โต๊ะ/ช่องทาง","Table/channel")}</th><th className="px-3 py-3">{ui("จำนวนรายการ","Items")}</th><th className="px-3 py-3">{ui("สาขา","Branch")}</th><th className="px-3 py-3 text-right">{ui("ยอดรวม","Total")}</th><th className="px-3 py-3">{ui("ชำระเงิน","Payment")}</th><th className="px-3 py-3">{ui("สถานะบิล","Status")}</th><th className="px-3 py-3">{ui("ผู้ทำรายการ","Cashier")}</th><th className="px-3 py-3 text-right">{ui("จัดการ","Actions")}</th></tr>
@@ -404,7 +406,42 @@ export function PosSalesListWorkspace({
               </tbody>
             </table>
           </div>
-          {sortedRows.length ? <div className="flex items-center justify-between border-t border-slate-200 bg-white px-3 py-3 text-xs text-slate-500"><span>{th ? `ทั้งหมด ${sortedRows.length} บิล` : `${sortedRows.length} bills`}</span><div className="flex items-center gap-2"><button type="button" onClick={() => setCurrentPage((page) => Math.max(1, page - 1))} disabled={safePage <= 1} className="h-8 rounded-md border border-slate-300 px-3 disabled:opacity-40">{ui("ก่อนหน้า","Prev")}</button><span>{safePage}/{totalPages}</span><button type="button" onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))} disabled={safePage >= totalPages} className="h-8 rounded-md border border-slate-300 px-3 disabled:opacity-40">{ui("ถัดไป","Next")}</button></div></div> : null}
+          {portraitActive ? (
+            <div className="hua-sales-list-mobile hidden">
+              {!pagedRows.length ? (
+                <p className="px-3 py-6 text-center text-sm text-slate-500">{ui("ไม่พบข้อมูลตามเงื่อนไขที่เลือก","No records match the selected filters.")}</p>
+              ) : pagedRows.map((row) => {
+                const branch = branchMap.get(row.branchId);
+                return (
+                  <article key={row.id} className="hua-sales-list-mobile-card rounded-xl border border-slate-200 bg-white p-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="break-words text-sm font-black text-slate-900">{row.billNo}</p>
+                        <p className="text-xs text-slate-600">{dateTimeFormatter.format(new Date(row.openedAt))}</p>
+                      </div>
+                      <p className="break-words text-lg font-black text-slate-950">{money(row.total, lang, row.currencyCode)}</p>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      <Badge tone={row.paymentStatus === "unpaid" ? "slate" : "green"}>{paymentLabel(row.paymentStatus)}</Badge>
+                      <Badge tone={row.saleStatus === "void" ? "red" : row.saleStatus === "paid" ? "blue" : "orange"}>{saleStatusLabel(row.saleStatus)}</Badge>
+                    </div>
+                    <div className="hua-sales-list-mobile-fields mt-3 grid gap-2">
+                      <Detail label={ui("โต๊ะ/ช่องทาง","Table/channel")} value={`${row.tableLabel} · ${channelLabel(row.channel)}`} />
+                      <Detail label={ui("จำนวนรายการ","Items")} value={String(row.items)} />
+                      <Detail label={ui("สาขา","Branch")} value={`${branch?.name ?? "-"}${branch?.code ? ` (${branch.code})` : ""}`} />
+                      <Detail label={ui("ผู้ทำรายการ","Cashier")} value={row.cashier || "-"} />
+                    </div>
+                    <div className="hua-sales-list-mobile-actions mt-3 grid gap-2">
+                      <button type="button" className="rounded-lg border border-slate-300 bg-slate-50 px-2 text-sm font-bold text-slate-900" onClick={() => setSelectedDetailRow(row)}>{ui("รายละเอียดรายการขาย","Sales detail")}</button>
+                      <button type="button" disabled={!canManage || mutationBusy} onClick={() => requestAction({ type: "edit", row, approvalAction: "sales_record_edit" })} className="rounded-lg border border-blue-200 bg-blue-50 px-2 text-xs font-bold text-blue-700 disabled:opacity-40">{ui("แก้ไข","Edit")}</button>
+                      <button type="button" disabled={!canManage || mutationBusy || row.saleStatus === "void"} onClick={() => requestAction({ type: "delete", row, approvalAction: "sales_record_delete" })} className="rounded-lg border border-red-200 bg-red-50 px-2 text-xs font-bold text-red-700 disabled:opacity-40">{ui("ยกเลิก","Cancel")}</button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : null}
+          {sortedRows.length ? <div className="hua-sales-list-pagination flex items-center justify-between border-t border-slate-200 bg-white px-3 py-3 text-xs text-slate-500"><span>{th ? `ทั้งหมด ${sortedRows.length} บิล` : `${sortedRows.length} bills`}</span><div className="flex items-center gap-2"><button type="button" onClick={() => setCurrentPage((page) => Math.max(1, page - 1))} disabled={safePage <= 1} className="h-8 rounded-md border border-slate-300 px-3 disabled:opacity-40">{ui("ก่อนหน้า","Prev")}</button><span>{safePage}/{totalPages}</span><button type="button" onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))} disabled={safePage >= totalPages} className="h-8 rounded-md border border-slate-300 px-3 disabled:opacity-40">{ui("ถัดไป","Next")}</button></div></div> : null}
         </div>
       </section>
 
@@ -513,5 +550,5 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 function ModalLayer({ children, z, onBackdrop }: { children: React.ReactNode; z: string; onBackdrop: () => void }) {
-  return <div className={`fixed inset-0 ${z} flex items-center justify-center bg-slate-900/50 p-4`} onClick={onBackdrop}>{children}</div>;
+  return <div className={`hua-sales-list-modal-layer fixed inset-0 ${z} flex items-center justify-center bg-slate-900/50 p-4`} onClick={onBackdrop}>{children}</div>;
 }
