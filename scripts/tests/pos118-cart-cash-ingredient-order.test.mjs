@@ -38,6 +38,6 @@ test("exact cash stays a separate amount shortcut and print status does not inte
   assert.match(monitor, /pointer-events-none fixed/);
   assert.match(monitor, /pointer-events-auto mt-3/);
   assert.match(order, /if \(!enabled\) return children\(ingredients\)/);
-  assert.match(order, /localStorage\.setItem\(STORAGE_KEY, JSON\.stringify\(next\)\)/);
+  assert.match(order, /localStorage\.setItem\(storageKey, JSON\.stringify\(next\)\)/);
   assert.doesNotMatch(order, /fetch\(|\/api\//);
 });

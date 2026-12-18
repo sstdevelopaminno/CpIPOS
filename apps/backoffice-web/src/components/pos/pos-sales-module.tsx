@@ -33,6 +33,7 @@ import { dequeuePendingItem, enqueuePendingItem, markPendingItemFailed } from "@
 import { PosTableBrowser } from "@/components/pos/pos-table-browser";
 import { PosCartDrawer } from "@/components/pos-ui/pos-cart-drawer";
 import { Pos118IngredientOrder } from "@/components/pos/pos118-ingredient-order";
+import { readRestaurantGrantScope } from "@/lib/custom-restaurant/entitlement";
 import { PosCartPanel } from "@/components/pos-ui/pos-cart-panel";
 import { PosCategoryNav } from "@/components/pos-ui/pos-category-nav";
 import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
@@ -441,6 +442,7 @@ type InetPaymentIntentState = {
 type TakeawayCreatingPreview = {
   items: CartItem[];
   total_amount: number;
+  provisional?: boolean;
 };
 
 type BranchMonitor = {
@@ -2218,6 +2220,11 @@ export function PosSalesModule({
   const [sellerName, setSellerName] = useState(lang === "lo" ? "ບໍ່ຮູ້ຊື່ຜູ້ຂາຍ" : localSaleLabel("ไม่ทราบชื่อผู้ขาย", "Unknown Seller"));
   const [branchName, setBranchName] = useState(lang === "lo" ? "ບໍ່ຮູ້ສາຂາ" : localSaleLabel("ไม่ทราบสาขา", "Unknown Branch"));
   const [posScope, setPosScope] = useState<{ tenantId: string | null; branchId: string | null }>({ tenantId: null, branchId: null });
+  const [restaurantGrantScope, setRestaurantGrantScope] = useState<string | null>(null);
+  const customRestaurantEnabled = !retailWholesale && Boolean(posScope.tenantId && posScope.branchId &&
+    restaurantGrantScope === posScope.tenantId + ":" + posScope.branchId);
+  const customRestaurantIngredientKey = customRestaurantEnabled
+    ? "pos_custom_restaurant_ingredient_order_v1:" + restaurantGrantScope : undefined;
   // A missing or stale policy preserves the original popup behavior (including offline use).
   const [itemDetailPopupPolicy, setItemDetailPopupPolicy] = useState<{ tenantId: string; branchId: string; enabled: boolean } | null>(null);
   const itemDetailPopupEnabled = itemDetailPopupPolicy?.tenantId === posScope.tenantId
@@ -2610,13 +2617,14 @@ export function PosSalesModule({
     async function loadFeatures() {
       try {
         const response = await fetch("/api/pos/features", { cache: "no-store" });
-        const body = (await response.json().catch(() => null)) as { data?: { features?: Record<string, boolean>; is_custom?: boolean } | null } | null;
+        const body = (await response.json().catch(() => null)) as { data?: { features?: Record<string, boolean>; is_custom?: boolean; tenant_id?: string; branch_id?: string } | null } | null;
         if (!cancelled && !receivedFreshPolicy && response.ok) {
           setEnabledFeatures(body?.data?.features ?? {});
+          setRestaurantGrantScope(readRestaurantGrantScope(body?.data));
           setStandardDisplayPolicy(body?.data?.is_custom === false);
         }
       } catch {
-        if (!cancelled && !receivedFreshPolicy) setEnabledFeatures({});
+        if (!cancelled && !receivedFreshPolicy) { setEnabledFeatures({}); setRestaurantGrantScope(null); }
       }
     }
     // The IT operator can enable an additional mode while POS is already
@@ -2627,10 +2635,13 @@ export function PosSalesModule({
       const snapshot = (event as CustomEvent<{
         features?: Record<string, boolean>;
         is_custom?: boolean;
+        tenant_id?: string;
+        branch_id?: string;
       }>).detail;
       if (!snapshot?.features || typeof snapshot.features !== "object") return;
       receivedFreshPolicy = true;
       setEnabledFeatures(snapshot.features);
+      setRestaurantGrantScope(readRestaurantGrantScope(snapshot));
       if(typeof snapshot.is_custom==="boolean")setStandardDisplayPolicy(snapshot.is_custom===false);
     };
     window.addEventListener("cpipos:pos-feature-policy-updated", onFreshPolicy);
@@ -7228,6 +7239,13 @@ export function PosSalesModule({
     }
     setSubmitting(true);
     pushSubmitMessage(text.submitting);
+    // Show items immediately; payment actions and the final amount remain
+    // unavailable until the existing authoritative checkout flow completes.
+    const immediateRestaurantPreview = customRestaurantEnabled &&
+      (orderType === "takeaway" || orderType === "dine_in") && isOnline;
+    if (immediateRestaurantPreview) {
+      setTakeawayCreatingPreview({ items: cart.map(item => ({ ...item })), total_amount: 0, provisional: true });
+    }
     let payload: PendingSubmit | null = null;
     try {
       const latestTaxSettings = await refreshTaxSettings();
@@ -7297,7 +7315,7 @@ export function PosSalesModule({
       payload.payload.grand_total = effectiveTotal;
       payload.payload.tax_lines = effectiveTaxBreakdown.lines;
 
-      if (orderType === "takeaway") {
+      if (orderType === "takeaway" || immediateRestaurantPreview) {
         setTakeawayCreatingPreview({
         items: cartSnapshot,
         total_amount: effectiveTotal
@@ -11041,7 +11059,7 @@ export function PosSalesModule({
                 <span>{localSaleLabel("วัตถุดิบที่ผูกไว้", "Linked Ingredients")}</span>
                 {modifierIngredientsLoading ? <small>{localSaleLabel("กำลังโหลดวัตถุดิบ...", "Loading ingredients...")}</small> : null}
                 {modifierIngredientsError ? <small className="text-red-600">{modifierIngredientsError}</small> : null}
-                <Pos118IngredientOrder key={modifierDraft.product.id} enabled={pos118CheckoutPrintEnabled && modifierIngredientsLoadedFor === modifierDraft.product.id && !modifierIngredientsLoading && !modifierIngredientsError} ingredients={pos118CheckoutPrintEnabled && modifierIngredientsLoadedFor !== modifierDraft.product.id ? [] : modifierIngredients} lang={lang}>
+                <Pos118IngredientOrder key={modifierDraft.product.id + ":" + (pos118CheckoutPrintEnabled ? "legacy-pos118" : customRestaurantIngredientKey ?? "default")} storageKey={pos118CheckoutPrintEnabled ? undefined : customRestaurantIngredientKey} enabled={(pos118CheckoutPrintEnabled && modifierIngredientsLoadedFor === modifierDraft.product.id || customRestaurantEnabled && modifierIngredientsLoadedFor === modifierDraft.product.id) && !modifierIngredientsLoading && !modifierIngredientsError} ingredients={(pos118CheckoutPrintEnabled || customRestaurantEnabled) && modifierIngredientsLoadedFor !== modifierDraft.product.id ? [] : modifierIngredients} lang={lang}>
                   {(orderedIngredients) => <div className="mt-2 flex flex-wrap gap-2">
                   {orderedIngredients.length === 0 && !modifierIngredientsLoading ? (
                     <small>{localSaleLabel("ยังไม่มีรายการวัตถุดิบให้เลือก", "No linked ingredients available.")}</small>

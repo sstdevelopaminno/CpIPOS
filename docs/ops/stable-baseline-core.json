@@ -5,11 +5,11 @@
   "files": [
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "ca19267930419f2fc8014e8a7535ccab8dc5459a"
+      "blob": "91eb7d190839f47eb8bf69c6c7ba4cb0920d6a89"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
-      "blob": "d0d44d28e272b1ae6a1fabb7159ad10374ad9946"
+      "blob": "c578729455fe9d5bd2ac41655057ed764270a989"
     },
     {
       "path": "apps/backoffice-web/src/components/printing/windows-native-print-agent.tsx",

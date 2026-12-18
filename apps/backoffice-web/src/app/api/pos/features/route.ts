@@ -1,4 +1,5 @@
 import { isRetailWholesaleProfile, resolveRetailRuntimeModes } from "@/lib/retail-wholesale/profile";
+import { CUSTOM_RESTAURANT_FRANCHISE_FEATURE, hasExplicitRestaurantGrant } from "@/lib/custom-restaurant/entitlement";
 import { isFeatureUnlockEnabled } from "@/lib/feature-unlock";
 import { isCustomRestaurantCashierModeEnabled, hasCustomSalesModeFeatureGrant, hasCustomRecyclingManagementMenuGrant, hasCustomGroceryModuleGrant, hasCustomGroceryNotificationSettingsGrant } from "@/lib/custom-sales-entitlements";
 import { fail, ok } from "@/lib/http";
@@ -123,7 +124,7 @@ async function loadTenantFeatureSnapshot(tenantId: string, branchId: string, men
       .from("tenant_feature_subscriptions")
       .select("feature_code,branch_id,is_enabled")
       .eq("tenant_id", tenantId)
-      .in("feature_code", featureCodes)
+      .in("feature_code", [...featureCodes, CUSTOM_RESTAURANT_FRANCHISE_FEATURE])
       .or(`branch_id.is.null,branch_id.eq.${branchId}`),
     supabase
       .from("subscription_packages")
@@ -257,6 +258,18 @@ async function loadTenantFeatureSnapshot(tenantId: string, branchId: string, men
     explicitFeatureDecision: packageFeatures.has("qr_table_ordering") ||
       tenantOverrides.has("qr_table_ordering") || branchOverrides.has("qr_table_ordering")
   });
+  // A separate opt-in capability, not a package-wide entitlement or menu.
+  // No catalog read for other stores; a missing/inactive catalog or error stays off.
+  if (isCustom && isCustomRestaurantCashierModeEnabled(metadata.sales_modes) &&
+      hasExplicitRestaurantGrant((overrideResult.data ?? []) as FeatureOverrideRow[], branchId)) {
+    try {
+      const catalog = await supabase.from("package_feature_catalog").select("is_active")
+        .eq("code", CUSTOM_RESTAURANT_FRANCHISE_FEATURE).maybeSingle<{ is_active: boolean }>();
+      features[CUSTOM_RESTAURANT_FRANCHISE_FEATURE] = !catalog.error && catalog.data?.is_active === true;
+    } catch {
+      features[CUSTOM_RESTAURANT_FRANCHISE_FEATURE] = false;
+    }
+  }
   const opticalMoreAccess = Object.fromEntries(
     Object.entries(OPTICAL_MORE_FEATURES).map(([key, cfg]) => [
       cfg.route,
