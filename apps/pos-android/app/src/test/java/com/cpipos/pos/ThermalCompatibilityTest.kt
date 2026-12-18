@@ -231,6 +231,45 @@ class ThermalCompatibilityTest {
         try { ThermalCompatibility.writeSeparateFinishingRaster(output,payload,fastPilot=true,groupRows=96){};fail("Too many actual packets") }
         catch(expected:IllegalArgumentException) { assertEquals(0,output.size()) }
     }
+    @Test fun continuousPilotIsPrivateExactProfileAndOptIn() {
+        fun active(version: String = "1.0.36", code: Int = 46, id: String = "684da171-58d4-40b8-a298-74bc14676693",
+            name: String = "GLPrinter", address: String = "AB:0A:8B:7E:2E:6D", fast: Boolean = true,
+            cut: Boolean = true, enabled: Boolean = true) =
+            ThermalCompatibility.usePos118Continuous(version, code, id, name, address, fast, cut, enabled)
+        assertTrue(active())
+        assertFalse(active(code=45))
+        assertFalse(active(code=47))
+        assertFalse(active(version="1.0.37"))
+        assertFalse(active(id="other"))
+        assertFalse(active(name="other"))
+        assertFalse(active(address="AB:01:02:03:04:05"))
+        assertFalse(active(fast=false))
+        assertFalse(active(cut=false))
+        assertFalse(active(enabled=false))
+    }
+
+    @Test fun continuousPilotSendsIdenticalPixelsAndFeedCutWithShorterPacketPauses() {
+        val pixels = ByteArray(72*192){(it*37).toByte()}
+        val raster = byteArrayOf(0x1D,0x76,0x30,0,72,0,192.toByte(),0)+pixels+byteArrayOf(10,10,10)
+        val suffix = ThermalCompatibility.separateFinishingSuffix(true,"full","feed")
+        val payload = ThermalCompatibility.finishRaster(raster,suffix,framedPilot=true,fastPilot=true,groupRows=96)
+        val chunks=mutableListOf<ByteArray>()
+        val waits=mutableListOf<Long>()
+        val output=object:java.io.OutputStream(){
+            override fun write(value:Int){throw AssertionError("Unexpected single byte")}
+            override fun write(bytes:ByteArray,offset:Int,length:Int){chunks.add(bytes.copyOfRange(offset,offset+length))}
+        }
+        ThermalCompatibility.writeSeparateFinishingRaster(output,payload,true,96,true){waits.add(it)}
+        assertArrayEquals(payload,chunks.fold(byteArrayOf()){acc,b->acc+b})
+        assertTrue(chunks.all{it.size<=872})
+        assertArrayEquals(byteArrayOf(10,10,10,0x1B,0x4A,160.toByte()),chunks[chunks.size-2])
+        assertArrayEquals(byteArrayOf(0x1D,0x56,65,0),chunks.last())
+        assertEquals(listOf(200L)+List(16){10L}+listOf(600L,600L,1200L),waits)
+        val invalid=ByteArrayOutputStream()
+        try { ThermalCompatibility.writeSeparateFinishingRaster(invalid,payload,true,32,true){};fail("Invalid pilot grouping") }
+        catch(expected:IllegalArgumentException){assertEquals(0,invalid.size())}
+    }
+
     @Test fun pacingPreservesByteSequenceAndFlushes() {
         val original=ByteArray(86107){it.toByte()}
         val output=ByteArrayOutputStream()
