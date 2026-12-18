@@ -59,6 +59,8 @@ import { beginPosActionTrace, clearPosTraceEvents, endPosActionTrace, readPosTra
 import { naturalCompareTableCode } from "@/lib/table-management";
 import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-snapshot";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
+import { isPos118PrintScope } from "@/lib/printing/pos118-checkout-print-status";
+import { hasPos118NativePrintBridge, Pos118CheckoutPrintProgress, usePos118CheckoutPrint } from "./pos118-checkout-print-progress";
 import type { RwReceiptAttempt, RwNoticeAttempt } from "@/lib/printing/rw-checkout-print-progress";
 import { isCashBillConflict, canRecoverCashBill } from "./features/cash-payment-recovery";
 import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
@@ -2405,6 +2407,9 @@ export function PosSalesModule({
   const [dineInKitchenSendingNotice, setDineInKitchenSendingNotice] = useState<{ tableCode: string; itemCount: number } | null>(null);
   const [seenTableQrActivity, setSeenTableQrActivity] = useState<Record<string, string>>(() => readStoredJson<Record<string, string>>(TABLE_QR_ACTIVITY_SEEN_KEY) ?? {});
   const [devicePolicy, setDevicePolicy] = useState<PosSalesDevicePolicy | null>(null);
+  const pos118CheckoutPrintEnabled = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code }) && hasPos118NativePrintBridge();
+  const pos118ReceiptPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "receipt");
+  const pos118NoticePrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "notice");
   const [transferSlipFile, setTransferSlipFile] = useState<File | null>(null);
   const [transferSlipPreviewUrl, setTransferSlipPreviewUrl] = useState<string | null>(null);
   const [transferSlipParsed, setTransferSlipParsed] = useState<SlipExtractPayload | null>(null);
@@ -8391,6 +8396,7 @@ export function PosSalesModule({
       const printWarning = windowsManualReceipt ? null : (body.data?.print_warning ?? (printQueued ? null : "receipt_print_not_queued"));
       console.info("[pos-payment] payment_saved", { order_id: cashReviewOrder.order_id, order_no: cashReviewOrder.order_no, payment_method: "cash", print_deferred: body.data?.print_jobs_deferred === true, print_jobs_queued: body.data?.print_jobs_queued ?? 0 });
       setReceiptSaved(true);
+      if (pos118CheckoutPrintEnabled) pos118ReceiptPrint.begin(cashReviewOrder.order_id, cashReviewOrder.order_no);
       setReceiptAutoPrinted(windowsManualReceipt ? false : printQueued);
       receiptErrorRef.current = printWarning;
       setReceiptError(printWarning);
@@ -8470,6 +8476,11 @@ export function PosSalesModule({
 
   async function printTransferPaymentNotice() {
     if (!transferReviewOrder || paymentNoticeSubmitting || transferSubmitting || paymentNoticeRequestInFlightRef.current) return;
+    if (pos118CheckoutPrintEnabled && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id) {
+      const status = pos118NoticePrint.current.status;
+      if (status === "waiting" || status === "pending" || status === "printing") return;
+      if ((status === "failed" || status === "unknown") && !window.confirm("ยังไม่ยืนยันผลการพิมพ์ กรุณาตรวจเครื่องก่อนสั่งพิมพ์ซ้ำ")) return;
+    }
     paymentNoticeRequestInFlightRef.current=true;
     const noticeAttempt=retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:transferReviewOrder.order_no,startedAt:Date.now(),jobIds:[] as string[]}:null;
     setRwNoticeAttempt(noticeAttempt);
@@ -8523,6 +8534,7 @@ export function PosSalesModule({
       if (!response.ok || body.error) throw new Error(body.error?.message ?? "payment_notice_print_failed");
       if (Number(body.data?.print_jobs_queued ?? 0) <= 0) throw new Error("payment_notice_printer_not_configured");
       if(noticeAttempt)setRwNoticeAttempt({...noticeAttempt,jobIds:Array.isArray(body.data?.job_ids)?body.data!.job_ids.filter(id=>typeof id==="string"&&id.length>0):[]});
+      if (pos118CheckoutPrintEnabled) pos118NoticePrint.begin(transferReviewOrder.order_id, transferReviewOrder.order_no, Array.isArray(body.data?.job_ids) ? body.data.job_ids : []);
       // Windows Web POS uses its own local print bridge; native Android wake
       // alone does not trigger the Windows agent after an explicit notice.
       if (hasLocalWindowsPrintBridge()) {
@@ -8607,6 +8619,7 @@ export function PosSalesModule({
       setRwReceiptAttempt(retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:paidTransferOrder.order_no,startedAt:receiptModalOpenedAtRef.current}:null);
       receiptErrorRef.current = null;
       await submitTransferPayment(pendingPaymentEntry, true);
+      if (pos118CheckoutPrintEnabled) pos118ReceiptPrint.begin(paidTransferOrder.order_id, paidTransferOrder.order_no);
       runPostPaymentSideEffects({
         ...paidTransferOrder,
         payment_method: "bank_transfer",
@@ -10550,7 +10563,7 @@ export function PosSalesModule({
           onTransferReferenceChange={setTransferReference}
           onConfirmTransfer={confirmTransferPayment}
           onPrintPaymentNotice={printTransferPaymentNotice}
-          paymentNoticeSubmitting={paymentNoticeSubmitting}
+          paymentNoticeSubmitting={paymentNoticeSubmitting || Boolean(pos118CheckoutPrintEnabled && transferReviewOrder && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id && ["waiting", "pending", "printing"].includes(pos118NoticePrint.current.status))}
           paymentNoticeError={paymentNoticeError}
           onCloseReceipt={closeReceiptPopup}
           onOpenOfficeReceipt={() => {
@@ -10567,6 +10580,12 @@ export function PosSalesModule({
             }
           }}
       />
+
+      {pos118ReceiptPrint.visible && (!pos118NoticePrint.visible || pos118ReceiptPrint.visible.attempt.startedAt >= pos118NoticePrint.visible.attempt.startedAt)
+        ? <Pos118CheckoutPrintProgress document="receipt" current={pos118ReceiptPrint.visible} onDismiss={pos118ReceiptPrint.dismiss} />
+        : pos118NoticePrint.visible
+          ? <Pos118CheckoutPrintProgress document="notice" current={pos118NoticePrint.visible} onDismiss={pos118NoticePrint.dismiss} />
+          : null}
 
       {ingredientAdjustDialog ? (
         <div
