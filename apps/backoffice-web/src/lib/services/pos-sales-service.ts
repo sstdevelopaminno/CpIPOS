@@ -1397,6 +1397,10 @@ export async function executeCompletePosPaymentTransaction(args: {
       message: "Refresh the confirmed restaurant bill before taking payment." };
   }
   const isOptical = Boolean(auth.tenantId && await requireOpticalRetailEntitlement(auth.tenantId));
+  if (customRestaurant && isOptical) {
+    return { ok: false as const, code: "custom_payment_profile_conflict", status: 409,
+      message: "The restaurant and optical payment profiles cannot be combined." };
+  }
   // CUSTOM Optical must always be finalized through the single DB transaction.
   // The legacy direct-payment fallback and pre-RPC replay never reconcile optical bins.
   if (POS_FORCE_DIRECT_PAYMENT_COMPLETE && !isOptical && !customRestaurant) {

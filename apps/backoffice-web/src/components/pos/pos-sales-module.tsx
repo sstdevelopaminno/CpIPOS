@@ -5184,7 +5184,7 @@ export function PosSalesModule({
         ? buildPromptPayQrUrl(activePromptPayPhone, transferPromptPayAmount)
         : null;
   // INET NOPS is THB-only; do not issue a Thai QR for a LAK bill.
-  const inetQrEnabled = !restaurantCheckoutActive && posCurrencyCode === "THB" && paymentProviders.inet_nops?.is_active === true;
+  const inetQrEnabled = posCurrencyCode === "THB" && !restaurantCheckoutActive && paymentProviders.inet_nops?.is_active === true;
   const visibleTransferPaymentMode = inetQrEnabled ? transferPaymentMode : "manual";
   const inetQrUrl = normalizeQrImageSource(inetPaymentIntent?.qr_code);
   const promptPayPhoneDisplay = formatPromptPayPhoneDisplay(activePromptPayPhone);
@@ -6984,7 +6984,8 @@ export function PosSalesModule({
   }
 
   function buildDineInAutoSendJob(): DineInAutoSendJob | null {
-    if (restaurantCheckoutActive || restaurantQrKitchenHardeningActive) return null;
+    if (restaurantQrKitchenHardeningActive) return null;
+    if (restaurantCheckoutActive) return null;
     if (orderType !== "dine_in" || !selectedTable?.id || !selectedTable.active_session_id || !shift || shift.status !== "open" || !isOnline) return null;
     const cashierMutationVersion = dineInCashierMutationVersionRef.current[selectedTable.id] ?? 0;
     const committedMutationVersion = dineInCommittedMutationVersionRef.current[selectedTable.id] ?? 0;
@@ -7194,7 +7195,7 @@ export function PosSalesModule({
     if (!job) return;
     scheduleDineInKitchenAutoSend(job);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderType, selectedTable?.id, selectedTable?.active_session_id, shift?.id, shift?.status, cart, isOnline, lastCommittedCartSignature, activeOrder?.id, activeOrder?.status, subtotal, summaryDiscount, taxBaseTotal, taxSettings, selectedMember?.id, restaurantQrKitchenHardeningActive]);
+  }, [orderType, selectedTable?.id, selectedTable?.active_session_id, shift?.id, shift?.status, cart, isOnline, lastCommittedCartSignature, activeOrder?.id, activeOrder?.status, subtotal, summaryDiscount, taxBaseTotal, taxSettings, selectedMember?.id, restaurantQrKitchenHardeningActive, restaurantCheckoutActive]);
   function toggleTableQrReviewItem(index: number) {
     setTableQrReview((current) => {
       if (!current || current.busy) return current;
