@@ -41,7 +41,7 @@ begin
 
   select coalesce(jsonb_agg(item order by item->>'id'),'[]'::jsonb) into items from (
     select jsonb_build_object('id',oi.id,'productId',oi.product_id,'name',oi.name,
-      'quantity',oi.quantity,'note',coalesce(oi.notes,''),
+      'quantity',oi.quantity,'note',coalesce(oi.metadata->>'custom_restaurant_note',oi.notes,''),
       'choice',oi.metadata->'custom_restaurant_choice',
       'requiresVariant',exists(select 1 from public.products p where p.id=oi.product_id and p.tenant_id=oi.tenant_id and p.branch_id=oi.branch_id and nullif(p.metadata->>'special_price','') is not null),
       'requiresChoice',case when oi.metadata ? 'custom_restaurant_recipe_snapshot'

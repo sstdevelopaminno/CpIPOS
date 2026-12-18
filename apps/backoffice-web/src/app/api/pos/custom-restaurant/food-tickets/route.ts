@@ -5,7 +5,7 @@ import { fail, ok } from "@/lib/http";
 import { requireActiveShift, requirePermission, requirePosSession, PosGuardError } from "@/lib/pos-session-guard";
 import { resolvePrinterRoutes } from "@/lib/printing/printer-routing-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
-import { isCustomRestaurantBranchAuthorized } from "@/lib/server/custom-restaurant-access";
+import { restaurantCheckoutReady } from "@/lib/server/custom-restaurant-release";
 import { validRestaurantId } from "@/lib/custom-restaurant/sale-choice";
 import { prepareFoodTicketDocument } from "@/lib/custom-restaurant/food-ticket-document";
 import type { AuthContext } from "@/lib/auth-context";
@@ -23,7 +23,7 @@ async function scopeForTicket() {
   requirePermission(scope, "sales:enter");
   requirePermission(scope, "sale:create");
   const { tenant_id: tenantId, branch_id: branchId, user_id: userId, device_code: deviceCode } = scope.session;
-  if (!tenantId || !branchId || !deviceCode || !await isCustomRestaurantBranchAuthorized(tenantId, branchId))
+  if (!tenantId || !branchId || !deviceCode || !await restaurantCheckoutReady(tenantId, branchId))
     throw new TicketError("restaurant_food_ticket_denied", 403);
   if (!await hasBranchFeature(tenantId, branchId, "core_pos_sales")) throw new TicketError("restaurant_food_ticket_denied", 403);
   const policy = await loadPosRuntimeDevicePolicyForSession(scope.session);

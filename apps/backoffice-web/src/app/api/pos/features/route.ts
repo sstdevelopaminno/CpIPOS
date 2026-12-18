@@ -1,5 +1,6 @@
 import { isRetailWholesaleProfile, resolveRetailRuntimeModes } from "@/lib/retail-wholesale/profile";
 import { CUSTOM_RESTAURANT_FRANCHISE_FEATURE, hasExplicitRestaurantGrant } from "@/lib/custom-restaurant/entitlement";
+import { restaurantCheckoutReady } from "@/lib/server/custom-restaurant-release";
 import { isFeatureUnlockEnabled } from "@/lib/feature-unlock";
 import { isCustomRestaurantCashierModeEnabled, hasCustomSalesModeFeatureGrant, hasCustomRecyclingManagementMenuGrant, hasCustomGroceryModuleGrant, hasCustomGroceryNotificationSettingsGrant } from "@/lib/custom-sales-entitlements";
 import { fail, ok } from "@/lib/http";
@@ -321,10 +322,12 @@ export async function GET(request: Request) {
       }
     }
 
+    const restaurantReady = snapshot.features[CUSTOM_RESTAURANT_FRANCHISE_FEATURE] === true &&
+      await restaurantCheckoutReady(scope.session.tenant_id, scope.session.branch_id);
     const response = ok({
       tenant_id: scope.session.tenant_id,
       branch_id: scope.session.branch_id,
-      features: snapshot.features,
+      features: { ...snapshot.features, custom_restaurant_checkout_ready: restaurantReady },
       menu_policy: menuPolicy,
       is_custom: snapshot.isCustom,
       finance_access: financeAccess,

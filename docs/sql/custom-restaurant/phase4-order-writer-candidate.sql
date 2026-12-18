@@ -8,6 +8,7 @@ create table public.custom_restaurant_order_state (
   tenant_id uuid not null, branch_id uuid not null, order_id uuid not null,
   revision integer not null check(revision between 0 and 100000),
   writer_txid bigint,
+  payment_txid bigint,
   primary key(tenant_id,branch_id,order_id)
 );
 create table public.custom_restaurant_order_requests (
@@ -74,12 +75,24 @@ language plpgsql security definer set search_path=pg_catalog,public,pg_temp as $
 declare state public.custom_restaurant_order_state%rowtype;
 begin
   select * into state from public.custom_restaurant_order_state s where s.tenant_id=old.tenant_id and s.branch_id=old.branch_id and s.order_id=old.id;
+  if found and old.status='queued' and new.status::text in ('completed','paid','closed','cleared')
+    and state.payment_txid is distinct from txid_current() then
+    raise exception 'RESTAURANT_CANONICAL_PAYMENT_REQUIRED';
+  end if;
   if found and state.writer_txid is distinct from txid_current() and
     ((new.id,new.tenant_id,new.branch_id,new.shift_id,new.table_id,new.order_type,new.channel,new.order_no,
        new.subtotal,new.discount_amount,new.gp_amount,new.tax_total,new.total_amount,new.grand_total)
      is distinct from (old.id,old.tenant_id,old.branch_id,old.shift_id,old.table_id,old.order_type,old.channel,old.order_no,
        old.subtotal,old.discount_amount,old.gp_amount,old.tax_total,old.total_amount,old.grand_total)
-     or new.metadata->'tax_lines' is distinct from old.metadata->'tax_lines') then
+     or new.metadata->'tax_lines' is distinct from old.metadata->'tax_lines'
+     or new.metadata->'custom_restaurant_revision' is distinct from old.metadata->'custom_restaurant_revision'
+     or new.metadata->'custom_restaurant_writer' is distinct from old.metadata->'custom_restaurant_writer'
+     or new.metadata->'custom_restaurant_member_id' is distinct from old.metadata->'custom_restaurant_member_id'
+     or new.metadata->'member_code' is distinct from old.metadata->'member_code'
+     or new.metadata->'member_name' is distinct from old.metadata->'member_name'
+     or new.metadata->'member_phone' is distinct from old.metadata->'member_phone'
+     or new.metadata->'member_points' is distinct from old.metadata->'member_points'
+     or new.metadata->'member_stamps' is distinct from old.metadata->'member_stamps') then
     raise exception 'RESTAURANT_LEGACY_ORDER_WRITE_DENIED';
   end if;
   return new;
@@ -212,6 +225,7 @@ declare
   item_qty numeric;
   line_unit numeric;
   v_notes text;
+  v_receipt_notes text;
   product_name text;
   v_order_no text;
   keep_ids uuid[]:='{}';
@@ -323,15 +337,21 @@ begin
     if resolved->'quote' is distinct from input_line->'expectedQuote' then raise exception 'RESTAURANT_QUOTE_CHANGED'; end if;
     line_unit:=(resolved->'quote'->>'unitPriceSatang')::numeric/100;
     product_name:=resolved->>'name';
-    v_metadata:=jsonb_build_object('custom_restaurant_line_id',line_id,'custom_restaurant_selection',selection,
+    -- Receipt keeps the serving choice; food ticket reads the raw note so
+    -- ingredient text is not duplicated on preparation slips.
+    select concat_ws(' / ',nullif(case when selection->>'priceKind'='special' then 'พิเศษ' else '' end,''),
+      nullif((select string_agg((part->>'name')||' x '||(part->>'portionCount'),', ' order by part->>'ingredientId')
+        from jsonb_array_elements(resolved->'quote'->'portions') part),''),
+      nullif(v_notes,'')) into v_receipt_notes;
+    v_metadata:=jsonb_build_object('custom_restaurant_note',v_notes,'custom_restaurant_line_id',line_id,'custom_restaurant_selection',selection,
       'custom_restaurant_choice',resolved->'quote','custom_restaurant_recipe_snapshot',resolved->'recipe');
     if old_line.id is not null then
-      update public.order_items oi set quantity=item_qty,unit_price=line_unit,line_total=round(item_qty*line_unit,2),notes=v_notes,
+      update public.order_items oi set quantity=item_qty,unit_price=line_unit,line_total=round(item_qty*line_unit,2),notes=v_receipt_notes,
         name=product_name,metadata=(coalesce(oi.metadata,'{}'::jsonb)-'bill_line_state')||v_metadata
       where oi.id=line_id and oi.tenant_id=p_tenant and oi.branch_id=p_branch and oi.order_id=target_order_id;
     else
       insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,name,quantity,unit_price,line_total,notes,metadata)
-        values(line_id,p_tenant,p_branch,target_order_id,product_id,product_name,item_qty,line_unit,round(item_qty*line_unit,2),v_notes,v_metadata);
+        values(line_id,p_tenant,p_branch,target_order_id,product_id,product_name,item_qty,line_unit,round(item_qty*line_unit,2),v_receipt_notes,v_metadata);
     end if;
     invoice_subtotal:=invoice_subtotal+round(item_qty*line_unit,2);
   end loop;
@@ -374,13 +394,19 @@ begin
         else 'sale_void_restore'::public.stock_movement_type end,-stock.delta,'CUSTOM restaurant recipe reconciliation','orders',target_order_id,p_actor,null);
   end loop;
   update public.orders o set subtotal=invoice_subtotal,discount_amount=discount,gp_amount=0,tax_total=tax,
-    total_amount=total,grand_total=total,metadata=coalesce(o.metadata,'{}'::jsonb)||jsonb_build_object('tax_lines',p_financial->'taxLines','custom_restaurant_writer',1),
+    total_amount=total,grand_total=total,metadata=coalesce(o.metadata,'{}'::jsonb)||jsonb_build_object('tax_lines',p_financial->'taxLines','custom_restaurant_writer',1,
+      'custom_restaurant_revision',current_revision+1,'custom_restaurant_member_id',p_financial->'member'->>'id',
+      'member_name',p_financial->'member'->>'name','member_phone',p_financial->'member'->>'phone',
+      'member_code',p_financial->'member'->>'code','member_points',p_financial->'member'->'points',
+      'member_stamps',p_financial->'member'->'stamps'),
     updated_at=now() where o.tenant_id=p_tenant and o.branch_id=p_branch and o.id=target_order_id and o.status='queued' returning * into order_row;
   if not found then raise exception 'RESTAURANT_ORDER_STATE_CONFLICT'; end if;
   update public.custom_restaurant_order_state s set revision=current_revision+1,writer_txid=null
     where s.tenant_id=p_tenant and s.branch_id=p_branch and s.order_id=target_order_id;
   response:=jsonb_build_object('orderId',target_order_id,'orderNo',order_row.order_no,'revision',current_revision+1,
-    'subtotal',invoice_subtotal,'totalAmount',total,'duplicate',false);
+    'subtotal',invoice_subtotal,'totalAmount',total,'discountAmount',discount,'taxTotal',tax,
+    'taxLines',p_financial->'taxLines','orderType',p_order_type,'tableId',p_table,'createdAt',order_row.created_at,
+    'member',p_financial->'member','duplicate',false);
   insert into public.custom_restaurant_order_requests(tenant_id,branch_id,request_id,order_id,revision,request_payload,response)
     values(p_tenant,p_branch,p_request_id,target_order_id,current_revision+1,request_payload,response);
   return response;
@@ -394,9 +420,14 @@ create function public.custom_restaurant_read_order_v1(
 ) returns jsonb language sql stable security invoker set search_path=pg_catalog,public,pg_temp as $$
   select jsonb_build_object('orderId',o.id,'orderNo',o.order_no,'orderType',o.order_type,'tableId',o.table_id,
     'revision',s.revision,'subtotal',o.subtotal,'discountAmount',o.discount_amount,'taxTotal',o.tax_total,
-    'grandTotal',o.grand_total,'taxLines',coalesce(o.metadata->'tax_lines','[]'::jsonb),
+    'grandTotal',o.grand_total,'taxLines',coalesce(o.metadata->'tax_lines','[]'::jsonb),'createdAt',o.created_at,
+    'memberId',o.metadata->>'custom_restaurant_member_id',
+    'member',case when o.metadata->>'custom_restaurant_member_id' is not null then
+      jsonb_build_object('id',o.metadata->>'custom_restaurant_member_id','name',o.metadata->>'member_name',
+      'phone',o.metadata->>'member_phone','code',o.metadata->>'member_code',
+      'points',o.metadata->'member_points','stamps',o.metadata->'member_stamps') else null end,
     'items',coalesce((select jsonb_agg(jsonb_build_object('cartLineId',oi.id,'productId',oi.product_id,
-      'name',oi.name,'quantity',oi.quantity,'note',coalesce(oi.notes,''),'selection',oi.metadata->'custom_restaurant_selection',
+      'name',oi.name,'quantity',oi.quantity,'note',coalesce(oi.metadata->>'custom_restaurant_note',oi.notes,''),'selection',oi.metadata->'custom_restaurant_selection',
       'expectedQuote',oi.metadata->'custom_restaurant_choice') order by oi.id)
       from public.order_items oi where oi.order_id=o.id and oi.tenant_id=o.tenant_id and oi.branch_id=o.branch_id
       and oi.quantity>0),'[]'::jsonb))
