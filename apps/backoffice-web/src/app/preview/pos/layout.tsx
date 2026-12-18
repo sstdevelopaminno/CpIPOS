@@ -1,4 +1,7 @@
 import type { ReactNode } from "react";
+import { HuaOrientationRoot } from "@/components/pos-preview/hua-pos-orientation";
+import { loadHuaOrientationKey } from "@/lib/server/hua-pos-orientation-policy";
+import "./hua-pos-orientation.css";
 import type { Viewport } from "next";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -151,8 +154,9 @@ export default async function PosPreviewLayout({ children }: { children: ReactNo
     managedPlacement ?? storedPlacement ?? (isAndroidPosUserAgent(userAgent) ? "top" : "left");
 
   const lang = await getCurrentLanguage();
+  const orientationKey = !isKitchen && devicePolicy.status === "active" ? await loadHuaOrientationKey(scope.session) : null;
   return (
-    <main className="pos-app-root flex h-screen w-screen overflow-hidden bg-slate-50">
+    <HuaOrientationRoot scopeKey={orientationKey}>
       <PosRoutePerformanceTracker />
       {!isKitchen && !isRecyclingMode ? <PosShiftCycleGuard lang={lang === "lo" ? "en" : lang} /> : null}
       {!isKitchen ? <PosDeviceHeartbeatSender /> : null}
@@ -173,6 +177,6 @@ export default async function PosPreviewLayout({ children }: { children: ReactNo
       >
         {children}
       </PosShellFrame>
-    </main>
+    </HuaOrientationRoot>
   );
 }
