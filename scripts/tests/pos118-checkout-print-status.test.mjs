@@ -55,7 +55,9 @@ test("cash, transfer and notice observe committed requests, no new print or sale
   const ui = read("apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx");
   assert.match(ui, /if \(!enabled \|\| !attempt\) return/);
   assert.match(ui, /status === "pending" && wakes < MAX_WAKES/);
-  assert.match(ui, /const MAX_WAKES = 2/);
+  assert.match(ui, /const MAX_WAKES = 5/);
+  assert.match(ui, /const WAKE_GAP_MS = 2500/);
+  assert.match(ui, /now - lastWakeAt >= WAKE_GAP_MS/);
   assert.match(ui, /const MAX_WAIT_MS = 24000/);
   assert.match(ui, /controller\?\.abort\(\)/);
   assert.match(ui, /credentials: "include"/);

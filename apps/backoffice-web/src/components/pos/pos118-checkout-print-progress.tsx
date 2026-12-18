@@ -9,7 +9,8 @@ type Attempt = { orderId: string; orderNo: string; jobIds?: string[]; startedAt:
 type Progress = { attempt: Attempt; status: Pos118PrintStatus };
 const MAX_WAIT_MS = 24000;
 const POLL_MS = 850;
-const MAX_WAKES = 2;
+const MAX_WAKES = 5;
+const WAKE_GAP_MS = 2500;
 const TERMINAL = new Set<Pos118PrintStatus>(["sent", "failed", "unknown"]);
 const KNOWN = new Set<Pos118PrintStatus>(["waiting", "pending", "printing", "sent", "failed", "unknown"]);
 
@@ -73,10 +74,11 @@ export function usePos118CheckoutPrint(enabled: boolean, document: Pos118Documen
           if (TERMINAL.has(status)) { finish(status); return; }
           setProgress({ attempt: active, status });
           // Payment returns before its deferred job exists. Wake only once the actual
-          // scoped receipt/notice is queued, with one bounded retry while still pending.
+          // scoped receipt/notice is queued. A drawer job can hold the single native
+          // worker; space bounded wakes beyond its processing window.
           // The native agent retains ownership of claim, serialization and ACK.
           const now = Date.now();
-          if (status === "pending" && wakes < MAX_WAKES && now - lastWakeAt >= 1600) {
+          if (status === "pending" && wakes < MAX_WAKES && now - lastWakeAt >= WAKE_GAP_MS) {
             wakes += 1;
             lastWakeAt = now;
             wakeNativePrintAgent();
@@ -118,14 +120,15 @@ export function Pos118CheckoutPrintProgress({ document, current, onDismiss }: {
   }[status];
   const done = TERMINAL.has(status);
   return createPortal(
-    <div className="fixed bottom-4 right-4 z-[10020] w-[min(330px,calc(100vw-32px))] rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-2xl" role="status" aria-live="polite" data-pos118-checkout-print={document} data-print-status={status}>
+    <div className="pointer-events-none fixed bottom-4 right-4 z-[10020] w-[min(330px,calc(100vw-32px))] rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-2xl" role="status" aria-live="polite" data-pos118-checkout-print={document} data-print-status={status}>
        <div className="flex items-center gap-4">
          <svg className="h-14 w-14 shrink-0 text-blue-700" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
            <path d="M12 16V6h24v10M12 35H7V16h34v19h-5M12 28h24v14H12zM31 22h3M18 34h12"/>
          </svg>
          <div className="min-w-0"><div className="font-bold">{title} · {attempt.orderNo}</div><div className="mt-1 text-sm">{label}</div></div>
        </div>
-       {!done ? <div className="mt-3 h-1 animate-pulse rounded bg-blue-500" aria-hidden="true"/> : <button type="button" onClick={onDismiss} className="mt-3 w-full rounded-lg border border-slate-300 py-2 text-sm font-semibold">ปิด</button>}
+       {!done ? <div className="mt-3 h-1 animate-pulse rounded bg-blue-500" aria-hidden="true"/> : null}
+       <button type="button" onClick={onDismiss} className="pointer-events-auto mt-3 w-full rounded-lg border border-slate-300 py-2 text-sm font-semibold">ปิด</button>
     </div>, window.document.body
   );
 }

@@ -179,11 +179,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
-      "blob": "9eb55540ed321be0e664380db5d5a0859fdc8622"
+      "blob": "d0d44d28e272b1ae6a1fabb7159ad10374ad9946"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "686054d0ac8e6d79a84680e7c1f19fba90ab63ef"
+      "blob": "ca19267930419f2fc8014e8a7535ccab8dc5459a"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -639,7 +639,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx",
-      "blob": "4ad8e4792b20b8d51dab1bb0f8503b313e576433"
+      "blob": "be04dcf8b7df06b317780c26b10748fb4a2315cc"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/hua-pos118-shift-open-scope.ts",

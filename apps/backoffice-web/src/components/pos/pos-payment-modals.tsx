@@ -469,7 +469,7 @@ export function PosPaymentModals({
 
       {cashReviewOrder ? (
         <div className="posui-payment-modal-backdrop" role="dialog" aria-modal="true" aria-label={text.cashReceiveTitle}>
-          <section className="posui-payment-modal posui-payment-modal--cash" onClick={(event) => event.stopPropagation()}>
+          <section className="posui-payment-modal posui-payment-modal--cash" data-pos118-cash={pos118ExactCash ? "true" : undefined} onClick={(event) => event.stopPropagation()}>
             <header className="posui-payment-modal__header">
               <h3>{text.cashReceiveTitle}</h3>
               <button type="button" className="posui-btn" onClick={onCloseCash} disabled={cashSubmitting}>
@@ -493,7 +493,7 @@ export function PosPaymentModals({
                   <span>{text.cashQuickBlocksLabel}</span>
                   <div className="posui-cash-quick__grid">
                     {pos118ExactCash && cashReviewOrder.total_amount > 0 ? (
-                      <button type="button" className="posui-btn posui-cash-quick__btn" onClick={() => onApplyQuickCashAmount(cashReviewOrder.total_amount)} disabled={cashSubmitting}>
+                      <button type="button" className="posui-btn posui-cash-quick__btn" data-pos118-exact-cash="true" aria-pressed={cashReceivedInput.trim() !== "" && Math.abs(cashDiff) < 0.009} onClick={() => onApplyQuickCashAmount(cashReviewOrder.total_amount)} disabled={cashSubmitting}>
                         {lang === "th" ? "รับเงินพอดี" : "Exact cash"}
                       </button>
                     ) : null}
@@ -539,7 +539,7 @@ export function PosPaymentModals({
                 onClick={() => void onConfirmCash(pos118ExactCash ? cashReceivedInput : undefined)}
                 disabled={cashSubmitting}
               >
-                {cashSubmitting ? text.submitting : pos118ExactCash && cashReviewOrder.total_amount > 0 && cashDiff === 0 && cashReceivedInput.trim() !== "" ? (lang === "th" ? "ยืนยันเงินสดพอดี" : "Confirm exact cash") : text.cashConfirm}
+                {cashSubmitting ? text.submitting : pos118ExactCash && cashReviewOrder.total_amount > 0 && Math.abs(cashDiff) < 0.009 && cashReceivedInput.trim() !== "" ? (lang === "th" ? "ยืนยันเงินสดพอดี" : "Confirm exact cash") : text.cashConfirm}
               </button>
             </div>
           </section>

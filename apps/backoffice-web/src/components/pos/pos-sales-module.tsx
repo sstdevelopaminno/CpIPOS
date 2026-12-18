@@ -32,6 +32,7 @@ import { extractApiErrorCode, isConflictErrorCode, isConnectivityIssueMessage, l
 import { dequeuePendingItem, enqueuePendingItem, markPendingItemFailed } from "@/components/pos/features/pending-queue";
 import { PosTableBrowser } from "@/components/pos/pos-table-browser";
 import { PosCartDrawer } from "@/components/pos-ui/pos-cart-drawer";
+import { Pos118IngredientOrder } from "@/components/pos/pos118-ingredient-order";
 import { PosCartPanel } from "@/components/pos-ui/pos-cart-panel";
 import { PosCategoryNav } from "@/components/pos-ui/pos-category-nav";
 import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
@@ -2270,6 +2271,7 @@ export function PosSalesModule({
   }, [cart.length]);
   const [modifierDraft, setModifierDraft] = useState<ModifierDraft | null>(null);
   const [modifierIngredients, setModifierIngredients] = useState<RecipeIngredientChoice[]>([]);
+  const [modifierIngredientsLoadedFor, setModifierIngredientsLoadedFor] = useState<string | null>(null);
   const [modifierIngredientsLoading, setModifierIngredientsLoading] = useState(false);
   const [modifierIngredientsError, setModifierIngredientsError] = useState("");
   const [memberPickerOpen, setMemberPickerOpen] = useState(false);
@@ -3387,6 +3389,7 @@ export function PosSalesModule({
     return changedSelectedTable;
   }
   function returnToDineInTableBrowserAfterPayment() {
+    if (pos118CheckoutPrintEnabled) setCartDrawerOpen(false);
     invalidateTableUiContext();
     const lastSelectedTableId = selectedTableRef.current?.id ?? null;
     setDineInSessionBillNo(null);
@@ -3432,6 +3435,7 @@ export function PosSalesModule({
 
   function clearClosedBillUiState(options: { clearReceipt?: boolean; tableId?: string | null; resetDelivery?: boolean } = {}) {
     const tableId = options.tableId ?? selectedTableRef.current?.id ?? null;
+    if (pos118CheckoutPrintEnabled) setCartDrawerOpen(false);
     setActiveOrder(null);
     setLastCommittedCartSignature(null);
     setCart([]);
@@ -4214,12 +4218,14 @@ export function PosSalesModule({
   useEffect(() => {
     if (!modifierDraft?.product.id || !modifierDraft.product.has_recipe_deduction) {
       setModifierIngredients([]);
+      setModifierIngredientsLoadedFor(null);
       setModifierIngredientsError("");
       setModifierIngredientsLoading(false);
       return;
     }
     let cancelled = false;
     setModifierIngredientsLoading(true);
+    setModifierIngredientsLoadedFor(null);
     setModifierIngredientsError("");
     fetch(`/api/pos/recipe-products?product_ids=${encodeURIComponent(modifierDraft.product.id)}`, { cache: "no-store" })
       .then(async (response) => {
@@ -4231,6 +4237,7 @@ export function PosSalesModule({
         }
         if (!cancelled) {
           setModifierIngredients(body?.data?.ingredients_by_product?.[modifierDraft.product.id] ?? []);
+          setModifierIngredientsLoadedFor(modifierDraft.product.id);
         }
       })
       .catch((error) => {
@@ -5249,6 +5256,9 @@ export function PosSalesModule({
   const receiptStoreLogoPath = normalizeReceiptLogoPath(activeReceiptStoreProfile?.logo_url);
   const receiptLogoPath = receiptStoreLogoPath ?? receiptFallbackLogoPath;
   const showTableBrowser = isTableSalesMode(quickMode) && tableBrowserOpen;
+  useEffect(() => {
+    if (pos118CheckoutPrintEnabled && showTableBrowser) setCartDrawerOpen(false);
+  }, [pos118CheckoutPrintEnabled, showTableBrowser]);
   const showDeliverySetup = quickMode === "delivery" && !deliveryCatalogOpen;
   const isDeliveryMode = quickMode === "delivery" || orderType === "delivery_manual";
   const deliveryDraftTouched =
@@ -9902,7 +9912,7 @@ export function PosSalesModule({
           </button>
         }
         cartDrawer={
-          <PosCartDrawer open={cartDrawerOpen} title={text.cartDrawerTitle} closeLabel={text.close} onClose={() => setCartDrawerOpen(false)}>
+          <PosCartDrawer open={cartDrawerOpen && !(pos118CheckoutPrintEnabled && showTableBrowser)} title={text.cartDrawerTitle} closeLabel={text.close} onClose={() => setCartDrawerOpen(false)}>
             <PosCartPanel title={text.cart} itemCount={cart.length} onClear={clearCart} clearLabel={text.clear} itemsLabel={text.items}>
               {renderCartContent()}
             </PosCartPanel>
@@ -10593,7 +10603,7 @@ export function PosSalesModule({
 
       {/* Keep observing the previous job, but never let its high-z-index
           portal intercept the next customer's checkout controls. */}
-      {!reviewOrder && !cashReviewOrder && !transferReviewOrder && (
+      {!cartDrawerOpen && !reviewOrder && !cashReviewOrder && !transferReviewOrder && (
         pos118ReceiptPrint.visible && (!pos118NoticePrint.visible || pos118ReceiptPrint.visible.attempt.startedAt >= pos118NoticePrint.visible.attempt.startedAt)
           ? <Pos118CheckoutPrintProgress document="receipt" current={pos118ReceiptPrint.visible} onDismiss={pos118ReceiptPrint.dismiss} />
           : pos118NoticePrint.visible
@@ -11031,11 +11041,12 @@ export function PosSalesModule({
                 <span>{localSaleLabel("วัตถุดิบที่ผูกไว้", "Linked Ingredients")}</span>
                 {modifierIngredientsLoading ? <small>{localSaleLabel("กำลังโหลดวัตถุดิบ...", "Loading ingredients...")}</small> : null}
                 {modifierIngredientsError ? <small className="text-red-600">{modifierIngredientsError}</small> : null}
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {modifierIngredients.length === 0 && !modifierIngredientsLoading ? (
+                <Pos118IngredientOrder key={modifierDraft.product.id} enabled={pos118CheckoutPrintEnabled && modifierIngredientsLoadedFor === modifierDraft.product.id && !modifierIngredientsLoading && !modifierIngredientsError} ingredients={pos118CheckoutPrintEnabled && modifierIngredientsLoadedFor !== modifierDraft.product.id ? [] : modifierIngredients} lang={lang}>
+                  {(orderedIngredients) => <div className="mt-2 flex flex-wrap gap-2">
+                  {orderedIngredients.length === 0 && !modifierIngredientsLoading ? (
                     <small>{localSaleLabel("ยังไม่มีรายการวัตถุดิบให้เลือก", "No linked ingredients available.")}</small>
                   ) : null}
-                  {modifierIngredients.map((ingredient) => {
+                  {orderedIngredients.map((ingredient) => {
                     const selected = isIngredientSelectedInNotes(modifierDraft.notes, ingredient.name);
                     return (
                       <button
@@ -11066,7 +11077,8 @@ export function PosSalesModule({
                       </button>
                     );
                   })}
-                </div>
+                </div>}
+                </Pos118IngredientOrder>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
