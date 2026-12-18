@@ -57,7 +57,10 @@ internal data class NativePrintResult(
     val bluetoothWriteMs: Long? = null,
     val rasterGroupRows: Int? = null,
     val bluetoothConnectionReused: Boolean? = null,
-    val continuousPilot: Boolean? = null
+    val continuousPilot: Boolean? = null,
+    val rasterTuningPreset: String? = null,
+    val rasterPacketPauseMs: Long? = null,
+    val rasterPhaseMs: Long? = null
 )
 
 internal class NativePrintException(
@@ -108,15 +111,19 @@ internal class NativePrintTransport(context: Context) {
         )
         // A flag-off, other profile, text, LAN or USB job must never inherit a cached socket.
         if (!continuousPilot) closeRetainedBluetooth()
-        val groupRows = if (continuousPilot) 96 else ThermalCompatibility.pos118GroupRows(BuildConfig.VERSION_NAME, fastPilot,
+        val tuning = ThermalCompatibility.pos118RasterTuning(
+            BuildConfig.VERSION_CODE, continuousPilot,
+            job.printer.metadata.optString("android_pos118_raster_tuning_preset", "")
+        )
+        val groupRows = tuning?.groupRows ?: ThermalCompatibility.pos118GroupRows(BuildConfig.VERSION_NAME, fastPilot,
             job.printer.metadata.optString("android_pos118_raster_group_mode", ""))
         val buildStartedAt = SystemClock.elapsedRealtime()
         var renderMs: Long? = null
-        val payload = buildPayload(job, compatibility, framed, finishingPilot, fastPilot, groupRows) { renderMs = it }
+        val payload = buildPayload(job, compatibility, framed, finishingPilot, fastPilot, groupRows, tuning) { renderMs = it }
         val buildMs = (SystemClock.elapsedRealtime() - buildStartedAt).coerceAtLeast(0L)
         if (framed) try {
             // Reserve time for connect, pacing and ACK; reject oversized pilot jobs before I/O.
-            ThermalCompatibility.validateRasterBudget(payload, finishingPilot, fastPilot, groupRows)
+            ThermalCompatibility.validateRasterBudget(payload, finishingPilot, fastPilot, groupRows, tuning)
         } catch (error: IllegalArgumentException) {
             throw NativePrintException("thermal_raster_invalid", false, "Invalid framed raster; no bytes sent", error)
         }
@@ -124,7 +131,7 @@ internal class NativePrintTransport(context: Context) {
         val result = try { when {
             job.printer.connectionType == "NETWORK_ESC_POS" || mode == "lan" -> printLan(job.printer, payload)
             job.printer.connectionType == "LOCAL_BRIDGE" || mode == "usb" -> printUsb(job.printer, payload)
-            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot, fastPilot, groupRows, continuousPilot)
+            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot, fastPilot, groupRows, continuousPilot, tuning)
             else -> throw NativePrintException(
                 "unsupported_transport",
                 false,
@@ -136,10 +143,11 @@ internal class NativePrintTransport(context: Context) {
         }
         return result.copy(htmlRenderMs = renderMs, payloadBuildMs = buildMs,
             transportMs = (SystemClock.elapsedRealtime() - transportStartedAt).coerceAtLeast(0L),
-            rasterGroupRows = groupRows.takeIf { it > 0 })
+            rasterGroupRows = groupRows.takeIf { it > 0 },
+            rasterTuningPreset = tuning?.preset, rasterPacketPauseMs = tuning?.packetPauseMs)
     }
 
-    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, onRenderMeasured: (Long) -> Unit): ByteArray {
+    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, tuning: ThermalCompatibility.Pos118RasterTuning?, onRenderMeasured: (Long) -> Unit): ByteArray {
         val command = job.metadata.optString("command", "").trim().lowercase()
         if (command == "open_cash_drawer" || job.payloadText.trim() == "OPEN_CASH_DRAWER") {
             val pin = job.metadata.optInt("drawer_kick_pin", 0).coerceIn(0, 1)
@@ -177,7 +185,7 @@ internal class NativePrintTransport(context: Context) {
                             profile.optString("cut_mode", "full"),
                             profile.optString("cut_command_variant", "legacy")
                         ) else cutSuffix(profile),
-                        framedPilot, fastPilot, groupRows
+                        framedPilot, fastPilot, groupRows, tuning
                     )
                 } catch (error: IllegalArgumentException) {
                     throw NativePrintException("thermal_raster_invalid", false, "Raster framing or cutter profile invalid; no bytes sent", error)
@@ -445,7 +453,7 @@ internal class NativePrintTransport(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, continuousPilot: Boolean): NativePrintResult {
+    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, continuousPilot: Boolean, tuning: ThermalCompatibility.Pos118RasterTuning?): NativePrintResult {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -492,6 +500,7 @@ internal class NativePrintTransport(context: Context) {
         val writeStarted = AtomicBoolean(false)
         val connectMs = AtomicLong(-1L)
         val writeMs = AtomicLong(-1L)
+        val rasterPhaseMs = AtomicLong(-1L)
         val worker = Thread({
             try {
                 val connectStartedAt = SystemClock.elapsedRealtime()
@@ -500,7 +509,12 @@ internal class NativePrintTransport(context: Context) {
                 val writeStartedAt = SystemClock.elapsedRealtime()
                 fun writePayload(output: java.io.OutputStream) {
                     writeStarted.set(true)
-                    if (finishingPilot) ThermalCompatibility.writeSeparateFinishingRaster(output, payload, fastPilot, groupRows, continuousPilot)
+                    if (finishingPilot) ThermalCompatibility.writeSeparateFinishingRaster(
+                        output, payload, fastPilot, groupRows, tuning,
+                        onRasterSent = if (tuning == null) null else {
+                            { rasterPhaseMs.set((SystemClock.elapsedRealtime() - writeStartedAt).coerceAtLeast(0L)) }
+                        }
+                    )
                     else if (framed) ThermalCompatibility.writeFramedRaster(output, payload)
                     else if (compatibility) ThermalCompatibility.writePaced(output, payload)
                     else {
@@ -543,7 +557,8 @@ internal class NativePrintTransport(context: Context) {
                 bluetoothConnectMs = connectMs.get().takeIf { it >= 0 },
                 bluetoothWriteMs = writeMs.get().takeIf { it >= 0 },
                 bluetoothConnectionReused = reused.takeIf { continuousPilot },
-                continuousPilot = true.takeIf { continuousPilot })
+                continuousPilot = true.takeIf { continuousPilot },
+                rasterPhaseMs = rasterPhaseMs.get().takeIf { it >= 0 })
         } catch (error: NativePrintException) {
             throw error
         } catch (error: Throwable) {

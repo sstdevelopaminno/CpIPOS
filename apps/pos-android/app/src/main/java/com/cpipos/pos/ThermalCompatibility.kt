@@ -35,11 +35,27 @@ internal object ThermalCompatibility {
             bluetoothName.equals("GLPrinter", ignoreCase = true) &&
             address.equals("AB:0A:8B:7E:2E:6D", ignoreCase = true)
 
-    // Only the private build 46 and the exact previously qualified profile can opt in.
+    // Only the private builds 46/47 and the exact previously qualified profile can opt in.
     fun usePos118Continuous(version: String, versionCode: Int, profileId: String, name: String, address: String,
         fastEnabled: Boolean, autoCut: Boolean, continuousEnabled: Boolean): Boolean =
-        version == "1.0.36" && versionCode == 46 && continuousEnabled &&
+        version == "1.0.36" && versionCode in setOf(46, 47) && continuousEnabled &&
             usePos118FastFinishing(version, profileId, name, address, fastEnabled, autoCut)
+
+    // Bounded, named QA presets; never interpret a remote arbitrary byte count or sleep.
+    // Build 46 stays at its verified behavior. Build 47 starts at that same baseline.
+    enum class Pos118RasterTuning(val preset: String, val groupRows: Int, val packetPauseMs: Long) {
+        BASELINE("group96-10ms", 96, 10),
+        GROUP192_SAFE("group192-10ms", 192, 10),
+        GROUP192_8("group192-8ms", 192, 8),
+        GROUP192_5("group192-5ms", 192, 5),
+        GROUP96_8("group96-8ms", 96, 8),
+        GROUP96_5("group96-5ms", 96, 5)
+    }
+
+    fun pos118RasterTuning(versionCode: Int, continuousPilot: Boolean, preset: String): Pos118RasterTuning? =
+        if (!continuousPilot || versionCode !in setOf(46, 47)) null
+        else if (versionCode == 46) Pos118RasterTuning.BASELINE
+        else Pos118RasterTuning.values().firstOrNull { it.preset == preset } ?: Pos118RasterTuning.BASELINE
 
     // Logical command grouping is independent of transport packet pacing.
     // Only the exact already-qualified POS-118 profile in private 1.0.36 may opt in.
@@ -51,8 +67,9 @@ internal object ThermalCompatibility {
             else -> 0
         } else 0
 
-    private fun validateGroupRows(groupRows: Int, fastPilot: Boolean) {
-        require(groupRows == 0 || fastPilot && groupRows in setOf(32,64,96))
+    private fun validateGroupRows(groupRows: Int, fastPilot: Boolean, tuning: Pos118RasterTuning?) {
+        if (tuning != null) require(fastPilot && groupRows == tuning.groupRows)
+        else require(groupRows == 0 || fastPilot && groupRows in setOf(32,64,96))
     }
 
     // ESC J 160: nominally ~20 mm at 203 dpi; actual vertical motion unit is firmware-dependent.
@@ -63,9 +80,9 @@ internal object ThermalCompatibility {
 
     // Renderer contract: complete GS v 0 frames and exactly three trailing LF.
     // Split only at row boundaries and recalculate each header; retain every pixel.
-    fun finishRaster(raster: ByteArray, suffix: ByteArray, framedPilot: Boolean = false, fastPilot: Boolean = false, groupRows: Int = 0): ByteArray {
+    fun finishRaster(raster: ByteArray, suffix: ByteArray, framedPilot: Boolean = false, fastPilot: Boolean = false, groupRows: Int = 0, tuning: Pos118RasterTuning? = null): ByteArray {
         require(!fastPilot || framedPilot)
-        validateGroupRows(groupRows, fastPilot)
+        validateGroupRows(groupRows, fastPilot, tuning)
         val stripRows = if (groupRows > 0) groupRows else if (fastPilot) POS118_FAST_STRIP_ROWS else if (framedPilot) PILOT_STRIP_ROWS else LEGACY_STRIP_ROWS
         require(raster.size >= 11 && raster.takeLast(3) == listOf<Byte>(10, 10, 10))
         val end = raster.size - 3
@@ -101,9 +118,9 @@ internal object ThermalCompatibility {
     // Existing framed commands are <=584 bytes or <=872 bytes. Larger logical groups
     // are private opt-in only and must still be transmitted in bounded paced packets.
     // Keep the cutter suffix separate from raster writes; never resend on failure.
-    fun rasterFrameEnds(payload: ByteArray, separateFinishing: Boolean = false, fastPilot: Boolean = false, groupRows: Int = 0): List<Int> {
+    fun rasterFrameEnds(payload: ByteArray, separateFinishing: Boolean = false, fastPilot: Boolean = false, groupRows: Int = 0, tuning: Pos118RasterTuning? = null): List<Int> {
         require(!fastPilot || separateFinishing)
-        validateGroupRows(groupRows, fastPilot)
+        validateGroupRows(groupRows, fastPilot, tuning)
         val maxStripRows = if (groupRows > 0) groupRows else if (fastPilot) POS118_FAST_STRIP_ROWS else PILOT_STRIP_ROWS
         val prefix = byteArrayOf(0x1B,0x40,0x1B,0x61,0)
         require(payload.size >= 16 && payload.copyOfRange(0,5).contentEquals(prefix))
@@ -137,8 +154,8 @@ internal object ThermalCompatibility {
 
     // Account for each actual bounded write, not just the larger raster command.
     // Keep the exact prior <=900 pacing budget and reject before opening the socket.
-    fun validateRasterBudget(payload: ByteArray, separateFinishing: Boolean, fastPilot: Boolean, groupRows: Int = 0): List<Int> {
-        val ends = rasterFrameEnds(payload, separateFinishing, fastPilot, groupRows)
+    fun validateRasterBudget(payload: ByteArray, separateFinishing: Boolean, fastPilot: Boolean, groupRows: Int = 0, tuning: Pos118RasterTuning? = null): List<Int> {
+        val ends = rasterFrameEnds(payload, separateFinishing, fastPilot, groupRows, tuning)
         var start = 5
         var packetCount = 0
         for (end in ends) {
@@ -171,9 +188,8 @@ internal object ThermalCompatibility {
     // Preserve exact raster bytes and use separate paced finishing writes on the same connection.
     // Reset settle + slower framed writes reduce pressure; physical firmware acceptance is still required.
     // No retries, no duplicate cut, no second socket. Caller enforces the 30s transport timeout.
-    fun writeSeparateFinishingRaster(output: OutputStream, payload: ByteArray, fastPilot: Boolean = false, groupRows: Int = 0, continuousPilot: Boolean = false, pause: (Long) -> Unit = { Thread.sleep(it) }) {
-        require(!continuousPilot || fastPilot && groupRows == 96)
-        val ends = validateRasterBudget(payload, separateFinishing = true, fastPilot = fastPilot, groupRows = groupRows)
+    fun writeSeparateFinishingRaster(output: OutputStream, payload: ByteArray, fastPilot: Boolean = false, groupRows: Int = 0, tuning: Pos118RasterTuning? = null, onRasterSent: (() -> Unit)? = null, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        val ends = validateRasterBudget(payload, separateFinishing = true, fastPilot = fastPilot, groupRows = groupRows, tuning = tuning)
         output.write(payload, 0, 5)
         output.flush()
         pause(200L)
@@ -181,7 +197,7 @@ internal object ThermalCompatibility {
         for (end in ends) {
             if (groupRows > 0) {
                 // Keep the proven maximum 872-byte first packet / 864-byte continuation.
-                // Only the private continuous pilot halves the inter-packet wait.
+                // Only a bounded, named private continuous-pilot preset changes the wait.
                 // Do not add another ESC/POS raster header within the logical group.
                 var first = true
                 while (start < end) {
@@ -190,7 +206,7 @@ internal object ThermalCompatibility {
                     output.flush()
                     start += count
                     first = false
-                    pause(if (continuousPilot) 10L else 20L)
+                    pause(tuning?.packetPauseMs ?: 20L)
                 }
             } else {
                 output.write(payload, start, end - start)
@@ -199,6 +215,7 @@ internal object ThermalCompatibility {
                 pause(if (fastPilot) 20L else 25L)
             }
         }
+        onRasterSent?.invoke()
         pause(600L)
         val feedEnd = start + 3 + SEPARATE_FEED.size
         output.write(payload, start, feedEnd - start)
