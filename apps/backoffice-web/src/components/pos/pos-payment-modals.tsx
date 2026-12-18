@@ -52,6 +52,7 @@ type ReceiptSession = CheckoutReviewOrder & {
 type TakeawayCreatingPreview = {
   items: CartItem[];
   total_amount: number;
+  provisional?: boolean;
 };
 
 type SlipExtractPayload = {
@@ -382,8 +383,8 @@ export function PosPaymentModals({
             <p className="posui-payment-modal__hint">{text.creatingOrderHint}</p>
             <div className="posui-payment-receipt-card">
               <div className="posui-payment-modal__items">
-                {takeawayCreatingPreview.items.map((item) => (
-                  <div key={`creating-${item.product_id}`} className="posui-payment-modal__item-row">
+                {takeawayCreatingPreview.items.map((item, index) => (
+                  <div key={`creating-${item.product_id}-${index}`} className="posui-payment-modal__item-row">
                     <div className="posui-payment-modal__item-main">
                       <strong className="posui-payment-modal__item-name">{item.name}</strong>
                       <small className="posui-payment-modal__item-meta">
@@ -394,10 +395,10 @@ export function PosPaymentModals({
                   </div>
                 ))}
               </div>
-              <div className="posui-payment-modal__total">
+              {!takeawayCreatingPreview.provisional ? <div className="posui-payment-modal__total">
                 <span>{text.reviewGrandTotalLabel}</span>
                 <strong>{formatMoney(takeawayCreatingPreview.total_amount)}</strong>
-              </div>
+              </div> : null}
             </div>
             <div className="posui-payment-modal__creating-progress" aria-hidden="true" />
           </section>
