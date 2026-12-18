@@ -41,3 +41,6 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-ingredient-fixture.sql
           psql -X -v ON_ERROR_STOP=1 -f docs/sql/custom-restaurant/phase2-ingredient-choices-candidate.sql
           psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-ingredient-assertions.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-food-ticket-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/custom-restaurant/phase3-food-ticket-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-food-ticket-assertions.sql
