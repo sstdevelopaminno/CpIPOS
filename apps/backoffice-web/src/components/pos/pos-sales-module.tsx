@@ -2426,6 +2426,7 @@ export function PosSalesModule({
   const [cashReceivedInput, setCashReceivedInput] = useState("");
   const [cashReplaceOnNextKey, setCashReplaceOnNextKey] = useState(false);
   const [cashSubmitting, setCashSubmitting] = useState(false);
+  const pos118CashConfirmInFlight = useRef(false);
   const [cashError, setCashError] = useState<string | null>(null);
   const [cashDrawerOpening, setCashDrawerOpening] = useState(false);
   const [cashDrawerCoolingDown, setCashDrawerCoolingDown] = useState(false);
@@ -8283,8 +8284,11 @@ export function PosSalesModule({
       );
     }
   }
-  async function confirmCashPayment() {
-    if (!cashReviewOrder || cashSubmitting || receiptSaving) {
+  async function confirmCashPayment(renderedCashInput?: string) {
+    if (!cashReviewOrder || cashSubmitting) return;
+    if (pos118CheckoutPrintEnabled && pos118CashConfirmInFlight.current) return;
+    if (receiptSaving) {
+      if (pos118CheckoutPrintEnabled) setCashError(localSaleLabel("กำลังบันทึกการชำระเงิน กรุณารอสักครู่", "Payment is still saving. Please wait."));
       return;
     }
     if (!isOnline) {
@@ -8292,7 +8296,9 @@ export function PosSalesModule({
       return;
     }
 
-    const received = Number(sanitizeCashInput(cashReceivedInput));
+    // Use the input shown on the tapped modal for this scoped device. Never infer
+    // received funds from the due amount or bypass the existing validation.
+    const received = Number(sanitizeCashInput(pos118CheckoutPrintEnabled && renderedCashInput !== undefined ? renderedCashInput : cashReceivedInput));
     const hasReceivedAmount = Number.isFinite(received) && received > 0;
     const hasEnoughAmount = hasReceivedAmount && received + 0.009 >= cashReviewOrder.total_amount;
     if (!hasReceivedAmount || !hasEnoughAmount) {
@@ -8313,6 +8319,7 @@ export function PosSalesModule({
     receiptModalOpenedAtRef.current = Date.now();
     setRwReceiptAttempt(retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:cashReviewOrder.order_no,startedAt:receiptModalOpenedAtRef.current}:null);
     receiptErrorRef.current = null;
+    if (pos118CheckoutPrintEnabled) pos118CashConfirmInFlight.current = true;
     setCashSubmitting(true);
     setCashReviewOrder(null);
     setReceiptSession(nextReceiptSession);
@@ -8428,6 +8435,7 @@ export function PosSalesModule({
         setCashReplaceOnNextKey(true);
       }
     } finally {
+      pos118CashConfirmInFlight.current = false;
       setCashSubmitting(false);
       setReceiptSaving(false);
     }
@@ -10495,7 +10503,8 @@ export function PosSalesModule({
           rwCheckoutPrint={retailWholesale&&windowsPrintRuntimeDetected}
           rwReceiptAttempt={rwReceiptAttempt}
           rwNoticeAttempt={rwNoticeAttempt}
-          cashSubmitting={cashSubmitting}
+          cashSubmitting={cashSubmitting || (pos118CheckoutPrintEnabled && receiptSaving)}
+          pos118ExactCash={pos118CheckoutPrintEnabled}
           transferSubmitting={transferSubmitting}
           transferSlipChecking={transferSlipChecking}
           transferSlipFile={transferSlipFile}
@@ -10581,11 +10590,14 @@ export function PosSalesModule({
           }}
       />
 
-      {pos118ReceiptPrint.visible && (!pos118NoticePrint.visible || pos118ReceiptPrint.visible.attempt.startedAt >= pos118NoticePrint.visible.attempt.startedAt)
-        ? <Pos118CheckoutPrintProgress document="receipt" current={pos118ReceiptPrint.visible} onDismiss={pos118ReceiptPrint.dismiss} />
-        : pos118NoticePrint.visible
-          ? <Pos118CheckoutPrintProgress document="notice" current={pos118NoticePrint.visible} onDismiss={pos118NoticePrint.dismiss} />
-          : null}
+      {/* Keep observing the previous job, but never let its high-z-index
+          portal intercept the next customer's checkout controls. */}
+      {!reviewOrder && !cashReviewOrder && !transferReviewOrder && (
+        pos118ReceiptPrint.visible && (!pos118NoticePrint.visible || pos118ReceiptPrint.visible.attempt.startedAt >= pos118NoticePrint.visible.attempt.startedAt)
+          ? <Pos118CheckoutPrintProgress document="receipt" current={pos118ReceiptPrint.visible} onDismiss={pos118ReceiptPrint.dismiss} />
+          : pos118NoticePrint.visible
+            ? <Pos118CheckoutPrintProgress document="notice" current={pos118NoticePrint.visible} onDismiss={pos118NoticePrint.dismiss} />
+            : null)}
 
       {ingredientAdjustDialog ? (
         <div
