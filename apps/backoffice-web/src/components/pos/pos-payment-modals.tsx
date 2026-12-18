@@ -143,6 +143,7 @@ type Props = {
   rwReceiptAttempt?:RwReceiptAttempt|null;
   rwNoticeAttempt?:RwNoticeAttempt|null;
   cashSubmitting: boolean;
+  pos118ExactCash?: boolean;
   transferSubmitting: boolean;
   transferSlipChecking: boolean;
   transferSlipFile: File | null;
@@ -192,7 +193,7 @@ type Props = {
   onOpenCash: (order: CheckoutReviewOrder) => void;
   onOpenTransfer: (order: CheckoutReviewOrder) => void;
   onCloseCash: () => void;
-  onConfirmCash: () => Promise<void> | void;
+  onConfirmCash: (renderedCashInput?: string) => Promise<void> | void;
   onApplyQuickCashAmount: (amount: number) => void;
   onAppendCashKeypadValue: (value: string) => void;
   onClearCashInput: () => void;
@@ -237,6 +238,7 @@ export function PosPaymentModals({
   rwReceiptAttempt=null,
   rwNoticeAttempt=null,
   cashSubmitting,
+  pos118ExactCash = false,
   transferSubmitting,
   transferError,
   transferPaymentMode,
@@ -490,6 +492,11 @@ export function PosPaymentModals({
                 <div className="posui-cash-quick">
                   <span>{text.cashQuickBlocksLabel}</span>
                   <div className="posui-cash-quick__grid">
+                    {pos118ExactCash && cashReviewOrder.total_amount > 0 ? (
+                      <button type="button" className="posui-btn posui-cash-quick__btn" onClick={() => onApplyQuickCashAmount(cashReviewOrder.total_amount)} disabled={cashSubmitting}>
+                        {lang === "th" ? "รับเงินพอดี" : "Exact cash"}
+                      </button>
+                    ) : null}
                     {cashQuickAmounts.map((amount) => (
                       <button key={amount} type="button" className="posui-btn posui-cash-quick__btn" onClick={() => onApplyQuickCashAmount(amount)} disabled={cashSubmitting}>
                         {formatMoney(amount)}
@@ -529,10 +536,10 @@ export function PosPaymentModals({
               <button
                 type="button"
                 className={`posui-btn posui-btn--primary posui-btn--cash-confirm ${cashConfirmNeedsAttention ? "posui-btn--cash-confirm-warn" : ""}`}
-                onClick={() => void onConfirmCash()}
+                onClick={() => void onConfirmCash(pos118ExactCash ? cashReceivedInput : undefined)}
                 disabled={cashSubmitting}
               >
-                {cashSubmitting ? text.submitting : text.cashConfirm}
+                {cashSubmitting ? text.submitting : pos118ExactCash && cashReviewOrder.total_amount > 0 && cashDiff === 0 && cashReceivedInput.trim() !== "" ? (lang === "th" ? "ยืนยันเงินสดพอดี" : "Confirm exact cash") : text.cashConfirm}
               </button>
             </div>
           </section>
