@@ -3,6 +3,7 @@
 import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef } from "react";
 import { DraggableFloorObjectNode } from "@/components/tables/draggable-floor-object-node";
 import { getFloorObjectTypeLabel, getTableUiText } from "@/components/tables/table-i18n";
+import { fitFloorViewport, getFloorBounds, type FloorViewport } from "@/components/tables/floor-view-fit";
 import { getFloorTableLabel } from "@/components/tables/floor-table-label";
 import { DraggableTableNode } from "@/components/tables/draggable-table-node";
 import type { DiningTableItem, FloorPlanObjectItem, TableZoneItem } from "@/components/tables/types";
@@ -26,6 +27,9 @@ type Props = {
   onObjectMove?: (itemId: string, x: number, y: number) => void;
   onObjectResize?: (itemId: string, width: number, height: number) => void;
   lang?: Language;
+  compactSales?: boolean;
+  fitRequest?: number;
+  onFitViewport?: (viewport: FloorViewport) => void;
 };
 
 export function FloorPlanCanvas({
@@ -45,8 +49,13 @@ export function FloorPlanCanvas({
   onTableResize,
   onObjectMove,
   onObjectResize,
-  lang = "en"
+  lang = "en",
+  compactSales = false,
+  fitRequest = 0,
+  onFitViewport
 }: Props) {
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const fitHandlerRef = useRef(onFitViewport);
   const panningRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
   const panRafRef = useRef<number | null>(null);
   const pendingPanRef = useRef<{ x: number; y: number } | null>(null);
@@ -65,6 +74,43 @@ export function FloorPlanCanvas({
       }
     };
   }, []);
+
+  const bounds = useMemo(() => compactSales ? getFloorBounds([...tables, ...objects]) : null, [compactSales, tables, objects]);
+  const minX = bounds?.minX;
+  const minY = bounds?.minY;
+  const maxX = bounds?.maxX;
+  const maxY = bounds?.maxY;
+
+  useEffect(() => {
+    fitHandlerRef.current = onFitViewport;
+  }, [onFitViewport]);
+
+  // Re-fit on mount, actual geometry/viewport change, or explicit reset only.
+  // Sales status polling and manual zoom/pan do not reset the view.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!compactSales || !canvas || minX === undefined || minY === undefined || maxX === undefined || maxY === undefined) return;
+    let lastWidth = -1;
+    let lastHeight = -1;
+    function fit() {
+      if (!canvas) return;
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      if (width === lastWidth && height === lastHeight) return;
+      lastWidth = width;
+      lastHeight = height;
+      const viewport = fitFloorViewport({ minX: minX!, minY: minY!, maxX: maxX!, maxY: maxY! }, width, height);
+      if (viewport) fitHandlerRef.current?.(viewport);
+    }
+    fit();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", fit);
+      return () => window.removeEventListener("resize", fit);
+    }
+    const observer = new ResizeObserver(fit);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [compactSales, fitRequest, minX, minY, maxX, maxY]);
 
   function flushPan() {
     panRafRef.current = null;
@@ -117,7 +163,7 @@ export function FloorPlanCanvas({
   }
 
   return (
-    <section className="floor-canvas-shell">
+    <section className={`floor-canvas-shell${compactSales ? " is-compact-sales" : ""}`}>
       <div className="floor-canvas-zones">
         {zones.map((zone) => (
           <span key={zone.id}>
@@ -126,7 +172,7 @@ export function FloorPlanCanvas({
           </span>
         ))}
       </div>
-      <div className="floor-canvas" onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerUp}>
+      <div ref={canvasRef} className="floor-canvas" onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerUp}>
         <div
           className="floor-canvas-stage"
           style={{
@@ -162,6 +208,7 @@ export function FloorPlanCanvas({
           ))}
         </div>
       </div>
+      {!compactSales ? <>
       <p className="floor-canvas-footnote">
         {text.floorHelp}
         {editable ? ` ${text.floorHelpEdit}` : ""}
@@ -178,6 +225,7 @@ export function FloorPlanCanvas({
           </span>
         ))}
       </div>
+      </> : null}
     </section>
   );
 }
