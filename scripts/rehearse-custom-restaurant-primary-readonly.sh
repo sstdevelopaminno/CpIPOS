@@ -5,17 +5,25 @@ set -euo pipefail
 umask 077
 mode="${1:-}"
 test "$mode" = smoke || test "$mode" = protected
-image='supabase/postgres:17.6.1.121'
+image='supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e'
 work="$(mktemp -d)"
 container="cpi-restaurant-schema-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 # The local database has no route to production or the internet.
 docker run --rm -d --network none --name "$container" -e POSTGRES_PASSWORD=synthetic-test-only "$image" > /dev/null
-for i in {1..90}; do
-  if docker exec "$container" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+# initdb launches a temporary socket-only postmaster, then shuts it down.
+# Wait for the final TCP listener on the isolated container's own loopback.
+ready=0
+for i in {1..120}; do
+  if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+    ready=$((ready+1))
+    if [ "$ready" -ge 3 ]; then break; fi
+  else
+    ready=0
+  fi
   sleep 1
 done
-docker exec "$container" pg_isready -U postgres >/dev/null
+test "$ready" -ge 3 || { echo 'DISCONNECTED_POSTGRES_NOT_READY'; exit 1; }
 local_sql() {
   docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d cpi_restaurant_rehearsal "$@"
 }
