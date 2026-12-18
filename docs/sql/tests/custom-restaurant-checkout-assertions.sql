@@ -51,6 +51,11 @@ begin
     perform * from public.custom_restaurant_complete_payment_v1(t,b,oid,actor,pay,'checkout-stale-payment',2);
     raise exception 'STALE_PAYMENT_ACCEPTED';
   exception when raise_exception then if SQLERRM<>'RESTAURANT_PAYMENT_REVISION_CONFLICT' then raise;end if;end;
+  begin
+    perform * from public.custom_restaurant_complete_payment_v1(t,b,oid,actor,pay,'checkout-before-ack',1);
+    raise exception 'UNPRINTED_PAYMENT_ACCEPTED';
+  exception when raise_exception then if SQLERRM<>'RESTAURANT_PREPARATION_CONFIRM_REQUIRED' then raise;end if;end;
+  update public.print_jobs set status='printed' where id=(result->>'jobId')::uuid;
   select * into payment from public.custom_restaurant_complete_payment_v1(t,b,oid,actor,pay,'checkout-first-payment',1);
   if payment.order_status<>'completed' or payment.total_paid<>45 or payment.duplicate_request or
     (select count(*) from public.payments where order_id=oid)<>1 or (select quantity_on_hand from public.ingredients where id=noodle)<>stock_before-1

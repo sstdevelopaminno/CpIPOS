@@ -19,9 +19,11 @@ test("uncertain save keeps request ID, does not use same ID for changed selectio
   assert.equal(restaurantSaveAttempt(attempt,"cart-a",()=>"different").requestId,"stable");
   assert.throws(()=>restaurantSaveAttempt(attempt,"cart-b",()=>"different"));
 });
-test("confirmed pending food job may proceed to payment, not failed or changed items",()=>{
+test("queued food job can finish order confirmation; payment requires ACK or operator-inspected paper",()=>{
   const base={revision:1,job_status:"pending",delta:{additions:[],cancellations:[]}};
   assert.equal(restaurantPreparationReady(base),true);
+  assert.equal(restaurantPreparationReady(base,true),false);
+  assert.equal(restaurantPreparationReady({...base,job_status:"printed"},true),true);
   assert.equal(restaurantPreparationReady({...base,job_status:"failed"}),false);
   assert.equal(restaurantPreparationReady({...base,revision:0}),false);
   assert.equal(restaurantPreparationReady({...base,delta:{additions:[{}],cancellations:[]}}),false);

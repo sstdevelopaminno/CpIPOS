@@ -16,6 +16,18 @@ create table public.custom_restaurant_food_tickets (
 alter table public.custom_restaurant_food_tickets enable row level security;
 revoke all on public.custom_restaurant_food_tickets from public,anon,authenticated;
 grant select,insert on public.custom_restaurant_food_tickets to service_role;
+grant update(job_id) on public.custom_restaurant_food_tickets to service_role;
+create table public.custom_restaurant_food_job_resolutions(
+  tenant_id uuid not null, branch_id uuid not null, order_id uuid not null,
+  revision integer not null, old_job_id uuid primary key,
+  outcome text not null check(outcome in ('paper_verified','reprint')),
+  replacement_job_id uuid unique, inspected_by uuid not null,
+  inspected_at timestamptz not null default now(),
+  check ((outcome='reprint')=(replacement_job_id is not null))
+);
+alter table public.custom_restaurant_food_job_resolutions enable row level security;
+revoke all on public.custom_restaurant_food_job_resolutions from public,anon,authenticated;
+grant select,insert on public.custom_restaurant_food_job_resolutions to service_role;
 
 -- Only persisted scoped order items; no client-authored product names or prices.
 -- API checks package/permission before calling and the confirmation checks again
@@ -30,6 +42,8 @@ declare
   items jsonb;
   last_ticket public.custom_restaurant_food_tickets%rowtype;
   job_status text;
+  can_inspect boolean:=false;
+  paper_verified boolean:=false;
   table_name text;
 begin
   select * into bill from public.orders
@@ -61,14 +75,20 @@ begin
   select * into last_ticket from public.custom_restaurant_food_tickets
     where tenant_id=p_tenant_id and branch_id=p_branch_id and order_id=bill.id order by revision desc limit 1;
   if last_ticket.job_id is not null then
-    select status::text into job_status from public.print_jobs where id=last_ticket.job_id
+    select status::text, status::text='failed' and retry_count>=max_retry_count
+      and (claim_expires_at is null or claim_expires_at<=now())
+      into job_status,can_inspect from public.print_jobs where id=last_ticket.job_id
       and tenant_id=p_tenant_id and branch_id=p_branch_id;
+    select exists(select 1 from public.custom_restaurant_food_job_resolutions r
+      where r.old_job_id=last_ticket.job_id and r.tenant_id=p_tenant_id and r.branch_id=p_branch_id
+      and r.order_id=bill.id and r.revision=last_ticket.revision and r.outcome='paper_verified') into paper_verified;
+    if paper_verified then job_status:='printed'; can_inspect:=false; end if;
   end if;
   select t.table_name into table_name from public.dining_tables t
     where t.id=bill.table_id and t.tenant_id=p_tenant_id and t.branch_id=p_branch_id;
   return jsonb_build_object('orderNo',bill.order_no,'orderType',bill.order_type,'tableName',table_name,
     'items',items,'previousItems',coalesce(last_ticket.snapshot,'[]'::jsonb),
-    'revision',coalesce(last_ticket.revision,0),'jobId',last_ticket.job_id,'jobStatus',job_status);
+    'revision',coalesce(last_ticket.revision,0),'jobId',last_ticket.job_id,'jobStatus',job_status,'canInspect',coalesce(can_inspect,false),'paperVerified',paper_verified);
 end;
 $$;
 
@@ -136,4 +156,57 @@ revoke all on function public.custom_restaurant_food_ticket_state(uuid,uuid,uuid
 grant execute on function public.custom_restaurant_food_ticket_state(uuid,uuid,uuid,uuid) to service_role;
 revoke all on function public.custom_restaurant_confirm_food_ticket(uuid,uuid,uuid,uuid,uuid,integer,jsonb,jsonb,uuid,integer,text,text) from public,anon,authenticated;
 grant execute on function public.custom_restaurant_confirm_food_ticket(uuid,uuid,uuid,uuid,uuid,integer,jsonb,jsonb,uuid,integer,text,text) to service_role;
+-- Explicit operator inspection only: no changes to the original printer ACK,
+-- reuse the exact saved document, not a fresh cart. A stale double-click
+-- cannot enqueue another copy; the order lock serializes confirm and recovery.
+create function public.custom_restaurant_resolve_food_job(
+  p_tenant_id uuid,p_branch_id uuid,p_shift_id uuid,p_order_id uuid,p_actor_id uuid,
+  p_expected_job_id uuid,p_action text,p_printer_id uuid
+) returns jsonb language plpgsql security invoker set search_path=pg_catalog,public,pg_temp
+set lock_timeout='5s' as $$
+declare
+  state jsonb;
+  original public.print_jobs%rowtype;
+  printer public.printer_profiles%rowtype;
+  replacement uuid;
+  rev integer;
+begin
+  if p_actor_id is null or p_expected_job_id is null or p_action not in ('paper_verified','reprint') then
+    raise exception 'RESTAURANT_FOOD_INSPECTION_INVALID'; end if;
+  perform 1 from public.orders where id=p_order_id and tenant_id=p_tenant_id and branch_id=p_branch_id
+    and shift_id=p_shift_id for update;
+  if not found then raise exception 'RESTAURANT_FOOD_ORDER_OUT_OF_SCOPE'; end if;
+  state:=public.custom_restaurant_food_ticket_state(p_tenant_id,p_branch_id,p_shift_id,p_order_id);
+  rev:=(state->>'revision')::integer;
+  if rev<1 or state->>'jobId' is distinct from p_expected_job_id::text or
+    not coalesce((state->>'canInspect')::boolean,false) then raise exception 'RESTAURANT_FOOD_INSPECTION_STALE'; end if;
+  select * into original from public.print_jobs where id=p_expected_job_id and tenant_id=p_tenant_id and branch_id=p_branch_id
+    and status='failed' and retry_count>=max_retry_count and (claim_expires_at is null or claim_expires_at<=now())
+    and order_id is null and kitchen_ticket_id is null and metadata->>'request_source'='custom_restaurant_food_ticket'
+    and payload_json->>'food_order_id'=p_order_id::text and payload_json->>'food_revision'=rev::text for update;
+  if not found then raise exception 'RESTAURANT_FOOD_INSPECTION_STALE'; end if;
+  if p_action='reprint' then
+    select * into printer from public.printer_profiles where id=p_printer_id and tenant_id=p_tenant_id and branch_id=p_branch_id
+      and enabled and printer_role='receipt' and paper_width_mm in (58,80)
+      and paper_width_mm::text=original.metadata->>'paper_width_mm' for share;
+    if not found then raise exception 'RESTAURANT_FOOD_PRINTER_OUT_OF_SCOPE'; end if;
+    insert into public.print_jobs(tenant_id,branch_id,order_id,kitchen_ticket_id,idempotency_key,printer_id,
+      printer_role,connection_type,status,payload_text,payload_json,retry_count,max_retry_count,created_by,metadata)
+    values(p_tenant_id,p_branch_id,null,null,'custom-restaurant-food-recovery:'||original.id::text,printer.id,
+      'receipt',printer.connection_type,'pending',original.payload_text,original.payload_json,0,1,p_actor_id,
+      jsonb_build_object('request_source','custom_restaurant_food_ticket','payload_format','receipt_html_v1',
+        'payload_html',original.metadata->>'payload_html','language_code','th','paper_width_mm',printer.paper_width_mm,
+        'recovery_of_job_id',original.id)) returning id into replacement;
+  end if;
+  insert into public.custom_restaurant_food_job_resolutions(tenant_id,branch_id,order_id,revision,old_job_id,outcome,
+    replacement_job_id,inspected_by) values(p_tenant_id,p_branch_id,p_order_id,rev,original.id,p_action,replacement,p_actor_id);
+  if replacement is not null then
+    update public.custom_restaurant_food_tickets set job_id=replacement where tenant_id=p_tenant_id
+      and branch_id=p_branch_id and order_id=p_order_id and revision=rev and job_id=original.id;
+  end if;
+  return jsonb_build_object('revision',rev,'jobId',coalesce(replacement,original.id),
+    'jobStatus',case when replacement is not null then 'pending' else 'printed' end);
+end $$;
+revoke all on function public.custom_restaurant_resolve_food_job(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid) from public,anon,authenticated;
+grant execute on function public.custom_restaurant_resolve_food_job(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid) to service_role;
 commit;

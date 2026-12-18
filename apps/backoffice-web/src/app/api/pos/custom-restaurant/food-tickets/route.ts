@@ -11,7 +11,7 @@ import { prepareFoodTicketDocument } from "@/lib/custom-restaurant/food-ticket-d
 import type { AuthContext } from "@/lib/auth-context";
 
 type State = { orderNo: string; orderType: "dine_in" | "takeaway"; tableName: string | null;
-  items: unknown; previousItems: unknown; revision: number; jobId: string | null; jobStatus: string | null };
+  items: unknown; previousItems: unknown; revision: number; jobId: string | null; jobStatus: string | null; canInspect?: boolean; paperVerified?: boolean };
 class TicketError extends Error {
   constructor(readonly code: string, readonly status: number) { super(code); }
 }
@@ -29,9 +29,10 @@ async function scopeForTicket() {
   const policy = await loadPosRuntimeDevicePolicyForSession(scope.session);
   if (policy.block_sales) throw new TicketError("restaurant_food_ticket_device_blocked", 423);
   const { shift } = await requireActiveShift(scope);
+  const canInspect = scope.session.role === "owner" || scope.session.role === "manager";
   const auth: AuthContext = { tenantId, branchId, userId, branchRole: scope.session.role === "owner" ? "owner" :
     scope.session.role === "manager" ? "manager" : "staff", platformRole: "tenant_user" };
-  return { tenantId, branchId, userId, deviceCode, shiftId: shift.id, auth };
+  return { tenantId, branchId, userId, deviceCode, shiftId: shift.id, auth, canInspect };
 }
 function token(state: State) {
   // Token is a stale-preview guard, not authorization or a client-authored order.
@@ -73,6 +74,7 @@ export async function GET(request: Request) {
       revision: state.revision + 1, paperWidthMm: 80 });
     return reply({ order_id: orderId, preview_token: token(state), revision: state.revision,
       job_id: state.jobId, job_status: state.jobStatus, delta: document?.delta ?? { additions: [], cancellations: [] },
+      can_inspect: scope.canInspect && state.canInspect === true, paper_verified: state.paperVerified === true,
       can_confirm: Boolean(document) && (state.revision === 0 || state.jobStatus === "printed") });
   } catch (error) { return errorResponse(error); }
 }
@@ -86,8 +88,28 @@ export async function POST(request: Request) {
       !/^[a-f0-9]{64}$/.test(body.preview_token)) return fail("invalid_food_ticket_confirmation", "Confirm a current preview.", 422);
     const { db, args, state } = await loadState(scope, body.order_id);
     if (token(state) !== body.preview_token) throw new TicketError("restaurant_food_ticket_refresh_required", 409);
+    if (body.action !== undefined && body.action !== "paper_verified" && body.action !== "reprint")
+      return fail("invalid_food_ticket_inspection", "Invalid inspection action.", 422);
+    if (body.action !== undefined) {
+      if (!scope.canInspect) throw new TicketError("restaurant_food_inspection_denied", 403);
+      if (!state.canInspect || state.jobId !== body.expected_job_id || !validRestaurantId(body.expected_job_id))
+        throw new TicketError("restaurant_food_ticket_refresh_required", 409);
+      let printerId: string | null = null;
+      if (body.action === "reprint") {
+        const routes = await resolvePrinterRoutes({ auth: scope.auth, purpose: "receipt", legacyRole: "receipt", runtimeDeviceCode: scope.deviceCode });
+        if (routes.length !== 1 || routes[0].copies !== 1 || routes[0].printer.printer_role !== "receipt" ||
+          (routes[0].runtimeDeviceCode && routes[0].runtimeDeviceCode !== scope.deviceCode))
+          throw new TicketError("restaurant_food_ticket_printer_not_configured", 409);
+        printerId = routes[0].printer.id;
+      }
+      const result = await db.rpc("custom_restaurant_resolve_food_job", {
+        ...args, p_actor_id: scope.userId, p_expected_job_id: body.expected_job_id, p_action: body.action, p_printer_id: printerId
+      });
+      if (result.error) mapDbError(result.error.message);
+      return reply({ result: "inspected", ...(result.data as { revision: number; jobId: string; jobStatus: string }) });
+    }
     if (state.revision > 0 && state.jobStatus !== "printed") {
-      if (state.jobStatus === "pending" || state.jobStatus === "printing")
+      if (state.jobStatus === "pending" || state.jobStatus === "printing" || state.jobStatus === "retrying")
         return reply({ result: "waiting", job_id: state.jobId, job_status: state.jobStatus, revision: state.revision });
       throw new TicketError("restaurant_food_ticket_operator_review_required", 409);
     }

@@ -74,7 +74,7 @@ begin
   if not found or registry.revision<>p_expected_revision then raise exception 'RESTAURANT_PAYMENT_REVISION_CONFLICT'; end if;
   if bill.status='queued' then
     food:=public.custom_restaurant_food_ticket_state(p_tenant_id,p_branch_id,shift_id_for_order,p_order_id);
-    if coalesce((food->>'revision')::integer,0)<1 or coalesce(food->>'jobStatus','') not in ('pending','processing','printing','printed')
+    if coalesce((food->>'revision')::integer,0)<1 or coalesce(food->>'jobStatus','') <> 'printed'
       or app.custom_restaurant_prep_signature_v1(food->'items') is distinct from app.custom_restaurant_prep_signature_v1(food->'previousItems')
       or jsonb_array_length(food->'items')=0 then raise exception 'RESTAURANT_PREPARATION_CONFIRM_REQUIRED'; end if;
   elsif bill.status::text in ('completed','paid','closed','cleared') then

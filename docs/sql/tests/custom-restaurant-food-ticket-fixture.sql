@@ -8,7 +8,7 @@ create table public.products(id uuid primary key,tenant_id uuid,branch_id uuid,m
 create table public.recipes(tenant_id uuid,branch_id uuid,ingredient_id uuid,product_id uuid,applies_when_takeaway_only boolean);
 create table public.order_items(id uuid primary key,tenant_id uuid,branch_id uuid,order_id uuid,product_id uuid,name text,quantity numeric,notes text,metadata jsonb);
 create table public.printer_profiles(id uuid primary key,tenant_id uuid,branch_id uuid,enabled boolean,printer_role text,connection_type text,paper_width_mm integer);
-create table public.print_jobs(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid,kitchen_ticket_id uuid,idempotency_key text,printer_id uuid,printer_role text,connection_type text,status text,payload_text text,payload_json jsonb,retry_count integer,max_retry_count integer,created_by uuid,metadata jsonb,unique(tenant_id,branch_id,idempotency_key));
+create table public.print_jobs(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid,kitchen_ticket_id uuid,idempotency_key text,printer_id uuid,printer_role text,connection_type text,status text,payload_text text,payload_json jsonb,retry_count integer,max_retry_count integer,created_by uuid,metadata jsonb,claim_expires_at timestamptz,unique(tenant_id,branch_id,idempotency_key));
 grant select on public.shifts,public.dining_tables,public.orders,public.products,public.recipes,public.order_items,public.printer_profiles,public.print_jobs to service_role;
 grant update on public.orders,public.printer_profiles,public.order_items,public.print_jobs,public.shifts to service_role;
 grant insert on public.print_jobs to service_role;

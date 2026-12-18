@@ -57,7 +57,10 @@ begin
     where ft.tenant_id=p_tenant_id and ft.branch_id=p_branch_id and ft.order_id=p_order_id
       and ft.revision=(select max(f2.revision) from public.custom_restaurant_food_tickets f2
         where f2.tenant_id=p_tenant_id and f2.branch_id=p_branch_id and f2.order_id=p_order_id)
-      and (ft.snapshot<>'[]'::jsonb or pj.status::text is distinct from 'printed')
+      and (ft.snapshot<>'[]'::jsonb or (pj.status::text is distinct from 'printed' and not exists (
+        select 1 from public.custom_restaurant_food_job_resolutions r where r.old_job_id=ft.job_id
+          and r.tenant_id=ft.tenant_id and r.branch_id=ft.branch_id and r.order_id=ft.order_id
+          and r.revision=ft.revision and r.outcome='paper_verified')))
   ) then raise exception 'RESTAURANT_FOOD_CANCEL_CONFIRM_REQUIRED'; end if;$body$);
   anchor:=$body$       AND sm.movement_type = 'sale_deduction'
        AND sm.quantity_delta < 0$body$;

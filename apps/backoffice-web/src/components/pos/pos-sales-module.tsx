@@ -7384,7 +7384,7 @@ export function PosSalesModule({
       applyRestaurantSaved(saved,items);
       storeRestaurantPending(scopeKey,null);
       const preview=await loadRestaurantTicket(saved.orderId);
-      if(checkoutAfter&&restaurantPreparationReady(preview))openRestaurantReview(saved,items);
+      if(checkoutAfter&&restaurantPreparationReady(preview,true))openRestaurantReview(saved,items);
       else if(!checkoutAfter&&restaurantPreparationReady(preview))pushSubmitMessage("ใบอาหารของรายการปัจจุบันยืนยันแล้ว");
       else{
         setRestaurantFoodError("");setRestaurantFoodDialog({saved,items,preview,checkoutAfter,scopeKey});
@@ -7392,17 +7392,17 @@ export function PosSalesModule({
     }catch(error){pushSubmitMessage(error instanceof Error?error.message:"ตรวจสอบรายการอาหารและลองใหม่");}
     finally{setTakeawayCreatingPreview(null);setSubmitting(false);checkoutRequestLockRef.current=false;}
   }
-  async function refreshRestaurantFoodDialog(confirm:boolean){
+  async function refreshRestaurantFoodDialog(confirm:boolean,inspection?:"paper_verified"|"reprint"){
     const dialog=restaurantFoodDialog;
     if(!dialog||restaurantFoodLockRef.current||dialog.scopeKey!==restaurantScopeKey())return;
     restaurantFoodLockRef.current=true;setRestaurantFoodBusy(true);setRestaurantFoodError("");
     try{
-      if(confirm){
+      if(confirm||inspection){
         await restaurantRequest("/api/pos/custom-restaurant/food-tickets",{method:"POST",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({order_id:dialog.saved.orderId,preview_token:dialog.preview.preview_token})});
+          body:JSON.stringify({order_id:dialog.saved.orderId,preview_token:dialog.preview.preview_token,...(inspection?{action:inspection,expected_job_id:dialog.preview.job_id}:{})})});
       }
       const preview=await loadRestaurantTicket(dialog.saved.orderId);
-      if(restaurantPreparationReady(preview)){
+      if(restaurantPreparationReady(preview,dialog.checkoutAfter)){
         setRestaurantFoodDialog(null);
         pushSubmitMessage("ยืนยันใบอาหารแล้ว ("+dialog.saved.orderNo+")");
         if(dialog.checkoutAfter)openRestaurantReview(dialog.saved,dialog.items);
@@ -7412,6 +7412,13 @@ export function PosSalesModule({
       // No automatic retry and no new job on ambiguous network response.
     }finally{restaurantFoodLockRef.current=false;setRestaurantFoodBusy(false);}
   }
+  useEffect(()=>{
+    if(!restaurantFoodDialog?.checkoutAfter||restaurantFoodBusy||restaurantFoodError||
+      !["pending","printing","processing","retrying"].includes(restaurantFoodDialog.preview.job_status??""))return;
+    const timer=window.setTimeout(()=>void refreshRestaurantFoodDialog(false),1200);
+    return ()=>window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[restaurantFoodDialog,restaurantFoodBusy,restaurantFoodError]);
   useEffect(()=>{
     if(!restaurantCheckoutActive||orderType!=="takeaway"||!shift?.id||activeOrder||!posScope.branchId)return;
     let live=true;
@@ -11281,7 +11288,8 @@ export function PosSalesModule({
       {restaurantCheckoutActive && restaurantFoodDialog ? <RestaurantFoodTicketDialog
         preview={restaurantFoodDialog.preview} busy={restaurantFoodBusy} error={restaurantFoodError}
         onClose={()=>{setRestaurantFoodDialog(null);setRestaurantFoodError("");}}
-        onRefresh={()=>void refreshRestaurantFoodDialog(false)} onConfirm={()=>void refreshRestaurantFoodDialog(true)}/> :null}
+        onRefresh={()=>void refreshRestaurantFoodDialog(false)} onConfirm={()=>void refreshRestaurantFoodDialog(true)}
+        onInspect={action=>void refreshRestaurantFoodDialog(false,action)}/> :null}
       {modifierDraft ? (
         <div className="posui-payment-modal-backdrop" role="dialog" aria-modal="true" aria-label={localSaleLabel("เลือกตัวเลือกสินค้า", "Select product options")}>
           <section className="posui-payment-modal posui-payment-modal--review" onClick={(event) => event.stopPropagation()}>

@@ -91,8 +91,8 @@ export function RestaurantChoiceDialog({product,orderType,quantity,initial,onClo
     </section>
   </div>;
 }
-export function RestaurantFoodTicketDialog({preview,busy,error,onClose,onConfirm,onRefresh}:{
-  preview:RestaurantTicketPreview;busy:boolean;error:string;onClose:()=>void;onConfirm:()=>void;onRefresh:()=>void;
+export function RestaurantFoodTicketDialog({preview,busy,error,onClose,onConfirm,onRefresh,onInspect}:{
+  preview:RestaurantTicketPreview;busy:boolean;error:string;onClose:()=>void;onConfirm:()=>void;onRefresh:()=>void;onInspect:(action:"paper_verified"|"reprint")=>void;
 }){
   const sections=[{label:"ยกเลิก / ลดจำนวน",rows:preview.delta.cancellations},{label:"สั่งเพิ่ม",rows:preview.delta.additions}];
   const hasChanges=sections.some(s=>s.rows.length>0);
@@ -105,7 +105,13 @@ export function RestaurantFoodTicketDialog({preview,busy,error,onClose,onConfirm
           {row.portions.map(p=><p key={p.ingredientId}>{p.name} × {p.quantity}</p>)}
           {row.note?<p>หมายเหตุ: {row.note}</p>:null}</div>)}</div>)}
         {!hasChanges?<p>ไม่มีรายการอาหารเปลี่ยนแปลง</p>:null}
-        {preview.job_status?<p className="mt-3 text-sm">สถานะใบล่าสุด: {preview.job_status==="printed"?"เครื่องตอบรับการพิมพ์":preview.job_status==="pending"||preview.job_status==="printing"||preview.job_status==="processing"?"รอเครื่องพิมพ์":"ต้องตรวจใบจริงก่อนดำเนินการต่อ"}</p>:null}
+        {preview.job_status?<p className="mt-3 text-sm">สถานะใบล่าสุด: {preview.job_status==="printed"?(preview.paper_verified?"ผู้จัดการตรวจสอบใบจริงแล้ว":"เครื่องตอบรับการพิมพ์"):["pending","printing","processing","retrying"].includes(preview.job_status)?"รอเครื่องพิมพ์":"ต้องตรวจใบจริงก่อนดำเนินการต่อ"}</p>:null}
+        {preview.can_inspect?<div className="mt-3 rounded-lg border border-amber-500 p-3"><b>ตรวจใบจริงที่เครื่องพิมพ์ก่อน</b>
+          <p className="text-sm">ยืนยันเฉพาะเมื่อได้ตรวจเครื่องและกระดาษจริงแล้ว</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" className="posui-btn min-h-[44px]" disabled={busy} onClick={()=>{if(window.confirm("ตรวจใบอาหารจริงแล้ว และรายการครบถ้วนใช่ไหม?"))onInspect("paper_verified");}}>พบใบอาหารครบแล้ว</button>
+            <button type="button" className="posui-btn min-h-[44px]" disabled={busy} onClick={()=>{if(window.confirm("ตรวจแล้วว่าใบนี้ไม่ได้พิมพ์ออก และคิวเดิมหยุดแล้วใช่ไหม?"))onInspect("reprint");}}>ตรวจแล้วไม่ออก: พิมพ์ใหม่</button>
+          </div></div>:preview.job_status==="failed"?<p className="text-sm">ให้เจ้าของหรือผู้จัดการเข้าตรวจสอบก่อนดำเนินการต่อ</p>:null}
         {error?<p role="alert" className="mt-2 text-red-700">{error}</p>:null}
       </div>
       <footer className="posui-payment-modal__actions">

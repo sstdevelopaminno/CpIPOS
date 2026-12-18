@@ -9,7 +9,7 @@ export type RestaurantSaved = { orderId: string; orderNo: string; orderType: "di
   taxLines: { id: string; label: string; rate_pct: number; mode: "add_to_bill" | "deduct_from_bill"; amount: number }[];
   createdAt: string; member?: { id: string; name: string; phone: string; code: string; points: number; stamps: number } | null };
 export type RestaurantTicketPreview = {
-  order_id: string; preview_token: string; revision: number; job_id: string | null; job_status: string | null; can_confirm: boolean;
+  order_id: string; preview_token: string; revision: number; job_id: string | null; job_status: string | null; can_confirm: boolean; can_inspect?: boolean; paper_verified?: boolean;
   delta: { additions: TicketLine[]; cancellations: TicketLine[] };
 };
 type TicketLine = { key: string; name: string; priceKind: "normal" | "special"; quantity: number; note: string;
@@ -46,7 +46,7 @@ export function restaurantSaveAttempt(previous:RestaurantPendingSave|null, signa
   if(previous && previous.signature!==signature) throw new Error("ยังไม่ทราบผลบันทึกครั้งก่อน กรุณากู้คืนรายการก่อนแก้ไข");
   return previous ?? {signature, requestId:createId()};
 }
-export function restaurantPreparationReady(preview:RestaurantTicketPreview):boolean {
-  return preview.revision>0 && ["pending","processing","printing","printed"].includes(preview.job_status??"") &&
+export function restaurantPreparationReady(preview:RestaurantTicketPreview, requireAcknowledged = false):boolean {
+  return preview.revision>0 && (requireAcknowledged ? preview.job_status==="printed" : ["pending","processing","printing","retrying","printed"].includes(preview.job_status??"")) &&
     preview.delta.additions.length===0 && preview.delta.cancellations.length===0;
 }
