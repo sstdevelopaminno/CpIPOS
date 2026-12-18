@@ -1,0 +1,81 @@
+/* Hua noodle shop: maximize the dine-in sales floor while keeping table controls accessible. */
+.posui-table-browser.is-hua-sales {
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.posui-table-browser.is-hua-sales .posui-table-browser__controls-card {
+  padding: 4px;
+}
+.posui-table-browser.is-hua-sales .posui-table-browser__controls-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.posui-table-browser.is-hua-sales .posui-table-browser__view-switch {
+  width: auto;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+.posui-table-browser.is-hua-sales .posui-table-browser__view-switch .posui-chip {
+  flex: 0 0 auto;
+  min-height: 40px;
+  min-width: 90px;
+  padding: 4px 10px;
+}
+.posui-table-browser.is-hua-sales .posui-table-browser__view-switch .posui-chip span {
+  font-size: 14px;
+}
+.posui-table-browser.is-hua-sales .posui-table-browser__zones-inline {
+  width: auto;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.posui-table-browser.is-hua-sales .posui-table-browser__zones-inline .table-zone-tabs {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.posui-table-browser.is-hua-sales .posui-table-chip strong {
+  font-weight: 800;
+  font-size: 18px;
+}
+.posui-table-browser.is-hua-floor {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 0;
+}
+.posui-table-browser.is-hua-floor .posui-table-floor-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  padding: 3px;
+  gap: 4px;
+}
+.posui-table-browser.is-hua-floor .floor-toolbar {
+  padding: 3px;
+}
+.posui-table-browser.is-hua-floor .floor-canvas-shell.is-compact-sales {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  gap: 3px;
+}
+.posui-table-browser.is-hua-floor .floor-canvas-shell.is-compact-sales .floor-canvas {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 460px;
+  min-height: clamp(360px, 55dvh, 760px);
+}
+@media (orientation: landscape) and (max-height: 700px) {
+  .posui-table-browser.is-hua-floor .floor-canvas-shell.is-compact-sales .floor-canvas {
+    min-height: 300px;
+  }
+}
