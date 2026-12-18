@@ -15,28 +15,60 @@ import os, sys, urllib.parse
 REF = "deejlitaivfnsbwqdugy"
 DIRECT = "db." + REF + ".supabase.co"
 
+class RejectedURI(ValueError):
+    """Carry only fixed reason codes, never parser messages or input values."""
+    def __init__(self, *codes):
+        self.codes = codes
+        super().__init__("URI validation rejected")
+
 def normalize(raw):
-    if not raw or any(ord(ch) <= 32 or ord(ch) == 127 for ch in raw):
-        raise ValueError()
+    if not raw:
+        raise RejectedURI("URI_EMPTY")
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in raw):
+        raise RejectedURI("URI_CONTROL_OR_SPACE")
     scheme, sep, rest = raw.partition("://")
     authority, slash, tail = rest.partition("/")
     creds, at, hostport = authority.rpartition("@")
     if (sep and slash and at and creds and "@" not in creds
             and hostport in ("[" + DIRECT + "]", "[" + DIRECT + "]:5432")):
-        # Match only the literal, project-bound DNS hostname in authority.
+        # Unchanged literal project-bound DNS normalization.
         raw = scheme + sep + creds + at + hostport.replace("[", "").replace("]", "") + slash + tail
-    u = urllib.parse.urlsplit(raw)
-    host, user = u.hostname or "", urllib.parse.unquote(u.username or "")
-    q = urllib.parse.parse_qs(u.query, keep_blank_values=True, strict_parsing=True)
+    try:
+        u = urllib.parse.urlsplit(raw)
+        host, user = u.hostname or "", urllib.parse.unquote(u.username or "")
+    except (ValueError, UnicodeError):
+        raise RejectedURI("URI_AUTHORITY_PARSE") from None
+    failures = []
     direct = host == DIRECT
     pooled = host.endswith(".pooler.supabase.com") and user.endswith("." + REF)
-    if (u.scheme not in ("postgres", "postgresql") or not (direct or pooled)
-        or u.netloc.count("@") != 1 or u.fragment or not user or not u.password
-        or u.path != "/postgres" or set(q) - {"sslmode", "sslrootcert"}
-        or q.get("sslmode") != ["verify-full"]
-        or ("sslrootcert" in q and q["sslrootcert"] != ["system"])
-        or u.port not in (None, 5432)):
-        raise ValueError()
+    if u.scheme not in ("postgres", "postgresql"):
+        failures.append("URI_SCHEME")
+    if not (direct or pooled):
+        failures.append("URI_HOST_OR_POOLER_PROJECT")
+    if u.netloc.count("@") != 1 or not user or not u.password:
+        failures.append("URI_USERINFO")
+    if u.fragment:
+        failures.append("URI_FRAGMENT")
+    if u.path != "/postgres":
+        failures.append("URI_DATABASE_PATH")
+    try:
+        q = urllib.parse.parse_qs(u.query, keep_blank_values=True, strict_parsing=True)
+    except (ValueError, UnicodeError):
+        failures.append("URI_QUERY_FORMAT")
+    else:
+        if set(q) - {"sslmode", "sslrootcert"}:
+            failures.append("URI_QUERY_OPTION")
+        if q.get("sslmode") != ["verify-full"]:
+            failures.append("URI_TLS_MODE")
+        if "sslrootcert" in q and q["sslrootcert"] != ["system"]:
+            failures.append("URI_TLS_ROOTCERT")
+    try:
+        if u.port not in (None, 5432):
+            failures.append("URI_PORT")
+    except ValueError:
+        failures.append("URI_PORT")
+    if failures:
+        raise RejectedURI(*failures)
     return raw
 
 if sys.argv[1] == "smoke":
@@ -75,11 +107,39 @@ if sys.argv[1] == "smoke":
             continue
         raise AssertionError("An unapproved synthetic URL was accepted")
     print("SCHEMA_READONLY_URI_NORMALIZATION_SYNTHETIC_22_PASS")
+    # Check that only the fixed reason code(s) describe each rejection;
+    # no username, password, hostname, query value or parser exception is emitted.
+    expected = [
+        "URI_AUTHORITY_PARSE", "URI_AUTHORITY_PARSE", "URI_AUTHORITY_PARSE",
+        "URI_HOST_OR_POOLER_PROJECT", "URI_AUTHORITY_PARSE", "URI_HOST_OR_POOLER_PROJECT",
+        "URI_TLS_MODE", "URI_TLS_MODE", "URI_QUERY_OPTION", "URI_FRAGMENT",
+        "URI_TLS_ROOTCERT", "URI_DATABASE_PATH", "URI_USERINFO", "URI_USERINFO",
+        "URI_HOST_OR_POOLER_PROJECT", "URI_AUTHORITY_PARSE", "URI_CONTROL_OR_SPACE",
+        "URI_TLS_MODE"
+    ]
+    for bad, code in zip(rejected, expected, strict=True):
+        try:
+            normalize(bad)
+        except RejectedURI as error:
+            assert code in error.codes
+        else:
+            raise AssertionError("Synthetic URL unexpectedly accepted")
+    try:
+        normalize(prefix + DIRECT + ":6543/other?sslmode=require&options=-c")
+    except RejectedURI as error:
+        assert set(error.codes) == {"URI_DATABASE_PATH", "URI_QUERY_OPTION", "URI_TLS_MODE", "URI_PORT"}
+        assert str(error) == "URI validation rejected"
+    else:
+        raise AssertionError("Multiple invalid URI fields unexpectedly accepted")
+    print("SCHEMA_READONLY_URI_REASON_CODES_19_PASS")
 elif sys.argv[1] == "protected":
     try:
         sys.stdout.write(normalize(os.environ["CPI_SCHEMA_DATABASE_URL"]))
+    except RejectedURI as error:
+        # Only fixed source-defined diagnostic categories, not any raw value.
+        raise SystemExit("SCHEMA_READONLY_URI_REJECTED: " + ",".join(error.codes)) from None
     except (KeyError, ValueError, UnicodeError):
-        raise SystemExit("Connection target or TLS verification not approved") from None
+        raise SystemExit("SCHEMA_READONLY_URI_REJECTED: URI_VALIDATION_ERROR") from None
 else:
     raise SystemExit("Invalid connection validation mode")
 PY
