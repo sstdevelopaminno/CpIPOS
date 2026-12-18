@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { ProductSaveSuccessNotice } from "@/components/pos-preview/product-save-success-notice";
 import { isValidProductSku, normalizeProductSku } from "@/lib/product-sku";
 import { mergeCategoryCountItems } from "@/lib/pos/category-normalization";
 
@@ -142,8 +143,7 @@ export function EditProductPopupButton({
   const [loadingRecipe, setLoadingRecipe] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState("");
-  const [noticeOpen, setNoticeOpen] = useState(false);
-  const [noticeMessage, setNoticeMessage] = useState("");
+  const [productSavedMessage, setProductSavedMessage] = useState("");
   const [categoryName, setCategoryName] = useState(product.category ?? "");
   const [categoryCustomMode, setCategoryCustomMode] = useState(false);
   const [categoryCustomName, setCategoryCustomName] = useState("");
@@ -199,8 +199,7 @@ export function EditProductPopupButton({
 
     setOpen(true);
     setErrorText("");
-    setNoticeOpen(false);
-    setNoticeMessage("");
+    setProductSavedMessage("");
     setCategoryCustomMode(false);
     setCategoryCustomName("");
     setCategoryName(product.category ?? "");
@@ -290,14 +289,7 @@ export function EditProductPopupButton({
     closeTimerRef.current = window.setTimeout(() => {
       setOpen(false);
       setErrorText("");
-      setNoticeOpen(false);
-      setNoticeMessage("");
     }, 180);
-  }
-
-  function showNotice(message: string) {
-    setNoticeMessage(message);
-    setNoticeOpen(true);
   }
 
   useEffect(() => {
@@ -440,7 +432,10 @@ export function EditProductPopupButton({
         throw new Error(body.error?.message ?? (th ? "อัปเดตไม่สำเร็จ" : "Update failed."));
       }
 
-      showNotice(th ? "อัปเดตสินค้าเรียบร้อยแล้ว" : "Product updated successfully.");
+      // Do not call the cancel handler while saving; a confirmed update closes immediately.
+      setVisible(false);
+      setOpen(false);
+      setProductSavedMessage(th ? "อัปเดตสินค้าเรียบร้อยแล้ว" : "Product updated successfully.");
       router.refresh();
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : th ? "เกิดข้อผิดพลาด" : "Unknown error.");
@@ -477,6 +472,8 @@ export function EditProductPopupButton({
           "Edit Product"
         )}
       </button>
+
+      <ProductSaveSuccessNotice message={productSavedMessage} clearMessage={setProductSavedMessage} />
 
       {open ? (
         <div
@@ -687,24 +684,6 @@ export function EditProductPopupButton({
             </div>
 
             {errorText ? <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{errorText}</p> : null}
-            {noticeOpen ? (
-              <div className="fixed inset-0 z-[170] grid place-items-center bg-slate-900/35 p-4" onClick={() => setNoticeOpen(false)}>
-                <div className="w-full max-w-md rounded-2xl border border-emerald-200 bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
-                  <h4 className="text-base font-extrabold text-emerald-700">{th ? "ดำเนินการสำเร็จ" : "Completed Successfully"}</h4>
-                  <p className="mt-2 text-sm font-semibold text-slate-700">{noticeMessage}</p>
-                  <div className="mt-4 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => setNoticeOpen(false)}
-                      className="inline-flex min-h-10 items-center rounded-lg border border-emerald-600 bg-emerald-600 px-4 text-sm font-bold text-white hover:bg-emerald-700"
-                    >
-                      {th ? "ตกลง" : "OK"}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : null}
-
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               <button type="button" onClick={closePopup} className="inline-flex min-h-10 items-center rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">{th ? "ยกเลิก" : "Cancel"}</button>
               <button type="button" onClick={() => void saveProduct()} disabled={saving || loadingRecipe} className="inline-flex min-h-10 items-center rounded-lg border border-blue-600 bg-blue-600 px-4 text-sm font-bold text-white shadow-[0_8px_18px_rgba(37,99,235,0.24)] hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">{saving ? (th ? "กำลังบันทึก..." : "Saving...") : th ? "บันทึกการเปลี่ยนแปลง" : "Save Changes"}</button>
