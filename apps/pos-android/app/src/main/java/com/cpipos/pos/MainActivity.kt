@@ -4,6 +4,12 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
+import android.content.pm.ActivityInfo
+import android.webkit.JavascriptInterface
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
+import java.util.concurrent.Executors
+import org.json.JSONObject
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -36,6 +42,9 @@ class MainActivity : ComponentActivity() {
     private var displayManager: DisplayManager? = null
     private var dualScreenPresentation: DualScreenPresentation? = null
     private var activeSecondaryDisplayId: Int? = null
+    private val orientationExecutor = Executors.newSingleThreadExecutor()
+    private var orientationEpoch = 0
+    private var orientationPending = false
 
     private val dualScreenDisplayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {
@@ -144,6 +153,8 @@ class MainActivity : ComponentActivity() {
         val nativePrintAgent = PosPrintAgent(this, agent.installId)
         printAgent = nativePrintAgent
         webView.addJavascriptInterface(nativePrintAgent, "CpiposPrint")
+        // QA48 only: no change to printer/MDM bridges.
+        webView.addJavascriptInterface(OrientationBridge(), "CpiposOrientation")
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -173,6 +184,7 @@ class MainActivity : ComponentActivity() {
                     view.loadUrl(BuildConfig.CPIPOS_POS_WEB_URL)
                     return
                 }
+                if (!isPosOrientationPage(url)) resetPosOrientation()
                 mdmAgent?.notifyPageStarted(url)
             }
 
@@ -240,6 +252,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        orientationEpoch++
+        orientationExecutor.shutdownNow()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         stopDualScreenSupport()
@@ -252,6 +266,83 @@ class MainActivity : ComponentActivity() {
             webView.destroy()
         }
         super.onDestroy()
+    }
+
+    private fun isPosOrientationPage(url: String?): Boolean {
+        val uri = url?.let(Uri::parse) ?: return false
+        return isAllowedWebUri(uri) && (uri.path == "/preview/pos" || uri.path?.startsWith("/preview/pos/") == true)
+    }
+
+    private fun resetPosOrientation() {
+        orientationEpoch++
+        orientationPending = false
+        if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    private fun orientationResult(status: String) {
+        if (!isDestroyed && ::webView.isInitialized && isPosOrientationPage(webView.url)) {
+            webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('cpipos-orientation-result',{detail:'" + status + "'}))", null)
+        }
+    }
+
+    private inner class OrientationBridge {
+        @JavascriptInterface
+        fun requestOrientation(mode: String) {
+            if (mode != "landscape" && mode != "portrait") return
+            runOnUiThread {
+                if (isDestroyed || !::webView.isInitialized || !isPosOrientationPage(webView.url)) return@runOnUiThread
+                if (mode == "landscape") {
+                    resetPosOrientation()
+                    orientationResult("applied")
+                    return@runOnUiThread
+                }
+                if (orientationPending) return@runOnUiThread
+                val endpoint = "${BuildConfig.CPIPOS_API_BASE_URL}/api/pos/display-orientation"
+                val cookie = CookieManager.getInstance().getCookie(endpoint)
+                if (cookie.isNullOrBlank()) {
+                    orientationResult("denied")
+                    return@runOnUiThread
+                }
+                orientationPending = true
+                val epoch = ++orientationEpoch
+                orientationExecutor.execute {
+                    val allowed = runCatching {
+                        // No client tenant/device claim is accepted. Server verifies the existing
+                        // secure session, CUSTOM allowlist, device and maintenance policy.
+                        val connection = URL(endpoint).openConnection() as HttpsURLConnection
+                        try {
+                            connection.instanceFollowRedirects = false
+                            connection.connectTimeout = 5000
+                            connection.readTimeout = 5000
+                            connection.setRequestProperty("Cookie", cookie)
+                            connection.setRequestProperty("Accept", "application/json")
+                            connection.useCaches = false
+                            if (connection.responseCode != 200) false else {
+                                val data = JSONObject(connection.inputStream.bufferedReader().use { it.readText() }).optJSONObject("data")
+                                data?.optBoolean("allowed", false) == true &&
+                                    data.optString("tenant_id") == "81c69db0-930a-4312-9319-80fcf61b4449" &&
+                                    data.optString("branch_id") == "98845064-c288-42ad-bf7c-80185e40c90b"
+                            }
+                        } finally { connection.disconnect() }
+                    }.getOrDefault(false)
+                    runOnUiThread {
+                        if (isDestroyed || epoch != orientationEpoch) return@runOnUiThread
+                        orientationPending = false
+                        if (!isPosOrientationPage(webView.url) ||
+                            CookieManager.getInstance().getCookie(endpoint) != cookie) {
+                            resetPosOrientation()
+                            return@runOnUiThread
+                        }
+                        if (allowed) {
+                            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                            orientationResult("applied")
+                        } else orientationResult("denied")
+                    }
+                }
+            }
+        }
     }
 
     private fun isDualScreenEnabled(): Boolean =
