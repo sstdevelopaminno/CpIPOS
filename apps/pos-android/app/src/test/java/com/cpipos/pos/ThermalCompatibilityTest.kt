@@ -241,7 +241,8 @@ class ThermalCompatibilityTest {
         assertTrue(active(code=47))
         assertFalse(active(code=48))
         assertTrue(active(code=49))
-        assertFalse(active(code=50))
+        assertTrue(active(code=50))
+        assertFalse(active(code=51))
         assertFalse(active(code=49,id="other"))
         assertFalse(active(code=49,enabled=false))
         assertFalse(active(code=49,cut=false))
@@ -284,13 +285,15 @@ class ThermalCompatibilityTest {
         assertEquals(baseline,ThermalCompatibility.pos118RasterTuning(46,true,"group192-5ms"))
         assertNull(ThermalCompatibility.pos118RasterTuning(47,false,"group192-5ms"))
         assertNull(ThermalCompatibility.pos118RasterTuning(48,true,"group192-5ms"))
-        assertNull(ThermalCompatibility.pos118RasterTuning(50,true,"group192-5ms"))
+        assertEquals(ThermalCompatibility.Pos118RasterTuning.GROUP192_5,ThermalCompatibility.pos118RasterTuning(50,true,"group192-5ms"))
+        assertNull(ThermalCompatibility.pos118RasterTuning(51,true,"group192-5ms"))
         assertNull(ThermalCompatibility.pos118RasterTuning(49,false,"group192-5ms"))
         assertEquals(baseline,ThermalCompatibility.pos118RasterTuning(49,true,""))
         assertEquals(baseline,ThermalCompatibility.pos118RasterTuning(49,true,"group9999-0ms"))
         for(preset in ThermalCompatibility.Pos118RasterTuning.values()){
             assertEquals(preset,ThermalCompatibility.pos118RasterTuning(47,true,preset.preset))
             assertEquals(preset,ThermalCompatibility.pos118RasterTuning(49,true,preset.preset))
+            assertEquals(preset,ThermalCompatibility.pos118RasterTuning(50,true,preset.preset))
             assertTrue(preset.groupRows in listOf(96,192))
             assertTrue(preset.packetPauseMs in listOf(5L,8L,10L))
         }
@@ -344,5 +347,47 @@ class ThermalCompatibilityTest {
         assertArrayEquals(original,output.toByteArray())
         assertEquals(84,pauses.count{it==15L})
         assertEquals(200L,pauses.last())
+    }
+
+    @Test fun speedPilotRequiresExactAuthenticatedDeviceAndPrinter() {
+        fun active(code: Int = 50, device: String? = "POS-118", id: String = "684da171-58d4-40b8-a298-74bc14676693",
+            name: String = "GLPrinter", mac: String = "AB:0A:8B:7E:2E:6D", fast: Boolean = true, cut: Boolean = true,
+            continuous: Boolean = true, connection: String = "BLUETOOTH_BRIDGE", mode: String = "bluetooth",
+            width: Int = 80, centered: Boolean = true, thermal: Boolean = true) =
+            ThermalCompatibility.usePos118Speed("1.0.36", code, device, id, name, mac, fast, cut, continuous, connection, mode, width, centered, thermal)
+        assertTrue(active())
+        assertFalse(active(code=49))
+        assertFalse(active(code=51))
+        assertFalse(active(device=null))
+        assertFalse(active(device="POS-119"))
+        assertFalse(active(id="other"))
+        assertFalse(active(name="Other"))
+        assertFalse(active(mac="AB:01:02:03:04:05"))
+        assertFalse(active(fast=false))
+        assertFalse(active(cut=false))
+        assertFalse(active(continuous=false))
+        assertFalse(active(connection="LOCAL_BRIDGE"))
+        assertFalse(active(mode="lan"))
+        assertFalse(active(mode="usb"))
+        assertFalse(active(width=58))
+        assertFalse(active(centered=false))
+        assertFalse(active(thermal=false))
+    }
+
+    @Test fun activeDrainIsBoundedAndStopsOnEmptyFailureOrSessionChange() {
+        fun run(results: List<ThermalCompatibility.ActiveClaim>, permitted: Boolean = true): Pair<Int, Int> {
+            var calls = 0
+            val total = ThermalCompatibility.drainActiveClaims({ results[calls++] }, { permitted })
+            return total to calls
+        }
+        val ok = ThermalCompatibility.ActiveClaim(1, true)
+        val failed = ThermalCompatibility.ActiveClaim(1, false)
+        val empty = ThermalCompatibility.ActiveClaim(0, false)
+        assertEquals(3 to 3, run(listOf(ok, ok, ok)))
+        assertEquals(1 to 2, run(listOf(ok, empty)))
+        assertEquals(2 to 2, run(listOf(ok, failed)))
+        assertEquals(1 to 1, run(listOf(failed)))
+        assertEquals(0 to 1, run(listOf(empty)))
+        assertEquals(1 to 1, run(listOf(ok), false))
     }
 }
