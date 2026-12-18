@@ -65,6 +65,7 @@ class PosPrintAgent(
     fun stop() {
         if (!started.compareAndSet(true, false)) return
         executor?.shutdownNow()
+        transport.closeRetainedBluetooth()
         executor = null
         idleBackoffIndex = 0
         bootstrapRetryAfterElapsedMs = 0L
@@ -102,6 +103,7 @@ class PosPrintAgent(
             service.execute {
                 val session = readBootstrapSession()
                 if (session?.fingerprint != observedSessionFingerprint) {
+                    transport.closeRetainedBluetooth()
                     if (session != null) {
                         bootstrapRetryAfterElapsedMs = 0L
                         runCatching { tick() }
@@ -266,6 +268,7 @@ class PosPrintAgent(
         val session = if (sessionBootstrapPilot) readBootstrapSession() else null
         if (sessionBootstrapPilot) {
             if (session?.fingerprint != observedSessionFingerprint) {
+                transport.closeRetainedBluetooth()
                 observedSessionFingerprint = session?.fingerprint
                 bootstrapRetryAfterElapsedMs = 0L
             }
@@ -394,6 +397,9 @@ class PosPrintAgent(
                     .put("bluetooth_connect_ms", result.bluetoothConnectMs)
                     .put("bluetooth_write_ms", result.bluetoothWriteMs)
                     .put("raster_group_rows", result.rasterGroupRows)
+                    .put("app_version_code", BuildConfig.VERSION_CODE)
+                    .put("bluetooth_connection_reused", result.bluetoothConnectionReused)
+                    .put("android_continuous_pilot", result.continuousPilot)
                     .put("bytes_sent", result.bytesSent)
                     .put("dedupe_replay", false)
             )
@@ -611,6 +617,7 @@ class PosPrintAgent(
     }
 
     private fun clearAgentKey() {
+        transport.closeRetainedBluetooth()
         prefs.edit().remove(PREF_AGENT_KEY).remove(PREF_AGENT_ID).remove(PREF_SESSION_FINGERPRINT).apply()
         lastHeartbeatElapsedMs = 0L
     }
