@@ -100,7 +100,7 @@ create function public.custom_restaurant_move_table_v1(
   p_tenant_id uuid,p_branch_id uuid,p_actor_user_id uuid,p_source_table_id uuid,p_target_table_id uuid,
   p_reason text,p_shift_id uuid
 ) returns table(order_id uuid,from_table_id uuid,to_table_id uuid,table_session_id uuid,session_status text,moved boolean)
-language plpgsql security invoker set search_path=pg_catalog,public,app,pg_temp set lock_timeout='5s' as $
+language plpgsql security invoker set search_path=pg_catalog,public,app,pg_temp set lock_timeout='5s' as $$
 declare
   source_session public.table_bill_sessions%rowtype;
   bill public.orders%rowtype;
@@ -155,7 +155,7 @@ begin
   update public.custom_restaurant_order_state s set revision=registry.revision+1,writer_txid=null
     where s.tenant_id=p_tenant_id and s.branch_id=p_branch_id and s.order_id=bill.id;
   return query select result.order_id,result.from_table_id,result.to_table_id,result.table_session_id,result.session_status,result.moved;
-end $;
+end $$;
 revoke all on function public.custom_restaurant_move_table_v1(uuid,uuid,uuid,uuid,uuid,text,uuid) from public,anon,authenticated;
 grant execute on function public.custom_restaurant_move_table_v1(uuid,uuid,uuid,uuid,uuid,text,uuid) to service_role;
 commit;
