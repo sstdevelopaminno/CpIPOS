@@ -35,6 +35,12 @@ internal object ThermalCompatibility {
             bluetoothName.equals("GLPrinter", ignoreCase = true) &&
             address.equals("AB:0A:8B:7E:2E:6D", ignoreCase = true)
 
+    // Only the private build 46 and the exact previously qualified profile can opt in.
+    fun usePos118Continuous(version: String, versionCode: Int, profileId: String, name: String, address: String,
+        fastEnabled: Boolean, autoCut: Boolean, continuousEnabled: Boolean): Boolean =
+        version == "1.0.36" && versionCode == 46 && continuousEnabled &&
+            usePos118FastFinishing(version, profileId, name, address, fastEnabled, autoCut)
+
     // Logical command grouping is independent of transport packet pacing.
     // Only the exact already-qualified POS-118 profile in private 1.0.36 may opt in.
     fun pos118GroupRows(version: String, fastPilot: Boolean, mode: String): Int =
@@ -165,7 +171,8 @@ internal object ThermalCompatibility {
     // Preserve exact raster bytes and use separate paced finishing writes on the same connection.
     // Reset settle + slower framed writes reduce pressure; physical firmware acceptance is still required.
     // No retries, no duplicate cut, no second socket. Caller enforces the 30s transport timeout.
-    fun writeSeparateFinishingRaster(output: OutputStream, payload: ByteArray, fastPilot: Boolean = false, groupRows: Int = 0, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+    fun writeSeparateFinishingRaster(output: OutputStream, payload: ByteArray, fastPilot: Boolean = false, groupRows: Int = 0, continuousPilot: Boolean = false, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        require(!continuousPilot || fastPilot && groupRows == 96)
         val ends = validateRasterBudget(payload, separateFinishing = true, fastPilot = fastPilot, groupRows = groupRows)
         output.write(payload, 0, 5)
         output.flush()
@@ -173,7 +180,8 @@ internal object ThermalCompatibility {
         var start = 5
         for (end in ends) {
             if (groupRows > 0) {
-                // Same proven maximum 872-byte first packet / 864-byte continuation and 20ms pacing.
+                // Keep the proven maximum 872-byte first packet / 864-byte continuation.
+                // Only the private continuous pilot halves the inter-packet wait.
                 // Do not add another ESC/POS raster header within the logical group.
                 var first = true
                 while (start < end) {
@@ -182,7 +190,7 @@ internal object ThermalCompatibility {
                     output.flush()
                     start += count
                     first = false
-                    pause(20L)
+                    pause(if (continuousPilot) 10L else 20L)
                 }
             } else {
                 output.write(payload, start, end - start)

@@ -3,6 +3,7 @@ package com.cpipos.pos
 import android.Manifest
 import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -54,7 +55,9 @@ internal data class NativePrintResult(
     val transportMs: Long? = null,
     val bluetoothConnectMs: Long? = null,
     val bluetoothWriteMs: Long? = null,
-    val rasterGroupRows: Int? = null
+    val rasterGroupRows: Int? = null,
+    val bluetoothConnectionReused: Boolean? = null,
+    val continuousPilot: Boolean? = null
 )
 
 internal class NativePrintException(
@@ -70,6 +73,10 @@ internal class NativePrintTransport(context: Context) {
     private val bluetoothManager = appContext.getSystemService(BluetoothManager::class.java)
     private val htmlRasterizer = HtmlReceiptRasterizer(appContext)
     private val usbBindingPrefs = appContext.getSharedPreferences(USB_BINDING_PREFS, Context.MODE_PRIVATE)
+
+    private val retainedBluetooth = IdlePrintConnection<BluetoothSocket>({ it.isConnected }, { it.close() })
+
+    fun closeRetainedBluetooth() = retainedBluetooth.invalidate()
 
     fun print(job: NativePrintJob): NativePrintResult {
         val mode = job.printer.metadata.optString("transport_mode", "").trim().lowercase()
@@ -91,7 +98,17 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optBoolean("android_fast_raster_pilot", false),
             job.printer.metadata.optBoolean("auto_cut", false)
         )
-        val groupRows = ThermalCompatibility.pos118GroupRows(BuildConfig.VERSION_NAME, fastPilot,
+        val continuousPilot = fastPilot && ThermalCompatibility.usePos118Continuous(
+            BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, job.printer.id,
+            job.printer.metadata.optString("bluetooth_name", "").trim(),
+            job.printer.metadata.optString("bluetooth_address", "").trim(),
+            job.printer.metadata.optBoolean("android_fast_raster_pilot", false),
+            job.printer.metadata.optBoolean("auto_cut", false),
+            job.printer.metadata.optBoolean("android_pos118_continuous_pilot", false)
+        )
+        // A flag-off, other profile, text, LAN or USB job must never inherit a cached socket.
+        if (!continuousPilot) closeRetainedBluetooth()
+        val groupRows = if (continuousPilot) 96 else ThermalCompatibility.pos118GroupRows(BuildConfig.VERSION_NAME, fastPilot,
             job.printer.metadata.optString("android_pos118_raster_group_mode", ""))
         val buildStartedAt = SystemClock.elapsedRealtime()
         var renderMs: Long? = null
@@ -104,15 +121,18 @@ internal class NativePrintTransport(context: Context) {
             throw NativePrintException("thermal_raster_invalid", false, "Invalid framed raster; no bytes sent", error)
         }
         val transportStartedAt = SystemClock.elapsedRealtime()
-        val result = when {
+        val result = try { when {
             job.printer.connectionType == "NETWORK_ESC_POS" || mode == "lan" -> printLan(job.printer, payload)
             job.printer.connectionType == "LOCAL_BRIDGE" || mode == "usb" -> printUsb(job.printer, payload)
-            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot, fastPilot, groupRows)
+            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot, fastPilot, groupRows, continuousPilot)
             else -> throw NativePrintException(
                 "unsupported_transport",
                 false,
                 "Unsupported printer transport: ${job.printer.connectionType}"
             )
+        } } catch (error: Throwable) {
+            if (continuousPilot) closeRetainedBluetooth()
+            throw error
         }
         return result.copy(htmlRenderMs = renderMs, payloadBuildMs = buildMs,
             transportMs = (SystemClock.elapsedRealtime() - transportStartedAt).coerceAtLeast(0L),
@@ -425,7 +445,7 @@ internal class NativePrintTransport(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int): NativePrintResult {
+    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, continuousPilot: Boolean): NativePrintResult {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -462,7 +482,11 @@ internal class NativePrintTransport(context: Context) {
             runCatching { adapter.cancelDiscovery() }
         }
 
-        val socket = target.createRfcommSocketToServiceRecord(SPP_UUID)
+        val cacheKey = "${printer.id}:${target.address.uppercase()}"
+        val lease = if (continuousPilot) retainedBluetooth.take(cacheKey) else null
+        val reused = lease?.connection != null
+        val socket = lease?.connection ?: target.createRfcommSocketToServiceRecord(SPP_UUID)
+        var retained = false
         val done = CountDownLatch(1)
         val failure = AtomicReference<Throwable?>(null)
         val writeStarted = AtomicBoolean(false)
@@ -471,12 +495,12 @@ internal class NativePrintTransport(context: Context) {
         val worker = Thread({
             try {
                 val connectStartedAt = SystemClock.elapsedRealtime()
-                socket.connect()
+                if (!reused) socket.connect()
                 connectMs.set((SystemClock.elapsedRealtime() - connectStartedAt).coerceAtLeast(0L))
                 val writeStartedAt = SystemClock.elapsedRealtime()
-                socket.outputStream.use { output ->
+                fun writePayload(output: java.io.OutputStream) {
                     writeStarted.set(true)
-                    if (finishingPilot) ThermalCompatibility.writeSeparateFinishingRaster(output, payload, fastPilot, groupRows)
+                    if (finishingPilot) ThermalCompatibility.writeSeparateFinishingRaster(output, payload, fastPilot, groupRows, continuousPilot)
                     else if (framed) ThermalCompatibility.writeFramedRaster(output, payload)
                     else if (compatibility) ThermalCompatibility.writePaced(output, payload)
                     else {
@@ -484,6 +508,9 @@ internal class NativePrintTransport(context: Context) {
                         output.flush()
                     }
                 }
+                // Closing the Bluetooth output stream closes the underlying socket.
+                if (continuousPilot) writePayload(socket.outputStream)
+                else socket.outputStream.use { writePayload(it) }
                 writeMs.set((SystemClock.elapsedRealtime() - writeStartedAt).coerceAtLeast(0L))
             } catch (error: Throwable) {
                 failure.set(error)
@@ -493,6 +520,8 @@ internal class NativePrintTransport(context: Context) {
         }, "cpipos-bt-print").apply { isDaemon = true }
 
         try {
+            // Stop/logout may interrupt the serialized print worker before I/O.
+            if (continuousPilot && Thread.currentThread().isInterrupted) throw InterruptedException()
             worker.start()
             val timeoutMs = if (compatibility) 30_000L else BLUETOOTH_IO_TIMEOUT_MS
             if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
@@ -508,9 +537,13 @@ internal class NativePrintTransport(context: Context) {
                 throw NativePrintException(if (unknown) "bluetooth_print_outcome_unknown" else "bluetooth_print_failed",
                     !unknown, error.message ?: "Bluetooth print failed", error)
             }
+            // Only a completed write can be cached. No retry of a stale/uncertain spool.
+            if (lease != null) retained = retainedBluetooth.retain(cacheKey, socket, lease)
             return NativePrintResult(payload.size, "bluetooth", "android-bt:${target.address}",
                 bluetoothConnectMs = connectMs.get().takeIf { it >= 0 },
-                bluetoothWriteMs = writeMs.get().takeIf { it >= 0 })
+                bluetoothWriteMs = writeMs.get().takeIf { it >= 0 },
+                bluetoothConnectionReused = reused.takeIf { continuousPilot },
+                continuousPilot = true.takeIf { continuousPilot })
         } catch (error: NativePrintException) {
             throw error
         } catch (error: Throwable) {
@@ -518,7 +551,7 @@ internal class NativePrintTransport(context: Context) {
             throw NativePrintException(if (unknown) "bluetooth_print_outcome_unknown" else "bluetooth_print_failed",
                 !unknown, error.message ?: "Bluetooth print failed", error)
         } finally {
-            runCatching { socket.close() }
+            if (!retained) runCatching { socket.close() }
         }
     }
 
