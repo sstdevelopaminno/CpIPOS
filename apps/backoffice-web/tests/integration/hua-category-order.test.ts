@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { huaCategoryOrderKey, moveCategory, orderedCategories } from "../../src/components/pos/hua-category-order";
+import { huaCategoryOrderKey, parseHuaCategoryScope, moveCategory, orderedCategories } from "../../src/components/pos/hua-category-order";
 
 const tenant = "81c69db0-930a-4312-9319-80fcf61b4449";
 const first = "46b17f9d-af09-4a2c-ab0c-578277b92476";
@@ -12,6 +12,13 @@ describe("Hua POS category ordering", () => {
     expect(huaCategoryOrderKey("other", second)).toBeNull();
     expect(huaCategoryOrderKey(tenant, "other")).toBeNull();
     expect(huaCategoryOrderKey(null, null)).toBeNull();
+  });
+  it("fails closed for missing, foreign and malformed sales scope", () => {
+    expect(parseHuaCategoryScope(null)).toBeNull();
+    expect(parseHuaCategoryScope("other:" + first)).toBeNull();
+    expect(parseHuaCategoryScope(tenant + ":other")).toBeNull();
+    expect(parseHuaCategoryScope(tenant + ":" + first + ":extra")).toBeNull();
+    expect(parseHuaCategoryScope(tenant + ":" + second)).toEqual({ tenantId: tenant, branchId: second });
   });
   it("moves categories up and down without changing the source", () => {
     const moved = moveCategory(categories, "น้ำดื่ม", -1);
