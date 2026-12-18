@@ -1,6 +1,9 @@
 do $$ begin
   if current_database()<>'custom_restaurant_test' then raise exception 'SYNTHETIC_DATABASE_REQUIRED'; end if;
   if has_function_privilege('authenticated','public.custom_restaurant_write_order_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,text,jsonb,jsonb)','EXECUTE') or
+    has_function_privilege('authenticated','public.custom_restaurant_abandon_request_v1(uuid,uuid,uuid,uuid,text)','EXECUTE') or
+    has_function_privilege('authenticated','public.custom_restaurant_move_table_v1(uuid,uuid,uuid,uuid,uuid,text,uuid)','EXECUTE') or
+    has_table_privilege('authenticated','public.custom_restaurant_abandoned_requests','INSERT') or
     has_table_privilege('authenticated','public.custom_restaurant_order_state','UPDATE') or
     has_table_privilege('service_role','public.custom_restaurant_writer_release_guard','INSERT') then raise exception 'WRITER_PERMISSION_BOUNDARY'; end if;
 end $$;
@@ -27,6 +30,8 @@ declare
   ticket_state jsonb;
   ticket_result jsonb;
   ticket_context jsonb;
+  moved_row record;
+  target_table uuid:='00000000-0000-0000-0000-000000000042';
 begin
   selection:=jsonb_build_object('priceKind','normal','includedIngredientId',noodle,'extraPortions',jsonb_build_array(jsonb_build_object('ingredientId',wide,'quantity',1)));
   quote:=jsonb_build_object('basePriceSatang',5000,'extraPriceSatang',700,'unitPriceSatang',5700,'includedIngredientId',noodle,'priceKind','normal',
@@ -56,6 +61,24 @@ begin
     perform public.custom_restaurant_write_order_v1(t,b,sh,actor,null,tb,'dine_in','test-new-001',0,'DIN-TEST-1',input,'{"subtotal":0}');
     raise exception 'REUSED_REQUEST_ACCEPTED';
   exception when raise_exception then if SQLERRM<>'RESTAURANT_REQUEST_CONFLICT' then raise; end if; end;
+  -- The committed request must be recovered rather than abandoned; a
+  -- rejected request is fenced under the same lock, even if its POST arrives later.
+  if public.custom_restaurant_abandon_request_v1(t,b,sh,actor,'test-new-001')<>'committed'
+    or public.custom_restaurant_abandon_request_v1(t,b,sh,actor,'rejected-no-commit')<>'abandoned'
+    or public.custom_restaurant_abandon_request_v1(t,b,sh,actor,'rejected-no-commit')<>'abandoned'
+    then raise exception 'CUSTOM_ABANDON_OUTCOME_FAILED'; end if;
+  begin
+    perform public.custom_restaurant_abandon_request_v1(t,b,sh,'00000000-0000-0000-0000-000000000098','test-new-001');
+    raise exception 'CROSS_ACTOR_ABANDON_ACCEPTED';
+  exception when raise_exception then if SQLERRM<>'RESTAURANT_REQUEST_CONFLICT' then raise; end if; end;
+  begin
+    perform public.custom_restaurant_abandon_request_v1(t,'00000000-0000-0000-0000-000000000012',sh,actor,'test-new-001');
+    raise exception 'CROSS_BRANCH_ABANDON_ACCEPTED';
+  exception when raise_exception then if SQLERRM<>'RESTAURANT_WRITER_NOT_AUTHORIZED' then raise; end if; end;
+  begin
+    perform public.custom_restaurant_write_order_v1(t,b,sh,actor,null,tb,'dine_in','rejected-no-commit',0,'DIN-REJECT',input,financial);
+    raise exception 'ABANDONED_DELAYED_WRITE_ACCEPTED';
+  exception when raise_exception then if SQLERRM<>'RESTAURANT_REQUEST_ABANDONED' then raise; end if; end;
   begin
     update public.order_items set quantity=3 where id=line;
     raise exception 'LEGACY_EDIT_ACCEPTED';
@@ -107,6 +130,29 @@ begin
   exception when raise_exception then if SQLERRM not like 'RESTAURANT_INSUFFICIENT_STOCK:%' then raise; end if; end;
   if (select quantity from order_items where id=line)<>1 or (select revision from public.custom_restaurant_order_state where order_id=oid)<>4 or
     (select quantity_on_hand from ingredients where id=noodle)<>97 then raise exception 'FAILED_WRITE_NOT_ROLLED_BACK'; end if;
+  -- Only the scoped move adapter may change a registered bill's table. It
+  -- retains existing destination checks and invalidates stale payment revisions.
+  begin
+    update public.orders set table_id=target_table where id=oid;
+    raise exception 'LEGACY_MOVE_ACCEPTED';
+  exception when raise_exception then if SQLERRM<>'RESTAURANT_LEGACY_ORDER_WRITE_DENIED' then raise; end if; end;
+  begin
+    perform * from public.custom_restaurant_move_table_v1(t,b,actor,tb,'00000000-0000-0000-0000-000000000043',null,sh);
+    raise exception 'OCCUPIED_MOVE_ACCEPTED';
+  exception when raise_exception then if SQLERRM<>'TARGET_TABLE_OCCUPIED' then raise; end if; end;
+  select * into moved_row from public.custom_restaurant_move_table_v1(t,b,actor,tb,target_table,'synthetic move',sh);
+  if not moved_row.moved or moved_row.order_id<>oid or
+    not exists(select 1 from public.orders o where o.id=oid and o.table_id=target_table and (o.metadata->>'custom_restaurant_revision')::int=5)
+    or not exists(select 1 from public.custom_restaurant_order_state s where s.order_id=oid and s.revision=5 and s.writer_txid is null)
+    or not exists(select 1 from public.table_bill_sessions s where s.order_id=oid and s.table_id=target_table)
+    or (select quantity_on_hand from public.ingredients where id=noodle)<>97 then raise exception 'CUSTOM_MOVE_INVARIANT_FAILED'; end if;
+  begin
+    perform public.custom_restaurant_write_order_v1(t,b,sh,actor,oid,target_table,'dine_in','test-pre-move-stale',4,null,input,financial);
+    raise exception 'PRE_MOVE_REVISION_ACCEPTED';
+  exception when raise_exception then if SQLERRM<>'RESTAURANT_REVISION_CONFLICT' then raise; end if; end;
+  select * into moved_row from public.custom_restaurant_move_table_v1(t,b,actor,target_table,tb,'synthetic move back',sh);
+  if not moved_row.moved or (select revision from public.custom_restaurant_order_state where order_id=oid)<>6 then
+    raise exception 'CUSTOM_MOVE_BACK_FAILED'; end if;
   -- Cancel the net remaining deductions; previous decrements/restorations must
   -- not be returned twice. No kitchen ticket or food print is manufactured.
   perform * from app.void_order_and_restore_stock_tx(t,b,oid,actor,'synthetic void',false);

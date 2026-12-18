@@ -1,3 +1,4 @@
+import { restaurantCheckoutReady } from "@/lib/server/custom-restaurant-release";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { PaymentMethod } from "@pos/shared-types";
@@ -228,6 +229,13 @@ export async function POST(req: Request) {
           usedTransferOverride = true;
         }
       }
+    }
+
+    // A registered bill cannot bypass operational flags, the branch allowlist,
+    // current CUSTOM grant or schema marker by calling the legacy payment API.
+    if (registeredRestaurantOrder && (!auth.tenantId || !auth.branchId ||
+      !await restaurantCheckoutReady(auth.tenantId, auth.branchId))) {
+      return fail("restaurant_payment_not_released", "Restaurant checkout is disabled for this branch.", 403);
     }
 
     const requestGroupId = req.headers.get("x-idempotency-key")?.trim() || crypto.randomUUID();

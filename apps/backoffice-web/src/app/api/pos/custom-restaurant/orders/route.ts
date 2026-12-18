@@ -117,8 +117,24 @@ function mapDatabaseError(message: string): never {
 export async function POST(request: Request) {
   try {
     const scope = await scopeForWrite();
-    const body = await parseOrder(request);
     const db = getSupabaseServiceClient();
+    // Resolve an uncertain request under the same DB lock as the writer. An
+    // absent request is durably abandoned, not merely inferred from a 404.
+    const abandonRequestId = new URL(request.url).searchParams.get("abandon_request_id");
+    if (abandonRequestId !== null) {
+      if (!/^[a-zA-Z0-9_-]{8,128}$/.test(abandonRequestId)) throw invalid();
+      const result = await db.rpc("custom_restaurant_abandon_request_v1", {
+        p_tenant: scope.tenantId, p_branch: scope.branchId, p_shift: scope.shiftId,
+        p_actor: scope.userId, p_request_id: abandonRequestId
+      });
+      if (result.error) mapDatabaseError(result.error.message);
+      if (result.data !== "committed" && result.data !== "abandoned")
+        throw new WriterError("restaurant_writer_unavailable", 503);
+      const response = ok({ outcome: result.data });
+      response.headers.set("Cache-Control", "private, no-store");
+      return response;
+    }
+    const body = await parseOrder(request);
     const tax = calculateTaxBreakdown(body.subtotal - body.discountAmount, await loadTaxSettings(scope.auth));
     let member = null;
     if (body.memberId) {

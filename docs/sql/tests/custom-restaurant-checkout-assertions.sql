@@ -56,6 +56,15 @@ begin
     raise exception 'UNPRINTED_PAYMENT_ACCEPTED';
   exception when raise_exception then if SQLERRM<>'RESTAURANT_PREPARATION_CONFIRM_REQUIRED' then raise;end if;end;
   update public.print_jobs set status='printed' where id=(result->>'jobId')::uuid;
+  update public.tenant_feature_subscriptions set is_enabled=false
+    where tenant_id=t and branch_id=b and feature_code='custom_restaurant_franchise';
+  begin
+    perform * from public.custom_restaurant_complete_payment_v1(t,b,oid,actor,pay,'checkout-revoked-grant',1);
+    raise exception 'REVOKED_GRANT_PAYMENT_ACCEPTED';
+  exception when raise_exception then if SQLERRM<>'RESTAURANT_CHECKOUT_NOT_AUTHORIZED' then raise;end if;end;
+  if exists(select 1 from public.payments where order_id=oid) then raise exception 'REVOKED_GRANT_WROTE_PAYMENT'; end if;
+  update public.tenant_feature_subscriptions set is_enabled=true
+    where tenant_id=t and branch_id=b and feature_code='custom_restaurant_franchise';
   select * into payment from public.custom_restaurant_complete_payment_v1(t,b,oid,actor,pay,'checkout-first-payment',1);
   if payment.order_status<>'completed' or payment.total_paid<>45 or payment.duplicate_request or
     (select count(*) from public.payments where order_id=oid)<>1 or (select quantity_on_hand from public.ingredients where id=noodle)<>stock_before-1

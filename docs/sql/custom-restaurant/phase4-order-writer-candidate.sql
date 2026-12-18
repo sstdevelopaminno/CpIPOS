@@ -17,6 +17,17 @@ create table public.custom_restaurant_order_requests (
   response jsonb not null, created_at timestamptz not null default now(),
   primary key(tenant_id,branch_id,request_id)
 );
+-- A negative outcome is durable and serialized with the request ledger.
+-- Delayed requests must never commit after the cashier abandons the ID.
+create table public.custom_restaurant_abandoned_requests (
+  tenant_id uuid not null, branch_id uuid not null, request_id text not null,
+  shift_id uuid not null, actor_id uuid not null, abandoned_at timestamptz not null default now(),
+  primary key(tenant_id,branch_id,request_id)
+);
+alter table public.custom_restaurant_abandoned_requests enable row level security;
+revoke all on public.custom_restaurant_abandoned_requests from public,anon,authenticated;
+grant select,insert on public.custom_restaurant_abandoned_requests to service_role;
+
 alter table public.custom_restaurant_order_state enable row level security;
 alter table public.custom_restaurant_order_requests enable row level security;
 revoke all on public.custom_restaurant_order_state,public.custom_restaurant_order_requests from public,anon,authenticated;
@@ -207,6 +218,21 @@ alter table public.custom_restaurant_writer_release_guard enable row level secur
 revoke all on public.custom_restaurant_writer_release_guard from public,anon,authenticated;
 grant select on public.custom_restaurant_writer_release_guard to service_role;
 
+-- Shared DB defense in depth: current branch scope and explicit grant. The
+-- API additionally enforces contract, operational flags and branch allowlist.
+create function app.custom_restaurant_scope_granted_v1(p_tenant uuid,p_branch uuid)
+returns boolean language sql stable security invoker set search_path=pg_catalog,public,pg_temp as $
+  select not (not exists(select 1 from public.branches b where b.id=p_branch and b.tenant_id=p_tenant and b.is_active) or
+    not exists(select 1 from public.package_feature_catalog c where c.code='custom_restaurant_franchise' and c.is_active) or
+    not coalesce((select case when count(*) filter(where f.branch_id=p_branch)>0
+      then count(*) filter(where f.branch_id=p_branch)=1 and bool_and(f.is_enabled) filter(where f.branch_id=p_branch)
+      else count(*) filter(where f.branch_id is null)=1 and bool_and(f.is_enabled) filter(where f.branch_id is null) end
+      from public.tenant_feature_subscriptions f where f.tenant_id=p_tenant and f.feature_code='custom_restaurant_franchise'
+      and (f.branch_id=p_branch or f.branch_id is null)),false));
+$;
+revoke all on function app.custom_restaurant_scope_granted_v1(uuid,uuid) from public,anon,authenticated;
+grant execute on function app.custom_restaurant_scope_granted_v1(uuid,uuid) to service_role;
+
 create function public.custom_restaurant_write_order_v1(
  p_tenant uuid,p_branch uuid,p_shift uuid,p_actor uuid,p_order_id uuid,p_table uuid,p_order_type text,
  p_request_id text,p_expected_revision integer,p_order_no text,p_items jsonb,p_financial jsonb
@@ -251,17 +277,14 @@ begin
     then raise exception 'RESTAURANT_INVALID_ORDER'; end if;
   -- Extra defense: explicit branch override beats explicit tenant grant; no
   -- package-default entitlement. API must also enforce active CUSTOM contract.
-  if not exists(select 1 from public.branches b where b.id=p_branch and b.tenant_id=p_tenant and b.is_active) or
-    not exists(select 1 from public.package_feature_catalog c where c.code='custom_restaurant_franchise' and c.is_active) or
-    not coalesce((select case when count(*) filter(where f.branch_id=p_branch)>0
-      then count(*) filter(where f.branch_id=p_branch)=1 and bool_and(f.is_enabled) filter(where f.branch_id=p_branch)
-      else count(*) filter(where f.branch_id is null)=1 and bool_and(f.is_enabled) filter(where f.branch_id is null) end
-      from public.tenant_feature_subscriptions f where f.tenant_id=p_tenant and f.feature_code='custom_restaurant_franchise'
-      and (f.branch_id=p_branch or f.branch_id is null)),false)
+  if not app.custom_restaurant_scope_granted_v1(p_tenant,p_branch)
     then raise exception 'RESTAURANT_WRITER_NOT_AUTHORIZED'; end if;
   perform 1 from public.shifts s where s.id=p_shift and s.tenant_id=p_tenant and s.branch_id=p_branch and s.status='open' for share;
   if not found then raise exception 'RESTAURANT_SHIFT_CLOSED'; end if;
   perform pg_advisory_xact_lock(hashtextextended('restaurant-request:'||p_tenant::text||':'||p_branch::text||':'||p_request_id,0));
+  if exists(select 1 from public.custom_restaurant_abandoned_requests a
+    where a.tenant_id=p_tenant and a.branch_id=p_branch and a.request_id=p_request_id) then
+    raise exception 'RESTAURANT_REQUEST_ABANDONED'; end if;
   request_payload:=jsonb_build_object('shift',p_shift,'actor',p_actor,'orderId',p_order_id,'tableId',p_table,'orderType',p_order_type,
      'expectedRevision',p_expected_revision,'orderNo',p_order_no,'items',p_items,'financial',p_financial);
   select * into prior from public.custom_restaurant_order_requests r where r.tenant_id=p_tenant and r.branch_id=p_branch and r.request_id=p_request_id;
@@ -413,6 +436,75 @@ begin
 end $$;
 revoke all on function public.custom_restaurant_write_order_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,text,jsonb,jsonb) from public,anon,authenticated;
 grant execute on function public.custom_restaurant_write_order_v1(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,text,jsonb,jsonb) to service_role;
+-- Atomically settle an uncertain request with the same shift/request lock
+-- ordering as write_order. Never erase an order or a committed request.
+create function public.custom_restaurant_abandon_request_v1(
+  p_tenant uuid,p_branch uuid,p_shift uuid,p_actor uuid,p_request_id text
+) returns text language plpgsql security invoker set search_path=pg_catalog,public,app,pg_temp set lock_timeout='5s' as $
+declare prior public.custom_restaurant_order_requests%rowtype;
+  abandoned public.custom_restaurant_abandoned_requests%rowtype;
+begin
+  if p_tenant is null or p_branch is null or p_shift is null or p_actor is null or
+    coalesce(p_request_id,'') !~ '^[A-Za-z0-9_-]{8,128}
+-- ambiguous HTTP response. A request ID is recoverable by its original actor.
+create function public.custom_restaurant_read_order_v1(
+  p_tenant uuid,p_branch uuid,p_shift uuid,p_actor uuid,p_order_id uuid,p_request_id text
+) returns jsonb language sql stable security invoker set search_path=pg_catalog,public,pg_temp as $$
+  select jsonb_build_object('orderId',o.id,'orderNo',o.order_no,'orderType',o.order_type,'tableId',o.table_id,
+    'revision',s.revision,'subtotal',o.subtotal,'discountAmount',o.discount_amount,'taxTotal',o.tax_total,
+    'grandTotal',o.grand_total,'taxLines',coalesce(o.metadata->'tax_lines','[]'::jsonb),'createdAt',o.created_at,
+    'memberId',o.metadata->>'custom_restaurant_member_id',
+    'member',case when o.metadata->>'custom_restaurant_member_id' is not null then
+      jsonb_build_object('id',o.metadata->>'custom_restaurant_member_id','name',o.metadata->>'member_name',
+      'phone',o.metadata->>'member_phone','code',o.metadata->>'member_code',
+      'points',o.metadata->'member_points','stamps',o.metadata->'member_stamps') else null end,
+    'items',coalesce((select jsonb_agg(jsonb_build_object('cartLineId',oi.id,'productId',oi.product_id,
+      'name',oi.name,'quantity',oi.quantity,'note',coalesce(oi.metadata->>'custom_restaurant_note',oi.notes,''),'selection',oi.metadata->'custom_restaurant_selection',
+      'expectedQuote',oi.metadata->'custom_restaurant_choice') order by oi.id)
+      from public.order_items oi where oi.order_id=o.id and oi.tenant_id=o.tenant_id and oi.branch_id=o.branch_id
+      and oi.quantity>0),'[]'::jsonb))
+  from public.orders o join public.custom_restaurant_order_state s
+    on s.order_id=o.id and s.tenant_id=o.tenant_id and s.branch_id=o.branch_id
+  join public.shifts sh on sh.id=o.shift_id and sh.tenant_id=o.tenant_id and sh.branch_id=o.branch_id
+  where o.tenant_id=p_tenant and o.branch_id=p_branch and o.shift_id=p_shift and o.status='queued'
+    and sh.status='open' and (p_order_id is not null and p_request_id is null and o.id=p_order_id
+      or p_order_id is null and p_request_id is not null and exists(select 1 from public.custom_restaurant_order_requests r
+        where r.tenant_id=o.tenant_id and r.branch_id=o.branch_id and r.order_id=o.id and r.request_id=p_request_id
+          and r.request_payload->>'actor'=p_actor::text and r.request_payload->>'shift'=p_shift::text))
+    and exists(select 1 from public.custom_restaurant_writer_release_guard where version=1);
+$$;
+revoke all on function public.custom_restaurant_read_order_v1(uuid,uuid,uuid,uuid,uuid,text) from public,anon,authenticated;
+grant execute on function public.custom_restaurant_read_order_v1(uuid,uuid,uuid,uuid,uuid,text) to service_role;
+commit;
+ then raise exception 'RESTAURANT_INVALID_ORDER'; end if;
+  if not exists(select 1 from public.custom_restaurant_writer_release_guard where version=1) or
+    not app.custom_restaurant_scope_granted_v1(p_tenant,p_branch) then
+    raise exception 'RESTAURANT_WRITER_NOT_AUTHORIZED'; end if;
+  perform 1 from public.shifts s where s.id=p_shift and s.tenant_id=p_tenant and s.branch_id=p_branch
+    and s.status='open' for share;
+  if not found then raise exception 'RESTAURANT_SHIFT_CLOSED'; end if;
+  perform pg_advisory_xact_lock(hashtextextended('restaurant-request:'||p_tenant::text||':'||p_branch::text||':'||p_request_id,0));
+  select * into prior from public.custom_restaurant_order_requests r
+    where r.tenant_id=p_tenant and r.branch_id=p_branch and r.request_id=p_request_id;
+  if found then
+    if prior.request_payload->>'actor' is distinct from p_actor::text or
+      prior.request_payload->>'shift' is distinct from p_shift::text then raise exception 'RESTAURANT_REQUEST_CONFLICT'; end if;
+    return 'committed';
+  end if;
+  select * into abandoned from public.custom_restaurant_abandoned_requests a
+    where a.tenant_id=p_tenant and a.branch_id=p_branch and a.request_id=p_request_id;
+  if found then
+    if abandoned.actor_id is distinct from p_actor or abandoned.shift_id is distinct from p_shift then
+      raise exception 'RESTAURANT_REQUEST_CONFLICT'; end if;
+  else
+    insert into public.custom_restaurant_abandoned_requests(tenant_id,branch_id,request_id,shift_id,actor_id)
+      values(p_tenant,p_branch,p_request_id,p_shift,p_actor);
+  end if;
+  return 'abandoned';
+end $;
+revoke all on function public.custom_restaurant_abandon_request_v1(uuid,uuid,uuid,uuid,text) from public,anon,authenticated;
+grant execute on function public.custom_restaurant_abandon_request_v1(uuid,uuid,uuid,uuid,text) to service_role;
+
 -- Single snapshot for restoring the cashier cart or recovering after an
 -- ambiguous HTTP response. A request ID is recoverable by its original actor.
 create function public.custom_restaurant_read_order_v1(

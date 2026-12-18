@@ -56,6 +56,8 @@ declare
 begin
   if not exists(select 1 from public.custom_restaurant_checkout_release_guard where version=1) then
     raise exception 'RESTAURANT_CHECKOUT_NOT_RELEASED'; end if;
+  if not app.custom_restaurant_scope_granted_v1(p_tenant_id,p_branch_id) then
+    raise exception 'RESTAURANT_CHECKOUT_NOT_AUTHORIZED'; end if;
   if p_received_by is null or length(coalesce(p_request_group_id,'')) not between 8 and 128
     or p_expected_revision is null or p_expected_revision<1 or jsonb_typeof(p_payment_lines) is distinct from 'array'
     or jsonb_array_length(p_payment_lines) not between 1 and 10 then raise exception 'RESTAURANT_PAYMENT_INVALID'; end if;

@@ -70,3 +70,25 @@ by print-critical). Do not change fingerprints simply to pass CI. The owner
 approved the scoped CUSTOM development/deployment; independent review,
 cross-package regression and appropriate physical UAT evidence are pending.
 Keep main and prior production unchanged until the change-control gates pass.
+
+## Review remediation candidate (2026-12-19 ICT)
+
+- P1 payment: recheck operational release authorization before dispatching any
+  registered restaurant payment; DB also denies revoked explicit grants.
+- P1 uncertain save: server serializes abandon against the same shift/request
+  lock used by the writer. A committed request must be recovered; an absent
+  request ID is durably tombstoned, so a delayed POST cannot create a second bill.
+  No previously committed order or ledger entry is deleted.
+- P2 table move: allowlisted restaurant route checks current POS session/device/
+  shift and uses a service-only adapter around the unchanged, hash-pinned legacy
+  table move function. Only the locked registered queued order obtains the
+  transaction marker; the move bumps its revision, clears the marker and rejects
+  an unresolved food print. Moves outside the allowlist still use the legacy RPC.
+  A completed food slip does not automatically print again on a table move;
+  operator must communicate the changed table to preparation staff.
+- Added synthetic assertions for grant revocation, abandon/late retry,
+  cross-actor and cross-branch denial, occupied target and move/revision/stock
+  invariants. Exact-head CI and independent review are mandatory; this section
+  does not assert they passed. Keep release flags off until registered migration
+  and cross-package and physical checks pass. Do not refresh protected fingerprints
+  merely to get a green CI.

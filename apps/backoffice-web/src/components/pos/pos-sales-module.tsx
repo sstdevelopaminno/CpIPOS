@@ -7355,29 +7355,34 @@ export function PosSalesModule({
       const request={orderId:current?.id??null,tableId,orderType,expectedRevision:current?.restaurant_revision??0,
         items:restaurantCartRequestItems(items),discountAmount:items.length ? summaryDiscount : 0,memberId:selectedMember?.id??null};
       const signature=JSON.stringify(request);
-      const previous=readRestaurantPending(scopeKey);
+      let previous=readRestaurantPending(scopeKey);
       if(previous&&previous.signature!==signature){
-        const recovered=await restaurantRequest<RestaurantRecovered>("/api/pos/custom-restaurant/orders?request_id="+encodeURIComponent(previous.requestId));
+        const resolution=await restaurantRequest<{outcome:"committed"|"abandoned"}>(
+          "/api/pos/custom-restaurant/orders?abandon_request_id="+encodeURIComponent(previous.requestId),{method:"POST"});
         if(restaurantScopeKey()!==scopeKey)throw new Error("บริบทโต๊ะเปลี่ยน กรุณาเปิดบิลใหม่");
-        restoreRestaurantSaved(recovered);storeRestaurantPending(scopeKey,null);
-        pushSubmitMessage("กู้คืนบิลที่บันทึกไว้แล้ว โปรดตรวจสอบรายการก่อนยืนยันอีกครั้ง");return;
+        if(resolution.outcome==="committed"){
+          const recovered=await restaurantRequest<RestaurantRecovered>("/api/pos/custom-restaurant/orders?request_id="+encodeURIComponent(previous.requestId));
+          if(restaurantScopeKey()!==scopeKey||recovered.tableId!==tableId||recovered.orderType!==orderType)
+            throw new Error("บิลถูกย้ายหรือบริบทเปลี่ยน กรุณาเปิดบิลเดิมตรวจสอบ");
+          restoreRestaurantSaved(recovered);storeRestaurantPending(scopeKey,null);
+          pushSubmitMessage("กู้คืนบิลที่บันทึกไว้แล้ว โปรดตรวจสอบรายการก่อนยืนยันอีกครั้ง");return;
+        }
+        if(resolution.outcome!=="abandoned")throw new Error("ยังไม่ทราบผลบันทึกครั้งก่อน");
+        // The server has fenced delayed retries of this exact request ID.
+        // Only now can the corrected cart receive a new idempotency key.
+        storeRestaurantPending(scopeKey,null);previous=null;
       }
       const attempt=restaurantSaveAttempt(previous,signature,()=>crypto.randomUUID());
       storeRestaurantPending(scopeKey,attempt);
-      let saved:RestaurantSaved;
-      try{
-        saved=await restaurantRequest<RestaurantSaved>("/api/pos/custom-restaurant/orders",{method:"POST",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({...request,requestId:attempt.requestId})});
-      }catch(error){
-        // A first definitive revalidation rejection has no mutation. A retry
-        // after an ambiguous network failure must preserve the request ID.
-        const status=(error as {status?:number})?.status;
-        if(!previous&&status&&status>=400&&status<500)storeRestaurantPending(scopeKey,null);
-        throw error;
-      }
+      // Keep request identity on any rejection: an earlier in-flight attempt
+      // could still commit. Changed carts use the atomic abandon RPC.
+      const saved=await restaurantRequest<RestaurantSaved>("/api/pos/custom-restaurant/orders",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({...request,requestId:attempt.requestId})});
       if(restaurantScopeKey()!==scopeKey)throw new Error("บันทึกอาจสำเร็จแล้ว กรุณาเปิดบิลเดิมตรวจสอบ");
       if(saved.duplicate){
         const recovered=await restaurantRequest<RestaurantRecovered>("/api/pos/custom-restaurant/orders?request_id="+encodeURIComponent(attempt.requestId));
+        if(restaurantScopeKey()!==scopeKey||recovered.tableId!==tableId||recovered.orderType!==orderType)
+          throw new Error("บิลถูกย้ายหรือบริบทเปลี่ยน กรุณาเปิดบิลเดิมตรวจสอบ");
         restoreRestaurantSaved(recovered);storeRestaurantPending(scopeKey,null);
         pushSubmitMessage("ตรวจสอบและกู้คืนบิลเดิมแล้ว กรุณายืนยันอีกครั้ง");return;
       }
