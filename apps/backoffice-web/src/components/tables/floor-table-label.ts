@@ -8,8 +8,12 @@ const HUA_BRANCH_IDS = new Set([
   "98845064-c288-42ad-bf7c-80185e40c90b" // Ramkhamhaeng 118
 ]);
 
+export function isHuaTableBranch(branchId?: string | null) {
+  return Boolean(branchId && HUA_BRANCH_IDS.has(branchId));
+}
+
 export function getFloorTableLabel(table: Pick<DiningTableItem, "branch_id" | "table_code" | "table_name">, lang: Language) {
-  if (table.branch_id && HUA_BRANCH_IDS.has(table.branch_id)) {
+  if (isHuaTableBranch(table.branch_id)) {
     return { nameOnly: true, primary: table.table_name?.trim() || (lang === "th" ? "โต๊ะไม่มีชื่อ" : "Unnamed table"), secondary: null };
   }
   return { nameOnly: false, primary: table.table_code, secondary: table.table_name ?? "-" };
