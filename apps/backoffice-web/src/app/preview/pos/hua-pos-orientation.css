@@ -33,7 +33,38 @@
   .pos-app-root[data-hua-portrait-active="true"] .posui-body { grid-template-columns: minmax(0,1fr); min-width: 0; }
   .pos-app-root[data-hua-portrait-active="true"] .posui-cart-col { display: none; }
   .pos-app-root[data-hua-portrait-active="true"] .posui-cart-summary-bar { display: block; flex-shrink: 0; }
+  /* Table selection has no active ordering surface. Restore the original cart
+   * summary immediately when the table browser is replaced with the sale catalog. */
+  .pos-app-root[data-hua-portrait-active="true"] .posui-shell:has(.posui-product-col > .posui-table-browser) > .posui-cart-summary-bar {
+    display: none;
+  }
   .pos-app-root[data-hua-portrait-active="true"] .posui-cart-summary-button { min-height: 48px; }
+  /* Reuse the existing branding decision: configured custom logo when present,
+   * otherwise the original CpiPOS symbol. Portrait is icon-only. */
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar__brand {
+    display: flex; align-items: center; justify-content: center;
+    min-height: 44px; flex-shrink: 0;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar__brand > .pos-shell-sidebar__logo {
+    flex: 0 0 42px; width: 42px; height: 42px;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar__brand > .pos-shell-sidebar__logo .pos-shell-sidebar__logo-mark {
+    background-size: contain;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar__brand > .pos-shell-sidebar__custom-brand,
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar__custom-brand-copy {
+    display: none;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar__brand:has(> .pos-shell-sidebar__custom-brand > img) > .pos-shell-sidebar__logo {
+    display: none;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar__brand > .pos-shell-sidebar__custom-brand:has(> img) {
+    display: flex; flex: 0 0 42px; align-items: center; justify-content: center;
+    width: 42px; height: 42px; margin: 0; padding: 0; background: transparent;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar__custom-brand > img {
+    width: 40px; height: 40px; object-fit: contain;
+  }
   .pos-app-root[data-hua-portrait-active="true"] .posui-product-grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,140px),1fr)); }
   .pos-app-root[data-hua-portrait-active="true"] .posui-table-browser__controls-row { flex-wrap: wrap; }
   .pos-app-root[data-hua-portrait-active="true"] .posui-catalog-col { min-width: 0; }
