@@ -193,9 +193,21 @@ class PosPrintAgent(
         }
     }
 
-    private fun tick(): Int {
-        if (!started.get()) return 0
-        val key = getOrBootstrapKey() ?: return 0
+    private fun tick(): Int = ThermalCompatibility.drainActiveClaims(
+        claim = { tickOnce() },
+        mayContinue = {
+            started.get() && !Thread.currentThread().isInterrupted &&
+                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE == 50 &&
+                prefs.getString(PREF_DEVICE_CODE, null) == "POS-118" &&
+                !observedSessionFingerprint.isNullOrBlank() &&
+                readBootstrapSession()?.fingerprint == observedSessionFingerprint
+        }
+    )
+
+    private fun tickOnce(): ThermalCompatibility.ActiveClaim {
+        val empty = ThermalCompatibility.ActiveClaim(0, false)
+        if (!started.get()) return empty
+        val key = getOrBootstrapKey() ?: return empty
         sendHeartbeatIfDue(key)
 
         // This supervised pilot processes one job per lease to reserve time for raster, transport and ACK.
@@ -212,20 +224,28 @@ class PosPrintAgent(
         if (claim.status == 401 || claim.status == 403) {
             clearAgentKey()
             lastError = "print_agent_auth_expired"
-            return 0
+            return empty
         }
         if (claim.status !in 200..299) {
             lastError = readApiError(claim.body) ?: "print_agent_claim_http_${claim.status}"
-            return 0
+            return empty
         }
 
-        val data = claim.body?.optJSONObject("data") ?: claim.body ?: return 0
-        val jobs = data.optJSONArray("jobs") ?: return 0
+        val data = claim.body?.optJSONObject("data") ?: claim.body ?: return empty
+        val jobs = data.optJSONArray("jobs") ?: return empty
+        var canDrain = jobs.length() == 1
+        val deviceCode = prefs.getString(PREF_DEVICE_CODE, null)
         for (index in 0 until jobs.length()) {
-            val row = jobs.optJSONObject(index) ?: continue
-            processJob(key, row)
+            val row = jobs.optJSONObject(index)
+            if (row == null) {
+                canDrain = false
+                continue
+            }
+            // Only a successful ACK from the exact speed-pilot profile permits another immediate claim.
+            val acknowledgedPilot = processJob(key, row, deviceCode)
+            canDrain = canDrain && acknowledgedPilot
         }
-        return jobs.length()
+        return ThermalCompatibility.ActiveClaim(jobs.length(), canDrain)
     }
 
     private fun sendHeartbeatIfDue(agentKey: String) {
@@ -327,10 +347,10 @@ class PosPrintAgent(
         return key
     }
 
-    private fun processJob(agentKey: String, row: JSONObject) {
+    private fun processJob(agentKey: String, row: JSONObject, deviceCode: String?): Boolean {
         val jobId = row.optString("id", "").trim()
         val attemptId = row.optString("agent_attempt_id", "").trim()
-        if (jobId.isEmpty() || attemptId.isEmpty()) return
+        if (jobId.isEmpty() || attemptId.isEmpty()) return false
 
         lastJobId = jobId
         lastAckDurationMs = null
@@ -344,9 +364,10 @@ class PosPrintAgent(
                 false,
                 JSONObject().put("runtime", "android_native")
             )
-            return
+            return false
         }
 
+        val speedPilot = transport.isPos118SpeedPilot(parsed.printer, deviceCode)
         if (wasRecentlyPrinted(jobId)) {
             val ack = acknowledgePrintedJob(
                 agentKey = agentKey,
@@ -366,12 +387,12 @@ class PosPrintAgent(
                 lastSuccessAtMs = System.currentTimeMillis()
                 lastError = null
             }
-            return
+            return ack && speedPilot
         }
 
         val printStartedAt = SystemClock.elapsedRealtime()
         try {
-            val result = transport.print(parsed)
+            val result = transport.print(parsed, deviceCode)
             val nativePrintMs = (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L)
             lastPrintDurationMs = nativePrintMs
 
@@ -400,6 +421,7 @@ class PosPrintAgent(
                     .put("app_version_code", BuildConfig.VERSION_CODE)
                     .put("bluetooth_connection_reused", result.bluetoothConnectionReused)
                     .put("android_continuous_pilot", result.continuousPilot)
+                    .put("android_pos118_speed_pilot", true.takeIf { speedPilot })
                     .put("raster_tuning_preset", result.rasterTuningPreset)
                     .put("raster_packet_pause_ms", result.rasterPacketPauseMs)
                     .put("raster_phase_ms", result.rasterPhaseMs)
@@ -411,6 +433,7 @@ class PosPrintAgent(
                 lastSuccessAtMs = System.currentTimeMillis()
                 lastError = null
             }
+            return acked && speedPilot
         } catch (error: NativePrintException) {
             lastFailureAtMs = System.currentTimeMillis()
             lastPrintDurationMs = (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L)
@@ -447,6 +470,7 @@ class PosPrintAgent(
                     .put("native_print_ms", (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L))
             )
         }
+        return false
     }
 
     private fun acknowledgePrintedJob(
