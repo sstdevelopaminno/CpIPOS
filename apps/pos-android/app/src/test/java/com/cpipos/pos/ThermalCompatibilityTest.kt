@@ -238,7 +238,8 @@ class ThermalCompatibilityTest {
             ThermalCompatibility.usePos118Continuous(version, code, id, name, address, fast, cut, enabled)
         assertTrue(active())
         assertFalse(active(code=45))
-        assertFalse(active(code=47))
+        assertTrue(active(code=47))
+        assertFalse(active(code=48))
         assertFalse(active(version="1.0.37"))
         assertFalse(active(id="other"))
         assertFalse(active(name="other"))
@@ -259,15 +260,69 @@ class ThermalCompatibilityTest {
             override fun write(value:Int){throw AssertionError("Unexpected single byte")}
             override fun write(bytes:ByteArray,offset:Int,length:Int){chunks.add(bytes.copyOfRange(offset,offset+length))}
         }
-        ThermalCompatibility.writeSeparateFinishingRaster(output,payload,true,96,true){waits.add(it)}
+        ThermalCompatibility.writeSeparateFinishingRaster(output,payload,true,96,ThermalCompatibility.Pos118RasterTuning.BASELINE){waits.add(it)}
         assertArrayEquals(payload,chunks.fold(byteArrayOf()){acc,b->acc+b})
         assertTrue(chunks.all{it.size<=872})
         assertArrayEquals(byteArrayOf(10,10,10,0x1B,0x4A,160.toByte()),chunks[chunks.size-2])
         assertArrayEquals(byteArrayOf(0x1D,0x56,65,0),chunks.last())
         assertEquals(listOf(200L)+List(16){10L}+listOf(600L,600L,1200L),waits)
         val invalid=ByteArrayOutputStream()
-        try { ThermalCompatibility.writeSeparateFinishingRaster(invalid,payload,true,32,true){};fail("Invalid pilot grouping") }
+        try { ThermalCompatibility.writeSeparateFinishingRaster(invalid,payload,true,32,ThermalCompatibility.Pos118RasterTuning.BASELINE){};fail("Invalid pilot grouping") }
         catch(expected:IllegalArgumentException){assertEquals(0,invalid.size())}
+    }
+
+    @Test fun tuningPresetsAreBoundedAndVersionScoped() {
+        val baseline=ThermalCompatibility.Pos118RasterTuning.BASELINE
+        assertEquals(baseline,ThermalCompatibility.pos118RasterTuning(47,true,""))
+        assertEquals(baseline,ThermalCompatibility.pos118RasterTuning(47,true,"group9999-0ms"))
+        assertEquals(baseline,ThermalCompatibility.pos118RasterTuning(46,true,"group192-5ms"))
+        assertNull(ThermalCompatibility.pos118RasterTuning(47,false,"group192-5ms"))
+        assertNull(ThermalCompatibility.pos118RasterTuning(48,true,"group192-5ms"))
+        for(preset in ThermalCompatibility.Pos118RasterTuning.values()){
+            assertEquals(preset,ThermalCompatibility.pos118RasterTuning(47,true,preset.preset))
+            assertTrue(preset.groupRows in listOf(96,192))
+            assertTrue(preset.packetPauseMs in listOf(5L,8L,10L))
+        }
+    }
+
+    @Test fun tuningPreservesRealRasterRowsBoundedWritesAndFinishing() {
+        val pixels=ByteArray(72*219){(it*37+13).toByte()}
+        val raster=byteArrayOf(0x1D,0x76,0x30,0,72,0,192.toByte(),0)+pixels.copyOfRange(0,72*192)+
+            byteArrayOf(0x1D,0x76,0x30,0,72,0,27,0)+pixels.copyOfRange(72*192,pixels.size)+byteArrayOf(10,10,10)
+        val suffix=ThermalCompatibility.separateFinishingSuffix(true,"full","feed")
+        for(tuning in ThermalCompatibility.Pos118RasterTuning.values()){
+            val payload=ThermalCompatibility.finishRaster(raster,suffix,true,true,tuning.groupRows,tuning)
+            val ends=ThermalCompatibility.rasterFrameEnds(payload,true,true,tuning.groupRows,tuning)
+            assertEquals(if(tuning.groupRows==192) 2 else 3,ends.size)
+            val decoded=ByteArrayOutputStream()
+            var pos=5
+            ends.forEach{end->decoded.write(payload,pos+8,end-pos-8);pos=end}
+            assertArrayEquals(pixels,decoded.toByteArray())
+            val chunks=mutableListOf<ByteArray>()
+            val waits=mutableListOf<Long>()
+            var rasterCallbackCount=0
+            val output=object:java.io.OutputStream(){
+                override fun write(value:Int){throw AssertionError("Unexpected single byte")}
+                override fun write(bytes:ByteArray,offset:Int,length:Int){chunks.add(bytes.copyOfRange(offset,offset+length))}
+            }
+            ThermalCompatibility.writeSeparateFinishingRaster(output,payload,true,tuning.groupRows,tuning,
+                onRasterSent={
+                    rasterCallbackCount++
+                    assertEquals(ends.last(),chunks.sumOf{it.size})
+                    assertEquals(200L,waits.first())
+                }){waits.add(it)}
+            assertEquals(1,rasterCallbackCount)
+            assertArrayEquals(payload,chunks.fold(byteArrayOf()){acc,b->acc+b})
+            assertTrue(chunks.all{it.size<=872})
+            assertEquals(listOf(200L)+List(19){tuning.packetPauseMs}+listOf(600L,600L,1200L),waits)
+            assertArrayEquals(byteArrayOf(10,10,10,0x1B,0x4A,160.toByte()),chunks[chunks.size-2])
+            assertArrayEquals(byteArrayOf(0x1D,0x56,65,0),chunks.last())
+            if(tuning.groupRows==192){
+                val rejected=ByteArrayOutputStream()
+                try { ThermalCompatibility.writeSeparateFinishingRaster(rejected,payload,true,192){};fail("192 requires explicit preset") }
+                catch(expected:IllegalArgumentException){assertEquals(0,rejected.size())}
+            }
+        }
     }
 
     @Test fun pacingPreservesByteSequenceAndFlushes() {
