@@ -15,6 +15,7 @@ import {CustomBrandingSettings} from "@/components/pos-preview/custom-branding-s
 import {settingsLaoLabels} from "@/lib/lao-pos-ui";
 import { PosSupportPushSettingsModal } from "@/components/pos-preview/pos-support-push-control";
 import { POS_SETTINGS_FEATURES } from "@/lib/pos-feature-map";
+import { HuaOrientationSettings } from "./hua-pos-orientation";
 import { TableQrSettingsMenuPortal } from "@/components/pos-preview/table-qr-settings-menu-portal";
 import { isCustomPosMenuVisible, isPosMenuEnabled } from "@/lib/pos-menu-policy";
 import { getProductProfilePolicy } from "@/lib/product-profile-policy";
@@ -3676,6 +3677,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
         {!policyReady ? <div role="status">{policyError ? <><p>{lang==="en"?"Unable to verify menu permissions.":"ไม่สามารถตรวจสอบสิทธิ์เมนูได้"}</p><button type="button" onClick={()=>setPolicyRetry(n=>n+1)}>{lang==="en"?"Retry":"ลองใหม่"}</button></> : <p>กำลังตรวจสอบสิทธิ์เมนู...</p>}</div> : null}
         {(view === "menu" || !viewAllowed(view)) && policyReady && (!isCustom || menuVisible("main.settings")) ? (
           <div data-cpipos-settings-menu-grid="true" className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
+            {isCustom && menuVisible("settings.placement") ? <HuaOrientationSettings th={lang === "th"} /> : null}
             {isCustom && canManage && menuVisible("settings.branding") ? (
               <MenuButton icon="store" title={lang === "lo" ? "ສີທີມ / ໂລໂກ້ / ຊື່ລະບົບ (CUSTOM)" : lang === "en" ? "Theme / Logo / System Name (CUSTOM)" : "ธีมสี / โลโก้ / ชื่อระบบ (CUSTOM)"}
                 desc={lang === "lo" ? "ຕັ້ງສີໄຮໄລທ໌ ພື້ນຫຼັງ ໂລໂກ້ ແລະຊື່ລະບົບ · Powered by CpiPOS" : "เลือกสีไฮไลต์และพื้นหลังเมนู พร้อมโลโก้และชื่อร้าน · Powered by CpiPOS"}

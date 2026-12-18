@@ -1,6 +1,7 @@
 "use client";
 
 import { useIsPosSupportedViewport } from "@/lib/viewport-hooks";
+import { HuaOrientationChoices, useHuaOrientation } from "./hua-pos-orientation";
 
 type Props = {
   lang: "th" | "en";
@@ -8,14 +9,17 @@ type Props = {
 
 export function PosViewportGuard({ lang }: Props) {
   const viewport = useIsPosSupportedViewport();
-  if (!viewport.hasSize || viewport.supported) return null;
+  const orientation = useHuaOrientation();
+  const supported = orientation.enabled && orientation.mode === "portrait" ? orientation.portraitActive : viewport.supported;
+  if (!viewport.hasSize || supported) return null;
 
   const isThai = lang === "th";
-  const title = isThai ? "กรุณาหมุนหน้าจอเป็นแนวนอน" : "Please rotate your device to landscape mode";
-  const subtitle = isThai
+  const portrait = orientation.enabled && orientation.mode === "portrait";
+  const title = portrait ? (isThai ? "กรุณาหมุนหน้าจอเป็นแนวตั้ง" : "Please rotate your device to portrait mode") : (isThai ? "กรุณาหมุนหน้าจอเป็นแนวนอน" : "Please rotate your device to landscape mode");
+  const subtitle = portrait ? (isThai ? "Please rotate your device to portrait mode" : "กรุณาหมุนหน้าจอเป็นแนวตั้ง") : isThai
     ? "Please rotate your device to landscape mode"
     : "กรุณาหมุนหน้าจอเป็นแนวนอน";
-  const description = isThai
+  const description = orientation.enabled ? (isThai ? "เลือกแนวหน้าจอที่เหมาะกับเครื่องนี้ โดยไม่เปลี่ยนข้อมูลการขายหรือสิทธิ์" : "Choose the device layout without changing sales data or permissions.") : isThai
     ? "ระบบ POS ออกแบบมาสำหรับใช้งานแนวนอน เพื่อให้แสดงเมนู รายการขาย และการชำระเงินได้ครบถ้วน"
     : "The POS workspace is designed for landscape use so menus, cart, sales lists, and payment actions stay visible.";
   const status = viewport.isNarrow
@@ -44,6 +48,7 @@ export function PosViewportGuard({ lang }: Props) {
         <div className="pos-viewport-guard__size">
           {viewport.width} x {viewport.height}
         </div>
+        {orientation.enabled ? <div className="mt-3 w-full"><HuaOrientationChoices th={isThai} /></div> : null}
       </section>
     </div>
   );

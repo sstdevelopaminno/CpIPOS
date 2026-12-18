@@ -1,0 +1,67 @@
+/* Authenticated Custom pilot only. No receipt/thermal/print media rules. */
+@media screen {
+  .pos-app-root[data-hua-portrait-active="true"] { height: 100dvh; }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-app-frame {
+    filter: none; pointer-events: auto; user-select: auto;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-app-content-area {
+    padding: 6px; min-width: 0; overflow: auto; justify-content: stretch;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-app-content-area > * {
+    max-width: 100%; min-width: 0;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-app-content-area:has(.posui-shell) {
+    overflow: hidden;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar {
+    display: flex; max-width: 100%;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) {
+    height: 64px; padding: 6px; gap: 4px;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) > div:nth-child(2) {
+    overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; touch-action: pan-x;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) > div:nth-child(2) > div { width: max-content; }
+  .pos-app-root[data-hua-portrait-active="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) nav {
+    width: max-content; flex-shrink: 0;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) :is(a,button) {
+    min-height: 44px; min-width: 44px;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .posui-shell { padding: 4px; gap: 6px; }
+  .pos-app-root[data-hua-portrait-active="true"] .posui-body { grid-template-columns: minmax(0,1fr); min-width: 0; }
+  .pos-app-root[data-hua-portrait-active="true"] .posui-cart-col { display: none; }
+  .pos-app-root[data-hua-portrait-active="true"] .posui-cart-summary-bar { display: block; flex-shrink: 0; }
+  .pos-app-root[data-hua-portrait-active="true"] .posui-cart-summary-button { min-height: 48px; }
+  .pos-app-root[data-hua-portrait-active="true"] .posui-product-grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,140px),1fr)); }
+  .pos-app-root[data-hua-portrait-active="true"] .posui-table-browser__controls-row { flex-wrap: wrap; }
+  .pos-app-root[data-hua-portrait-active="true"] .posui-catalog-col { min-width: 0; }
+  .pos-app-root[data-hua-portrait-active="true"] .posui-cart-drawer { width: min(100%,560px); max-width: 100%; }
+  body:has(.pos-app-root[data-hua-portrait-active="true"]) :is(.posui-payment-modal,.posui-modal,.posui-held-modal,.dialog-card) {
+    max-width: calc(100vw - 16px); min-width: 0; max-height: calc(100dvh - 20px); overflow: auto;
+  }
+  body:has(.pos-app-root[data-hua-portrait-active="true"]) :is(.posui-cash-layout,.posui-transfer-layout,.posui-payment-modal__review-content) {
+    grid-template-columns: minmax(0,1fr);
+  }
+  body:has(.pos-app-root[data-hua-portrait-active="true"]) :is(.posui-payment-modal__actions,.posui-payment-actions) {
+    flex-wrap: wrap;
+  }
+  body:has(.pos-app-root[data-hua-portrait-active="true"]) .posui-payment-modal__actions button {
+    min-height: 44px;
+  }
+}
+@media screen and (max-width: 600px) {
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar--left {
+    width: 60px !important; padding: 5px;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar--left nav :is(a,button) {
+    min-height: 44px; padding-inline: 4px; overflow: hidden; justify-content: center;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] .pos-shell-sidebar--left nav :is(a,button) span:not([aria-hidden]):not([data-pos-operational-badge]) {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap;
+  }
+  .pos-app-root[data-hua-portrait-active="true"] [data-cpipos-settings-menu-grid] { grid-template-columns: minmax(0,1fr); }
+  body:has(.pos-app-root[data-hua-portrait-active="true"]) .posui-payment-modal__actions--review-bill { display: flex; flex-direction: column; }
+  body:has(.pos-app-root[data-hua-portrait-active="true"]) .posui-payment-modal__actions--review-bill button { width: 100%; }
+}
