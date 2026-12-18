@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Main-only protected, read-only schema capture and disconnected rehearsal.
+# No dump artifacts, data exports, production DDL, credentials in logs or migration apply on Primary.
+set -euo pipefail
+umask 077
+mode="${1:-}"
+test "$mode" = smoke || test "$mode" = protected
+image='supabase/postgres:17.6.1.121'
+work="$(mktemp -d)"
+container="cpi-restaurant-schema-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
+trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+# The local database has no route to production or the internet.
+docker run --rm -d --network none --name "$container" -e POSTGRES_PASSWORD=synthetic-test-only "$image" > /dev/null
+for i in {1..90}; do
+  if docker exec "$container" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$container" pg_isready -U postgres >/dev/null
+local_sql() {
+  docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d cpi_restaurant_rehearsal "$@"
+}
+docker exec "$container" createdb -U postgres -T template0 cpi_restaurant_rehearsal > "$work/local-create.log" 2>&1 || { echo 'LOCAL_CREATE_FAILED'; exit 1; }
+if [ "$mode" = smoke ]; then
+  printf 'create table public.smoke_marker(id integer primary key);\n' | local_sql >/dev/null
+  docker exec "$container" pg_dump -U postgres --schema-only --format=custom cpi_restaurant_rehearsal > "$work/smoke.dump"
+  docker exec "$container" createdb -U postgres -T template0 cpi_restaurant_smoke_restore >/dev/null
+  docker exec -i "$container" pg_restore -U postgres --exit-on-error -d cpi_restaurant_smoke_restore < "$work/smoke.dump" > "$work/smoke-restore.log" 2>&1
+  test "$(docker exec "$container" psql -XAt -U postgres -d cpi_restaurant_smoke_restore -c "select count(*) from public.smoke_marker")" = "0"
+  echo 'RESTAURANT_DISCONNECTED_SCHEMA_RESTORE_SMOKE_PASS'
+  exit 0
+fi
+test "$GITHUB_REPOSITORY" = sstdevelopaminno/CpIPOS
+test "$GITHUB_REF" = refs/heads/main
+test "$GITHUB_EVENT_NAME" = workflow_dispatch
+test "${CPI_SCHEMA_PREFLIGHT_ENABLED:-}" = true
+test -n "${CPI_SCHEMA_DATABASE_URL:-}"
+# Validate the exact same TLS/project fence as the existing approved preflight.
+python3 - <<'PY'
+import os, urllib.parse
+u = urllib.parse.urlsplit(os.environ["CPI_SCHEMA_DATABASE_URL"])
+ref = "deejlitaivfnsbwqdugy"
+host, user = u.hostname or "", urllib.parse.unquote(u.username or "")
+q = urllib.parse.parse_qs(u.query, keep_blank_values=True, strict_parsing=True)
+direct = host == "db." + ref + ".supabase.co"
+pooled = host.endswith(".pooler.supabase.com") and user.endswith("." + ref)
+if (u.scheme not in ("postgres", "postgresql") or not (direct or pooled)
+    or u.fragment or not user or not u.password or u.path != "/postgres"
+    or set(q) - {"sslmode", "sslrootcert"} or q.get("sslmode") != ["verify-full"]
+    or ("sslrootcert" in q and q["sslrootcert"] != ["system"])
+    or u.port not in (None, 5432)):
+    raise SystemExit("Connection target or TLS verification not approved")
+PY
+# Never pass the connection URL on a command line. No other ambient PG settings.
+unset PGHOST PGHOSTADDR PGPORT PGUSER PGPASSWORD PGSERVICE PGSERVICEFILE PGOPTIONS DATABASE_URL SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID
+export PGDATABASE="$CPI_SCHEMA_DATABASE_URL"
+unset CPI_SCHEMA_DATABASE_URL
+export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000 -c lock_timeout=2000"
+export PGCONNECT_TIMEOUT=10
+# Explicit 17.x client; fail closed if unavailable. No installation with secrets.
+client=/usr/lib/postgresql/17/bin
+test -x "$client/psql" && test -x "$client/pg_dump" || { echo 'PG17_CLIENT_REQUIRED'; exit 1; }
+result="$("$client/psql" -XAt -v ON_ERROR_STOP=1 -c "SELECT current_setting('transaction_read_only') || ':' || current_setting('server_version_num') || ':' || CASE WHEN r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls THEN 'privileged' ELSE 'restricted' END FROM pg_roles r WHERE r.rolname=current_user" 2>"$work/preflight.err")"
+case "$result" in on:17????:restricted) echo 'CPI_POS_SCHEMA_READONLY_AUTH_PASS';; *) echo 'READONLY_AUTH_FAILED'; exit 1;; esac
+# Refuse foreign mappings/subscriptions (schema DDL may contain credentials).
+test "$("$client/psql" -XAt -v ON_ERROR_STOP=1 -c "select case when not exists(select 1 from pg_foreign_server) and not exists(select 1 from pg_subscription) then 1 else 0 end" 2>"$work/foreign.err")" = 1 || { echo 'EXTERNAL_CONNECTION_METADATA_PRESENT_OR_UNVERIFIABLE'; exit 1; }
+# Role names only; no passwords, no credentials, no LOGIN or admin roles copied.
+# Names are SQL-quoted by PostgreSQL; only explicitly recreate absent roles locally.
+"$client/psql" -XAt -v ON_ERROR_STOP=1 -c "select coalesce(json_agg(rolname order by rolname),'[]'::json) from pg_roles where left(rolname,3)<>'pg_' and rolname<>'postgres'" > "$work/role-names.json" 2>"$work/roles.err"
+python3 - "$work" <<'PY'
+import json, pathlib, re, sys
+work=pathlib.Path(sys.argv[1])
+roles=json.loads((work/'role-names.json').read_text())
+# No dynamic SQL from arbitrary names. Fail closed on nonstandard roles.
+assert all(re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]{0,62}', role) for role in roles)
+with (work/'roles.sql').open('w') as target:
+    for role in roles:
+        target.write(f'''DO $role$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='{role}') THEN CREATE ROLE "{role}" NOLOGIN; END IF; END $role$;\n''')
+PY
+# Schema-only capture, never rows or secrets from table contents. Bounded
+# locks and wall clock. No uploads or output of schema contents/errors to logs.
+timeout 90 "$client/pg_dump" --schema-only --format=custom --no-subscriptions --no-publications --lock-wait-timeout=2s --file="$work/schema.dump" > "$work/dump.stdout" 2>"$work/dump.err" || { echo 'READONLY_SCHEMA_CAPTURE_FAILED'; exit 1; }
+unset PGDATABASE PGOPTIONS PGCONNECT_TIMEOUT
+echo 'CPI_PRIMARY_SCHEMA_ONLY_CAPTURE_PASS'
+# All subsequent commands are against the disconnected disposable container.
+# Do not transfer the production URL or any GitHub token into the container.
+local_sql < "$work/roles.sql" > "$work/role-restore.log" 2>&1 || { echo 'LOCAL_ROLE_RESTORE_FAILED'; exit 1; }
+docker exec -i "$container" pg_restore -U postgres --exit-on-error --no-owner -d cpi_restaurant_rehearsal < "$work/schema.dump" > "$work/schema-restore.log" 2>&1 || { echo 'ISOLATED_SCHEMA_RESTORE_FAILED'; exit 1; }
+echo 'CPI_PRIMARY_SCHEMA_ONLY_RESTORE_PASS'
+# Candidate is a fixed reviewed immutable file fetched by the trusted workflow
+# before the protected step; no feature-branch scripts are executed.
+candidate="${RUNNER_TEMP:?}/cpi-restaurant-candidate.sql"
+printf '%s  %s\n' '831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754' "$candidate" | sha256sum -c -
+python3 - "$candidate" "$work/rollback.sql" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]).read_bytes()
+assert p.endswith(b"\ncommit;\n")
+Path(sys.argv[2]).write_bytes(p[:-len(b"commit;\n")]+b"rollback;\n")
+PY
+snapshot() {
+  docker exec "$container" pg_dump -U postgres --schema-only --no-owner --no-comments cpi_restaurant_rehearsal | sed '/^\\restrict /d; /^\\unrestrict /d'
+}
+snapshot > "$work/before.sql" 2>"$work/before.err"
+local_sql < "$work/rollback.sql" > "$work/migration-rollback.log" 2>&1 || { echo 'PRODUCTION_SHAPED_ATOMIC_ROLLBACK_FAILED'; exit 1; }
+snapshot > "$work/after.sql" 2>"$work/after.err"
+cmp -s "$work/before.sql" "$work/after.sql" || { echo 'PRODUCTION_SHAPED_SCHEMA_ROLLBACK_DRIFT'; exit 1; }
+echo 'PRODUCTION_SHAPED_ATOMIC_SCHEMA_ROLLBACK_PASS'
+local_sql < "$candidate" > "$work/migration-install.log" 2>&1 || { echo 'PRODUCTION_SHAPED_DORMANT_INSTALL_FAILED'; exit 1; }
+local_sql > "$work/verify.log" 2>&1 <<'SQL'
+do $check$ begin
+  if not exists(select 1 from public.custom_restaurant_writer_release_guard where version=1)
+     or not exists(select 1 from public.custom_restaurant_checkout_release_guard where version=1) then
+    raise exception 'INCOMPLETE_INSTALL';
+  end if;
+  if exists(select 1 from public.tenant_feature_subscriptions where feature_code='custom_restaurant_franchise')
+     or exists(select 1 from public.custom_restaurant_order_state)
+     or exists(select 1 from public.custom_restaurant_food_tickets) then
+    raise exception 'UNEXPECTED_ACTIVATION';
+  end if;
+  if has_function_privilege('anon','public.custom_restaurant_complete_payment_v1(uuid,uuid,uuid,uuid,jsonb,text,integer)','EXECUTE')
+     or has_table_privilege('authenticated','public.custom_restaurant_order_state','INSERT') then
+    raise exception 'UNEXPECTED_PUBLIC_PRIVILEGE';
+  end if;
+end $check$;
+SQL
+echo 'PRODUCTION_SHAPED_DORMANT_SCHEMA_INSTALL_PASS'
+echo 'Schema-only rehearsal; not production data, full role-membership equivalence, load, or physical UAT.'
