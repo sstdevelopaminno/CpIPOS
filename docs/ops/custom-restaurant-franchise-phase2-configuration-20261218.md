@@ -1,0 +1,7 @@
+# Phase 2A – ingredient choice management (source candidate)
+
+Stacked on phase 1. This adds a management page under the existing stock route, service-only configuration API, dedicated branch-scoped settings, private small thumbnails, and optional extra portion price (integer satang). Manager/owner permission and an uncached explicit restaurant entitlement are required. No existing stock price, recipe, product, order or billing column is changed.
+
+The SQL in docs/sql/custom-restaurant/phase2-ingredient-choices-candidate.sql is a **candidate**, not an applied migration. It registers the zero-default, off-by-default capability catalog, creates one scoped table and a private bucket in the existing Primary project, and an atomic optimistic revision write with a small 16 MiB per-tenant thumbnail allowance. No entitlement grant, new package, new project, or deployment. Activation needs owner approval and SQL integration test in a scratch database. Verify rollback, bucket access, orphan reconciliation after uncertain transport or ingredient deletion, and the IT feature console before activation.
+
+Price examples in tests are synthetic. Empty value means not configured, explicit 0 means free. Actual sale price calculation, stock and order persistence must be wired to configured choices in the next phase, with server revalidation; the new page alone must not enable the order path. The manual food slip and delta ledger are not implemented here. No physical printer settings changed.

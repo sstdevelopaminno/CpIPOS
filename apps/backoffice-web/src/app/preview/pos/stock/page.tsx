@@ -36,6 +36,7 @@ import { estimateRetailStockCost, explicitRetailPrice } from "@/lib/retail-whole
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 import { isStockWebAppTenantEnabled } from "@/lib/server/stock-web-app-entitlement";
 import { isAuthorizedRecyclingTenant } from "@/lib/server/recycling-pos-service";
+import { isCustomRestaurantBranchAuthorized } from "@/lib/server/custom-restaurant-access";
 
 const ARCHIVED_INGREDIENT_PREFIX = "__archived__:";
 const FALLBACK_INGREDIENT_PREFIX = "STOCK:";
@@ -706,6 +707,11 @@ export default async function PosStockPage({
               </div>}
 
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link data-rw-key="W" aria-keyshortcuts="W" href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">W</kbd></Link>}
+            {!warehouseView && !retailWholesale && customStockMode === "legacy" && canManageCatalog &&
+              selectedBranchId === scope.session.branch_id &&
+              await isCustomRestaurantBranchAuthorized(scope.session.tenant_id, scope.session.branch_id).catch(() => false) ? (
+              <Link href="/preview/pos/stock/restaurant-ingredients" className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800">{th ? "ตั้งค่าตัวเลือกวัตถุดิบ" : "Ingredient choices"}</Link>
+            ) : null}
             {!warehouseView ? retailWholesale ? <RwProductPopup referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
               th={th}
               categories={categoryList}
