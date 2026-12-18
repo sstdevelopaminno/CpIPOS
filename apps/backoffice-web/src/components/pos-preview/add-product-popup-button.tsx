@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { ProductSaveSuccessNotice } from "@/components/pos-preview/product-save-success-notice";
 import { isValidProductSku, normalizeProductSku, type ProductSkuMode } from "@/lib/product-sku";
 import { mergeCategoryCountItems, mergeCategoryNames, normalizeCategoryKey, normalizeCategoryName } from "@/lib/pos/category-normalization";
 
@@ -150,6 +151,7 @@ export function AddProductPopupButton({
   const [errorText, setErrorText] = useState("");
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState("");
+  const [productSavedMessage, setProductSavedMessage] = useState("");
   const [activeTab, setActiveTab] = useState<PopupTab>("product");
   const [bulkMode, setBulkMode] = useState<BulkMode>("products");
   const [localCategories, setLocalCategories] = useState<CategoryItem[]>(categories);
@@ -227,6 +229,7 @@ export function AddProductPopupButton({
       window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
+    setProductSavedMessage("");
     setOpen(true);
     setActiveTab("product");
     window.requestAnimationFrame(() => setVisible(true));
@@ -481,7 +484,10 @@ export function AddProductPopupButton({
         throw new Error(body.error?.message ?? "Request failed.");
       }
 
-      showNotice(th ? "เพิ่มสินค้าและตั้งค่าการตัดสต๊อกเรียบร้อยแล้ว" : "Product created and stock deduction setup completed.");
+      // Only a confirmed product save closes the form; restock and bulk import keep their existing notices.
+      setVisible(false);
+      setOpen(false);
+      setProductSavedMessage(th ? "เพิ่มสินค้าและตั้งค่าการตัดสต๊อกเรียบร้อยแล้ว" : "Product created and stock deduction setup completed.");
       resetProductFormAfterSuccess();
       setIsRecommended(false);
       router.refresh();
@@ -688,6 +694,8 @@ export function AddProductPopupButton({
       >
         {buttonLabel ?? (th ? "เพิ่มสินค้า" : "Add Product")}
       </button>
+
+      <ProductSaveSuccessNotice message={productSavedMessage} clearMessage={setProductSavedMessage} />
 
       {open ? (
         <div
