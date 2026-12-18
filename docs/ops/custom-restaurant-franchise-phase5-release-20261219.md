@@ -119,3 +119,15 @@ Keep main and prior production unchanged until the change-control gates pass.
   rehearsal, actual current schema/grants/hash preflight, Change Control,
   independent relevant physical UAT and final CI remain required. Do not apply
   this migration on Primary merely because the packaging job passes.
+
+Offline generation provenance: exact HEAD `0437e34d86bd395024d10af78626497396b78f06`, Actions run
+`50357983543`, job `155352272969`. Generated filename:
+`supabase/migrations/20261218181337_custom_restaurant_franchise_dormant.sql`.
+SHA-256: `831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754`.
+Atomic synthetic rollback + dormant installation passed (job `155352273994`).
+History comparison failed closed (job `155352273399`): Primary=401,
+Git historical=293, missing=224, extra=116, duplicates=0. This is an existing
+history divergence, not a failed candidate SQL statement. Do not run full
+migration replay, CLI repair or db push against Primary. The tracked package
+is a dormant release candidate, NOT an applied migration. Production-shaped
+isolated validation and reconciliation of provenance remain mandatory.
