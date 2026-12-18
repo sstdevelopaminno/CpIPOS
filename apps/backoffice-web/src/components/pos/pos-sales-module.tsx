@@ -2342,7 +2342,7 @@ export function PosSalesModule({
     !opticalRetailActive;
   const [restaurantChoiceDraft,setRestaurantChoiceDraft] = useState<{product:ProductRow;quantity:number;editing?:CartItem}|null>(null);
   const [restaurantFoodDialog,setRestaurantFoodDialog] = useState<{saved:RestaurantSaved;items:CartItem[];
-    preview:RestaurantTicketPreview;checkoutAfter:boolean;scopeKey:string}|null>(null);
+    preview:RestaurantTicketPreview;checkoutAfter:boolean;scopeKey:string;polls:number}|null>(null);
   const [restaurantFoodBusy,setRestaurantFoodBusy] = useState(false);
   const [restaurantFoodError,setRestaurantFoodError] = useState("");
   const restaurantFoodLockRef=useRef(false);
@@ -7387,12 +7387,12 @@ export function PosSalesModule({
       if(checkoutAfter&&restaurantPreparationReady(preview,true))openRestaurantReview(saved,items);
       else if(!checkoutAfter&&restaurantPreparationReady(preview))pushSubmitMessage("ใบอาหารของรายการปัจจุบันยืนยันแล้ว");
       else{
-        setRestaurantFoodError("");setRestaurantFoodDialog({saved,items,preview,checkoutAfter,scopeKey});
+        setRestaurantFoodError("");setRestaurantFoodDialog({saved,items,preview,checkoutAfter,scopeKey,polls:0});
       }
     }catch(error){pushSubmitMessage(error instanceof Error?error.message:"ตรวจสอบรายการอาหารและลองใหม่");}
     finally{setTakeawayCreatingPreview(null);setSubmitting(false);checkoutRequestLockRef.current=false;}
   }
-  async function refreshRestaurantFoodDialog(confirm:boolean,inspection?:"paper_verified"|"reprint"){
+  async function refreshRestaurantFoodDialog(confirm:boolean,inspection?:"paper_verified"|"reprint",automatic=false){
     const dialog=restaurantFoodDialog;
     if(!dialog||restaurantFoodLockRef.current||dialog.scopeKey!==restaurantScopeKey())return;
     restaurantFoodLockRef.current=true;setRestaurantFoodBusy(true);setRestaurantFoodError("");
@@ -7406,16 +7406,16 @@ export function PosSalesModule({
         setRestaurantFoodDialog(null);
         pushSubmitMessage("ยืนยันใบอาหารแล้ว ("+dialog.saved.orderNo+")");
         if(dialog.checkoutAfter)openRestaurantReview(dialog.saved,dialog.items);
-      }else setRestaurantFoodDialog({...dialog,preview});
+      }else setRestaurantFoodDialog({...dialog,preview,polls:automatic?dialog.polls+1:0});
     }catch(error){
       setRestaurantFoodError(error instanceof Error?error.message:"ตรวจสถานะใบจริงก่อนกดยืนยันอีกครั้ง");
       // No automatic retry and no new job on ambiguous network response.
     }finally{restaurantFoodLockRef.current=false;setRestaurantFoodBusy(false);}
   }
   useEffect(()=>{
-    if(!restaurantFoodDialog?.checkoutAfter||restaurantFoodBusy||restaurantFoodError||
+    if(!restaurantFoodDialog?.checkoutAfter||restaurantFoodBusy||restaurantFoodError||restaurantFoodDialog.polls>=8||
       !["pending","printing","processing","retrying"].includes(restaurantFoodDialog.preview.job_status??""))return;
-    const timer=window.setTimeout(()=>void refreshRestaurantFoodDialog(false),1200);
+    const timer=window.setTimeout(()=>void refreshRestaurantFoodDialog(false,undefined,true),1200);
     return ()=>window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[restaurantFoodDialog,restaurantFoodBusy,restaurantFoodError]);
@@ -11286,7 +11286,7 @@ export function PosSalesModule({
           }}/>
       ):null}
       {restaurantCheckoutActive && restaurantFoodDialog ? <RestaurantFoodTicketDialog
-        preview={restaurantFoodDialog.preview} busy={restaurantFoodBusy} error={restaurantFoodError}
+        preview={restaurantFoodDialog.preview} busy={restaurantFoodBusy} error={restaurantFoodError||(restaurantFoodDialog.polls>=8?"ยังไม่ได้รับผลจากเครื่องพิมพ์ ตรวจเครื่องแล้วกดตรวจสถานะอีกครั้ง หรือปิดหน้าต่างเพื่อกลับไปขายโต๊ะอื่น":"")}
         onClose={()=>{setRestaurantFoodDialog(null);setRestaurantFoodError("");}}
         onRefresh={()=>void refreshRestaurantFoodDialog(false)} onConfirm={()=>void refreshRestaurantFoodDialog(true)}
         onInspect={action=>void refreshRestaurantFoodDialog(false,action)}/> :null}

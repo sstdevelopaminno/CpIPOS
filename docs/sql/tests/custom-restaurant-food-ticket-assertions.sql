@@ -34,33 +34,33 @@ begin
   exception when raise_exception then if SQLERRM<>'RESTAURANT_FOOD_ORDER_OUT_OF_SCOPE' then raise; end if; end;
   for pr in select id from public.printer_profiles where id<>'00000000-0000-0000-0000-000000000081' loop
     begin
-      perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,0,state->'items',ctx,pr,80,'food','<html>food</html>');
+      perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,0,state->'items',ctx,pr,80,'food','<html><body>food</body></html>');
       raise exception 'WRONG_PRINTER_ACCEPTED';
     exception when raise_exception then if SQLERRM<>'RESTAURANT_FOOD_PRINTER_OUT_OF_SCOPE' then raise; end if; end;
   end loop;
   pr:='00000000-0000-0000-0000-000000000081';
-  result:=public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,0,state->'items',ctx,pr,80,'food','<html>food</html>');
+  result:=public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,0,state->'items',ctx,pr,80,'food','<html><body>food</body></html>');
   if result->>'revision'<>'1' or (select count(*) from public.print_jobs)<>1 then raise exception 'FIRST_CONFIRM_FAILED'; end if;
   if not exists(select 1 from public.print_jobs where order_id is null and kitchen_ticket_id is null and printer_role='receipt' and max_retry_count=1 and retry_count=0 and retry_count<max_retry_count and retry_count+1>=max_retry_count and metadata->>'request_source'='custom_restaurant_food_ticket' and not (metadata ? 'command')) then raise exception 'UNSAFE_PRINT_ROW'; end if;
   begin
-    perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,0,state->'items',ctx,pr,80,'food','<html>food</html>');
+    perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,0,state->'items',ctx,pr,80,'food','<html><body>food</body></html>');
     raise exception 'STALE_CONFIRM_ACCEPTED';
   exception when raise_exception then if SQLERRM<>'RESTAURANT_FOOD_REVISION_CONFLICT' then raise; end if; end;
   state:=public.custom_restaurant_food_ticket_state(t,b,sh,o);
   update public.order_items set quantity=2 where order_id=o;
   begin
-    perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,1,state->'items',ctx,pr,80,'food','<html>food</html>');
+    perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,1,state->'items',ctx,pr,80,'food','<html><body>food</body></html>');
     raise exception 'STALE_ITEMS_ACCEPTED';
   exception when raise_exception then if SQLERRM<>'RESTAURANT_FOOD_REVISION_CONFLICT' then raise; end if; end;
   state:=public.custom_restaurant_food_ticket_state(t,b,sh,o);
   begin
-    perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,1,state->'items',ctx,pr,80,'food','<html>food</html>');
+    perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,1,state->'items',ctx,pr,80,'food','<html><body>food</body></html>');
     raise exception 'PENDING_REPRINT_ACCEPTED';
   exception when raise_exception then if SQLERRM<>'RESTAURANT_FOOD_PREVIOUS_JOB_UNRESOLVED' then raise; end if; end;
   update public.print_jobs set status='failed';
   state:=public.custom_restaurant_food_ticket_state(t,b,sh,o);
   begin
-    perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,1,state->'items',ctx,pr,80,'food','<html>food</html>');
+    perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,1,state->'items',ctx,pr,80,'food','<html><body>food</body></html>');
     raise exception 'FAILED_REPRINT_ACCEPTED';
   exception when raise_exception then if SQLERRM<>'RESTAURANT_FOOD_PREVIOUS_JOB_UNRESOLVED' then raise; end if; end;
   original_id:=(state->>'jobId')::uuid;
@@ -78,7 +78,7 @@ begin
   result:=public.custom_restaurant_resolve_food_job(t,b,sh,o,u,original_id,'reprint',pr);
   replacement_id:=(result->>'jobId')::uuid;
   if replacement_id=original_id or (select count(*) from public.print_jobs)<>2 or not exists(
-    select 1 from public.print_jobs j where j.id=replacement_id and j.status='pending' and j.payload_text='food'
+    select 1 from public.print_jobs j where j.id=replacement_id and j.status='pending' and j.payload_text like '%food' and j.payload_text like 'สำเนาใบอาหาร%' and j.metadata->>'payload_html' like '%สำเนาใบอาหาร%'
       and j.order_id is null and j.kitchen_ticket_id is null and j.max_retry_count=1) then raise exception 'RECOVERY_REPRINT_FAILED';end if;
   begin
     perform public.custom_restaurant_resolve_food_job(t,b,sh,o,u,original_id,'reprint',pr);
@@ -95,7 +95,7 @@ begin
   update public.print_jobs set status='printed';
   state:=public.custom_restaurant_food_ticket_state(t,b,sh,o);
   begin
-    perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,2,state->'items',ctx,pr,80,'food','<html>food</html>');
+    perform public.custom_restaurant_confirm_food_ticket(t,b,sh,o,u,2,state->'items',ctx,pr,80,'food','<html><body>food</body></html>');
     raise exception 'UNCHANGED_CONFIRM_ACCEPTED';
   exception when raise_exception then if SQLERRM<>'RESTAURANT_FOOD_NO_CHANGE' then raise; end if; end;
   update public.shifts set status='closed' where id=sh;

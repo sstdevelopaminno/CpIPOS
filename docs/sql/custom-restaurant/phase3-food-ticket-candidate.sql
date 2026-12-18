@@ -186,6 +186,9 @@ begin
     and payload_json->>'food_order_id'=p_order_id::text and payload_json->>'food_revision'=rev::text for update;
   if not found then raise exception 'RESTAURANT_FOOD_INSPECTION_STALE'; end if;
   if p_action='reprint' then
+    if length(original.payload_text)>31900 or length(original.metadata->>'payload_html')>127900 or
+      position('<body>' in coalesce(original.metadata->>'payload_html',''))=0 then
+      raise exception 'RESTAURANT_FOOD_PAYLOAD_INVALID'; end if;
     select * into printer from public.printer_profiles where id=p_printer_id and tenant_id=p_tenant_id and branch_id=p_branch_id
       and enabled and printer_role='receipt' and paper_width_mm in (58,80)
       and paper_width_mm::text=original.metadata->>'paper_width_mm' for share;
@@ -193,9 +196,11 @@ begin
     insert into public.print_jobs(tenant_id,branch_id,order_id,kitchen_ticket_id,idempotency_key,printer_id,
       printer_role,connection_type,status,payload_text,payload_json,retry_count,max_retry_count,created_by,metadata)
     values(p_tenant_id,p_branch_id,null,null,'custom-restaurant-food-recovery:'||original.id::text,printer.id,
-      'receipt',printer.connection_type,'pending',original.payload_text,original.payload_json,0,1,p_actor_id,
+      'receipt',printer.connection_type,'pending',case when original.payload_text like E'สำเนาใบอาหาร (ตรวจสอบแล้ว)\n%' then original.payload_text
+        else E'สำเนาใบอาหาร (ตรวจสอบแล้ว)\n'||original.payload_text end,original.payload_json,0,1,p_actor_id,
       jsonb_build_object('request_source','custom_restaurant_food_ticket','payload_format','receipt_html_v1',
-        'payload_html',original.metadata->>'payload_html','language_code','th','paper_width_mm',printer.paper_width_mm,
+        'payload_html',case when original.metadata->>'payload_html' like '%<div>สำเนาใบอาหาร (ตรวจสอบแล้ว)</div>%' then original.metadata->>'payload_html'
+          else replace(original.metadata->>'payload_html','<body>','<body><div>สำเนาใบอาหาร (ตรวจสอบแล้ว)</div>') end,'language_code','th','paper_width_mm',printer.paper_width_mm,
         'recovery_of_job_id',original.id)) returning id into replacement;
   end if;
   insert into public.custom_restaurant_food_job_resolutions(tenant_id,branch_id,order_id,revision,old_job_id,outcome,

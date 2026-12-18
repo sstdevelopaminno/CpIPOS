@@ -14,8 +14,10 @@ database. No separate tenant database, APK update, or automatic kitchen dispatch
 - Cash/manual transfer uses existing payment and receipt flows. Validate the exact
   persisted bill revision and corresponding preparation snapshot. Payment waits
   for the preparation printer ACK; an exhausted failed job must be inspected.
+  Active payment-dialog polling stops after eight checks and allows closing or
+  manually checking; no background polling acceleration.
 - Owner/manager can confirm a physically checked complete slip or explicitly
-  request one new copy of the exact saved document after checking the original did
+  request one labelled copy of the exact saved food delta after checking the original did
   not print. Old jobs remain immutable; resolutions retain actor, timestamp,
   original/replacement IDs. No reprint of live/claimable jobs or stale confirmations.
 - No INET QR checkout or legacy offline replay in this scoped release. Other
@@ -34,8 +36,10 @@ database. No separate tenant database, APK update, or automatic kitchen dispatch
    rollback/disable plan in a production-shaped isolated environment. Do not
    apply these source-only candidates directly to production by merely running
    the synthetic SQL workflow. Disable release flags until migration verification.
-4. Stage a reviewed build on the existing Vercel project. Confirm default-off
-   behavior, ordinary tenant test, permissions and preview UAT before promotion.
+4. Follow repository production-only deployment policy (no Vercel preview).
+   Confirm default-off behavior, ordinary tenant and permissions in isolated
+   fixtures before a reviewed main deployment; use the controlled owner device
+   and prior known-good production deployment for post-release verification.
 5. Device UAT with the shop: normal/special/extra noodle quantities, table reload,
    add/reduce/delete, first/corrective food slip, terminal failure and inspection,
    exact cash/change, manual transfer, receipt, drawer, cutting, no duplicate
@@ -47,3 +51,22 @@ database. No separate tenant database, APK update, or automatic kitchen dispatch
    entitlement grant, and database release marker. Verify runtime logs and
    cross-tenant behavior after release. If any checkout/print failure remains,
    do not hand over or advertise the new flow as active production.
+
+## Read-only pilot preflight (2026-12-19 ICT)
+
+Existing Vercel cp-ipos-web production alias pos.cuttingpointinnovation.com was
+READY on main 041d1907e3501858d71c1e0795e1c7f621e76135. CpiPOS-001 reported
+ACTIVE_HEALTHY. HUA Ramkhamhaeng 118 branch 002 has CUSTOM trial contract with
+dine-in and takeaway only; one enabled receipt profile, no open shift, queued
+order, or pending/printing/retrying job at the instant checked. Branch 001 is
+separate and must remain unchanged. Catalog entry, branch grant, and new
+choice/order/ticket/checkout tables were absent. No schema/config/data writes,
+device commands, or Vercel deployment performed. Recheck on cutover.
+
+Protected baseline gate correctly reported four changed protected paths:
+pos-sales-module.tsx, pos-sales-service-module.ts, api/pos/sales/route.ts,
+api/pos/payments/route.ts (the sales component and payments route also protected
+by print-critical). Do not change fingerprints simply to pass CI. The owner
+approved the scoped CUSTOM development/deployment; independent review,
+cross-package regression and appropriate physical UAT evidence are pending.
+Keep main and prior production unchanged until the change-control gates pass.
