@@ -3,6 +3,7 @@
 import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef } from "react";
 import { DraggableFloorObjectNode } from "@/components/tables/draggable-floor-object-node";
 import { getFloorObjectTypeLabel, getTableUiText } from "@/components/tables/table-i18n";
+import { getFloorTableLabel } from "@/components/tables/floor-table-label";
 import { DraggableTableNode } from "@/components/tables/draggable-table-node";
 import type { DiningTableItem, FloorPlanObjectItem, TableZoneItem } from "@/components/tables/types";
 import type { Language } from "@/lib/i18n";
@@ -173,7 +174,7 @@ export function FloorPlanCanvas({
         ))}
         {tables.map((table) => (
           <span key={`zone-${table.id}`}>
-            {table.table_code} - {zoneNameById.get(table.zone_id ?? "") ?? text.unassigned}
+            {getFloorTableLabel(table, lang).primary} - {zoneNameById.get(table.zone_id ?? "") ?? text.unassigned}
           </span>
         ))}
       </div>
