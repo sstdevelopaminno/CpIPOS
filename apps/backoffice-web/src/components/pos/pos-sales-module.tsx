@@ -34,6 +34,8 @@ import { PosTableBrowser } from "@/components/pos/pos-table-browser";
 import { PosCartDrawer } from "@/components/pos-ui/pos-cart-drawer";
 import { PosCartPanel } from "@/components/pos-ui/pos-cart-panel";
 import { PosCategoryNav } from "@/components/pos-ui/pos-category-nav";
+import { useHuaCategoryOrder } from "@/components/pos/hua-category-order";
+import { HuaCategoryOrderPanel } from "@/components/pos/hua-category-order-panel";
 import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
 import { PosPaymentPanel } from "@/components/pos-ui/pos-payment-panel";
 import {PosOpticalPickupBalanceDialog,type OpticalRecalledOrder} from "@/components/pos/pos-optical-pickup-balance-dialog";
@@ -2192,6 +2194,7 @@ export function PosSalesModule({
   const [products, setProducts] = useState<ProductRow[]>([]);
   const [productOrderByBranch, setProductOrderByBranch] = useState<Record<string, string[]>>({});
   const [menuManagerOpen, setMenuManagerOpen] = useState(false);
+  const [menuManagerTab, setMenuManagerTab] = useState<"categories" | "products">("categories");
   const [categories, setCategories] = useState<string[]>([]);
   const [allowNegativeStock, setAllowNegativeStock] = useState(false);
   const [shift, setShift] = useState<ShiftRow>(null);
@@ -2217,6 +2220,7 @@ export function PosSalesModule({
   const [sellerName, setSellerName] = useState(lang === "lo" ? "ບໍ່ຮູ້ຊື່ຜູ້ຂາຍ" : localSaleLabel("ไม่ทราบชื่อผู้ขาย", "Unknown Seller"));
   const [branchName, setBranchName] = useState(lang === "lo" ? "ບໍ່ຮູ້ສາຂາ" : localSaleLabel("ไม่ทราบสาขา", "Unknown Branch"));
   const [posScope, setPosScope] = useState<{ tenantId: string | null; branchId: string | null }>({ tenantId: null, branchId: null });
+  const huaCategoryOrder = useHuaCategoryOrder(posScope.tenantId, posScope.branchId, categories);
   // A missing or stale policy preserves the original popup behavior (including offline use).
   const [itemDetailPopupPolicy, setItemDetailPopupPolicy] = useState<{ tenantId: string; branchId: string; enabled: boolean } | null>(null);
   const itemDetailPopupEnabled = itemDetailPopupPolicy?.tenantId === posScope.tenantId
@@ -9685,11 +9689,14 @@ export function PosSalesModule({
     if (showTableBrowser || showDeliverySetup) return null;
     return (
       <PosCategoryNav
-        items={categories.map((category) => ({ id: category, label: category }))}
+        items={huaCategoryOrder.categories.map((category) => ({ id: category, label: category }))}
         activeId={activeCategory}
         onSelect={setActiveCategory}
         trailingActionLabel={text.manageMenu}
-        onTrailingAction={() => setMenuManagerOpen(true)}
+        onTrailingAction={() => {
+          setMenuManagerTab(huaCategoryOrder.enabled ? "categories" : "products");
+          setMenuManagerOpen(true);
+        }}
       />
     );
   }
@@ -10000,12 +10007,21 @@ export function PosSalesModule({
             <header className="posui-menu-manager__header">
               <div>
                 <h3>{text.manageMenu}</h3>
-                <p>{localSaleLabel("จัดลำดับสินค้าบนหน้าขายเท่านั้น ไม่กระทบสต๊อกหรือสูตรวัตถุดิบ", "Sort POS menu display only. Stock and recipes are unchanged.")}</p>
+                <p>{huaCategoryOrder.enabled ? localSaleLabel("จัดลำดับหมวดหมู่และสินค้าบนหน้าขาย ไม่กระทบสต๊อกหรือสูตรวัตถุดิบ", "Sort categories and products on the POS display. Stock and recipes are unchanged.") : localSaleLabel("จัดลำดับสินค้าบนหน้าขายเท่านั้น ไม่กระทบสต๊อกหรือสูตรวัตถุดิบ", "Sort POS menu display only. Stock and recipes are unchanged.")}</p>
               </div>
               <button type="button" className="posui-btn" onClick={() => setMenuManagerOpen(false)}>
                 {text.close}
               </button>
             </header>
+            {huaCategoryOrder.enabled ? (
+              <div className="posui-menu-manager__tools" role="group" aria-label={localSaleLabel("ประเภทการจัดลำดับ", "Order type")}>
+                <button type="button" className={`posui-chip posui-chip--category ${menuManagerTab === "categories" ? "is-active" : ""}`} aria-pressed={menuManagerTab === "categories"} onClick={() => setMenuManagerTab("categories")}>{localSaleLabel("เรียงหมวดหมู่", "Sort categories")}</button>
+                <button type="button" className={`posui-chip posui-chip--category ${menuManagerTab === "products" ? "is-active" : ""}`} aria-pressed={menuManagerTab === "products"} onClick={() => setMenuManagerTab("products")}>{localSaleLabel("เรียงสินค้า", "Sort products")}</button>
+              </div>
+            ) : null}
+            {huaCategoryOrder.enabled && menuManagerTab === "categories" ? (
+              <HuaCategoryOrderPanel categories={huaCategoryOrder.categories} ready={huaCategoryOrder.ready} storageError={huaCategoryOrder.storageError} onMove={huaCategoryOrder.move} onReset={huaCategoryOrder.reset} lang={lang} />
+            ) : <>
             <div className="posui-menu-manager__tools">
               <strong>{activeCategory || (localSaleLabel("ทุกหมวดหมู่", "All categories"))}</strong>
               <button type="button" className="posui-btn" onClick={resetMenuOrder}>
@@ -10031,6 +10047,7 @@ export function PosSalesModule({
                 </article>
               ))}
             </div>
+            </>}
           </section>
         </div>
       ) : null}
