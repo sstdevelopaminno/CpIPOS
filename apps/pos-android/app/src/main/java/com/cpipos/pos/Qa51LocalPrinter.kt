@@ -4,6 +4,12 @@ import android.Manifest
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.os.SystemClock
 import android.os.Build
 import androidx.core.content.ContextCompat
 import java.util.UUID
@@ -25,8 +31,10 @@ internal class Qa51LocalPrinter(private val context: Context) {
         if (!adapter.isEnabled) return "กรุณาเปิด Bluetooth"
         val target = adapter.bondedDevices.singleOrNull { Qa51LocalTestPolicy.isTestMac(it.address) }
             ?: return "ไม่พบเครื่องทดสอบ 49:AE ที่จับคู่แล้ว"
-        val raster = HtmlReceiptRasterizer(context).render(Qa51LocalTestPolicy.fixture, 80, true)
+        val renderStart = SystemClock.elapsedRealtime()
+        val raster = renderFixture()
         val payload = Qa51LocalTestPolicy.payload(raster)
+        val renderMs = SystemClock.elapsedRealtime() - renderStart
         if (!isCurrent()) return "ยกเลิก: เซสชันหรือหน้าจอเปลี่ยน"
         val socket = target.createRfcommSocketToServiceRecord(UUID.fromString("00001101-0000-1000-8000-00805F9B34FB"))
         val done = CountDownLatch(1)
@@ -36,11 +44,18 @@ internal class Qa51LocalPrinter(private val context: Context) {
         val worker = Thread({
             try {
                 if (!cancelled.get() && isCurrent()) {
+                    val connectStart = SystemClock.elapsedRealtime()
                     socket.connect()
+                    val connectMs = SystemClock.elapsedRealtime() - connectStart
                     if (!cancelled.get() && isCurrent()) {
                         writeStarted.set(true)
+                        val sendStart = SystemClock.elapsedRealtime()
                         Qa51LocalTestPolicy.write(socket.outputStream, payload)
-                        result.set("ส่งข้อมูลไป 49:AE สำเร็จ กรุณาตรวจว่าพิมพ์ต่อเนื่องและตัดกระดาษจริง")
+                        val sendMs = SystemClock.elapsedRealtime() - sendStart
+                        result.set("ส่งข้อมูลไป 49:AE แล้ว (ยังไม่ยืนยันผลที่กระดาษ)\n" +
+                            "สร้างภาพ: ${renderMs} ms · เชื่อมต่อ: ${connectMs} ms\n" +
+                            "ส่งข้อมูล/รอจบ: ${sendMs} ms · ${payload.size} bytes\n" +
+                            "กรุณาตรวจความต่อเนื่องทั้ง 6 บรรทัดและการตัดจริง")
                     } else result.set("ยกเลิกก่อนส่งข้อมูล")
                 } else result.set("ยกเลิกก่อนเชื่อมต่อ")
             } catch (_: Exception) {
@@ -49,7 +64,7 @@ internal class Qa51LocalPrinter(private val context: Context) {
                 runCatching { socket.close() }
                 done.countDown()
             }
-        }, "cpipos-qa51-local-test").apply { isDaemon = true }
+        }, "cpipos-qa52-local-test").apply { isDaemon = true }
         worker.start()
         try {
             if (done.await(30, TimeUnit.SECONDS)) return result.get()
@@ -60,5 +75,30 @@ internal class Qa51LocalPrinter(private val context: Context) {
         runCatching { socket.close() }
         worker.interrupt()
         return if (writeStarted.get()) "เวลาทดสอบหมด: ตรวจผลที่เครื่องก่อนลองใหม่" else "เชื่อมต่อเครื่องทดสอบหมดเวลา"
+    }
+
+    private fun renderFixture(): ByteArray {
+        val policy = Qa51LocalTestPolicy
+        val bitmap = Bitmap.createBitmap(policy.WIDTH, policy.HEIGHT, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.BLACK
+                typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                textSize = 27f
+                textAlign = Paint.Align.CENTER
+            }
+            policy.lines.forEachIndexed { index, line ->
+                require(paint.measureText(line) <= policy.WIDTH - 48f)
+                canvas.drawText(line, policy.WIDTH / 2f,
+                    (policy.FIRST_BASELINE + index * policy.LINE_PITCH).toFloat(), paint)
+            }
+            val pixels = IntArray(policy.WIDTH * policy.HEIGHT)
+            bitmap.getPixels(pixels, 0, policy.WIDTH, 0, 0, policy.WIDTH, policy.HEIGHT)
+            return policy.rasterFromArgb(pixels)
+        } finally {
+            bitmap.recycle()
+        }
     }
 }
