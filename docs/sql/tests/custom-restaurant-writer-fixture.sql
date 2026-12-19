@@ -5,21 +5,26 @@ create schema app;
 create schema extensions;
 grant usage on schema app to service_role;
 create type public.order_type as enum('dine_in','takeaway','delivery_manual');
-create type public.stock_movement_type as enum('sale_deduction','sale_void_restore');
+create type public.stock_movement_type as enum('purchase','sale_deduction','manual_adjustment','waste','sale_void_restore');
 alter table public.orders alter column order_type type public.order_type using order_type::public.order_type;
 alter table public.orders add column channel text,add column subtotal numeric default 0,add column discount_amount numeric default 0,
   add column gp_amount numeric default 0,add column tax_total numeric default 0,add column total_amount numeric default 0,add column grand_total numeric default 0,
   add column created_by uuid,add column request_id text,add column metadata jsonb,add column updated_at timestamptz default now(),
   add column created_at timestamptz default now(),add column customer_name text,add column notes text,add column cancelled_by uuid,add column cancelled_reason text,
   add column payment_completed_at timestamptz,add column payment_completed_by uuid,add column cash_received numeric,add column change_amount numeric,add column paid_total numeric;
-alter table public.orders add unique(tenant_id,branch_id,request_id);
+-- Match Primary's partial indexes; do not model these as broader UNIQUE constraints.
+create unique index idx_orders_tenant_branch_request_id on public.orders(tenant_id,branch_id,request_id) where request_id is not null;
+create unique index ux_orders_one_queued_dine_in_table on public.orders(tenant_id,branch_id,table_id)
+  where order_type='dine_in'::public.order_type and status='queued'::public.order_status and table_id is not null;
 alter table public.order_items add column unit_price numeric,add column line_total numeric;
 alter table public.products add column price numeric default 50,add column name text default 'noodles',add column is_active boolean default true,add column category text default 'food';
 alter table public.recipes add column quantity_per_item numeric default 1;
 alter table public.ingredients add column updated_at timestamptz;
-create table public.table_bill_sessions(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,table_id uuid,order_id uuid,status text,closed_at timestamptz,opened_at timestamptz default now());
+create table public.table_bill_sessions(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,table_id uuid,order_id uuid,status text,closed_at timestamptz,opened_at timestamptz default now(),
+  constraint table_bill_sessions_status_check check(status in ('open','ordering','pending_payment','closed','cancelled')));
 create table public.branch_inventory_settings(tenant_id uuid,branch_id uuid,allow_negative_stock boolean);
-create table public.stock_movements(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,ingredient_id uuid,movement_type public.stock_movement_type,quantity_delta numeric,reason text,ref_table text,ref_id uuid,created_by uuid,request_id text,unique(tenant_id,branch_id,request_id));
+create table public.stock_movements(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,ingredient_id uuid,movement_type public.stock_movement_type,quantity_delta numeric,reason text,ref_table text,ref_id uuid,created_by uuid,request_id text);
+create unique index idx_stock_movements_tenant_branch_request_id on public.stock_movements(tenant_id,branch_id,request_id) where request_id is not null;
 create table public.payments(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid);
 create table public.tenant_feature_subscriptions(tenant_id uuid,branch_id uuid,feature_code text,is_enabled boolean);
 create table public.product_modifier_groups(id uuid,tenant_id uuid,branch_id uuid,product_id uuid,is_active boolean,selection_type text,is_required boolean,min_select integer,max_select integer);
