@@ -1,0 +1,73 @@
+name: CPI protected Primary schema-only Mobile Counter rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/rw-mobile-primary-schema-readonly.yml'
+      - 'scripts/rehearse-rw-mobile-primary-readonly.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cpi-primary-schema-readonly
+  cancel-in-progress: false
+jobs:
+  disconnected-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify disconnected restore and synthetic URI checks
+        run: |
+          bash -n scripts/rehearse-rw-mobile-primary-readonly.sh
+          bash scripts/rehearse-rw-mobile-primary-readonly.sh smoke
+  protected-schema-only-rehearsal:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'sstdevelopaminno/CpIPOS'
+    needs: disconnected-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: pos-schema-readonly
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch immutable A1-A7 SQL only
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import hashlib, os, pathlib, urllib.request, tempfile
+          parts = [["supabase/migrations/20261203160836_rw_checkout_foundation_dormant.sql","a2181bff768cae34d46e57cd2055102f3da096ff1cb658e3d638aa1dc97c7ea7"],["supabase/migrations/20261203162532_rw_checkout_cash_rpc_dormant.sql","be92980a345205659906a0a7a10a85bb212f8ca4b605083baf18cecc84f345fa"],["supabase/migrations/20261205112954_rw_financial_foundation_dormant.sql","95c46400278a7511c12a71cfc637d6698dcb0466462ac7915bcc8421bccda6ba"],["supabase/migrations/20261205112955_rw_fiscal_foundation_dormant.sql","84f55b0386e9432df4cadbfe5c6a45adb6af28a1f86884351ef61d8f475e6da0"],["supabase/migrations/20261205144724_rw_recovery_rpc_dormant.sql","4947e1e528bcfc5a467c2cd5cc6f8ed75abe738adf10cdecc2386a0e9df60630"],["supabase/migrations/20261217134920_rw_mobile_counter_dormant.sql","703ab9b8c9051ad00a799d585237b6b0e38b29612d932f585a160f02593bcafd"],["supabase/migrations/20261219055343_rw_mobile_trial_dormant.sql","3fed5481d082d70cd52ac8e4e32fec30045f1feb2c045bab18ec4ebd685273e0"]]
+          ref = '294a27d41c245d137b7b5f3499495e92fe3a46ab'
+          work = pathlib.Path(os.environ['RUNNER_TEMP']) / 'cpi-mobile-a1-a7'
+          work.mkdir(mode=0o700, exist_ok=False)
+          pieces = []
+          for index, (path, expected) in enumerate(parts):
+              req = urllib.request.Request('https://api.github.com/repos/sstdevelopaminno/CpIPOS/contents/'+path+'?ref='+ref, headers={'Authorization':'Bearer '+os.environ['GH_READ_TOKEN'],'Accept':'application/vnd.github.raw+json','User-Agent':'CpiPOS-mobile-schema-rehearsal'})
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  body = response.read(200000)
+              assert hashlib.sha256(body).hexdigest() == expected, 'immutable source mismatch'
+              if index >= 2:
+                  assert body.startswith(b'begin;\n') and body.endswith(b'commit;\n')
+                  body=body[len(b'begin;\n'):-len(b'commit;\n')]
+              else:
+                  assert not any(line.strip().lower() in (b'begin;', b'commit;', b'rollback;') for line in body.splitlines())
+              pieces.append(body)
+          bundle=b"begin;\nset local lock_timeout='3s';\nset local statement_timeout='30s';\n"+b'\n'.join(pieces)+b'\n'
+          (work/'candidate.sql').write_bytes(bundle+b'commit;\n')
+          (work/'rollback.sql').write_bytes(bundle+b'rollback;\n')
+          print('RW_IMMUTABLE_A1_A7_CHECKSUM_PASS')
+          PY
+      - name: Read-only schema capture and isolated A1-A7 install and rollback
+        env:
+          CPI_SCHEMA_PREFLIGHT_ENABLED: ${{ vars.CPI_SCHEMA_PREFLIGHT_ENABLED }}
+          CPI_SCHEMA_DATABASE_URL: ${{ secrets.CPI_SCHEMA_DATABASE_URL }}
+        run: bash scripts/rehearse-rw-mobile-primary-readonly.sh protected
+      - name: Remove temporary candidate files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/cpi-mobile-a1-a7"
