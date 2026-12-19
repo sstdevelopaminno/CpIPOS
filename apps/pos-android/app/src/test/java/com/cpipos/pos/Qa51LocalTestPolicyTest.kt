@@ -12,11 +12,12 @@ class Qa51LocalTestPolicyTest {
             tenant: String? = policy.TENANT, branch: String? = policy.BRANCH, device: String? = policy.DEVICE,
             session: String? = "active", status: String? = "active", role: String? = "owner",
             block: Boolean = false) = policy.allowsSession(agent, code, tenant, branch, device, session, status, role, block)
-        assertTrue(policy.isBuild("1.0.36", 52))
+        assertTrue(policy.isBuild("1.0.36", 53))
         assertFalse(policy.isBuild("1.0.36", 50))
         assertFalse(policy.isBuild("1.0.36", 51))
-        assertFalse(policy.isBuild("1.0.36", 53))
-        assertFalse(policy.isBuild("1.0.37", 52))
+        assertFalse(policy.isBuild("1.0.36", 54))
+        assertFalse(policy.isBuild("1.0.36", 52))
+        assertFalse(policy.isBuild("1.0.37", 53))
         assertTrue(allowed())
         assertTrue(allowed(role = "manager"))
         assertFalse(allowed(agent = null))
@@ -40,6 +41,34 @@ class Qa51LocalTestPolicyTest {
         assertFalse(policy.allowsQueuedBluetoothTarget(policy.MAIN_PROFILE, "01:02:03:04:05:06"))
         assertTrue(policy.allowsQueuedBluetoothTarget(policy.MAIN_PROFILE, policy.MAIN_MAC))
         assertTrue(policy.allowsQueuedBluetoothTarget("other", "01:02:03:04:05:06"))
+    }
+
+    @Test fun liveReceiptRouteRequiresExactServerScopeAndExplicitActivation() {
+        val valid = policy.LiveReceiptScope(
+            policy.AGENT, policy.AGENT, policy.DEVICE_CODE, policy.TENANT, policy.BRANCH,
+            policy.TEST_PROFILE, policy.TEST_PROFILE, policy.TEST_MAC, "", "bluetooth", "BLUETOOTH_BRIDGE",
+            80, 80, true, true, true, true, policy.DEVICE_CODE, true, "receipt", true,
+            "receipt", policy.TEST_DEVICE, policy.DEVICE_CODE, "pos_payment", false, true, false
+        )
+        assertTrue(policy.allowsLiveReceipt(valid))
+        assertTrue(policy.allowsLiveReceipt(valid.copy(routingPurpose="reprint", source="receipt_history_reprint")))
+        assertTrue(policy.allowsLiveReceipt(valid.copy(testPrint=true, orderPresent=false, routingPurpose=null, routedDevice=null, routedCode=null, source=null)))
+        val invalid = listOf(
+            valid.copy(agent="other"),valid.copy(claimedBy="other"),valid.copy(deviceCode="POS-119"),
+            valid.copy(tenant="other"),valid.copy(branch="other"),valid.copy(jobProfile=policy.MAIN_PROFILE),
+            valid.copy(printerProfile=policy.MAIN_PROFILE),valid.copy(address=policy.MAIN_MAC),valid.copy(alias=policy.MAIN_MAC),
+            valid.copy(mode="lan"),valid.copy(connection="LOCAL_BRIDGE"),valid.copy(width=58),valid.copy(documentWidth=58),
+            valid.copy(enabled=false),valid.copy(qaOnly=false),valid.copy(liveEnabled=false),valid.copy(autoCut=false),
+            valid.copy(profileDevice="POS-119"),valid.copy(sessionCurrent=false),valid.copy(role="report"),
+            valid.copy(htmlPresent=false),valid.copy(routingPurpose="kitchen"),valid.copy(routedDevice="other"),
+            valid.copy(routedCode="POS-119"),valid.copy(source="other"),valid.copy(testPrint=true),
+            valid.copy(orderPresent=false),valid.copy(drawer=true)
+        )
+        invalid.forEach { assertFalse(policy.allowsLiveReceipt(it)) }
+        assertTrue(policy.allowsQueuedBluetoothTarget(policy.TEST_PROFILE,policy.TEST_MAC,true))
+        assertFalse(policy.allowsQueuedBluetoothTarget("other",policy.TEST_MAC,true))
+        assertFalse(policy.allowsQueuedBluetoothTarget(policy.TEST_PROFILE,policy.MAIN_MAC,true))
+        assertTrue(policy.allowsQueuedBluetoothTarget(policy.MAIN_PROFILE,policy.MAIN_MAC))
     }
 
     @Test fun syntheticRasterWritesAllPixelsInBoundedPacketsWithSingleDelayedCut() {
