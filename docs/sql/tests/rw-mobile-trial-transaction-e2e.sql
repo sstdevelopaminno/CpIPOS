@@ -16,6 +16,7 @@ alter table app.rw_mobile_shared_release_v1 drop constraint rw_mobile_install_em
 alter table app.rw_mobile_close_receipts_v1 drop constraint rw_mobile_install_empty_fence;
 alter table public.rw_cash_intents_v1 drop constraint rw_recovery_install_empty_fence;
 alter table public.rw_cash_resolution_audit_v1 drop constraint rw_recovery_install_empty_fence;
+alter table public.rw_cash_cancel_audit_v1 drop constraint rw_recovery_install_empty_fence;
 create trigger rw_exclusive_order_insert_v1 before insert on public.orders for each row execute function app.rw_exclusive_insert_fence_v1();
 create trigger rw_exclusive_payment_insert_v1 before insert on public.payments for each row execute function app.rw_exclusive_insert_fence_v1();
 create trigger rw_exclusive_item_insert_v1 before insert on public.order_items for each row execute function app.rw_exclusive_insert_fence_v1();
@@ -28,7 +29,7 @@ do $test$
 declare t uuid:='00000000-0000-0000-0000-000000000001';b uuid:='00000000-0000-0000-0000-000000000011';owner_actor uuid:='00000000-0000-0000-0000-000000000031';
  a uuid:='00000000-0000-0000-0000-000000000a31';s uuid:='00000000-0000-0000-0000-000000000a32';d uuid:='00000000-0000-0000-0000-000000000a33';sh uuid:='00000000-0000-0000-0000-000000000a34';
  p uuid:='00000000-0000-0000-0000-000000000041';i uuid:='00000000-0000-0000-0000-000000000051';tax uuid:='00000000-0000-0000-0000-0000000009a1';
- req uuid:=gen_random_uuid();other_req uuid:=gen_random_uuid();rev text:='2026-12-03T06:00:00Z';expiry timestamptz:=clock_timestamp()+interval '2 hours';expired_at timestamptz;lines jsonb;x jsonb;y jsonb;oid uuid;main_order uuid;main_result record;
+ req uuid:=gen_random_uuid();other_req uuid:=gen_random_uuid();cancel_req uuid:=gen_random_uuid();pending_req uuid:=gen_random_uuid();cancel_stamp timestamptz;rev text:='2026-12-03T06:00:00Z';expiry timestamptz:=clock_timestamp()+interval '2 hours';expired_at timestamptz;lines jsonb;x jsonb;y jsonb;oid uuid;main_order uuid;main_result record;
 begin
  insert into public.rw_live_branch_release(tenant_id,branch_id,stage,approved_by,approval_ref) values(t,b,'readiness',owner_actor,'SYNTHETIC trial');
  insert into public.rw_checkout_release(tenant_id,branch_id,checkout_enabled,payment_enabled,approval_ref,approved_by) values(t,b,true,true,'SYNTHETIC trial',owner_actor);
@@ -50,6 +51,31 @@ begin
  insert into public.tenant_tax_settings values(tax,t,b,false,'net_after_discount',rev::timestamptz);
  lines:=jsonb_build_array(jsonb_build_object('product_id',p,'unit','piece','quantity',2,'revision',rev));
  if not app.rw_mobile_trial_new_sale_eligible_v1(t,b,a,s) then raise exception 'RW_TRIAL_E2E_SEED';end if;
+ -- Historical no-quote intents are review evidence, never sale permission.
+ begin
+  if not(public.rw_cash_register_intent_v1(t,b,a,s,cancel_req,lines,1840,2000,'wholesale',tax,rev) @> '{"registered":true}') then raise exception 'RW_TRIAL_CANCEL_FIXTURE';end if;
+  cancel_stamp:=clock_timestamp();
+  -- Synthetic historical operator evidence only; no grant/cancellation API change.
+  insert into public.rw_cash_cancel_audit_v1(tenant_id,branch_id,request_id,actor_id,session_id,device_id,shift_id,request_hash,reason,cash_disposition,created_at)
+   select tenant_id,branch_id,request_id,actor_id,session_id,device_id,shift_id,request_hash,'Synthetic historical cancellation','not_received',cancel_stamp from public.rw_cash_intents_v1 where request_id=cancel_req;
+  update public.rw_cash_intents_v1 set resolved_at=cancel_stamp where request_id=cancel_req;
+  if not(public.rw_cash_register_intent_v1(t,b,a,s,pending_req,lines,1840,2000,'wholesale',tax,rev) @> '{"registered":true}') then raise exception 'RW_TRIAL_PENDING_FIXTURE';end if;
+  expired_at:=clock_timestamp();
+  update public.tenant_subscription_contracts set ended_at=expired_at where tenant_id=t;
+  update public.tenant_data_lifecycle set lifecycle_status='expired',trial_expires_at=expired_at where tenant_id=t;
+  update public.tenant_subscription_runtime set lifecycle_status='expired',expires_at=expired_at where tenant_id=t;
+  if not(app.rw_mobile_expired_trial_payment_evidence_v1(t,b,a,s,cancel_req) @> '{"status":"cancelled_uncommitted","readOnly":true,"operatorReviewRequired":true}')
+   or not(app.rw_mobile_expired_trial_payment_evidence_v1(t,b,a,s,pending_req) @> '{"status":"registered_unknown","readOnly":true,"operatorReviewRequired":true}')
+   or app.rw_mobile_expired_trial_payment_evidence_v1(t,b,a,gen_random_uuid(),pending_req)->>'status'<>'unknown'
+   or app.rw_mobile_expired_trial_payment_evidence_v1(t,gen_random_uuid(),a,s,cancel_req)->>'status'<>'unknown' then raise exception 'RW_TRIAL_NO_QUOTE_EVIDENCE';end if;
+  update public.rw_cash_cancel_audit_v1 set session_id=gen_random_uuid() where request_id=cancel_req;
+  if app.rw_mobile_expired_trial_payment_evidence_v1(t,b,a,s,cancel_req)->>'status'<>'review_required' then raise exception 'RW_TRIAL_CANCEL_EVIDENCE_SCOPE';end if;
+  update public.rw_cash_intents_v1 set request_hash=repeat('0',64) where request_id=pending_req;
+  if app.rw_mobile_expired_trial_payment_evidence_v1(t,b,a,s,pending_req)->>'status'<>'review_required' then raise exception 'RW_TRIAL_PENDING_EVIDENCE_HASH';end if;
+  if exists(select 1 from public.rw_checkout_quotes where request_id in(cancel_req,pending_req)) or exists(select 1 from public.orders where request_id in('rw-live:'||cancel_req::text,'rw-live:'||pending_req::text)) or (select quantity_on_hand from public.ingredients where id=i)<>10 then raise exception 'RW_TRIAL_NO_QUOTE_SIDE_EFFECT';end if;
+  raise notice 'RW_TRIAL_EXPIRED_NO_QUOTE_HISTORICAL_EVIDENCE_PASS';
+  raise exception using errcode='ZX002',message='TEST_ROLLBACK_NO_QUOTE';
+ exception when sqlstate 'ZX002' then null;end;
  if not(public.rw_cash_register_intent_v1(t,b,a,s,req,lines,1840,2000,'wholesale',tax,rev) @> '{"registered":true,"duplicate":false}') then raise exception 'RW_TRIAL_REGISTER';end if;
  if not(public.rw_cash_register_intent_v1(t,b,a,s,req,lines,1840,2000,'wholesale',tax,rev) @> '{"duplicate":true}') then raise exception 'RW_TRIAL_INTENT_REPLAY';end if;
  begin perform public.rw_mobile_atomic_close_v1(t,b,a,s,10000);raise exception 'EXPECTED_FAILURE';exception when others then if sqlerrm<>'RW_MOBILE_SHIFT_PENDING_INTENT' then raise;end if;end;

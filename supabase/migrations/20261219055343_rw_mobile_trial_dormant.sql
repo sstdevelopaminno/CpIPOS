@@ -335,26 +335,28 @@ begin
  and not exists(select 1 from unnest(array['takeaway','home','dine_in','buffet_table','delivery','optical_retail','recycling']) k where c.metadata->'sales_modes'->k='true'::jsonb)
  and c.metadata->'mobile_counter_pilot'->'enabled'='true'::jsonb and c.metadata->'mobile_counter_pilot'->'trial_sales_enabled'='true'::jsonb
  and jsonb_typeof(c.metadata->'mobile_counter_pilot'->'branch_ids')='array' and c.metadata->'mobile_counter_pilot'->'branch_ids' ? p_branch::text
- and exists(select 1 from public.rw_checkout_quotes qq where qq.tenant_id=p_tenant and qq.branch_id=p_branch and qq.request_id=p_request and qq.created_at<c.ended_at)
  )<>1
  or not exists(select 1 from public.tenants shop join public.branches b on b.tenant_id=shop.id where shop.id=p_tenant and b.id=p_branch and shop.is_active and b.is_active)
  or not exists(select 1 from public.branch_devices d where d.tenant_id=p_tenant and d.branch_id=p_branch and d.id=s.device_id and d.device_code=s.device_code and d.metadata->'mobile_counter'='true'::jsonb)
  or not exists(select 1 from public.shifts h where h.id=i.shift_id and h.tenant_id=p_tenant and h.branch_id=p_branch and h.opened_by=p_actor and h.device_code=s.device_code and h.metadata->>'opened_via'='mobile_counter_pilot' and h.metadata->>'session_id'=p_session::text)
  then return unknown_result;end if;
+ -- The historical intent is independently authenticated even if no quote exists.
+ if i.request_hash<>encode(sha256(convert_to(jsonb_build_array(i.tenant_id,i.branch_id,i.actor_id,i.session_id,i.device_id,i.shift_id,i.request_id,i.payload,i.expected_minor,i.received_minor,i.price_mode,i.policy_id,i.policy_revision)::text,'UTF8')),'hex') then return review_result;end if;
  if exists(select 1 from public.rw_cash_cancel_audit_v1 c where c.tenant_id=p_tenant and c.branch_id=p_branch and c.request_id=p_request) then
-  if i.resolved_at is not null and exists(select 1 from public.rw_cash_cancel_audit_v1 c where c.tenant_id=p_tenant and c.branch_id=p_branch and c.request_id=p_request and c.request_hash=i.request_hash and c.created_at=i.resolved_at) and not exists(select 1 from public.rw_checkout_quotes where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request) and not exists(select 1 from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id='rw-live:'||p_request::text) then return jsonb_build_object('status','cancelled_uncommitted','requestId',p_request);end if;
+  if i.resolved_at is not null and exists(select 1 from public.rw_cash_cancel_audit_v1 c where c.tenant_id=p_tenant and c.branch_id=p_branch and c.request_id=p_request and c.request_hash=i.request_hash and c.actor_id=i.actor_id and c.session_id=i.session_id and c.device_id=i.device_id and c.shift_id=i.shift_id and c.created_at=i.resolved_at and c.created_at>=i.created_at and c.created_at<(select l.trial_expires_at from public.tenant_data_lifecycle l where l.tenant_id=p_tenant)) and not exists(select 1 from public.rw_checkout_quotes where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request) and not exists(select 1 from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id='rw-live:'||p_request::text) then return jsonb_build_object('status','cancelled_uncommitted','requestId',p_request,'readOnly',true,'operatorReviewRequired',true);end if;
   return review_result;
  end if;
  select * into q from public.rw_checkout_quotes where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
  if not found then
-  if exists(select 1 from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id='rw-live:'||p_request::text) then return review_result;end if;
-  return jsonb_build_object('status','registered_unknown','requestId',p_request);
+  if i.resolved_at is not null or exists(select 1 from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id='rw-live:'||p_request::text) then return review_result;end if;
+  return jsonb_build_object('status','registered_unknown','requestId',p_request,'readOnly',true,'operatorReviewRequired',true);
  end if;
+ -- A paid classification still requires a quote from inside the same trial.
+ if q.created_at<i.created_at or q.created_at>=(select l.trial_expires_at from public.tenant_data_lifecycle l where l.tenant_id=p_tenant) then return review_result;end if;
  select * into t from public.rw_checkout_tenders where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
  if not found then return review_result;end if;
  tender:=jsonb_build_object('cashReceivedMinor',i.received_minor,'changeMinor',i.received_minor-i.expected_minor,'lines',jsonb_build_array(jsonb_build_object('method','cash','amountMinor',i.expected_minor)));
- if i.request_hash<>encode(sha256(convert_to(jsonb_build_array(i.tenant_id,i.branch_id,i.actor_id,i.session_id,i.device_id,i.shift_id,i.request_id,i.payload,i.expected_minor,i.received_minor,i.price_mode,i.policy_id,i.policy_revision)::text,'UTF8')),'hex')
- or q.request_hash<>i.request_hash or q.actor_id<>i.actor_id or q.device_id<>i.device_id or q.session_id<>i.session_id or q.shift_id<>i.shift_id or q.payload is distinct from i.payload or q.price_mode<>i.price_mode or q.policy_id<>i.policy_id or q.policy_revision<>i.policy_revision
+ if q.request_hash<>i.request_hash or q.actor_id<>i.actor_id or q.device_id<>i.device_id or q.session_id<>i.session_id or q.shift_id<>i.shift_id or q.payload is distinct from i.payload or q.price_mode<>i.price_mode or q.policy_id<>i.policy_id or q.policy_revision<>i.policy_revision
  or q.vat_mode<>'disabled' or q.rate_bps<>0 or q.gross_minor<>i.expected_minor or q.net_minor<>i.expected_minor or q.payable_minor<>i.expected_minor or q.discount_minor<>0 or q.vat_minor<>0
  or t.payment_group_key<>'rw-live-cash:'||p_request::text or t.cash_minor<>i.expected_minor or t.transfer_minor<>0 or t.received_minor<>i.received_minor or t.change_minor<>i.received_minor-i.expected_minor or t.snapshot is distinct from tender or t.tender_hash<>encode(sha256(convert_to(tender::text,'UTF8')),'hex')
  or not exists(select 1 from public.rw_checkout_document_identity x where x.tenant_id=p_tenant and x.branch_id=p_branch and x.request_id=p_request and x.buyer_snapshot is null and x.identity_hash=encode(sha256(convert_to(jsonb_build_array(x.seller_snapshot,x.buyer_snapshot,x.item_snapshot)::text,'UTF8')),'hex'))
