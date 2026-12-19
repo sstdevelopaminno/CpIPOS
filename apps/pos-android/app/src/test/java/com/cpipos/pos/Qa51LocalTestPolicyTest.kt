@@ -12,12 +12,12 @@ class Qa51LocalTestPolicyTest {
             tenant: String? = policy.TENANT, branch: String? = policy.BRANCH, device: String? = policy.DEVICE,
             session: String? = "active", status: String? = "active", role: String? = "owner",
             block: Boolean = false) = policy.allowsSession(agent, code, tenant, branch, device, session, status, role, block)
-        assertTrue(policy.isBuild("1.0.36", 53))
+        assertTrue(policy.isBuild("1.0.36", 54))
         assertFalse(policy.isBuild("1.0.36", 50))
         assertFalse(policy.isBuild("1.0.36", 51))
-        assertFalse(policy.isBuild("1.0.36", 54))
+        assertFalse(policy.isBuild("1.0.36", 53))
         assertFalse(policy.isBuild("1.0.36", 52))
-        assertFalse(policy.isBuild("1.0.37", 53))
+        assertFalse(policy.isBuild("1.0.37", 54))
         assertTrue(allowed())
         assertTrue(allowed(role = "manager"))
         assertFalse(allowed(agent = null))
@@ -114,8 +114,34 @@ class Qa51LocalTestPolicyTest {
             y += rows
         }
         assertArrayEquals(byteArrayOf(10,10,10), raster.copyOfRange(pos, raster.size))
-        assertEquals(9, policy.lines.size)
+        assertEquals(24, policy.lines.size)
         assertTrue(policy.FIRST_BASELINE + (policy.lines.size-1)*policy.LINE_PITCH < policy.HEIGHT)
+    }
+
+    @Test fun longReceiptUsesBoundedPacingAndWaitsForDrainThenOneCut() {
+        val raster = policy.rasterFromArgb(IntArray(policy.WIDTH * policy.HEIGHT) { -1 })
+        val payload = policy.payload(raster)
+        val timing = ThermalCompatibility.qaReceiptTiming(payload)
+        assertEquals(834, timing.rows)
+        assertEquals(16L, timing.packetPauseMs)
+        assertEquals(1668L, timing.drainMs)
+        val chunks = mutableListOf<ByteArray>()
+        val waits = mutableListOf<Long>()
+        val out = object : OutputStream() {
+            override fun write(value: Int) { fail("Unexpected unpaced byte") }
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                chunks.add(bytes.copyOfRange(offset, offset + length))
+            }
+        }
+        var rasterComplete = false
+        policy.write(out, payload, onRasterSent = { rasterComplete = true }) { waits.add(it) }
+        assertTrue(rasterComplete)
+        assertTrue(chunks.all { it.size <= 872 })
+        assertArrayEquals(payload, chunks.fold(byteArrayOf()) { a,b -> a+b })
+        assertArrayEquals(byteArrayOf(10,10,10,0x1B,0x4A,160.toByte()), chunks[chunks.size-2])
+        assertArrayEquals(byteArrayOf(0x1D,0x56,65,0), chunks.last())
+        assertEquals(listOf(200L) + List(70) { 16L } + listOf(1668L,1000L,2800L), waits)
+        assertTrue(waits.sum() < 30000L)
     }
 
     @Test fun malformedPayloadNeverReachesOutput() {

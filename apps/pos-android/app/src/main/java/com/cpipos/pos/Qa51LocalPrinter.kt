@@ -55,7 +55,7 @@ internal class Qa51LocalPrinter(private val context: Context) {
                         result.set("ส่งข้อมูลไป 49:AE แล้ว (ยังไม่ยืนยันผลที่กระดาษ)\n" +
                             "สร้างภาพ: ${renderMs} ms · เชื่อมต่อ: ${connectMs} ms\n" +
                             "ส่งข้อมูล/รอจบ: ${sendMs} ms · ${payload.size} bytes\n" +
-                            "กรุณาตรวจความต่อเนื่องทั้ง 6 บรรทัดและการตัดจริง")
+                            "กรุณาตรวจความต่อเนื่องทั้ง 21 บรรทัดและการตัดจริง")
                     } else result.set("ยกเลิกก่อนส่งข้อมูล")
                 } else result.set("ยกเลิกก่อนเชื่อมต่อ")
             } catch (_: Exception) {
@@ -64,7 +64,7 @@ internal class Qa51LocalPrinter(private val context: Context) {
                 runCatching { socket.close() }
                 done.countDown()
             }
-        }, "cpipos-qa53-local-test").apply { isDaemon = true }
+        }, "cpipos-qa54-local-test").apply { isDaemon = true }
         worker.start()
         try {
             if (done.await(30, TimeUnit.SECONDS)) return result.get()

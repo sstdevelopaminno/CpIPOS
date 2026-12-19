@@ -35,17 +35,17 @@ internal object ThermalCompatibility {
             bluetoothName.equals("GLPrinter", ignoreCase = true) &&
             address.equals("AB:0A:8B:7E:2E:6D", ignoreCase = true)
 
-    // Only the private builds 46/47/49/50/51/52/53 and the exact previously qualified profile can opt in.
+    // Only the private builds 46/47/49/50/51/52/53/54 and the exact previously qualified profile can opt in.
     fun usePos118Continuous(version: String, versionCode: Int, profileId: String, name: String, address: String,
         fastEnabled: Boolean, autoCut: Boolean, continuousEnabled: Boolean): Boolean =
-        version == "1.0.36" && versionCode in setOf(46, 47, 49, 50, 51, 52, 53) && continuousEnabled &&
+        version == "1.0.36" && versionCode in setOf(46, 47, 49, 50, 51, 52, 53, 54) && continuousEnabled &&
             usePos118FastFinishing(version, profileId, name, address, fastEnabled, autoCut)
 
     // QA50 speed path: the authenticated device and exact qualified profile must both match.
     fun usePos118Speed(version: String, versionCode: Int, deviceCode: String?, profileId: String,
         name: String, address: String, fastEnabled: Boolean, autoCut: Boolean, continuousEnabled: Boolean,
         connectionType: String, mode: String, paperWidthMm: Int, centered: Boolean, thermalEnabled: Boolean): Boolean =
-        versionCode in setOf(50, 51, 52, 53) && deviceCode == "POS-118" && connectionType == "BLUETOOTH_BRIDGE" &&
+        versionCode in setOf(50, 51, 52, 53, 54) && deviceCode == "POS-118" && connectionType == "BLUETOOTH_BRIDGE" &&
             mode != "lan" && mode != "usb" && paperWidthMm == 80 && centered && thermalEnabled &&
             usePos118Continuous(version, versionCode, profileId, name, address, fastEnabled, autoCut, continuousEnabled)
 
@@ -74,7 +74,7 @@ internal object ThermalCompatibility {
     }
 
     fun pos118RasterTuning(versionCode: Int, continuousPilot: Boolean, preset: String): Pos118RasterTuning? =
-        if (!continuousPilot || versionCode !in setOf(46, 47, 49, 50, 51, 52, 53)) null
+        if (!continuousPilot || versionCode !in setOf(46, 47, 49, 50, 51, 52, 53, 54)) null
         else if (versionCode == 46) Pos118RasterTuning.BASELINE
         else Pos118RasterTuning.values().firstOrNull { it.preset == preset } ?: Pos118RasterTuning.BASELINE
 
@@ -206,11 +206,31 @@ internal object ThermalCompatibility {
         pause(500L)
     }
 
+    // Local QA54 only: short jobs preserve QA52's physically qualified timing.
+    // For longer receipts, limit the serial data rate and give firmware time to
+    // consume the remaining raster before feed / exactly one cut. Timings are
+    // conservative test hypotheses, not a physical cutter acknowledgement.
+    data class QaReceiptTiming(val rows: Int, val packetPauseMs: Long, val drainMs: Long,
+        val feedWaitMs: Long, val cutWaitMs: Long) {
+        val preset: String get() = if (rows <= 320) "group192-8ms" else "group192-16ms-long"
+    }
+
+    fun qaReceiptTiming(payload: ByteArray): QaReceiptTiming {
+        val ends = validateRasterBudget(payload, true, true, 192, Pos118RasterTuning.GROUP192_8)
+        val rows = (ends.last() - 5 - ends.size * 8) / WIDTH_BYTES
+        return if (rows <= 320) QaReceiptTiming(rows, 8L, 600L, 600L, 1200L)
+        else QaReceiptTiming(rows, 16L, (rows * 2L).coerceIn(1500L, 4500L), 1000L, 2800L)
+    }
+
     // Preserve exact raster bytes and use separate paced finishing writes on the same connection.
     // Reset settle + slower framed writes reduce pressure; physical firmware acceptance is still required.
     // No retries, no duplicate cut, no second socket. Caller enforces the 30s transport timeout.
-    fun writeSeparateFinishingRaster(output: OutputStream, payload: ByteArray, fastPilot: Boolean = false, groupRows: Int = 0, tuning: Pos118RasterTuning? = null, onRasterSent: (() -> Unit)? = null, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+    fun writeSeparateFinishingRaster(output: OutputStream, payload: ByteArray, fastPilot: Boolean = false, groupRows: Int = 0, tuning: Pos118RasterTuning? = null, onRasterSent: (() -> Unit)? = null, qaLongReceipt: Boolean = false, pause: (Long) -> Unit = { Thread.sleep(it) }) {
         val ends = validateRasterBudget(payload, separateFinishing = true, fastPilot = fastPilot, groupRows = groupRows, tuning = tuning)
+        val qaTiming = if (qaLongReceipt) {
+            require(fastPilot && groupRows == 192 && tuning == Pos118RasterTuning.GROUP192_8)
+            qaReceiptTiming(payload)
+        } else null
         output.write(payload, 0, 5)
         output.flush()
         pause(200L)
@@ -227,7 +247,7 @@ internal object ThermalCompatibility {
                     output.flush()
                     start += count
                     first = false
-                    pause(tuning?.packetPauseMs ?: 20L)
+                    pause(qaTiming?.packetPauseMs ?: tuning?.packetPauseMs ?: 20L)
                 }
             } else {
                 output.write(payload, start, end - start)
@@ -237,16 +257,16 @@ internal object ThermalCompatibility {
             }
         }
         onRasterSent?.invoke()
-        pause(600L)
+        pause(qaTiming?.drainMs ?: 600L)
         val feedEnd = start + 3 + SEPARATE_FEED.size
         output.write(payload, start, feedEnd - start)
         output.flush()
-        pause(600L)
+        pause(qaTiming?.feedWaitMs ?: 600L)
         if (feedEnd < payload.size) {
             output.write(payload, feedEnd, payload.size - feedEnd)
             output.flush()
         }
-        pause(1200L)
+        pause(qaTiming?.cutWaitMs ?: 1200L)
     }
 
     // Give small Bluetooth printer buffers time to consume the ordered stream.
