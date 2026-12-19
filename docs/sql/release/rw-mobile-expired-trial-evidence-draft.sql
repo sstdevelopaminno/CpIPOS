@@ -37,8 +37,9 @@ begin
   if i.resolved_at is not null or exists(select 1 from public.orders where tenant_id=p_tenant and branch_id=p_branch and request_id='rw-live:'||p_request::text) then return review_result;end if;
   return jsonb_build_object('status','registered_unknown','requestId',p_request,'readOnly',true,'operatorReviewRequired',true);
  end if;
- -- A paid classification still requires a quote from inside the same trial.
- if q.created_at<i.created_at or q.created_at>=(select l.trial_expires_at from public.tenant_data_lifecycle l where l.tenant_id=p_tenant) then return review_result;end if;
+ -- Canonical quote uses transaction time, not the intent wall-clock time.
+ -- Keep the original strict pre-expiry cutoff without comparing those clocks.
+ if q.created_at>=(select l.trial_expires_at from public.tenant_data_lifecycle l where l.tenant_id=p_tenant) then return review_result;end if;
  select * into t from public.rw_checkout_tenders where tenant_id=p_tenant and branch_id=p_branch and request_id=p_request;
  if not found then return review_result;end if;
  tender:=jsonb_build_object('cashReceivedMinor',i.received_minor,'changeMinor',i.received_minor-i.expected_minor,'lines',jsonb_build_array(jsonb_build_object('method','cash','amountMinor',i.expected_minor)));
