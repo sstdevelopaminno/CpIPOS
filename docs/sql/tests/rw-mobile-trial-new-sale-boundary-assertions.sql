@@ -20,12 +20,14 @@ create table public.users_profiles(id uuid primary key,is_active boolean);
 create table public.pos_sessions(id uuid primary key,tenant_id uuid,branch_id uuid,user_id uuid,device_id uuid,device_code text,shift_id uuid,role text,status text,expires_at timestamptz,revoked_at timestamptz,metadata jsonb);
 create table public.branch_devices(id uuid primary key,tenant_id uuid,branch_id uuid,device_code text,status text,is_active boolean,is_locked boolean,metadata jsonb);
 create table public.shifts(id uuid primary key,tenant_id uuid,branch_id uuid,device_code text,status text,opened_by uuid,metadata jsonb);
+alter table public.shifts add column closed_by uuid,add column closed_at timestamptz;
 create table public.user_branch_roles(tenant_id uuid,branch_id uuid,user_id uuid,role text);
 create table public.pos_user_device_scopes(tenant_id uuid,branch_id uuid,user_id uuid,scope_mode text,device_id uuid);
 create table public.rw_live_branch_release(tenant_id uuid,branch_id uuid,stage text);
 create table public.rw_checkout_release(tenant_id uuid,branch_id uuid,checkout_enabled boolean,payment_enabled boolean,document_enabled boolean,print_enabled boolean);
 create table app.rw_mobile_shared_release_v1(tenant_id uuid,branch_id uuid,primary key(tenant_id,branch_id));
 \ir ../release/rw-mobile-trial-new-sale-boundary-draft.sql
+\ir ../release/rw-mobile-trial-closed-shift-boundary-draft.sql
 do $test$
 declare t uuid:=gen_random_uuid();b uuid:=gen_random_uuid();a uuid:=gen_random_uuid();s uuid:=gen_random_uuid();d uuid:=gen_random_uuid();h uuid:=gen_random_uuid();pkg uuid:=gen_random_uuid();c uuid:=gen_random_uuid();
  expiry timestamptz:=clock_timestamp()+interval '2 hours'; x text; cnt int:=0;
@@ -89,6 +91,14 @@ begin
  if has_function_privilege('service_role','app.rw_mobile_trial_new_sale_eligible_v1(uuid,uuid,uuid,uuid)','execute')
  or has_function_privilege('anon','app.rw_mobile_trial_new_sale_eligible_v1(uuid,uuid,uuid,uuid)','execute')
  or has_function_privilege('authenticated','app.rw_mobile_trial_new_sale_eligible_v1(uuid,uuid,uuid,uuid)','execute') then raise exception 'RW_TRIAL_ACL';end if;
+ if app.rw_mobile_trial_closed_shift_eligible_v1(t,b,a,s,h) then raise exception 'RW_TRIAL_CLOSED_WHILE_OPEN';end if;
+ update public.shifts set status='closed',closed_by=a,closed_at=clock_timestamp() where id=h;
+ update public.pos_sessions set shift_id=null where id=s;
+ if app.rw_mobile_trial_new_sale_eligible_v1(t,b,a,s) or not app.rw_mobile_trial_closed_shift_eligible_v1(t,b,a,s,h) then raise exception 'RW_TRIAL_CLOSED_BOUNDARY';end if;
+ if app.rw_mobile_trial_closed_shift_eligible_v1(t,b,a,s,gen_random_uuid()) or app.rw_mobile_trial_closed_shift_eligible_v1(t,gen_random_uuid(),a,s,h) or app.rw_mobile_trial_closed_shift_eligible_v1(t,b,a,gen_random_uuid(),h) then raise exception 'RW_TRIAL_CLOSED_SCOPE_LEAK';end if;
+ update public.tenant_subscription_runtime set expires_at=clock_timestamp()-interval '1 second' where tenant_id=t;
+ if app.rw_mobile_trial_closed_shift_eligible_v1(t,b,a,s,h) then raise exception 'RW_TRIAL_CLOSED_EXPIRED';end if;
+ if has_function_privilege('service_role','app.rw_mobile_trial_closed_shift_eligible_v1(uuid,uuid,uuid,uuid,uuid)','execute') or has_function_privilege('anon','app.rw_mobile_trial_closed_shift_eligible_v1(uuid,uuid,uuid,uuid,uuid)','execute') or has_function_privilege('authenticated','app.rw_mobile_trial_closed_shift_eligible_v1(uuid,uuid,uuid,uuid,uuid)','execute') then raise exception 'RW_TRIAL_CLOSED_ACL';end if;
  raise notice 'RW_TRIAL_BOUNDARY_PASS % negative variants plus positive, scope and ACL',cnt;
 end $test$;
 rollback;

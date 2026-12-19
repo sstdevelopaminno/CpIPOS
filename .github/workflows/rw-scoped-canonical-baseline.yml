@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'docs/sql/release/rw-mobile-trial-closed-shift-boundary-draft.sql'
+      - 'docs/sql/release/rw-mobile-trial-recovery-integration-draft.sql'
+      - 'docs/sql/release/rw-mobile-trial-writer-integration-draft.sql'
       - '.github/workflows/rw-scoped-canonical-baseline.yml'
       - 'scripts/prepare-rw-mobile-dormant-draft.py'
       - 'docs/sql/release/rw-mobile-counter-dormant-draft.sql'

@@ -102,9 +102,41 @@ begin
  exception when others then if sqlerrm<>'RW_CHECKOUT_NOT_RELEASED' then raise;end if;end;
  raise notice 'RW_TRIAL_WRITER_COMPILE_HARD_FENCE_PASS: NO FINANCIAL WRITE OR ACTIVATION';
 end $trial_install$;
+\ir ../release/rw-mobile-trial-closed-shift-boundary-draft.sql
+\ir ../release/rw-mobile-trial-recovery-integration-draft.sql
+do $recovery_test$
+declare n text; role_name text; scope_id uuid:=gen_random_uuid(); fn regprocedure;
+begin
+ foreach n in array array[
+ 'app.rw_mobile_trial_closed_shift_eligible_v1(uuid,uuid,uuid,uuid,uuid)',
+ 'app.rw_cash_current_scope_v1(uuid,uuid,uuid,uuid)',
+ 'public.rw_cash_register_intent_v1(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,uuid,text)',
+ 'public.rw_cash_reconcile_atomic_v1(uuid,uuid,uuid,uuid,uuid)',
+ 'public.rw_cash_ack_paid_v1(uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint)',
+ 'app.rw_mobile_atomic_close_impl_v1(uuid,uuid,uuid,uuid,bigint)',
+ 'public.rw_mobile_close_receipt_v1(uuid,uuid,uuid,uuid,uuid)'] loop
+  fn:=to_regprocedure(n);
+  if fn is null or exists(select 1 from pg_proc where oid=fn and prosecdef) then raise exception 'RW_TRIAL_RECOVERY_FUNCTION:%',n;end if;
+  foreach role_name in array array['anon','authenticated','service_role'] loop
+   if has_function_privilege(role_name,fn,'execute') then raise exception 'RW_TRIAL_RECOVERY_ACL:%',n;end if;
+  end loop;
+ end loop;
+ if app.rw_mobile_trial_closed_shift_eligible_v1(scope_id,scope_id,scope_id,scope_id,scope_id)
+ then raise exception 'RW_TRIAL_CLOSE_SCOPE_LEAK';end if;
+ begin
+  perform public.rw_cash_register_intent_v1(scope_id,scope_id,scope_id,scope_id,scope_id,'[{}]'::jsonb,1,1,'retail',scope_id,'test');
+  raise exception 'EXPECTED_DORMANT_DENIAL';
+ exception when others then if sqlerrm<>'RW_CHECKOUT_NOT_RELEASED' then raise;end if;end;
+ begin
+  perform public.rw_mobile_atomic_close_v1(scope_id,scope_id,scope_id,scope_id,0);
+  raise exception 'EXPECTED_DORMANT_DENIAL';
+ exception when others then if sqlerrm<>'RW_CHECKOUT_NOT_RELEASED' then raise;end if;end;
+ raise notice 'RW_TRIAL_RECOVERY_COMPILE_HARD_FENCE_PASS; NO FINANCIAL WRITE';
+end $recovery_test$;
 rollback;
 do $rollback$ begin
- if to_regprocedure('app.rw_mobile_trial_new_sale_eligible_v1(uuid,uuid,uuid,uuid)') is not null
+ if to_regprocedure('app.rw_mobile_trial_closed_shift_eligible_v1(uuid,uuid,uuid,uuid,uuid)') is not null
+ or to_regprocedure('app.rw_mobile_trial_new_sale_eligible_v1(uuid,uuid,uuid,uuid)') is not null
  or to_regclass('app.rw_mobile_shared_release_v1') is not null or to_regclass('app.rw_mobile_close_receipts_v1') is not null
  or to_regprocedure('public.rw_mobile_atomic_close_v1(uuid,uuid,uuid,uuid,bigint)') is not null
  or to_regprocedure('public.rw_mobile_close_receipt_v1(uuid,uuid,uuid,uuid,uuid)') is not null
