@@ -77,9 +77,35 @@ begin
  if app.rw_mobile_legacy_shift_block_v1(a,b,s) then raise exception 'RW_MOBILE_DORMANT_BLOCKS_LEGACY';end if;
  raise notice 'RW_MOBILE_A6_DORMANT_2_TABLES_15_RPC_ACL_NO_SHARED_TRIGGER_PASS';
 end $test$;
+-- A7 writer compile rehearsal only: retain A1-A6 hard fences and synthetic
+-- rows. No transaction is authorized, and all DDL below rolls back.
+alter table public.tenant_subscription_contracts add column if not exists started_at timestamptz,
+ add column if not exists amount_per_cycle numeric;
+alter table public.tenant_data_lifecycle add column if not exists trial_expires_at timestamptz,
+ add column if not exists payment_review_status text;
+\ir ../release/rw-mobile-trial-new-sale-boundary-draft.sql
+\ir ../release/rw-mobile-trial-writer-integration-draft.sql
+do $trial_install$
+declare sig regprocedure:='public.rw_checkout_cash_v1(uuid,uuid,uuid,uuid,uuid,jsonb,bigint,bigint,text,uuid,text)'::regprocedure;
+ scope_id uuid:=gen_random_uuid(); body text;
+begin
+ select pg_get_functiondef(sig) into strict body;
+ if (length(body)-length(replace(body,'app.rw_mobile_trial_new_sale_eligible_v1(','')))/length('app.rw_mobile_trial_new_sale_eligible_v1(')<>4
+ then raise exception 'RW_TRIAL_WRITER_CHECKPOINT_DRIFT';end if;
+ foreach body in array array['anon','authenticated','service_role'] loop
+  if has_function_privilege(body,sig,'EXECUTE') or has_function_privilege(body,'app.rw_mobile_trial_new_sale_eligible_v1(uuid,uuid,uuid,uuid)','EXECUTE')
+  then raise exception 'RW_TRIAL_WRITER_GRANT';end if;
+ end loop;
+ begin
+  perform public.rw_checkout_cash_v1(scope_id,scope_id,scope_id,scope_id,scope_id,'[{}]'::jsonb,1,1,'retail',scope_id,'test');
+  raise exception 'EXPECTED_DORMANT_DENIAL';
+ exception when others then if sqlerrm<>'RW_CHECKOUT_NOT_RELEASED' then raise;end if;end;
+ raise notice 'RW_TRIAL_WRITER_COMPILE_HARD_FENCE_PASS: NO FINANCIAL WRITE OR ACTIVATION';
+end $trial_install$;
 rollback;
 do $rollback$ begin
- if to_regclass('app.rw_mobile_shared_release_v1') is not null or to_regclass('app.rw_mobile_close_receipts_v1') is not null
+ if to_regprocedure('app.rw_mobile_trial_new_sale_eligible_v1(uuid,uuid,uuid,uuid)') is not null
+ or to_regclass('app.rw_mobile_shared_release_v1') is not null or to_regclass('app.rw_mobile_close_receipts_v1') is not null
  or to_regprocedure('public.rw_mobile_atomic_close_v1(uuid,uuid,uuid,uuid,bigint)') is not null
  or to_regprocedure('public.rw_mobile_close_receipt_v1(uuid,uuid,uuid,uuid,uuid)') is not null
  or to_regprocedure('app.rw_exclusive_mutation_fence_v1()') is not null
