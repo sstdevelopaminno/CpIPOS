@@ -33,6 +33,8 @@ import { dequeuePendingItem, enqueuePendingItem, markPendingItemFailed } from "@
 import { PosTableBrowser } from "@/components/pos/pos-table-browser";
 import { PosCartDrawer } from "@/components/pos-ui/pos-cart-drawer";
 import { Pos118IngredientOrder } from "@/components/pos/pos118-ingredient-order";
+import { Pos118FoodReview } from "@/components/pos/pos118-food-review";
+import { canPreviewPos118FoodReview } from "@/components/pos/pos118-food-review-scope";
 import { buildPos118ProvisionalCheckoutPreview, type CheckoutCreatingPreview } from "@/components/pos/pos118-checkout-pending-preview";
 import { PosCartPanel } from "@/components/pos-ui/pos-cart-panel";
 import { PosCategoryNav } from "@/components/pos-ui/pos-category-nav";
@@ -9571,6 +9573,18 @@ export function PosSalesModule({
 
   function renderCartContent() {
     const groceryRetail = !opticalRetailActive && startupRetailKind === "general_sale" && quickMode === "home";
+    // Migration-free, read-only food review. Reuse the existing exact HUA pilot gate.
+    const showPos118FoodReview = canPreviewPos118FoodReview({
+      enabled: pos118CheckoutPrintEnabled && !deviceSalesBlocked && !opticalRetailActive && startupRetailKind === null,
+      online: isOnline,
+      shiftOpen: shift?.status === "open",
+      busy: isBusy || tableSwitching,
+      hasBlockingOverlay: hasBlockingPaymentOverlay || showTableBrowser,
+      quickMode,
+      orderType,
+      tableActive: Boolean(selectedTable?.id && selectedTable.active_session_id),
+      itemCount: cart.length
+    });
     return (
       <>
         {groceryRetail ? (
@@ -9580,6 +9594,11 @@ export function PosSalesModule({
             <div className="hidden" aria-hidden="true">{renderCartList()}</div>
             <PosGroceryLastScannedPreview product={cart.length > 0 ? lastGroceryScannedProduct : null} language={lang} />
           </div>
+        ) : showPos118FoodReview ? (
+          <Pos118FoodReview key={`${shift?.id}:${orderType}:${selectedTable?.id ?? "takeaway"}:${selectedTable?.active_session_id ?? ""}`}
+            items={cart} lang={lang} tableCode={orderType === "dine_in" ? selectedTable?.table_code ?? null : null}>
+            {renderCartList()}
+          </Pos118FoodReview>
         ) : renderCartList()}
         <PosPaymentPanel
           subtotal={summaryDiscount}
