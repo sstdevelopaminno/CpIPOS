@@ -115,7 +115,7 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optBoolean("android_fast_raster_pilot", false),
             job.printer.metadata.optBoolean("auto_cut", false)
         )
-        val continuousPilot = fastPilot && (BuildConfig.VERSION_CODE !in setOf(50, 51) || speedPilot) && ThermalCompatibility.usePos118Continuous(
+        val continuousPilot = fastPilot && (BuildConfig.VERSION_CODE !in setOf(50, 51, 52) || speedPilot) && ThermalCompatibility.usePos118Continuous(
             BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, job.printer.id,
             job.printer.metadata.optString("bluetooth_name", "").trim(),
             job.printer.metadata.optString("bluetooth_address", "").trim(),
@@ -512,7 +512,7 @@ internal class NativePrintTransport(context: Context) {
         // In QA51 even a name-only fallback may never target the test printer.
         if (Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
             !Qa51LocalTestPolicy.allowsQueuedBluetoothTarget(printer.id, target.address)) {
-            throw NativePrintException("qa51_sales_route_blocked", false, "QA51 queued Bluetooth target is not permitted")
+            throw NativePrintException("qa51_sales_route_blocked", false, "QA52 queued Bluetooth target is not permitted")
         }
 
         val cacheKey = "${printer.id}:${target.address.uppercase()}"

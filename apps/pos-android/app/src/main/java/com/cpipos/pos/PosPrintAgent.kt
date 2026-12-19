@@ -137,7 +137,7 @@ class PosPrintAgent(
     fun printQa51LocalTest(isCurrent: () -> Boolean, result: (String) -> Unit) {
         val service = executor
         if (!Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) || service == null) {
-            result("ไม่ใช่ APK ทดสอบ QA51")
+            result("ไม่ใช่ APK ทดสอบ QA52")
             return
         }
         runCatching { service.execute {
@@ -262,7 +262,7 @@ class PosPrintAgent(
         claim = { tickOnce() },
         mayContinue = {
             started.get() && !Thread.currentThread().isInterrupted &&
-                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE in setOf(50, 51) &&
+                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE in setOf(50, 51, 52) &&
                 prefs.getString(PREF_DEVICE_CODE, null) == "POS-118" &&
                 !observedSessionFingerprint.isNullOrBlank() &&
                 readBootstrapSession()?.fingerprint == observedSessionFingerprint
@@ -436,7 +436,7 @@ class PosPrintAgent(
             Qa51LocalTestPolicy.blocksQueuedPrinter(parsed.printer.id,
                 parsed.printer.metadata.optString("bluetooth_address"), parsed.printer.metadata.optString("bluetooth_mac"))) {
             reportFailure(agentKey, jobId, attemptId, "qa51_sales_route_blocked",
-                "QA51 test printer cannot receive queued jobs", false, JSONObject().put("runtime", "android_native"))
+                "QA52 test printer cannot receive queued jobs", false, JSONObject().put("runtime", "android_native"))
             return false
         }
 

@@ -217,7 +217,7 @@ class MainActivity : ComponentActivity() {
 
         if (Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
             val button = android.widget.Button(this).apply {
-                text = "QA51 · ทดสอบ 49:AE"
+                text = "QA52 · ทดสอบ 49:AE"
                 visibility = android.view.View.GONE
                 setOnClickListener { confirmQa51Test() }
             }
@@ -320,8 +320,8 @@ class MainActivity : ComponentActivity() {
         val epoch = qa51Epoch.get()
         val current = { qa51Resumed.get() && qa51Epoch.get() == epoch }
         android.app.AlertDialog.Builder(this)
-            .setTitle("พิมพ์ทดสอบ QA51 เท่านั้น")
-            .setMessage("เครื่องทดสอบ AB:0A:01:6C:49:AE เท่านั้น ไม่สร้างรายการขาย กรุณาตรวจว่ากระดาษพร้อมและไม่มีงานขายที่รอพิมพ์")
+            .setTitle("พิมพ์ทดสอบ QA52 เท่านั้น")
+            .setMessage("เครื่องทดสอบ AB:0A:01:6C:49:AE เท่านั้น ไม่สร้างรายการขาย ไม่ต้องเปิดเครื่องทดสอบในเมนูเว็บ กรุณาตรวจว่ากระดาษพร้อมและไม่มีงานขายที่รอพิมพ์")
             .setNegativeButton("ยกเลิก", null)
             .setPositiveButton("พิมพ์ 1 ใบ") { _, _ ->
                 val agent = printAgent ?: return@setPositiveButton
@@ -333,7 +333,7 @@ class MainActivity : ComponentActivity() {
                         if (!isDestroyed) {
                             button.isEnabled = true
                             if (current()) android.app.AlertDialog.Builder(this)
-                                .setTitle("ผลการส่งข้อมูล QA51")
+                                .setTitle("ผลการส่งข้อมูล QA52")
                                 .setMessage(message)
                                 .setPositiveButton("ตกลง", null).show()
                         }

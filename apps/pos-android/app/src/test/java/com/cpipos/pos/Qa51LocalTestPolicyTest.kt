@@ -12,9 +12,11 @@ class Qa51LocalTestPolicyTest {
             tenant: String? = policy.TENANT, branch: String? = policy.BRANCH, device: String? = policy.DEVICE,
             session: String? = "active", status: String? = "active", role: String? = "owner",
             block: Boolean = false) = policy.allowsSession(agent, code, tenant, branch, device, session, status, role, block)
-        assertTrue(policy.isBuild("1.0.36", 51))
+        assertTrue(policy.isBuild("1.0.36", 52))
         assertFalse(policy.isBuild("1.0.36", 50))
-        assertFalse(policy.isBuild("1.0.37", 51))
+        assertFalse(policy.isBuild("1.0.36", 51))
+        assertFalse(policy.isBuild("1.0.36", 53))
+        assertFalse(policy.isBuild("1.0.37", 52))
         assertTrue(allowed())
         assertTrue(allowed(role = "manager"))
         assertFalse(allowed(agent = null))
@@ -55,9 +57,36 @@ class Qa51LocalTestPolicyTest {
         assertArrayEquals(payload, chunks.fold(byteArrayOf()) { a,b -> a+b })
         assertArrayEquals(pixels, payload.copyOfRange(13, 13 + pixels.size))
         assertArrayEquals(byteArrayOf(10,10,10,0x1B,0x4A,160.toByte()), chunks[chunks.size-2])
-        assertArrayEquals(byteArrayOf(0x1D,0x56,0), chunks.last())
-        assertEquals(listOf(200L) + List(16) { 10L } + listOf(600L,600L,1200L), waits)
-        assertTrue(policy.fixture.contains("ไม่ใช่ใบเสร็จรับเงิน"))
+        assertArrayEquals(byteArrayOf(0x1D,0x56,65,0), chunks.last())
+        assertEquals(listOf(200L) + List(16) { 8L } + listOf(600L,600L,1200L), waits)
+        assertTrue(policy.lines.contains("ไม่ใช่ใบเสร็จรับเงิน"))
+    }
+
+    @Test fun fixedNativeRasterPreservesEveryRowAcrossFrameBoundary() {
+        val pixels = IntArray(policy.WIDTH * policy.HEIGHT) { -1 }
+        for (row in 0 until policy.HEIGHT) {
+            pixels[row * policy.WIDTH + (row % 8)] = 0xff000000.toInt()
+        }
+        val raster = policy.rasterFromArgb(pixels)
+        val output = java.io.ByteArrayOutputStream()
+        val payload = policy.payload(raster)
+        policy.write(output, payload) {}
+        assertArrayEquals(payload, output.toByteArray())
+        var pos = 0
+        var y = 0
+        while (y < policy.HEIGHT) {
+            val rows = raster[pos + 6].toInt() and 255
+            assertEquals(minOf(192, policy.HEIGHT-y), rows)
+            for (row in 0 until rows) {
+                assertEquals(128 ushr ((y+row)%8), raster[pos+8+row*72].toInt() and 255)
+                assertTrue(raster.copyOfRange(pos+9+row*72, pos+8+(row+1)*72).all { it == 0.toByte() })
+            }
+            pos += 8+rows*72
+            y += rows
+        }
+        assertArrayEquals(byteArrayOf(10,10,10), raster.copyOfRange(pos, raster.size))
+        assertEquals(9, policy.lines.size)
+        assertTrue(policy.FIRST_BASELINE + (policy.lines.size-1)*policy.LINE_PITCH < policy.HEIGHT)
     }
 
     @Test fun malformedPayloadNeverReachesOutput() {

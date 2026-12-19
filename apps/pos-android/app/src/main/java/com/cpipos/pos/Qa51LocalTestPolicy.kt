@@ -12,7 +12,7 @@ internal object Qa51LocalTestPolicy {
     const val AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"
     const val DEVICE_CODE = "POS-118"
 
-    fun isBuild(version: String, code: Int) = version == "1.0.36" && code == 51
+    fun isBuild(version: String, code: Int) = version == "1.0.36" && code == 52
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
         agent == AGENT && deviceCode == DEVICE_CODE && tenant == TENANT && branch == BRANCH &&
@@ -27,10 +27,10 @@ internal object Qa51LocalTestPolicy {
         !isTestMac(address) && profile != TEST_PROFILE &&
             (profile != MAIN_PROFILE || address.equals(MAIN_MAC, ignoreCase = true))
 
-    private val tuning = ThermalCompatibility.Pos118RasterTuning.GROUP192_SAFE
+    private val tuning = ThermalCompatibility.Pos118RasterTuning.GROUP192_8
 
     fun payload(raster: ByteArray): ByteArray = ThermalCompatibility.finishRaster(
-        raster, ThermalCompatibility.separateFinishingSuffix(true, "full", "legacy"),
+        raster, ThermalCompatibility.separateFinishingSuffix(true, "full", "feed"),
         framedPilot = true, fastPilot = true, groupRows = tuning.groupRows, tuning = tuning
     ).also {
         ThermalCompatibility.validateRasterBudget(it, true, true, tuning.groupRows, tuning)
@@ -39,18 +39,46 @@ internal object Qa51LocalTestPolicy {
     fun write(output: java.io.OutputStream, payload: ByteArray, pause: (Long) -> Unit = { Thread.sleep(it) }) =
         ThermalCompatibility.writeSeparateFinishingRaster(output, payload, true, tuning.groupRows, tuning, pause = pause)
 
-    // Synthetic local fixture: no order, payment, personal information, drawer or production job.
-    val fixture = """
-        <!doctype html><html lang="th"><head><meta charset="utf-8"><style>
-        body{margin:0;padding:8px 30px;font-family:sans-serif;color:#000;background:#fff;font-size:28px;line-height:1.45}
-        h1{font-size:34px;text-align:center;margin:0} p{margin:4px 0} hr{border:1px solid black}
-        </style></head><body><h1>ทดสอบเครื่องพิมพ์ QA51</h1>
-        <p style="text-align:center">ไม่ใช่ใบเสร็จรับเงิน</p><hr>
-        <p>POS-118 · 49:AE · 80 mm</p>
-        <p>ทดสอบภาษาไทย ก๋วยเตี๋ยวต้มยำ</p>
-        <p>ทดสอบความต่อเนื่อง บรรทัด 01</p><p>ทดสอบความต่อเนื่อง บรรทัด 02</p>
-        <p>ทดสอบความต่อเนื่อง บรรทัด 03</p><p>ทดสอบความต่อเนื่อง บรรทัด 04</p>
-        <p>ทดสอบความต่อเนื่อง บรรทัด 05</p><p>ทดสอบความต่อเนื่อง บรรทัด 06</p>
-        <hr><p>สิ้นสุด · ตรวจสอบการตัดกระดาษ</p></body></html>
-    """.trimIndent()
+    // Fixed native bitmap, no HTML/PDF, pagination, wrapping, order or customer data.
+    const val WIDTH = 576
+    const val HEIGHT = 320
+    const val FIRST_BASELINE = 28
+    const val LINE_PITCH = 34
+    val lines = listOf(
+        "QA52 POS-118 · 49:AE",
+        "ไม่ใช่ใบเสร็จรับเงิน",
+        "01 ทดสอบก๋วยเตี๋ยวต้มยำ",
+        "02 ทดสอบก๋วยเตี๋ยวต้มยำ",
+        "03 ทดสอบก๋วยเตี๋ยวต้มยำ",
+        "04 ทดสอบก๋วยเตี๋ยวต้มยำ",
+        "05 ทดสอบก๋วยเตี๋ยวต้มยำ",
+        "06 ทดสอบก๋วยเตี๋ยวต้มยำ",
+        "สิ้นสุด · ตรวจสอบตัดกระดาษ"
+    )
+
+    // Pack all rows losslessly into bounded GS v 0 frames at 80 mm / 576 dots.
+    fun rasterFromArgb(pixels: IntArray): ByteArray {
+        require(pixels.size == WIDTH * HEIGHT)
+        val out = java.io.ByteArrayOutputStream()
+        var y = 0
+        while (y < HEIGHT) {
+            val rows = minOf(tuning.groupRows, HEIGHT - y)
+            out.write(byteArrayOf(0x1D, 0x76, 0x30, 0, (WIDTH / 8).toByte(), 0, rows.toByte(), 0))
+            for (row in y until y + rows) {
+                for (col in 0 until WIDTH step 8) {
+                    var bits = 0
+                    for (bit in 0..7) {
+                        val pixel = pixels[row * WIDTH + col + bit]
+                        val luminance = (((pixel ushr 16) and 255) * 299 +
+                            ((pixel ushr 8) and 255) * 587 + (pixel and 255) * 114) / 1000
+                        if (luminance < 185) bits = bits or (1 shl (7 - bit))
+                    }
+                    out.write(bits)
+                }
+            }
+            y += rows
+        }
+        out.write(byteArrayOf(10, 10, 10))
+        return out.toByteArray()
+    }
 }
