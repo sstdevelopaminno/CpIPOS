@@ -123,6 +123,71 @@ class PosPrintAgent(
         return BootstrapSession(cookie, PrintBootstrapSession.fingerprint(cookie))
     }
 
+    // Native UI only: not a JavascriptInterface and never called by receipt jobs.
+    fun checkQa51Availability(isCurrent: () -> Boolean, result: (Boolean) -> Unit) {
+        val service = executor
+        if (!Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) || service == null) {
+            result(false)
+            return
+        }
+        runCatching { service.execute { result(runCatching { qa51AuthorizedSession(isCurrent) != null }.getOrDefault(false)) } }
+            .onFailure { result(false) }
+    }
+
+    fun printQa51LocalTest(isCurrent: () -> Boolean, result: (String) -> Unit) {
+        val service = executor
+        if (!Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) || service == null) {
+            result("ไม่ใช่ APK ทดสอบ QA51")
+            return
+        }
+        runCatching { service.execute {
+            val message = runCatching {
+                val session = qa51AuthorizedSession(isCurrent)
+                    ?: return@runCatching "ไม่ได้รับอนุญาตให้ทดสอบบนเซสชันนี้"
+                Qa51LocalPrinter(appContext).print {
+                    started.get() && isCurrent() && readBootstrapSession()?.fingerprint == session.fingerprint &&
+                        prefs.getString(PREF_AGENT_ID, null) == Qa51LocalTestPolicy.AGENT &&
+                        prefs.getString(PREF_SESSION_FINGERPRINT, null) == session.fingerprint
+                }
+            }.getOrDefault("ทดสอบไม่ได้ กรุณาตรวจ Bluetooth และกระดาษ")
+            result(message)
+        } }.onFailure { result("ระบบพิมพ์ยังไม่พร้อม") }
+    }
+
+    private fun qa51AuthorizedSession(isCurrent: () -> Boolean): BootstrapSession? {
+        if (!started.get() || !isCurrent() ||
+            !Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) ||
+            prefs.getString(PREF_AGENT_ID, null) != Qa51LocalTestPolicy.AGENT ||
+            prefs.getString(PREF_DEVICE_CODE, null) != Qa51LocalTestPolicy.DEVICE_CODE ||
+            prefs.getString(PREF_AGENT_KEY, null).isNullOrBlank()) return null
+        val session = readBootstrapSession() ?: return null
+        if (prefs.getString(PREF_SESSION_FINGERPRINT, null) != session.fingerprint) return null
+        val url = URL("${BuildConfig.CPIPOS_API_BASE_URL}/api/pos/session/current")
+        if (url.protocol != "https") return null
+        val connection = url.openConnection() as HttpURLConnection
+        val permitted = try {
+            connection.requestMethod = "GET"
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 5000
+            connection.readTimeout = 5000
+            connection.useCaches = false
+            connection.setRequestProperty("Cookie", session.cookie)
+            connection.setRequestProperty("Accept", "application/json")
+            if (connection.responseCode != 200) return null
+            val data = connection.inputStream.bufferedReader().use { reader ->
+                JSONObject(reader.readText()).optJSONObject("data")
+            } ?: return null
+            val device = data.optJSONObject("device") ?: return null
+            Qa51LocalTestPolicy.allowsSession(
+                prefs.getString(PREF_AGENT_ID, null), device.optString("code"),
+                data.optJSONObject("tenant")?.optString("id"), data.optJSONObject("branch")?.optString("id"),
+                device.optString("id"), data.optJSONObject("session")?.optString("status"),
+                device.optString("status"), data.optString("role"), device.optBoolean("block_sales", true)
+            )
+        } finally { connection.disconnect() }
+        return session.takeIf { permitted && isCurrent() && readBootstrapSession()?.fingerprint == session.fingerprint }
+    }
+
     private fun scheduleWakeBurst() {
         val service = executor ?: return
         if (!started.get() || service.isShutdown) return
@@ -197,7 +262,7 @@ class PosPrintAgent(
         claim = { tickOnce() },
         mayContinue = {
             started.get() && !Thread.currentThread().isInterrupted &&
-                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE == 50 &&
+                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE in setOf(50, 51) &&
                 prefs.getString(PREF_DEVICE_CODE, null) == "POS-118" &&
                 !observedSessionFingerprint.isNullOrBlank() &&
                 readBootstrapSession()?.fingerprint == observedSessionFingerprint
@@ -364,6 +429,14 @@ class PosPrintAgent(
                 false,
                 JSONObject().put("runtime", "android_native")
             )
+            return false
+        }
+
+        if (Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
+            Qa51LocalTestPolicy.blocksQueuedPrinter(parsed.printer.id,
+                parsed.printer.metadata.optString("bluetooth_address"), parsed.printer.metadata.optString("bluetooth_mac"))) {
+            reportFailure(agentKey, jobId, attemptId, "qa51_sales_route_blocked",
+                "QA51 test printer cannot receive queued jobs", false, JSONObject().put("runtime", "android_native"))
             return false
         }
 
