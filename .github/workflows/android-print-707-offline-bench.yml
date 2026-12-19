@@ -1,0 +1,64 @@
+name: Android 707 offline bench candidate
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/pos-android/qa707/**'
+      - 'apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt'
+      - 'apps/pos-android/app/src/main/java/com/cpipos/pos/HtmlReceiptRasterizer.kt'
+      - 'apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt'
+      - '.github/workflows/android-print-707-offline-bench.yml'
+permissions:
+  contents: read
+concurrency:
+  group: android-offline-707-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build separate debug-only offline bench app
+        working-directory: apps/pos-android/qa707
+        run: gradle assembleDebug -PqaSourceSha="$(git rev-parse HEAD)" --no-daemon --stacktrace
+      - name: Verify separate identity and no network, updater or device admin permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$(find apps/pos-android/qa707/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          test -n "$apk"
+          aapt="$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)"
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          "$aapt" dump badging "$apk" | grep -F "package: name='com.cpipos.pos.printqa707'"
+          "$aapt" dump permissions "$apk" > "$RUNNER_TEMP/qa707-permissions.txt"
+          if grep -E 'android.permission.(INTERNET|REQUEST_INSTALL_PACKAGES|REQUEST_DELETE_PACKAGES|BIND_DEVICE_ADMIN)' "$RUNNER_TEMP/qa707-permissions.txt"; then
+            echo 'Forbidden permission in offline bench artifact'; exit 1
+          fi
+          "$signer" verify "$apk"
+          mkdir -p qa707-artifact
+          sha="$(git rev-parse HEAD)"
+          cp "$apk" "qa707-artifact/CPI-Print-QA707-r1-${sha:0:12}-OFFLINE.apk"
+          cp "$RUNNER_TEMP/qa707-permissions.txt" qa707-artifact/permissions.txt
+          printf '%s\n' "$sha" > qa707-artifact/source-sha.txt
+          (cd qa707-artifact && sha256sum *.apk > SHA256SUMS)
+          echo "QA707_OFFLINE_IDENTITY_AND_PERMISSION_PASS source=$sha"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CPI-Print-QA707-r1-offline-${{ github.event.pull_request.head.sha }}
+          path: qa707-artifact/
+          retention-days: 7
+          if-no-files-found: error
