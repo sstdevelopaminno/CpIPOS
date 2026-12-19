@@ -33,6 +33,7 @@ import { dequeuePendingItem, enqueuePendingItem, markPendingItemFailed } from "@
 import { PosTableBrowser } from "@/components/pos/pos-table-browser";
 import { PosCartDrawer } from "@/components/pos-ui/pos-cart-drawer";
 import { Pos118IngredientOrder } from "@/components/pos/pos118-ingredient-order";
+import { buildPos118ProvisionalCheckoutPreview, type CheckoutCreatingPreview } from "@/components/pos/pos118-checkout-pending-preview";
 import { PosCartPanel } from "@/components/pos-ui/pos-cart-panel";
 import { PosCategoryNav } from "@/components/pos-ui/pos-category-nav";
 import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
@@ -438,10 +439,7 @@ type InetPaymentIntentState = {
   status: "pending" | "paid" | "failed" | "expired" | "cancelled";
 };
 
-type TakeawayCreatingPreview = {
-  items: CartItem[];
-  total_amount: number;
-};
+type TakeawayCreatingPreview = CheckoutCreatingPreview<CartItem>;
 
 type BranchMonitor = {
   level: "ok" | "warn" | "critical";
@@ -7228,8 +7226,20 @@ export function PosSalesModule({
     }
     setSubmitting(true);
     pushSubmitMessage(text.submitting);
+    let provisionalPreview: ReturnType<typeof buildPos118ProvisionalCheckoutPreview> = null;
     let payload: PendingSubmit | null = null;
     try {
+      // PR #779 phase-1 UI-only extraction: reuse the already deployed exact
+      // POS-118 tenant/branch/device/native-bridge gate. Never change checkout.
+      provisionalPreview = buildPos118ProvisionalCheckoutPreview({
+        enabled: pos118CheckoutPrintEnabled && !deviceSalesBlocked && !opticalRetailActive && startupRetailKind === null,
+        online: isOnline,
+        quickMode,
+        orderType,
+        hasBlockingOverlay: hasBlockingPaymentOverlay,
+        items: cart
+      });
+      if (provisionalPreview) setTakeawayCreatingPreview(provisionalPreview);
       const latestTaxSettings = await refreshTaxSettings();
     const effectiveTaxBreakdown = latestTaxSettings
       ? calculateClientTaxBreakdown(taxBaseTotal, latestTaxSettings)
@@ -7297,7 +7307,7 @@ export function PosSalesModule({
       payload.payload.grand_total = effectiveTotal;
       payload.payload.tax_lines = effectiveTaxBreakdown.lines;
 
-      if (orderType === "takeaway") {
+      if (orderType === "takeaway" && !provisionalPreview) {
         setTakeawayCreatingPreview({
         items: cartSnapshot,
         total_amount: effectiveTotal
@@ -7405,6 +7415,7 @@ export function PosSalesModule({
         pushSubmitMessage(`${text.submitFailed}: ${message}`);
       }
     } finally {
+      if (provisionalPreview) setTakeawayCreatingPreview(null);
       setSubmitting(false);
       checkoutRequestLockRef.current = false;
     }
