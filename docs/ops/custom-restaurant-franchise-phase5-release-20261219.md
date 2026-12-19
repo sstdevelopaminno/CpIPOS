@@ -131,3 +131,28 @@ history divergence, not a failed candidate SQL statement. Do not run full
 migration replay, CLI repair or db push against Primary. The tracked package
 is a dormant release candidate, NOT an applied migration. Production-shaped
 isolated validation and reconciliation of provenance remain mandatory.
+
+## Catalog-shaped isolated regression follow-up (2026-12-19 ICT)
+
+Read-only catalog preflight against CpiPOS-001 (no business rows or password
+queries): all 4 immutable legacy function fingerprints in the registered
+migration matched; 25 prerequisite tables and 215 fixture-referenced columns
+were present. Seven fixture columns used text rather than the live enum types
+(shift/order status, printer role/connection type, print job status). The live
+stock movement enum has additional labels. Primary's scoped order request,
+stock request, print idempotency and queued dine-in indexes are partial unique
+indexes, not blanket UNIQUE constraints. The print-job retry count and
+session status check constraints were also verified from the catalog.
+
+Align only the two existing disconnected SQL fixture files to these verified
+metadata facts; preserve all synthetic rows, existing tests and gates. This
+is an incremental production-shaped compatibility check, NOT a full schema
+snapshot or proof of equivalent grants, foreign keys, defaults, trigger set,
+RLS policies, data, migration history, or physical UAT. The registered candidate
+payload remains unchanged (SHA-256 831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754).
+Do not interpret this as migration apply, approval to change roles, or release
+activation. Protected schema-only run 50367768197 failed authority parsing;
+no dedicated restricted schema login exists, and the provider read-only role
+has BYPASSRLS. Do not use that role or grant broad SELECT just to dump schema.
+Full production-shaped validation, history reconciliation, Change Control,
+final CI and applicable physical UAT remain mandatory.
