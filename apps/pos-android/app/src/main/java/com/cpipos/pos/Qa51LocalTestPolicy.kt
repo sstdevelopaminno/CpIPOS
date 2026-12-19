@@ -12,7 +12,7 @@ internal object Qa51LocalTestPolicy {
     const val AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"
     const val DEVICE_CODE = "POS-118"
 
-    fun isBuild(version: String, code: Int) = version == "1.0.36" && code == 54
+    fun isBuild(version: String, code: Int) = version == "1.0.36" && code == 55
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
         agent == AGENT && deviceCode == DEVICE_CODE && tenant == TENANT && branch == BRANCH &&
@@ -78,7 +78,7 @@ internal object Qa51LocalTestPolicy {
     const val HEIGHT = 834
     const val FIRST_BASELINE = 28
     const val LINE_PITCH = 34
-    val lines = listOf("QA54 POS-118 · 49:AE", "ไม่ใช่ใบเสร็จรับเงิน") +
+    val lines = listOf("QA55 POS-118 · 49:AE", "ไม่ใช่ใบเสร็จรับเงิน") +
         (1..21).map { "%02d".format(java.util.Locale.ROOT, it) + " ทดสอบก๋วยเตี๋ยวต้มยำ" } +
         listOf("สิ้นสุด · ตรวจสอบตัดกระดาษ")
 

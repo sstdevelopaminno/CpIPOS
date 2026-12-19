@@ -94,40 +94,41 @@ internal class NativePrintTransport(context: Context) {
         )
     }
 
-    fun print(job: NativePrintJob, deviceCode: String? = null, qa54ReceiptAuthorized: Boolean = false): NativePrintResult {
+    fun print(job: NativePrintJob, deviceCode: String? = null, qa55ReceiptAuthorized: Boolean = false): NativePrintResult {
         val mode = job.printer.metadata.optString("transport_mode", "").trim().lowercase()
         val drawerCommand = job.metadata.optString("command", "").trim().lowercase() == "open_cash_drawer" ||
             job.payloadText.trim() == "OPEN_CASH_DRAWER"
-        val qa54ReceiptPilot = qa54ReceiptAuthorized &&
+        val qa55ReceiptPilot = qa55ReceiptAuthorized &&
             Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
             deviceCode == Qa51LocalTestPolicy.DEVICE_CODE &&
             job.printer.id == Qa51LocalTestPolicy.TEST_PROFILE &&
             Qa51LocalTestPolicy.isTestMac(job.printer.metadata.optString("bluetooth_address")) &&
-            job.printer.enabled && job.printer.metadata.optBoolean("qa54_live_receipt_enabled", false) &&
+            job.printer.enabled && job.printer.metadata.optBoolean("qa55_live_receipt_enabled", false) &&
+            Qa55ReceiptTransport.modeFromId(job.printer.metadata.optString("qa55_raster_mode")) != null &&
             job.printer.metadata.optBoolean("auto_cut", false) &&
             job.printer.connectionType == "BLUETOOTH_BRIDGE" && mode == "bluetooth" &&
             job.printer.paperWidthMm == 80 && !drawerCommand && job.metadata.optString("payload_html").isNotBlank()
-        if (qa54ReceiptAuthorized && !qa54ReceiptPilot)
-            throw NativePrintException("qa54_receipt_route_blocked", false, "QA54 transport scope mismatch")
+        if (qa55ReceiptAuthorized && !qa55ReceiptPilot)
+            throw NativePrintException("qa55_receipt_route_blocked", false, "QA55 transport scope mismatch")
         val speedPilot = isPos118SpeedPilot(job.printer, deviceCode)
-        val compatibility = qa54ReceiptPilot || job.printer.connectionType == "BLUETOOTH_BRIDGE" && mode != "lan" && mode != "usb" &&
+        val compatibility = qa55ReceiptPilot || job.printer.connectionType == "BLUETOOTH_BRIDGE" && mode != "lan" && mode != "usb" &&
             job.printer.paperWidthMm == 80 && job.printer.metadata.optBoolean("android_centered_raster", false) &&
             job.printer.metadata.optBoolean("android_thermal_compatibility", true) &&
             !drawerCommand
-        val framed = qa54ReceiptPilot || ((BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32" || BuildConfig.VERSION_NAME == "1.0.33") && compatibility || ((BuildConfig.VERSION_NAME == "1.0.34" || BuildConfig.VERSION_NAME == "1.0.35" || BuildConfig.VERSION_NAME == "1.0.36") && compatibility)) && job.metadata.optString("payload_html", "").isNotBlank() &&
+        val framed = qa55ReceiptPilot || ((BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32" || BuildConfig.VERSION_NAME == "1.0.33") && compatibility || ((BuildConfig.VERSION_NAME == "1.0.34" || BuildConfig.VERSION_NAME == "1.0.35" || BuildConfig.VERSION_NAME == "1.0.36") && compatibility)) && job.metadata.optString("payload_html", "").isNotBlank() &&
             resolveHtmlPaperWidth(intOrNull(job.metadata, "paper_width_mm"),intOrNull(job.metadata, "html_paper_width_mm"),job.printer.paperWidthMm)==80
         // Only this supervised QA build and the named 80mm Bluetooth profile get the new finishing sequence.
-        val finishingPilot = qa54ReceiptPilot || framed && ThermalCompatibility.useSeparateFinishing(
+        val finishingPilot = qa55ReceiptPilot || framed && ThermalCompatibility.useSeparateFinishing(
             BuildConfig.VERSION_NAME, job.printer.metadata.optString("bluetooth_name", "").trim()
         )
-        val fastPilot = qa54ReceiptPilot || finishingPilot && ThermalCompatibility.usePos118FastFinishing(
+        val fastPilot = qa55ReceiptPilot || finishingPilot && ThermalCompatibility.usePos118FastFinishing(
             BuildConfig.VERSION_NAME, job.printer.id,
             job.printer.metadata.optString("bluetooth_name", "").trim(),
             job.printer.metadata.optString("bluetooth_address", "").trim(),
             job.printer.metadata.optBoolean("android_fast_raster_pilot", false),
             job.printer.metadata.optBoolean("auto_cut", false)
         )
-        val continuousPilot = !qa54ReceiptPilot && fastPilot && (BuildConfig.VERSION_CODE !in setOf(50, 51, 52, 53, 54) || speedPilot) && ThermalCompatibility.usePos118Continuous(
+        val continuousPilot = !qa55ReceiptPilot && fastPilot && (BuildConfig.VERSION_CODE !in setOf(50, 51, 52, 53, 54, 55) || speedPilot) && ThermalCompatibility.usePos118Continuous(
             BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, job.printer.id,
             job.printer.metadata.optString("bluetooth_name", "").trim(),
             job.printer.metadata.optString("bluetooth_address", "").trim(),
@@ -140,7 +141,7 @@ internal class NativePrintTransport(context: Context) {
         val reuseSocket = continuousPilot || drawerReusePilot
         // A flag-off, other profile, text, LAN or USB job must never inherit a cached socket.
         if (!reuseSocket) closeRetainedBluetooth()
-        val tuning = if (qa54ReceiptPilot) ThermalCompatibility.Pos118RasterTuning.GROUP192_8 else ThermalCompatibility.pos118RasterTuning(
+        val tuning = if (qa55ReceiptPilot) ThermalCompatibility.Pos118RasterTuning.GROUP192_8 else ThermalCompatibility.pos118RasterTuning(
             BuildConfig.VERSION_CODE, continuousPilot,
             job.printer.metadata.optString("android_pos118_raster_tuning_preset", "")
         )
@@ -148,7 +149,7 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optString("android_pos118_raster_group_mode", ""))
         val buildStartedAt = SystemClock.elapsedRealtime()
         var renderMs: Long? = null
-        val payload = buildPayload(job, compatibility, framed, finishingPilot, fastPilot, groupRows, tuning, qa54ReceiptPilot) { renderMs = it }
+        val payload = buildPayload(job, compatibility, framed, finishingPilot, fastPilot, groupRows, tuning, qa55ReceiptPilot) { renderMs = it }
         val buildMs = (SystemClock.elapsedRealtime() - buildStartedAt).coerceAtLeast(0L)
         if (framed) try {
             // Reserve time for connect, pacing and ACK; reject oversized pilot jobs before I/O.
@@ -156,12 +157,19 @@ internal class NativePrintTransport(context: Context) {
         } catch (error: IllegalArgumentException) {
             throw NativePrintException("thermal_raster_invalid", false, "Invalid framed raster; no bytes sent", error)
         }
-        val qaTiming = if (qa54ReceiptPilot) ThermalCompatibility.qaReceiptTiming(payload) else null
+        val qaPlan = if (qa55ReceiptPilot) {
+            val mode = Qa55ReceiptTransport.modeFromId(job.printer.metadata.optString("qa55_raster_mode"))
+                ?: throw NativePrintException("qa55_receipt_route_blocked", false, "QA55 explicit preset required")
+            try { Qa55ReceiptTransport.prepare(payload, mode) }
+            catch (error: IllegalArgumentException) {
+                throw NativePrintException("thermal_raster_invalid", false, "QA55 raster plan invalid; no bytes sent", error)
+            }
+        } else null
         val transportStartedAt = SystemClock.elapsedRealtime()
         val result = try { when {
             job.printer.connectionType == "NETWORK_ESC_POS" || mode == "lan" -> printLan(job.printer, payload)
             job.printer.connectionType == "LOCAL_BRIDGE" || mode == "usb" -> printUsb(job.printer, payload)
-            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot, fastPilot, groupRows, continuousPilot, tuning, drawerReusePilot, qa54ReceiptPilot)
+            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot, fastPilot, groupRows, continuousPilot, tuning, drawerReusePilot, qa55ReceiptPilot, qaPlan)
             else -> throw NativePrintException(
                 "unsupported_transport",
                 false,
@@ -173,11 +181,11 @@ internal class NativePrintTransport(context: Context) {
         }
         return result.copy(htmlRenderMs = renderMs, payloadBuildMs = buildMs,
             transportMs = (SystemClock.elapsedRealtime() - transportStartedAt).coerceAtLeast(0L),
-            rasterGroupRows = groupRows.takeIf { it > 0 },
-            rasterTuningPreset = qaTiming?.preset ?: tuning?.preset, rasterPacketPauseMs = qaTiming?.packetPauseMs ?: tuning?.packetPauseMs)
+            rasterGroupRows = qaPlan?.groupRows ?: groupRows.takeIf { it > 0 },
+            rasterTuningPreset = qaPlan?.preset ?: tuning?.preset, rasterPacketPauseMs = qaPlan?.packetPauseMs ?: tuning?.packetPauseMs)
     }
 
-    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, tuning: ThermalCompatibility.Pos118RasterTuning?, qa54ReceiptPilot: Boolean, onRenderMeasured: (Long) -> Unit): ByteArray {
+    private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, tuning: ThermalCompatibility.Pos118RasterTuning?, qa55ReceiptPilot: Boolean, onRenderMeasured: (Long) -> Unit): ByteArray {
         val command = job.metadata.optString("command", "").trim().lowercase()
         if (command == "open_cash_drawer" || job.payloadText.trim() == "OPEN_CASH_DRAWER") {
             val pin = job.metadata.optInt("drawer_kick_pin", 0).coerceIn(0, 1)
@@ -202,13 +210,13 @@ internal class NativePrintTransport(context: Context) {
             )
             val centered = paperWidthMm == 80 &&
                 job.printer.connectionType == "BLUETOOTH_BRIDGE" &&
-                (qa54ReceiptPilot || profile.optBoolean("android_centered_raster", false))
+                (qa55ReceiptPilot || profile.optBoolean("android_centered_raster", false))
             val renderStartedAt = SystemClock.elapsedRealtime()
             val raster = htmlRasterizer.render(html, paperWidthMm, centered)
             onRenderMeasured((SystemClock.elapsedRealtime() - renderStartedAt).coerceAtLeast(0L))
             if (compatibility && centered) {
                 return try {
-                    if (qa54ReceiptPilot) Qa51LocalTestPolicy.payload(raster) else ThermalCompatibility.finishRaster(
+                    if (qa55ReceiptPilot) Qa51LocalTestPolicy.payload(raster) else ThermalCompatibility.finishRaster(
                         raster,
                         if (finishingPilot) ThermalCompatibility.separateFinishingSuffix(
                             profile.optBoolean("auto_cut", false),
@@ -483,7 +491,7 @@ internal class NativePrintTransport(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, continuousPilot: Boolean, tuning: ThermalCompatibility.Pos118RasterTuning?, drawerReusePilot: Boolean, qa54ReceiptPilot: Boolean): NativePrintResult {
+    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, continuousPilot: Boolean, tuning: ThermalCompatibility.Pos118RasterTuning?, drawerReusePilot: Boolean, qa55ReceiptPilot: Boolean, qaPlan: Qa55ReceiptTransport.Plan?): NativePrintResult {
         val reuseSocket = continuousPilot || drawerReusePilot
         val uncertainOnWrite = compatibility || drawerReusePilot
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -522,10 +530,10 @@ internal class NativePrintTransport(context: Context) {
             runCatching { adapter.cancelDiscovery() }
         }
 
-        // QA54 only permits a server-scoped receipt to the exact test profile and MAC.
+        // QA55 only permits a server-scoped receipt to the exact test profile and MAC.
         if (Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
-            !Qa51LocalTestPolicy.allowsQueuedBluetoothTarget(printer.id, target.address, qa54ReceiptPilot)) {
-            throw NativePrintException("qa51_sales_route_blocked", false, "QA54 queued Bluetooth target is not permitted")
+            !Qa51LocalTestPolicy.allowsQueuedBluetoothTarget(printer.id, target.address, qa55ReceiptPilot)) {
+            throw NativePrintException("qa51_sales_route_blocked", false, "QA55 queued Bluetooth target is not permitted")
         }
 
         val cacheKey = "${printer.id}:${target.address.uppercase()}"
@@ -547,7 +555,7 @@ internal class NativePrintTransport(context: Context) {
                 val writeStartedAt = SystemClock.elapsedRealtime()
                 fun writePayload(output: java.io.OutputStream) {
                     writeStarted.set(true)
-                    if (qa54ReceiptPilot) Qa51LocalTestPolicy.write(output, payload,
+                    if (qa55ReceiptPilot) Qa55ReceiptTransport.write(output, requireNotNull(qaPlan),
                         onRasterSent = { rasterPhaseMs.set((SystemClock.elapsedRealtime() - writeStartedAt).coerceAtLeast(0L)) })
                     else if (finishingPilot) ThermalCompatibility.writeSeparateFinishingRaster(
                         output, payload, fastPilot, groupRows, tuning,
@@ -563,7 +571,7 @@ internal class NativePrintTransport(context: Context) {
                     }
                 }
                 // Closing the Bluetooth output stream closes the underlying socket.
-                if (reuseSocket || qa54ReceiptPilot) writePayload(socket.outputStream)
+                if (reuseSocket || qa55ReceiptPilot) writePayload(socket.outputStream)
                 else socket.outputStream.use { writePayload(it) }
                 writeMs.set((SystemClock.elapsedRealtime() - writeStartedAt).coerceAtLeast(0L))
             } catch (error: Throwable) {
@@ -593,7 +601,7 @@ internal class NativePrintTransport(context: Context) {
             }
             // Only a completed write can be cached. No retry of a stale/uncertain spool.
             if (lease != null) retained = retainedBluetooth.retain(cacheKey, socket, lease)
-            return NativePrintResult(payload.size, "bluetooth", "android-bt:${target.address}",
+            return NativePrintResult(qaPlan?.payload?.size ?: payload.size, "bluetooth", "android-bt:${target.address}",
                 bluetoothConnectMs = connectMs.get().takeIf { it >= 0 },
                 bluetoothWriteMs = writeMs.get().takeIf { it >= 0 },
                 bluetoothConnectionReused = reused.takeIf { reuseSocket },

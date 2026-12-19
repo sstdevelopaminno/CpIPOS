@@ -12,12 +12,14 @@ class Qa51LocalTestPolicyTest {
             tenant: String? = policy.TENANT, branch: String? = policy.BRANCH, device: String? = policy.DEVICE,
             session: String? = "active", status: String? = "active", role: String? = "owner",
             block: Boolean = false) = policy.allowsSession(agent, code, tenant, branch, device, session, status, role, block)
-        assertTrue(policy.isBuild("1.0.36", 54))
+        assertTrue(policy.isBuild("1.0.36", 55))
         assertFalse(policy.isBuild("1.0.36", 50))
         assertFalse(policy.isBuild("1.0.36", 51))
         assertFalse(policy.isBuild("1.0.36", 53))
         assertFalse(policy.isBuild("1.0.36", 52))
-        assertFalse(policy.isBuild("1.0.37", 54))
+        assertFalse(policy.isBuild("1.0.37", 55))
+        assertFalse(policy.isBuild("1.0.36", 54))
+        assertFalse(policy.isBuild("1.0.36", 56))
         assertTrue(allowed())
         assertTrue(allowed(role = "manager"))
         assertFalse(allowed(agent = null))

@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** One explicitly requested local synthetic print; never calls the production transport or queue. */
 internal class Qa51LocalPrinter(private val context: Context) {
-    fun print(isCurrent: () -> Boolean): String {
+    fun print(mode: Qa55ReceiptTransport.Mode, isCurrent: () -> Boolean): String {
         if (!Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) || !isCurrent())
             return "ยกเลิก: เซสชันทดสอบไม่ถูกต้อง"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -34,6 +34,7 @@ internal class Qa51LocalPrinter(private val context: Context) {
         val renderStart = SystemClock.elapsedRealtime()
         val raster = renderFixture()
         val payload = Qa51LocalTestPolicy.payload(raster)
+        val plan = Qa55ReceiptTransport.prepare(payload, mode)
         val renderMs = SystemClock.elapsedRealtime() - renderStart
         if (!isCurrent()) return "ยกเลิก: เซสชันหรือหน้าจอเปลี่ยน"
         val socket = target.createRfcommSocketToServiceRecord(UUID.fromString("00001101-0000-1000-8000-00805F9B34FB"))
@@ -50,11 +51,12 @@ internal class Qa51LocalPrinter(private val context: Context) {
                     if (!cancelled.get() && isCurrent()) {
                         writeStarted.set(true)
                         val sendStart = SystemClock.elapsedRealtime()
-                        Qa51LocalTestPolicy.write(socket.outputStream, payload)
+                        Qa55ReceiptTransport.write(socket.outputStream, plan)
                         val sendMs = SystemClock.elapsedRealtime() - sendStart
                         result.set("ส่งข้อมูลไป 49:AE แล้ว (ยังไม่ยืนยันผลที่กระดาษ)\n" +
+                            "${mode.label} · ${plan.rows} rows\n" +
                             "สร้างภาพ: ${renderMs} ms · เชื่อมต่อ: ${connectMs} ms\n" +
-                            "ส่งข้อมูล/รอจบ: ${sendMs} ms · ${payload.size} bytes\n" +
+                            "ส่งข้อมูล/รอจบ: ${sendMs} ms · ${plan.payload.size} bytes\n" +
                             "กรุณาตรวจความต่อเนื่องทั้ง 21 บรรทัดและการตัดจริง")
                     } else result.set("ยกเลิกก่อนส่งข้อมูล")
                 } else result.set("ยกเลิกก่อนเชื่อมต่อ")
@@ -64,7 +66,7 @@ internal class Qa51LocalPrinter(private val context: Context) {
                 runCatching { socket.close() }
                 done.countDown()
             }
-        }, "cpipos-qa54-local-test").apply { isDaemon = true }
+        }, "cpipos-qa55-local-test").apply { isDaemon = true }
         worker.start()
         try {
             if (done.await(30, TimeUnit.SECONDS)) return result.get()
