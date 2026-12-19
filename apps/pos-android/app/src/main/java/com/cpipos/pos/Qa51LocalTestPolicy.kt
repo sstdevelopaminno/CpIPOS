@@ -12,7 +12,7 @@ internal object Qa51LocalTestPolicy {
     const val AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"
     const val DEVICE_CODE = "POS-118"
 
-    fun isBuild(version: String, code: Int) = version == "1.0.36" && code == 53
+    fun isBuild(version: String, code: Int) = version == "1.0.36" && code == 54
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
         agent == AGENT && deviceCode == DEVICE_CODE && tenant == TENANT && branch == BRANCH &&
@@ -70,25 +70,17 @@ internal object Qa51LocalTestPolicy {
         ThermalCompatibility.validateRasterBudget(it, true, true, tuning.groupRows, tuning)
     }
 
-    fun write(output: java.io.OutputStream, payload: ByteArray, pause: (Long) -> Unit = { Thread.sleep(it) }) =
-        ThermalCompatibility.writeSeparateFinishingRaster(output, payload, true, tuning.groupRows, tuning, pause = pause)
+    fun write(output: java.io.OutputStream, payload: ByteArray, onRasterSent: (() -> Unit)? = null, pause: (Long) -> Unit = { Thread.sleep(it) }) =
+        ThermalCompatibility.writeSeparateFinishingRaster(output, payload, true, tuning.groupRows, tuning, onRasterSent = onRasterSent, qaLongReceipt = true, pause = pause)
 
     // Fixed native bitmap, no HTML/PDF, pagination, wrapping, order or customer data.
     const val WIDTH = 576
-    const val HEIGHT = 320
+    const val HEIGHT = 834
     const val FIRST_BASELINE = 28
     const val LINE_PITCH = 34
-    val lines = listOf(
-        "QA53 POS-118 · 49:AE",
-        "ไม่ใช่ใบเสร็จรับเงิน",
-        "01 ทดสอบก๋วยเตี๋ยวต้มยำ",
-        "02 ทดสอบก๋วยเตี๋ยวต้มยำ",
-        "03 ทดสอบก๋วยเตี๋ยวต้มยำ",
-        "04 ทดสอบก๋วยเตี๋ยวต้มยำ",
-        "05 ทดสอบก๋วยเตี๋ยวต้มยำ",
-        "06 ทดสอบก๋วยเตี๋ยวต้มยำ",
-        "สิ้นสุด · ตรวจสอบตัดกระดาษ"
-    )
+    val lines = listOf("QA54 POS-118 · 49:AE", "ไม่ใช่ใบเสร็จรับเงิน") +
+        (1..21).map { "%02d".format(java.util.Locale.ROOT, it) + " ทดสอบก๋วยเตี๋ยวต้มยำ" } +
+        listOf("สิ้นสุด · ตรวจสอบตัดกระดาษ")
 
     // Pack all rows losslessly into bounded GS v 0 frames at 80 mm / 576 dots.
     fun rasterFromArgb(pixels: IntArray): ByteArray {
