@@ -16,6 +16,29 @@ alter table public.orders add column channel text,add column subtotal numeric de
 create unique index idx_orders_tenant_branch_request_id on public.orders(tenant_id,branch_id,request_id) where request_id is not null;
 create unique index ux_orders_one_queued_dine_in_table on public.orders(tenant_id,branch_id,table_id)
   where order_type='dine_in'::public.order_type and status='queued'::public.order_status and table_id is not null;
+-- The phase-3 food fixture leaves its synthetic dine-in order queued.
+-- First prove the real partial unique index rejects a second queued bill;
+-- then finish that fixture's lifecycle before the phase-4 writer opens a bill.
+do $
+declare v_constraint text;
+begin
+  begin
+    insert into public.orders(id,tenant_id,branch_id,shift_id,order_type,status,order_no,table_id)
+      select '00000000-0000-0000-0000-000000000052'::uuid,tenant_id,branch_id,shift_id,order_type,status,'SYNTHETIC-DUPLICATE',table_id
+      from public.orders where id='00000000-0000-0000-0000-000000000051';
+    raise exception 'QUEUED_DINE_IN_UNIQUE_GUARD_MISSING';
+  exception when unique_violation then
+    get stacked diagnostics v_constraint=constraint_name;
+    if v_constraint is distinct from 'ux_orders_one_queued_dine_in_table' then raise; end if;
+  end;
+  update public.orders set status='completed'
+    where id='00000000-0000-0000-0000-000000000051'
+      and tenant_id='00000000-0000-0000-0000-000000000001'
+      and branch_id='00000000-0000-0000-0000-000000000011'
+      and table_id='00000000-0000-0000-0000-000000000041'
+      and status='queued';
+  if not found then raise exception 'PHASE3_SYNTHETIC_ORDER_NOT_FOUND'; end if;
+end $;
 alter table public.order_items add column unit_price numeric,add column line_total numeric;
 alter table public.products add column price numeric default 50,add column name text default 'noodles',add column is_active boolean default true,add column category text default 'food';
 alter table public.recipes add column quantity_per_item numeric default 1;
