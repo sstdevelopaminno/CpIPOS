@@ -6,6 +6,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'docs/sql/release/rw-mobile-expired-trial-evidence-draft.sql'
+      - 'docs/sql/tests/rw-mobile-trial-transaction-e2e.sql'
       - 'docs/sql/release/rw-mobile-trial-closed-shift-boundary-draft.sql'
       - 'docs/sql/release/rw-mobile-trial-recovery-integration-draft.sql'
       - 'docs/sql/release/rw-mobile-trial-writer-integration-draft.sql'

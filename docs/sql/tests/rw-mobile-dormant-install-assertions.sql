@@ -133,9 +133,17 @@ begin
  exception when others then if sqlerrm<>'RW_CHECKOUT_NOT_RELEASED' then raise;end if;end;
  raise notice 'RW_TRIAL_RECOVERY_COMPILE_HARD_FENCE_PASS; NO FINANCIAL WRITE';
 end $recovery_test$;
+\ir ../release/rw-mobile-expired-trial-evidence-draft.sql
+do $expiry_acl$ begin
+ if has_function_privilege('anon','app.rw_mobile_expired_trial_payment_evidence_v1(uuid,uuid,uuid,uuid,uuid)','execute')
+ or has_function_privilege('authenticated','app.rw_mobile_expired_trial_payment_evidence_v1(uuid,uuid,uuid,uuid,uuid)','execute')
+ or has_function_privilege('service_role','app.rw_mobile_expired_trial_payment_evidence_v1(uuid,uuid,uuid,uuid,uuid)','execute') then raise exception 'RW_TRIAL_EXPIRY_ACL';end if;
+end $expiry_acl$;
+\ir rw-mobile-trial-transaction-e2e.sql
 rollback;
 do $rollback$ begin
- if to_regprocedure('app.rw_mobile_trial_closed_shift_eligible_v1(uuid,uuid,uuid,uuid,uuid)') is not null
+ if to_regprocedure('app.rw_mobile_expired_trial_payment_evidence_v1(uuid,uuid,uuid,uuid,uuid)') is not null
+ or to_regprocedure('app.rw_mobile_trial_closed_shift_eligible_v1(uuid,uuid,uuid,uuid,uuid)') is not null
  or to_regprocedure('app.rw_mobile_trial_new_sale_eligible_v1(uuid,uuid,uuid,uuid)') is not null
  or to_regclass('app.rw_mobile_shared_release_v1') is not null or to_regclass('app.rw_mobile_close_receipts_v1') is not null
  or to_regprocedure('public.rw_mobile_atomic_close_v1(uuid,uuid,uuid,uuid,bigint)') is not null
