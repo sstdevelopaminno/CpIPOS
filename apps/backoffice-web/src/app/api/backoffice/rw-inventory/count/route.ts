@@ -1,6 +1,7 @@
 import {getInventorySession} from "@/lib/server/rw-inventory-session";
 import {isInventoryBranch} from "@/lib/retail-wholesale/inventory-session-policy";
 import {ok,fail} from "@/lib/http";
+import {validInventoryMovement} from "@/lib/retail-wholesale/inventory-count-safety";
 export const dynamic="force-dynamic";
 const nc=(r:Response)=>{r.headers.set("Cache-Control","private, no-store, max-age=0");return r;};
 const denied=()=>nc(fail("RW_INVENTORY_LOGIN_REQUIRED","Inventory session required.",401));
@@ -30,7 +31,7 @@ export async function POST(req:Request){
    if(["RW_STOCK_REQUEST_CONFLICT","RW_STOCK_PRODUCT_NOT_FOUND","RW_STOCK_MAPPING_REVIEW","RW_STOCK_VALUATION_REVIEW","RW_INSUFFICIENT_STOCK","RW_INVALID_STOCK_ADJUSTMENT"].includes(code))return nc(fail(code,"Count adjustment rejected.",409));
    return unavailable();
   }
-  if(!r.data||r.data.productId!==x.productId||typeof r.data.movementId!=="string"||!Number.isSafeInteger(r.data.quantityAfter)||r.data.quantityAfter<0)return unavailable();
+  if(!validInventoryMovement(r.data,x))return unavailable();
   return nc(ok(r.data));
  }catch{return unavailable();}
 }

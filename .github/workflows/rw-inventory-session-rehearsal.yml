@@ -9,6 +9,7 @@ on:
       - 'supabase/migrations/*_rw_inventory_session_and_stock_v1.sql'
       - 'docs/sql/release/rw-warehouse-staff-*.sql'
       - 'docs/sql/tests/rw-inventory-session-assertions.sql'
+      - 'scripts/test-rw-inventory-concurrency.sh'
       - '.github/workflows/rw-inventory-session-rehearsal.yml'
   workflow_dispatch:
 permissions:
@@ -59,5 +60,6 @@ jobs:
           bundle=(supabase/migrations/*_rw_inventory_session_and_stock_v1.sql)
           test "${#enum[@]}" = 1
           test "${#bundle[@]}" = 1
-          psql -X -v ON_ERROR_STOP=1 -v enum_file="${enum[0]}" -v bundle_file="${bundle[0]}" -f docs/sql/tests/rw-inventory-session-assertions.sql
+          psql -X -v ON_ERROR_STOP=1 -v multi_worker=1 -v enum_file="${enum[0]}" -v bundle_file="${bundle[0]}" -f docs/sql/tests/rw-inventory-session-assertions.sql
           echo RW_690_EXACT_REGISTERED_MIGRATION_REHEARSAL_PASS
+          bash scripts/test-rw-inventory-concurrency.sh
