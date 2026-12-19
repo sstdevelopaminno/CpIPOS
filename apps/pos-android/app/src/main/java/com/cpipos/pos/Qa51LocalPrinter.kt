@@ -64,7 +64,7 @@ internal class Qa51LocalPrinter(private val context: Context) {
                 runCatching { socket.close() }
                 done.countDown()
             }
-        }, "cpipos-qa52-local-test").apply { isDaemon = true }
+        }, "cpipos-qa53-local-test").apply { isDaemon = true }
         worker.start()
         try {
             if (done.await(30, TimeUnit.SECONDS)) return result.get()

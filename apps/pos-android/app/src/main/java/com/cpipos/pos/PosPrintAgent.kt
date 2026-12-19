@@ -137,7 +137,7 @@ class PosPrintAgent(
     fun printQa51LocalTest(isCurrent: () -> Boolean, result: (String) -> Unit) {
         val service = executor
         if (!Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) || service == null) {
-            result("ไม่ใช่ APK ทดสอบ QA52")
+            result("ไม่ใช่ APK ทดสอบ QA53")
             return
         }
         runCatching { service.execute {
@@ -262,7 +262,7 @@ class PosPrintAgent(
         claim = { tickOnce() },
         mayContinue = {
             started.get() && !Thread.currentThread().isInterrupted &&
-                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE in setOf(50, 51, 52) &&
+                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE in setOf(50, 51, 52, 53) &&
                 prefs.getString(PREF_DEVICE_CODE, null) == "POS-118" &&
                 !observedSessionFingerprint.isNullOrBlank() &&
                 readBootstrapSession()?.fingerprint == observedSessionFingerprint
@@ -325,6 +325,12 @@ class PosPrintAgent(
                     "metadata",
                     JSONObject()
                         .put("runtime", "android_native_print_agent")
+                        .put("app_version_code", BuildConfig.VERSION_CODE)
+                        .put("qa53_receipt_ready",
+                            Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
+                            prefs.getString(PREF_AGENT_ID, null) == Qa51LocalTestPolicy.AGENT &&
+                            prefs.getString(PREF_DEVICE_CODE, null) == Qa51LocalTestPolicy.DEVICE_CODE &&
+                            readBootstrapSession()?.fingerprint?.let { it == prefs.getString(PREF_SESSION_FINGERPRINT, null) } == true)
                         .put("device_model", Build.MODEL)
                         .put("claim_poll_policy", "adaptive_1_3_8_15_30s_wake")
                         .put("print_health_state", if (lastError == null) "healthy" else "degraded")
@@ -432,12 +438,41 @@ class PosPrintAgent(
             return false
         }
 
+        var qa53ReceiptAuthorized = false
         if (Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
             Qa51LocalTestPolicy.blocksQueuedPrinter(parsed.printer.id,
                 parsed.printer.metadata.optString("bluetooth_address"), parsed.printer.metadata.optString("bluetooth_mac"))) {
-            reportFailure(agentKey, jobId, attemptId, "qa51_sales_route_blocked",
-                "QA52 test printer cannot receive queued jobs", false, JSONObject().put("runtime", "android_native"))
-            return false
+            val pm = parsed.printer.metadata
+            val jm = parsed.metadata
+            val sessionCurrent = readBootstrapSession()?.fingerprint?.let {
+                it == prefs.getString(PREF_SESSION_FINGERPRINT, null)
+            } == true
+            qa53ReceiptAuthorized = Qa51LocalTestPolicy.allowsLiveReceipt(
+                Qa51LocalTestPolicy.LiveReceiptScope(
+                    agent = prefs.getString(PREF_AGENT_ID, null), claimedBy = row.optString("claimed_by_agent_id"),
+                    deviceCode = deviceCode, tenant = row.optString("tenant_id"), branch = row.optString("branch_id"),
+                    jobProfile = row.optString("printer_id"), printerProfile = parsed.printer.id,
+                    address = pm.optString("bluetooth_address"), alias = pm.optString("bluetooth_mac"),
+                    mode = pm.optString("transport_mode"), connection = parsed.printer.connectionType,
+                    width = parsed.printer.paperWidthMm, documentWidth = NativePrintTransport.resolveHtmlPaperWidth(
+                        jm.optInt("paper_width_mm", -1), jm.optInt("html_paper_width_mm", -1), parsed.printer.paperWidthMm),
+                    enabled = parsed.printer.enabled, qaOnly = pm.optBoolean("qa_only", false),
+                    liveEnabled = pm.optBoolean("qa53_live_receipt_enabled", false), autoCut = pm.optBoolean("auto_cut", false),
+                    profileDevice = pm.optString("agent_device_code"), sessionCurrent = sessionCurrent,
+                    role = row.optString("printer_role"), htmlPresent = jm.optString("payload_html").isNotBlank(),
+                    routingPurpose = jm.optString("routing_purpose"), routedDevice = jm.optString("routing_printer_device_id"),
+                    routedCode = jm.optString("routing_runtime_device_code"), source = jm.optString("request_source"),
+                    testPrint = jm.optBoolean("test_print", false),
+                    orderPresent = !row.isNull("order_id") && row.optString("order_id").isNotBlank(),
+                    drawer = jm.optString("command").trim().equals("open_cash_drawer", true) ||
+                        parsed.payloadText.trim() == "OPEN_CASH_DRAWER"
+                )
+            )
+            if (!qa53ReceiptAuthorized) {
+                reportFailure(agentKey, jobId, attemptId, "qa53_receipt_route_blocked",
+                    "QA53 receipt scope or activation is not permitted", false, JSONObject().put("runtime", "android_native"))
+                return false
+            }
         }
 
         val speedPilot = transport.isPos118SpeedPilot(parsed.printer, deviceCode)
@@ -465,7 +500,7 @@ class PosPrintAgent(
 
         val printStartedAt = SystemClock.elapsedRealtime()
         try {
-            val result = transport.print(parsed, deviceCode)
+            val result = transport.print(parsed, deviceCode, qa53ReceiptAuthorized)
             val nativePrintMs = (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L)
             lastPrintDurationMs = nativePrintMs
 
@@ -498,6 +533,7 @@ class PosPrintAgent(
                     .put("raster_tuning_preset", result.rasterTuningPreset)
                     .put("raster_packet_pause_ms", result.rasterPacketPauseMs)
                     .put("raster_phase_ms", result.rasterPhaseMs)
+                    .put("qa53_live_receipt_pilot", true.takeIf { qa53ReceiptAuthorized })
                     .put("bytes_sent", result.bytesSent)
                     .put("dedupe_replay", false)
             )
@@ -652,7 +688,8 @@ class PosPrintAgent(
                 ipAddress = printer.optString("ip_address", "").trim().takeIf { it.isNotEmpty() },
                 port = if (printer.has("port") && !printer.isNull("port")) printer.optInt("port", 9100) else null,
                 metadata = profileMetadata,
-                paperWidthMm = printer.optInt("paper_width_mm", profileMetadata.optInt("paper_width_mm", 58))
+                paperWidthMm = printer.optInt("paper_width_mm", profileMetadata.optInt("paper_width_mm", 58)),
+                enabled = printer.optBoolean("enabled", false)
             )
         )
     }

@@ -12,7 +12,7 @@ internal object Qa51LocalTestPolicy {
     const val AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"
     const val DEVICE_CODE = "POS-118"
 
-    fun isBuild(version: String, code: Int) = version == "1.0.36" && code == 52
+    fun isBuild(version: String, code: Int) = version == "1.0.36" && code == 53
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
         agent == AGENT && deviceCode == DEVICE_CODE && tenant == TENANT && branch == BRANCH &&
@@ -23,9 +23,43 @@ internal object Qa51LocalTestPolicy {
     fun blocksQueuedPrinter(profile: String, address: String?, alias: String?) =
         profile == TEST_PROFILE || isTestMac(address) || isTestMac(alias)
 
-    fun allowsQueuedBluetoothTarget(profile: String, address: String) =
-        !isTestMac(address) && profile != TEST_PROFILE &&
-            (profile != MAIN_PROFILE || address.equals(MAIN_MAC, ignoreCase = true))
+    const val TEST_DEVICE = "b9833c1f-9c4d-4563-9f55-bd8122e4831a"
+
+    data class LiveReceiptScope(
+        val agent: String?, val claimedBy: String?, val deviceCode: String?,
+        val tenant: String?, val branch: String?, val jobProfile: String?, val printerProfile: String?,
+        val address: String?, val alias: String?, val mode: String?, val connection: String?,
+        val width: Int, val documentWidth: Int, val enabled: Boolean, val qaOnly: Boolean,
+        val liveEnabled: Boolean, val autoCut: Boolean, val profileDevice: String?,
+        val sessionCurrent: Boolean, val role: String?, val htmlPresent: Boolean,
+        val routingPurpose: String?, val routedDevice: String?, val routedCode: String?,
+        val source: String?, val testPrint: Boolean, val orderPresent: Boolean, val drawer: Boolean
+    )
+
+    // Server-authenticated claim + exact assigned profile and terminal. Only canonical receipt
+    // and receipt-history reprint; never kitchen, reports, drawer, arbitrary profile or aliases.
+    fun allowsLiveReceipt(s: LiveReceiptScope): Boolean {
+        val explicitTest = s.testPrint && !s.orderPresent
+        val routedReceipt = !s.testPrint && s.orderPresent &&
+            s.routedDevice == TEST_DEVICE && s.routedCode == DEVICE_CODE &&
+            ((s.routingPurpose == "receipt" && s.source == "pos_payment") ||
+                (s.routingPurpose == "reprint" && s.source == "receipt_history_reprint"))
+        return s.agent == AGENT && s.claimedBy == AGENT && s.deviceCode == DEVICE_CODE &&
+            s.tenant == TENANT && s.branch == BRANCH && s.jobProfile == TEST_PROFILE &&
+            s.printerProfile == TEST_PROFILE && isTestMac(s.address) &&
+            (s.alias.isNullOrBlank() || isTestMac(s.alias)) &&
+            s.mode == "bluetooth" && s.connection == "BLUETOOTH_BRIDGE" &&
+            s.width == 80 && s.documentWidth == 80 && s.enabled && s.qaOnly &&
+            s.liveEnabled && s.autoCut && s.profileDevice == DEVICE_CODE && s.sessionCurrent &&
+            s.role == "receipt" && s.htmlPresent && !s.drawer && (explicitTest || routedReceipt)
+    }
+
+    fun allowsQueuedBluetoothTarget(profile: String, address: String, liveReceiptAuthorized: Boolean = false) =
+        if (profile == TEST_PROFILE || isTestMac(address)) {
+            liveReceiptAuthorized && profile == TEST_PROFILE && isTestMac(address)
+        } else {
+            profile != MAIN_PROFILE || address.equals(MAIN_MAC, ignoreCase = true)
+        }
 
     private val tuning = ThermalCompatibility.Pos118RasterTuning.GROUP192_8
 
@@ -45,7 +79,7 @@ internal object Qa51LocalTestPolicy {
     const val FIRST_BASELINE = 28
     const val LINE_PITCH = 34
     val lines = listOf(
-        "QA52 POS-118 · 49:AE",
+        "QA53 POS-118 · 49:AE",
         "ไม่ใช่ใบเสร็จรับเงิน",
         "01 ทดสอบก๋วยเตี๋ยวต้มยำ",
         "02 ทดสอบก๋วยเตี๋ยวต้มยำ",
