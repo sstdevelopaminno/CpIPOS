@@ -134,7 +134,7 @@ class PosPrintAgent(
             .onFailure { result(false) }
     }
 
-    fun printQa51LocalTest(isCurrent: () -> Boolean, mode: Qa55ReceiptTransport.Mode, result: (String) -> Unit) {
+    internal fun printQa51LocalTest(isCurrent: () -> Boolean, mode: Qa55ReceiptTransport.Mode, result: (String) -> Unit) {
         val service = executor
         if (!Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) || service == null) {
             result("ไม่ใช่ APK ทดสอบ QA55")
