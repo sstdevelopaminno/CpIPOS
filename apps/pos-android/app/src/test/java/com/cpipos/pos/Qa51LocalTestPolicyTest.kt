@@ -44,7 +44,7 @@ class Qa51LocalTestPolicyTest {
     }
 
     @Test fun liveReceiptRouteRequiresExactServerScopeAndExplicitActivation() {
-        val valid = policy.LiveReceiptScope(
+        val valid = Qa51LocalTestPolicy.LiveReceiptScope(
             policy.AGENT, policy.AGENT, policy.DEVICE_CODE, policy.TENANT, policy.BRANCH,
             policy.TEST_PROFILE, policy.TEST_PROFILE, policy.TEST_MAC, "", "bluetooth", "BLUETOOTH_BRIDGE",
             80, 80, true, true, true, true, policy.DEVICE_CODE, true, "receipt", true,
