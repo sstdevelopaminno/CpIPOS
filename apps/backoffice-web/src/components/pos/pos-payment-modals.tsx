@@ -6,6 +6,7 @@ import { RwCheckoutPrintProgress, useRwDocumentResults, useRwPrintDeadline } fro
 import { rwNoticeProgress, rwReceiptProgress, type RwReceiptAttempt, type RwNoticeAttempt } from "@/lib/printing/rw-checkout-print-progress";
 import type { ReactNode, RefObject } from "react";
 import { parsePosItemNotes } from "@/lib/pos-item-notes";
+import type { CheckoutCreatingPreview } from "./pos118-checkout-pending-preview";
 
 type QuickMode = "home" | "dine_in" | "delivery";
 
@@ -49,10 +50,7 @@ type ReceiptSession = CheckoutReviewOrder & {
   change_amount: number;
 };
 
-type TakeawayCreatingPreview = {
-  items: CartItem[];
-  total_amount: number;
-};
+type TakeawayCreatingPreview = CheckoutCreatingPreview<CartItem>;
 
 type SlipExtractPayload = {
   payer_name: string | null;
@@ -374,7 +372,7 @@ export function PosPaymentModals({
   return (
     <>
       {takeawayCreatingPreview ? (
-        <div className="posui-payment-modal-backdrop" role="dialog" aria-modal="true" aria-label={text.creatingOrderTitle}>
+        <div className="posui-payment-modal-backdrop" role="dialog" aria-modal="true" aria-busy={takeawayCreatingPreview.provisional ? true : undefined} aria-label={text.creatingOrderTitle}>
           <section className="posui-payment-modal posui-payment-modal--review posui-payment-modal--creating">
             <header className="posui-payment-modal__header">
               <h3>{text.creatingOrderTitle}</h3>
@@ -382,7 +380,16 @@ export function PosPaymentModals({
             <p className="posui-payment-modal__hint">{text.creatingOrderHint}</p>
             <div className="posui-payment-receipt-card">
               <div className="posui-payment-modal__items">
-                {takeawayCreatingPreview.items.map((item) => (
+                {takeawayCreatingPreview.provisional ? takeawayCreatingPreview.items.map((item, index) => (
+                  <div key={`creating-pending-${item.product_id}-${index}`} className="posui-payment-modal__item-row">
+                    <div className="posui-payment-modal__item-main">
+                      <strong className="posui-payment-modal__item-name">{item.name}</strong>
+                      <small className="posui-payment-modal__item-meta">
+                        {text.reviewQtyHeader ?? "Qty"}: {formatQuantity(item.quantity)}
+                      </small>
+                    </div>
+                  </div>
+                )) : takeawayCreatingPreview.items.map((item) => (
                   <div key={`creating-${item.product_id}`} className="posui-payment-modal__item-row">
                     <div className="posui-payment-modal__item-main">
                       <strong className="posui-payment-modal__item-name">{item.name}</strong>
@@ -394,10 +401,10 @@ export function PosPaymentModals({
                   </div>
                 ))}
               </div>
-              <div className="posui-payment-modal__total">
+              {!takeawayCreatingPreview.provisional ? <div className="posui-payment-modal__total">
                 <span>{text.reviewGrandTotalLabel}</span>
                 <strong>{formatMoney(takeawayCreatingPreview.total_amount)}</strong>
-              </div>
+              </div> : null}
             </div>
             <div className="posui-payment-modal__creating-progress" aria-hidden="true" />
           </section>
