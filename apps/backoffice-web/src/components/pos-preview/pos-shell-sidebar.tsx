@@ -257,9 +257,9 @@ export function PosShellSidebar({ lang, settingsLabel, placement }: Props) {
             className="pos-shell-sidebar__logo-mark"
           />
         </div>
-        {isCustom&&customBrand&&(!collapsed||isHorizontal)?<div className="mt-1 flex items-center gap-2 rounded-lg bg-white/5 px-2 py-1">
+        {isCustom&&customBrand&&(!collapsed||isHorizontal)?<div className="pos-shell-sidebar__custom-brand mt-1 flex items-center gap-2 rounded-lg bg-white/5 px-2 py-1">
           {customBrand.logo_url?<img src={customBrand.logo_url} alt="โลโก้ร้าน" className="h-9 w-9 shrink-0 rounded bg-white object-contain"/>:null}
-          <div className="min-w-0"><strong className="block truncate text-xs">{customBrand.system_name}</strong>
+          <div className="pos-shell-sidebar__custom-brand-copy min-w-0"><strong className="block truncate text-xs">{customBrand.system_name}</strong>
             <span className="block text-[10px] text-slate-300">Powered by CpiPOS</span></div>
         </div>:null}
       </div>

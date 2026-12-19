@@ -1101,7 +1101,7 @@ const headerTools = (
       ) : null}
 
       {modeFilter === "ingredients" ? (
-        <div className="max-h-[45vh] overflow-auto rounded-xl border border-slate-200">
+        <div data-stock-table-scroll="ingredients" role="region" aria-label={th?"ตารางวัตถุดิบ (เลื่อนซ้ายขวาได้)":"Scrollable ingredient table"} tabIndex={0} className="w-full min-w-0 max-w-full max-h-[45vh] overflow-auto overscroll-x-contain rounded-xl border border-slate-200">
           <table className="min-w-[820px] w-full border-collapse">
             <thead className="sticky top-0 z-10 bg-slate-50">
               <tr className="bg-slate-50">
@@ -1132,7 +1132,7 @@ const headerTools = (
           </table>
         </div>
       ) : (
-        <div className={retailWholesale?"max-h-[calc(100dvh-230px)] min-h-32 overflow-auto border border-slate-200":"max-h-[45vh] overflow-auto rounded-xl border border-slate-200"}>
+        <div data-stock-table-scroll="products" role={retailWholesale?undefined:"region"} aria-label={retailWholesale?undefined:th?"ตารางสินค้า (เลื่อนซ้ายขวาได้)":"Scrollable product table"} tabIndex={retailWholesale?undefined:0} className={retailWholesale?"max-h-[calc(100dvh-230px)] min-h-32 overflow-auto border border-slate-200":"w-full min-w-0 max-w-full max-h-[45vh] overflow-auto overscroll-x-contain rounded-xl border border-slate-200"}>
           <table data-rw-stock-table={retailWholesale?"1":undefined} className="min-w-[1080px] w-full border-collapse">
             <thead className="sticky top-0 z-10 bg-slate-50">
               <tr className="bg-slate-50">
@@ -1147,7 +1147,7 @@ const headerTools = (
                 <th className="border-b border-slate-200 px-3 py-2 text-right text-xs font-bold text-amber-700">{th ? "ราคาพิเศษ" : "Special Price"}</th>
                 <th className="border-b border-slate-200 px-3 py-2 text-right text-xs font-bold text-slate-500">{retailWholesale?(th?"ราคาขายส่ง":"Wholesale price"):(th ? "ราคาเดลิเวอรี่" : "Delivery Price")}</th>
                 <th className="border-b border-slate-200 px-3 py-2 text-left text-xs font-bold text-slate-500">{th ? "สถานะ" : "Status"}</th>
-                <th className="border-b border-slate-200 px-3 py-2 text-left text-xs font-bold text-slate-500">{th ? "จัดการ" : "Actions"}</th>
+                <th className={retailWholesale?"border-b border-slate-200 px-3 py-2 text-left text-xs font-bold text-slate-500":"sticky right-0 z-20 min-w-[132px] border-b border-l border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-bold text-slate-500 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"}>{th ? "จัดการ" : "Actions"}</th>
               </tr>
             </thead>
             <tbody>
@@ -1167,7 +1167,7 @@ const headerTools = (
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-orange-600">{retailWholesale?(item.rw_wholesale_price==null?"—":formatMoney(item.rw_wholesale_price)):formatMoney(item.delivery_price_preview ?? item.price)}</td>
                   <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = retailWholesale&&item.stock_on_hand_units==null&&item.is_active?{label:th?"รอตรวจสอบ":"Unverified",className:"border-slate-300 bg-slate-100 text-slate-700"}:getSellableStockStatus(item.stock_on_hand_units, item.is_active, th); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
                   <td className="sticky right-0 z-10 min-w-[132px] border-b border-l border-slate-100 bg-white px-3 py-3 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"><div className="flex flex-nowrap items-center gap-1.5">
-                    {retailWholesale?<RwProductPopup referenceCostEnabled={rwReferenceCostEnabled&&!rwDataIncomplete} th={th} branchId={branchId} categories={categoryList} unitOptions={rwUnitOptions} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
+                    {retailWholesale?<RwProductPopup stockAdjustmentEnabled={canManageCatalog&&rwBranchStockEnabled&&!rwDataIncomplete&&!rwAtomicUat} referenceCostEnabled={rwReferenceCostEnabled&&!rwDataIncomplete} th={th} branchId={branchId} categories={categoryList} unitOptions={rwUnitOptions} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
                     {!retailWholesale||rwAtomicUat?<StockRowActionIcons th={th} busy={busyProductId === item.id} onDelete={() => openDeactivateProductPopup(item)} onStock={() => openStockPopup(item)} disabled={!canManageCatalog}/>:canManageCatalog?<RwCatalogArchive th={th} branchId={branchId} items={[item]} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?"ลบสินค้า":"Delete"}/>:null}
                   </div></td>
                 </tr>
@@ -1179,7 +1179,7 @@ const headerTools = (
 
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
         <span className="text-xs font-semibold text-slate-600">{th ? `${rangeStart} - ${rangeEnd} / ${totalItems} รายการ` : `${rangeStart} - ${rangeEnd} / ${totalItems} items`}</span>
-        <div className="flex items-center gap-2">
+        <div className={retailWholesale?"flex items-center gap-2":"flex min-w-0 flex-wrap items-center gap-2"}>
           <button type="button" onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))} disabled={currentPage <= 1} className="inline-flex min-h-8 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">{th ? "ก่อนหน้า" : "Previous"}</button>
           <strong className="min-w-20 text-center text-xs font-bold text-slate-600">{th ? `หน้า ${currentPage} / ${totalPages}` : `Page ${currentPage} / ${totalPages}`}</strong>
           <button type="button" onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))} disabled={currentPage >= totalPages} className="inline-flex min-h-8 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">{th ? "ถัดไป" : "Next"}</button>

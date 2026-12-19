@@ -32,6 +32,8 @@ import { extractApiErrorCode, isConflictErrorCode, isConnectivityIssueMessage, l
 import { dequeuePendingItem, enqueuePendingItem, markPendingItemFailed } from "@/components/pos/features/pending-queue";
 import { PosTableBrowser } from "@/components/pos/pos-table-browser";
 import { PosCartDrawer } from "@/components/pos-ui/pos-cart-drawer";
+import { Pos118IngredientOrder } from "@/components/pos/pos118-ingredient-order";
+import { buildPos118ProvisionalCheckoutPreview, type CheckoutCreatingPreview } from "@/components/pos/pos118-checkout-pending-preview";
 import { PosCartPanel } from "@/components/pos-ui/pos-cart-panel";
 import { PosCategoryNav } from "@/components/pos-ui/pos-category-nav";
 import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
@@ -59,6 +61,8 @@ import { beginPosActionTrace, clearPosTraceEvents, endPosActionTrace, readPosTra
 import { naturalCompareTableCode } from "@/lib/table-management";
 import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-snapshot";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
+import { isPos118PrintScope } from "@/lib/printing/pos118-checkout-print-status";
+import { hasPos118NativePrintBridge, Pos118CheckoutPrintProgress, usePos118CheckoutPrint } from "./pos118-checkout-print-progress";
 import type { RwReceiptAttempt, RwNoticeAttempt } from "@/lib/printing/rw-checkout-print-progress";
 import { isCashBillConflict, canRecoverCashBill } from "./features/cash-payment-recovery";
 import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
@@ -435,10 +439,7 @@ type InetPaymentIntentState = {
   status: "pending" | "paid" | "failed" | "expired" | "cancelled";
 };
 
-type TakeawayCreatingPreview = {
-  items: CartItem[];
-  total_amount: number;
-};
+type TakeawayCreatingPreview = CheckoutCreatingPreview<CartItem>;
 
 type BranchMonitor = {
   level: "ok" | "warn" | "critical";
@@ -2268,6 +2269,7 @@ export function PosSalesModule({
   }, [cart.length]);
   const [modifierDraft, setModifierDraft] = useState<ModifierDraft | null>(null);
   const [modifierIngredients, setModifierIngredients] = useState<RecipeIngredientChoice[]>([]);
+  const [modifierIngredientsLoadedFor, setModifierIngredientsLoadedFor] = useState<string | null>(null);
   const [modifierIngredientsLoading, setModifierIngredientsLoading] = useState(false);
   const [modifierIngredientsError, setModifierIngredientsError] = useState("");
   const [memberPickerOpen, setMemberPickerOpen] = useState(false);
@@ -2405,6 +2407,9 @@ export function PosSalesModule({
   const [dineInKitchenSendingNotice, setDineInKitchenSendingNotice] = useState<{ tableCode: string; itemCount: number } | null>(null);
   const [seenTableQrActivity, setSeenTableQrActivity] = useState<Record<string, string>>(() => readStoredJson<Record<string, string>>(TABLE_QR_ACTIVITY_SEEN_KEY) ?? {});
   const [devicePolicy, setDevicePolicy] = useState<PosSalesDevicePolicy | null>(null);
+  const pos118CheckoutPrintEnabled = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code }) && hasPos118NativePrintBridge();
+  const pos118ReceiptPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "receipt");
+  const pos118NoticePrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "notice");
   const [transferSlipFile, setTransferSlipFile] = useState<File | null>(null);
   const [transferSlipPreviewUrl, setTransferSlipPreviewUrl] = useState<string | null>(null);
   const [transferSlipParsed, setTransferSlipParsed] = useState<SlipExtractPayload | null>(null);
@@ -2421,6 +2426,7 @@ export function PosSalesModule({
   const [cashReceivedInput, setCashReceivedInput] = useState("");
   const [cashReplaceOnNextKey, setCashReplaceOnNextKey] = useState(false);
   const [cashSubmitting, setCashSubmitting] = useState(false);
+  const pos118CashConfirmInFlight = useRef(false);
   const [cashError, setCashError] = useState<string | null>(null);
   const [cashDrawerOpening, setCashDrawerOpening] = useState(false);
   const [cashDrawerCoolingDown, setCashDrawerCoolingDown] = useState(false);
@@ -3381,6 +3387,7 @@ export function PosSalesModule({
     return changedSelectedTable;
   }
   function returnToDineInTableBrowserAfterPayment() {
+    if (pos118CheckoutPrintEnabled) setCartDrawerOpen(false);
     invalidateTableUiContext();
     const lastSelectedTableId = selectedTableRef.current?.id ?? null;
     setDineInSessionBillNo(null);
@@ -3426,6 +3433,7 @@ export function PosSalesModule({
 
   function clearClosedBillUiState(options: { clearReceipt?: boolean; tableId?: string | null; resetDelivery?: boolean } = {}) {
     const tableId = options.tableId ?? selectedTableRef.current?.id ?? null;
+    if (pos118CheckoutPrintEnabled) setCartDrawerOpen(false);
     setActiveOrder(null);
     setLastCommittedCartSignature(null);
     setCart([]);
@@ -4208,12 +4216,14 @@ export function PosSalesModule({
   useEffect(() => {
     if (!modifierDraft?.product.id || !modifierDraft.product.has_recipe_deduction) {
       setModifierIngredients([]);
+      setModifierIngredientsLoadedFor(null);
       setModifierIngredientsError("");
       setModifierIngredientsLoading(false);
       return;
     }
     let cancelled = false;
     setModifierIngredientsLoading(true);
+    setModifierIngredientsLoadedFor(null);
     setModifierIngredientsError("");
     fetch(`/api/pos/recipe-products?product_ids=${encodeURIComponent(modifierDraft.product.id)}`, { cache: "no-store" })
       .then(async (response) => {
@@ -4225,6 +4235,7 @@ export function PosSalesModule({
         }
         if (!cancelled) {
           setModifierIngredients(body?.data?.ingredients_by_product?.[modifierDraft.product.id] ?? []);
+          setModifierIngredientsLoadedFor(modifierDraft.product.id);
         }
       })
       .catch((error) => {
@@ -5243,6 +5254,9 @@ export function PosSalesModule({
   const receiptStoreLogoPath = normalizeReceiptLogoPath(activeReceiptStoreProfile?.logo_url);
   const receiptLogoPath = receiptStoreLogoPath ?? receiptFallbackLogoPath;
   const showTableBrowser = isTableSalesMode(quickMode) && tableBrowserOpen;
+  useEffect(() => {
+    if (pos118CheckoutPrintEnabled && showTableBrowser) setCartDrawerOpen(false);
+  }, [pos118CheckoutPrintEnabled, showTableBrowser]);
   const showDeliverySetup = quickMode === "delivery" && !deliveryCatalogOpen;
   const isDeliveryMode = quickMode === "delivery" || orderType === "delivery_manual";
   const deliveryDraftTouched =
@@ -7212,8 +7226,20 @@ export function PosSalesModule({
     }
     setSubmitting(true);
     pushSubmitMessage(text.submitting);
+    let provisionalPreview: ReturnType<typeof buildPos118ProvisionalCheckoutPreview> = null;
     let payload: PendingSubmit | null = null;
     try {
+      // PR #779 phase-1 UI-only extraction: reuse the already deployed exact
+      // POS-118 tenant/branch/device/native-bridge gate. Never change checkout.
+      provisionalPreview = buildPos118ProvisionalCheckoutPreview({
+        enabled: pos118CheckoutPrintEnabled && !deviceSalesBlocked && !opticalRetailActive && startupRetailKind === null,
+        online: isOnline,
+        quickMode,
+        orderType,
+        hasBlockingOverlay: hasBlockingPaymentOverlay,
+        items: cart
+      });
+      if (provisionalPreview) setTakeawayCreatingPreview(provisionalPreview);
       const latestTaxSettings = await refreshTaxSettings();
     const effectiveTaxBreakdown = latestTaxSettings
       ? calculateClientTaxBreakdown(taxBaseTotal, latestTaxSettings)
@@ -7281,7 +7307,7 @@ export function PosSalesModule({
       payload.payload.grand_total = effectiveTotal;
       payload.payload.tax_lines = effectiveTaxBreakdown.lines;
 
-      if (orderType === "takeaway") {
+      if (orderType === "takeaway" && !provisionalPreview) {
         setTakeawayCreatingPreview({
         items: cartSnapshot,
         total_amount: effectiveTotal
@@ -7389,6 +7415,7 @@ export function PosSalesModule({
         pushSubmitMessage(`${text.submitFailed}: ${message}`);
       }
     } finally {
+      if (provisionalPreview) setTakeawayCreatingPreview(null);
       setSubmitting(false);
       checkoutRequestLockRef.current = false;
     }
@@ -8278,8 +8305,11 @@ export function PosSalesModule({
       );
     }
   }
-  async function confirmCashPayment() {
-    if (!cashReviewOrder || cashSubmitting || receiptSaving) {
+  async function confirmCashPayment(renderedCashInput?: string) {
+    if (!cashReviewOrder || cashSubmitting) return;
+    if (pos118CheckoutPrintEnabled && pos118CashConfirmInFlight.current) return;
+    if (receiptSaving) {
+      if (pos118CheckoutPrintEnabled) setCashError(localSaleLabel("กำลังบันทึกการชำระเงิน กรุณารอสักครู่", "Payment is still saving. Please wait."));
       return;
     }
     if (!isOnline) {
@@ -8287,7 +8317,9 @@ export function PosSalesModule({
       return;
     }
 
-    const received = Number(sanitizeCashInput(cashReceivedInput));
+    // Use the input shown on the tapped modal for this scoped device. Never infer
+    // received funds from the due amount or bypass the existing validation.
+    const received = Number(sanitizeCashInput(pos118CheckoutPrintEnabled && renderedCashInput !== undefined ? renderedCashInput : cashReceivedInput));
     const hasReceivedAmount = Number.isFinite(received) && received > 0;
     const hasEnoughAmount = hasReceivedAmount && received + 0.009 >= cashReviewOrder.total_amount;
     if (!hasReceivedAmount || !hasEnoughAmount) {
@@ -8308,6 +8340,7 @@ export function PosSalesModule({
     receiptModalOpenedAtRef.current = Date.now();
     setRwReceiptAttempt(retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:cashReviewOrder.order_no,startedAt:receiptModalOpenedAtRef.current}:null);
     receiptErrorRef.current = null;
+    if (pos118CheckoutPrintEnabled) pos118CashConfirmInFlight.current = true;
     setCashSubmitting(true);
     setCashReviewOrder(null);
     setReceiptSession(nextReceiptSession);
@@ -8391,6 +8424,7 @@ export function PosSalesModule({
       const printWarning = windowsManualReceipt ? null : (body.data?.print_warning ?? (printQueued ? null : "receipt_print_not_queued"));
       console.info("[pos-payment] payment_saved", { order_id: cashReviewOrder.order_id, order_no: cashReviewOrder.order_no, payment_method: "cash", print_deferred: body.data?.print_jobs_deferred === true, print_jobs_queued: body.data?.print_jobs_queued ?? 0 });
       setReceiptSaved(true);
+      if (pos118CheckoutPrintEnabled) pos118ReceiptPrint.begin(cashReviewOrder.order_id, cashReviewOrder.order_no);
       setReceiptAutoPrinted(windowsManualReceipt ? false : printQueued);
       receiptErrorRef.current = printWarning;
       setReceiptError(printWarning);
@@ -8422,6 +8456,7 @@ export function PosSalesModule({
         setCashReplaceOnNextKey(true);
       }
     } finally {
+      pos118CashConfirmInFlight.current = false;
       setCashSubmitting(false);
       setReceiptSaving(false);
     }
@@ -8470,6 +8505,11 @@ export function PosSalesModule({
 
   async function printTransferPaymentNotice() {
     if (!transferReviewOrder || paymentNoticeSubmitting || transferSubmitting || paymentNoticeRequestInFlightRef.current) return;
+    if (pos118CheckoutPrintEnabled && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id) {
+      const status = pos118NoticePrint.current.status;
+      if (status === "waiting" || status === "pending" || status === "printing") return;
+      if ((status === "failed" || status === "unknown") && !window.confirm("ยังไม่ยืนยันผลการพิมพ์ กรุณาตรวจเครื่องก่อนสั่งพิมพ์ซ้ำ")) return;
+    }
     paymentNoticeRequestInFlightRef.current=true;
     const noticeAttempt=retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:transferReviewOrder.order_no,startedAt:Date.now(),jobIds:[] as string[]}:null;
     setRwNoticeAttempt(noticeAttempt);
@@ -8523,6 +8563,7 @@ export function PosSalesModule({
       if (!response.ok || body.error) throw new Error(body.error?.message ?? "payment_notice_print_failed");
       if (Number(body.data?.print_jobs_queued ?? 0) <= 0) throw new Error("payment_notice_printer_not_configured");
       if(noticeAttempt)setRwNoticeAttempt({...noticeAttempt,jobIds:Array.isArray(body.data?.job_ids)?body.data!.job_ids.filter(id=>typeof id==="string"&&id.length>0):[]});
+      if (pos118CheckoutPrintEnabled) pos118NoticePrint.begin(transferReviewOrder.order_id, transferReviewOrder.order_no, Array.isArray(body.data?.job_ids) ? body.data.job_ids : []);
       // Windows Web POS uses its own local print bridge; native Android wake
       // alone does not trigger the Windows agent after an explicit notice.
       if (hasLocalWindowsPrintBridge()) {
@@ -8607,6 +8648,7 @@ export function PosSalesModule({
       setRwReceiptAttempt(retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:paidTransferOrder.order_no,startedAt:receiptModalOpenedAtRef.current}:null);
       receiptErrorRef.current = null;
       await submitTransferPayment(pendingPaymentEntry, true);
+      if (pos118CheckoutPrintEnabled) pos118ReceiptPrint.begin(paidTransferOrder.order_id, paidTransferOrder.order_no);
       runPostPaymentSideEffects({
         ...paidTransferOrder,
         payment_method: "bank_transfer",
@@ -9664,6 +9706,7 @@ export function PosSalesModule({
     if (showTableBrowser || showDeliverySetup) return null;
     return (
       <PosCategoryNav
+        salesScope={posScope}
         items={categories.map((category) => ({ id: category, label: category }))}
         activeId={activeCategory}
         onSelect={setActiveCategory}
@@ -9880,7 +9923,7 @@ export function PosSalesModule({
           </button>
         }
         cartDrawer={
-          <PosCartDrawer open={cartDrawerOpen} title={text.cartDrawerTitle} closeLabel={text.close} onClose={() => setCartDrawerOpen(false)}>
+          <PosCartDrawer open={cartDrawerOpen && !(pos118CheckoutPrintEnabled && showTableBrowser)} title={text.cartDrawerTitle} closeLabel={text.close} onClose={() => setCartDrawerOpen(false)}>
             <PosCartPanel title={text.cart} itemCount={cart.length} onClear={clearCart} clearLabel={text.clear} itemsLabel={text.items}>
               {renderCartContent()}
             </PosCartPanel>
@@ -10482,7 +10525,8 @@ export function PosSalesModule({
           rwCheckoutPrint={retailWholesale&&windowsPrintRuntimeDetected}
           rwReceiptAttempt={rwReceiptAttempt}
           rwNoticeAttempt={rwNoticeAttempt}
-          cashSubmitting={cashSubmitting}
+          cashSubmitting={cashSubmitting || (pos118CheckoutPrintEnabled && receiptSaving)}
+          pos118ExactCash={pos118CheckoutPrintEnabled}
           transferSubmitting={transferSubmitting}
           transferSlipChecking={transferSlipChecking}
           transferSlipFile={transferSlipFile}
@@ -10550,7 +10594,7 @@ export function PosSalesModule({
           onTransferReferenceChange={setTransferReference}
           onConfirmTransfer={confirmTransferPayment}
           onPrintPaymentNotice={printTransferPaymentNotice}
-          paymentNoticeSubmitting={paymentNoticeSubmitting}
+          paymentNoticeSubmitting={paymentNoticeSubmitting || Boolean(pos118CheckoutPrintEnabled && transferReviewOrder && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id && ["waiting", "pending", "printing"].includes(pos118NoticePrint.current.status))}
           paymentNoticeError={paymentNoticeError}
           onCloseReceipt={closeReceiptPopup}
           onOpenOfficeReceipt={() => {
@@ -10567,6 +10611,15 @@ export function PosSalesModule({
             }
           }}
       />
+
+      {/* Keep observing the previous job, but never let its high-z-index
+          portal intercept the next customer's checkout controls. */}
+      {!cartDrawerOpen && !reviewOrder && !cashReviewOrder && !transferReviewOrder && (
+        pos118ReceiptPrint.visible && (!pos118NoticePrint.visible || pos118ReceiptPrint.visible.attempt.startedAt >= pos118NoticePrint.visible.attempt.startedAt)
+          ? <Pos118CheckoutPrintProgress document="receipt" current={pos118ReceiptPrint.visible} onDismiss={pos118ReceiptPrint.dismiss} />
+          : pos118NoticePrint.visible
+            ? <Pos118CheckoutPrintProgress document="notice" current={pos118NoticePrint.visible} onDismiss={pos118NoticePrint.dismiss} />
+            : null)}
 
       {ingredientAdjustDialog ? (
         <div
@@ -10999,11 +11052,12 @@ export function PosSalesModule({
                 <span>{localSaleLabel("วัตถุดิบที่ผูกไว้", "Linked Ingredients")}</span>
                 {modifierIngredientsLoading ? <small>{localSaleLabel("กำลังโหลดวัตถุดิบ...", "Loading ingredients...")}</small> : null}
                 {modifierIngredientsError ? <small className="text-red-600">{modifierIngredientsError}</small> : null}
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {modifierIngredients.length === 0 && !modifierIngredientsLoading ? (
+                <Pos118IngredientOrder key={modifierDraft.product.id} enabled={pos118CheckoutPrintEnabled && modifierIngredientsLoadedFor === modifierDraft.product.id && !modifierIngredientsLoading && !modifierIngredientsError} ingredients={pos118CheckoutPrintEnabled && modifierIngredientsLoadedFor !== modifierDraft.product.id ? [] : modifierIngredients} lang={lang}>
+                  {(orderedIngredients) => <div className="mt-2 flex flex-wrap gap-2">
+                  {orderedIngredients.length === 0 && !modifierIngredientsLoading ? (
                     <small>{localSaleLabel("ยังไม่มีรายการวัตถุดิบให้เลือก", "No linked ingredients available.")}</small>
                   ) : null}
-                  {modifierIngredients.map((ingredient) => {
+                  {orderedIngredients.map((ingredient) => {
                     const selected = isIngredientSelectedInNotes(modifierDraft.notes, ingredient.name);
                     return (
                       <button
@@ -11034,7 +11088,8 @@ export function PosSalesModule({
                       </button>
                     );
                   })}
-                </div>
+                </div>}
+                </Pos118IngredientOrder>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">

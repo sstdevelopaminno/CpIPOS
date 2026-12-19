@@ -17,6 +17,20 @@ describe("CUSTOM sales entry entitlements", () => {
     expect(allowed("starter", { general_sale: true }, "core_pos_sales")).toBe(false);
     expect(allowed("custom", { recycling: false, general_sale: false }, "core_pos_sales")).toBe(false);
   });
+  it("grants only the cashier baseline for an explicitly approved CUSTOM restaurant profile", () => {
+    const modes = { takeaway: true, dine_in: true };
+    for (const code of ["core_pos_sales", "pos.sales.access", "pos_sales"]) {
+      expect(allowed("custom", modes, code)).toBe(true);
+      for (const pkg of ["starter", "growth", "business"]) expect(allowed(pkg, modes, code)).toBe(false);
+      for (const invalid of [{ takeaway: true }, { dine_in: true }, { takeaway: "true", dine_in: true },
+        { ...modes, delivery: true }, { ...modes, buffet_table: true }, { ...modes, retail_wholesale: true }]) {
+        expect(allowed("custom", invalid, code)).toBe(false);
+      }
+    }
+    for (const code of ["barcode_scanner_mode", "stock_management", "user_management", "delivery_ordering", "cpipos_ai"]) {
+      expect(allowed("custom", modes, code)).toBe(false);
+    }
+  });
   it("adds stock dependency only to Recycling, never other CUSTOM modes", () => {
     expect(allowed("custom", { recycling: true }, "stock_management")).toBe(true);
     expect(allowed("custom", { general_sale: true }, "stock_management")).toBe(false);

@@ -6,6 +6,7 @@ import { RwCheckoutPrintProgress, useRwDocumentResults, useRwPrintDeadline } fro
 import { rwNoticeProgress, rwReceiptProgress, type RwReceiptAttempt, type RwNoticeAttempt } from "@/lib/printing/rw-checkout-print-progress";
 import type { ReactNode, RefObject } from "react";
 import { parsePosItemNotes } from "@/lib/pos-item-notes";
+import type { CheckoutCreatingPreview } from "./pos118-checkout-pending-preview";
 
 type QuickMode = "home" | "dine_in" | "delivery";
 
@@ -49,10 +50,7 @@ type ReceiptSession = CheckoutReviewOrder & {
   change_amount: number;
 };
 
-type TakeawayCreatingPreview = {
-  items: CartItem[];
-  total_amount: number;
-};
+type TakeawayCreatingPreview = CheckoutCreatingPreview<CartItem>;
 
 type SlipExtractPayload = {
   payer_name: string | null;
@@ -143,6 +141,7 @@ type Props = {
   rwReceiptAttempt?:RwReceiptAttempt|null;
   rwNoticeAttempt?:RwNoticeAttempt|null;
   cashSubmitting: boolean;
+  pos118ExactCash?: boolean;
   transferSubmitting: boolean;
   transferSlipChecking: boolean;
   transferSlipFile: File | null;
@@ -192,7 +191,7 @@ type Props = {
   onOpenCash: (order: CheckoutReviewOrder) => void;
   onOpenTransfer: (order: CheckoutReviewOrder) => void;
   onCloseCash: () => void;
-  onConfirmCash: () => Promise<void> | void;
+  onConfirmCash: (renderedCashInput?: string) => Promise<void> | void;
   onApplyQuickCashAmount: (amount: number) => void;
   onAppendCashKeypadValue: (value: string) => void;
   onClearCashInput: () => void;
@@ -237,6 +236,7 @@ export function PosPaymentModals({
   rwReceiptAttempt=null,
   rwNoticeAttempt=null,
   cashSubmitting,
+  pos118ExactCash = false,
   transferSubmitting,
   transferError,
   transferPaymentMode,
@@ -372,7 +372,7 @@ export function PosPaymentModals({
   return (
     <>
       {takeawayCreatingPreview ? (
-        <div className="posui-payment-modal-backdrop" role="dialog" aria-modal="true" aria-label={text.creatingOrderTitle}>
+        <div className="posui-payment-modal-backdrop" role="dialog" aria-modal="true" aria-busy={takeawayCreatingPreview.provisional ? true : undefined} aria-label={text.creatingOrderTitle}>
           <section className="posui-payment-modal posui-payment-modal--review posui-payment-modal--creating">
             <header className="posui-payment-modal__header">
               <h3>{text.creatingOrderTitle}</h3>
@@ -380,7 +380,16 @@ export function PosPaymentModals({
             <p className="posui-payment-modal__hint">{text.creatingOrderHint}</p>
             <div className="posui-payment-receipt-card">
               <div className="posui-payment-modal__items">
-                {takeawayCreatingPreview.items.map((item) => (
+                {takeawayCreatingPreview.provisional ? takeawayCreatingPreview.items.map((item, index) => (
+                  <div key={`creating-pending-${item.product_id}-${index}`} className="posui-payment-modal__item-row">
+                    <div className="posui-payment-modal__item-main">
+                      <strong className="posui-payment-modal__item-name">{item.name}</strong>
+                      <small className="posui-payment-modal__item-meta">
+                        {text.reviewQtyHeader ?? "Qty"}: {formatQuantity(item.quantity)}
+                      </small>
+                    </div>
+                  </div>
+                )) : takeawayCreatingPreview.items.map((item) => (
                   <div key={`creating-${item.product_id}`} className="posui-payment-modal__item-row">
                     <div className="posui-payment-modal__item-main">
                       <strong className="posui-payment-modal__item-name">{item.name}</strong>
@@ -392,10 +401,10 @@ export function PosPaymentModals({
                   </div>
                 ))}
               </div>
-              <div className="posui-payment-modal__total">
+              {!takeawayCreatingPreview.provisional ? <div className="posui-payment-modal__total">
                 <span>{text.reviewGrandTotalLabel}</span>
                 <strong>{formatMoney(takeawayCreatingPreview.total_amount)}</strong>
-              </div>
+              </div> : null}
             </div>
             <div className="posui-payment-modal__creating-progress" aria-hidden="true" />
           </section>
@@ -467,7 +476,7 @@ export function PosPaymentModals({
 
       {cashReviewOrder ? (
         <div className="posui-payment-modal-backdrop" role="dialog" aria-modal="true" aria-label={text.cashReceiveTitle}>
-          <section className="posui-payment-modal posui-payment-modal--cash" onClick={(event) => event.stopPropagation()}>
+          <section className="posui-payment-modal posui-payment-modal--cash" data-pos118-cash={pos118ExactCash ? "true" : undefined} onClick={(event) => event.stopPropagation()}>
             <header className="posui-payment-modal__header">
               <h3>{text.cashReceiveTitle}</h3>
               <button type="button" className="posui-btn" onClick={onCloseCash} disabled={cashSubmitting}>
@@ -490,6 +499,11 @@ export function PosPaymentModals({
                 <div className="posui-cash-quick">
                   <span>{text.cashQuickBlocksLabel}</span>
                   <div className="posui-cash-quick__grid">
+                    {pos118ExactCash && cashReviewOrder.total_amount > 0 ? (
+                      <button type="button" className="posui-btn posui-cash-quick__btn" data-pos118-exact-cash="true" aria-pressed={cashReceivedInput.trim() !== "" && Math.abs(cashDiff) < 0.009} onClick={() => onApplyQuickCashAmount(cashReviewOrder.total_amount)} disabled={cashSubmitting}>
+                        {lang === "th" ? "รับเงินพอดี" : "Exact cash"}
+                      </button>
+                    ) : null}
                     {cashQuickAmounts.map((amount) => (
                       <button key={amount} type="button" className="posui-btn posui-cash-quick__btn" onClick={() => onApplyQuickCashAmount(amount)} disabled={cashSubmitting}>
                         {formatMoney(amount)}
@@ -529,10 +543,10 @@ export function PosPaymentModals({
               <button
                 type="button"
                 className={`posui-btn posui-btn--primary posui-btn--cash-confirm ${cashConfirmNeedsAttention ? "posui-btn--cash-confirm-warn" : ""}`}
-                onClick={() => void onConfirmCash()}
+                onClick={() => void onConfirmCash(pos118ExactCash ? cashReceivedInput : undefined)}
                 disabled={cashSubmitting}
               >
-                {cashSubmitting ? text.submitting : text.cashConfirm}
+                {cashSubmitting ? text.submitting : pos118ExactCash && cashReviewOrder.total_amount > 0 && Math.abs(cashDiff) < 0.009 && cashReceivedInput.trim() !== "" ? (lang === "th" ? "ยืนยันเงินสดพอดี" : "Confirm exact cash") : text.cashConfirm}
               </button>
             </div>
           </section>

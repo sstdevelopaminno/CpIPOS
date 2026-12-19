@@ -1,3 +1,4 @@
+import { isHuaTableBranch } from "@/components/tables/floor-table-label";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { fail, ok } from "@/lib/http";
@@ -297,7 +298,14 @@ export async function GET() {
       }
     });
 
-    const response = ok(payload);
+    // The POS payload previously omitted branch_id even though the query is branch-scoped.
+    // Supply it only for the Hua presentation override, including cached and legacy payloads.
+    const response = ok(isHuaTableBranch(auth.branchId) ? {
+      ...payload,
+      zones: payload.zones.map((item) => ({ ...item, branch_id: auth.branchId! })),
+      tables: payload.tables.map((item) => ({ ...item, branch_id: auth.branchId! })),
+      objects: payload.objects.map((item) => ({ ...item, branch_id: auth.branchId! }))
+    } : payload);
     response.headers.set("x-pos-tables-cache", cacheSource);
     return withTiming(response);
   } catch (error) {

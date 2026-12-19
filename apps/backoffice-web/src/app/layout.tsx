@@ -12,6 +12,7 @@ import "./legacy-webview-colors.css";
 import "./pos-buffet-ui-polish.css";
 import "./fg0003-qr-review-feedback.css";
 import "./pos-webview-touch-recovery.css";
+import "./hua-sales-floor.css";
 
 export const metadata: Metadata = {
   title: "CpIPOS",

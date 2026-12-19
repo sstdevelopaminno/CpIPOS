@@ -179,11 +179,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
-      "blob": "d5871c7d5e243aa56f61686118e4a29c62b6fd13"
+      "blob": "11e4d8bf70c5658e7d1870fdc5f024765f0ed5c5"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "b44440f2f78b4e98adac07857aa58a3937b35960"
+      "blob": "fbec2810754e2d85e68e0453ce37d7663a8293e0"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -471,7 +471,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
-      "blob": "c051c2a763d3e08e400625246378c4fd63757bcc"
+      "blob": "c52aeb0e8d2a12b70d7dc02c25b7b7223a53c0e0"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/rw-checkout-print-progress.ts",
@@ -600,6 +600,50 @@
     {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/WarmHtmlReceiptPrinter.cs",
       "blob": "960ba3b469f8a9ba182ce3bfe689186687d5d0ba"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/(backoffice)/backoffice/settings/printers/session-setup/page.tsx",
+      "blob": "b4b2bcbe2c294d40abe3fa4d6aa1e8cc2e2422e0"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/android-pos/print-agent/session-bootstrap/route.ts",
+      "blob": "dca78b3a3eb9882d7c9fbdb4fdc4acb4c8f5b437"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/backoffice/printers/devices/session-setup/route.ts",
+      "blob": "a7ce7eefa2fdce8612eca88f5f2c9defce130517"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/backoffice/printer-connection-manager-session-setup.tsx",
+      "blob": "335e2e63375ed334ee99373db839a96e1789ec95"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/server/android-print-setup-pilot.ts",
+      "blob": "ad7bd00a0dff0141e931b0a62de2f535c4a32fb0"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/server/android-print-setup-registry.ts",
+      "blob": "3ad421e7eb754fa5026f6b123b11e1f7f1f523cf"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/native-printer-test-wake.ts",
+      "blob": "3822d160e1e3c809991774c7dedda112c37eb8ac"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-checkout-print-status.ts",
+      "blob": "bb1ee652b1226dfa4ebcb41999f6d7817989a90b"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts",
+      "blob": "ff3d6e1e168df157cffd7d219d62a8df45396dce"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx",
+      "blob": "be04dcf8b7df06b317780c26b10748fb4a2315cc"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/hua-pos118-shift-open-scope.ts",
+      "blob": "20e1dc7a278a3e6322306f88657a8baa8551e7d0"
     }
   ]
 }

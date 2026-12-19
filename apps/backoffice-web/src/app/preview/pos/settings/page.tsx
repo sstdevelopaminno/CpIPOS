@@ -2,6 +2,7 @@ import {isAuthorizedRecyclingTenant} from "@/lib/server/recycling-pos-service";
 import { assertPosMenuPageAllowed, getTenantPosMenuOverrides, isTenantCustomPosPackage } from "@/lib/server/pos-menu-policy-service";
 import { PrintersModule } from "@/components/backoffice/printers-module";
 import { PosSettingsWorkspace } from "@/components/pos-preview/pos-settings-workspace";
+import { HuaOrientationSettings } from "@/components/pos-preview/hua-pos-orientation";
 import { PosPersonalSettings } from "@/components/pos-preview/pos-personal-settings";
 import { loadRestaurantQrKitchenFlagsForScope } from "@/lib/services/restaurant-qr-kitchen-profile-service";
 import { getCurrentLanguage } from "@/lib/i18n";
@@ -33,6 +34,7 @@ export default async function PosLanguageSettingsPage() {
     return (
       <div className="h-full min-h-0 flex-1 overflow-y-auto bg-slate-50 p-3 md:p-5">
         <div className="mx-auto grid w-full max-w-5xl gap-4">
+          {sessionRole === "staff" && isCustom && isCustomPosMenuVisible("settings.placement", menuPolicy, true) ? <HuaOrientationSettings th={lang === "th"} /> : null}
           <PosPersonalSettings
             initialLanguage={lang}
             role={sessionRole}

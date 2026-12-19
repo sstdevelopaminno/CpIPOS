@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useHuaOrientation } from "./hua-pos-orientation";
 import type { ReactNode } from "react";
 import { BrowserPrintAgent } from "@/components/printing/browser-print-agent";
 import { PosShellSidebar } from "@/components/pos-preview/pos-shell-sidebar";
@@ -38,6 +39,9 @@ export function PosShellFrame({
   sessionRole?: string | null;
 }) {
   const [placement, setPlacement] = useState<MainMenuPlacement>(managedPlacement ?? initialPlacement);
+  const { portraitActive } = useHuaOrientation();
+  // Preserve an IT-managed position; otherwise use a scrollable top bar on narrow portrait.
+  const effectivePlacement = portraitActive ? managedPlacement ?? "top" : placement;
 
   useEffect(() => {
     const normalizedRole = String(sessionRole ?? "").trim().toLowerCase();
@@ -110,27 +114,17 @@ export function PosShellFrame({
     };
   }, [initialPlacement, managedPlacement]);
 
-  const sidebar = <PosShellSidebar lang={lang} settingsLabel={settingsLabel} placement={placement} />;
+  const sidebar = <PosShellSidebar key="sidebar" lang={lang} settingsLabel={settingsLabel} placement={effectivePlacement} />;
   const content = (
-    <section className={`pos-app-content-area pos-app-content-area--${placement} flex min-h-0 min-w-0 flex-1 overflow-hidden`}>
+    <section key="content" className={`pos-app-content-area pos-app-content-area--${effectivePlacement} flex min-h-0 min-w-0 flex-1 overflow-hidden`}>
       {children}
     </section>
   );
 
   return (
-    <div className={`pos-app-frame pos-app-frame--${placement} flex h-full min-h-0 w-full overflow-hidden`} data-menu-placement={placement}>
+    <div className={`pos-app-frame pos-app-frame--${effectivePlacement} flex h-full min-h-0 w-full overflow-hidden`} data-menu-placement={effectivePlacement}>
       <BrowserPrintAgent />
-      {placement === "bottom" ? (
-        <>
-          {content}
-          {sidebar}
-        </>
-      ) : (
-        <>
-          {sidebar}
-          {content}
-        </>
-      )}
+      {effectivePlacement === "bottom" ? [content, sidebar] : [sidebar, content]}
     </div>
   );
 }

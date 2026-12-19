@@ -3,6 +3,7 @@
 import { memo, type PointerEvent as ReactPointerEvent, useEffect, useRef } from "react";
 import type { DiningTableItem } from "@/components/tables/types";
 import type { Language } from "@/lib/i18n";
+import { getFloorTableLabel } from "@/components/tables/floor-table-label";
 import { TableStatusBadge } from "@/components/tables/table-status-badge";
 
 type Props = {
@@ -18,6 +19,7 @@ type Props = {
 };
 
 function DraggableTableNodeComponent({ table, zoom, selected, editable = false, onSelect, onPrefetch, onMove, onResize, lang = "en" }: Props) {
+  const label = getFloorTableLabel(table, lang);
   const draggingRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
   const resizingRef = useRef<{ startX: number; startY: number; width: number; height: number } | null>(null);
   const dragRafRef = useRef<number | null>(null);
@@ -144,7 +146,8 @@ function DraggableTableNodeComponent({ table, zoom, selected, editable = false, 
         width: `${table.width}px`,
         height: `${table.height}px`,
         borderRadius: table.shape === "circle" ? "999px" : table.shape === "square" ? "8px" : "10px",
-        transform: `rotate(${table.rotation}deg)`
+        transform: `rotate(${table.rotation}deg)`,
+        ...(label.nameOnly ? { padding: 3, gap: 2 } : {})
       }}
       onClick={() => onSelect?.(table)}
       onPointerDown={startDrag}
@@ -153,11 +156,11 @@ function DraggableTableNodeComponent({ table, zoom, selected, editable = false, 
       onPointerCancel={endDrag}
       onPointerEnter={() => onPrefetch?.(table)}
     >
-      <strong>{table.table_code}</strong>
+      <strong style={label.nameOnly ? { fontSize: label.primary.length > 4 ? 17 : 22, fontWeight: 800, lineHeight: 1.05, maxWidth: "100%", overflowWrap: "anywhere", textAlign: "center" } : undefined}>{label.primary}</strong>
       {table.qr_activity?.latest_event_id ? (
         <span className="floor-node__qr-dot" aria-label={lang === "th" ? "มีรายการล่าสุดจาก QR" : "New QR activity"} />
       ) : null}
-      <small>{table.table_name ?? "-"}</small>
+      {label.secondary !== null ? <small>{label.secondary}</small> : null}
       <TableStatusBadge status={table.status} lang={lang} />
       {editable ? (
         <span

@@ -4,6 +4,17 @@ import { isCustomPosMenuVisible } from "@/lib/pos-menu-policy";
 
 const POS_CASHIER_CODES = new Set(["core_pos_sales", "pos.sales.access", "pos_sales"]);
 
+/** Authorize only the explicit restaurant CUSTOM cashier profile. Keep shared
+ * sales-mode normalization and the print-critical mode engine unchanged. */
+export function isCustomRestaurantCashierModeEnabled(rawSalesModes: unknown): boolean {
+  const raw = rawSalesModes && typeof rawSalesModes === "object" && !Array.isArray(rawSalesModes)
+    ? rawSalesModes as Record<string, unknown> : {};
+  const modes = normalizeCustomPosSalesModes(raw);
+  return modes.takeaway && modes.dine_in &&
+    !modes.buffet_table && !modes.delivery && !modes.general_sale &&
+    !modes.optical_retail && !modes.recycling && raw.retail_wholesale !== true;
+}
+
 /**
  * An explicit sales-mode assignment on a current CUSTOM contract is the IT
  * authorization for the cashier's core feature. Merely choosing the CUSTOM
@@ -18,7 +29,7 @@ export function hasCustomSalesModeFeatureGrant(
   if (String(packageCode ?? "").toLowerCase() !== "custom") return false;
   const modes = normalizeCustomPosSalesModes(rawModes);
   const cashierModeSelected = modes.general_sale || modes.optical_retail || modes.recycling || isRetailWholesaleProfile(packageCode, rawModes);
-  if (POS_CASHIER_CODES.has(featureCode)) return cashierModeSelected;
+  if (POS_CASHIER_CODES.has(featureCode)) return cashierModeSelected || isCustomRestaurantCashierModeEnabled(rawModes);
   // The standalone Recycler workspace requires the stock catalogue as a
   // first-class module. Its explicit IT mode grant supplies that dependency.
   if (featureCode === "stock_management") return modes.recycling;

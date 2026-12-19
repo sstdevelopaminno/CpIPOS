@@ -16,6 +16,7 @@ import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
 import { nextOpticalMidnightUtc } from "@/lib/pos-optical-daily-shift";
 import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
 import { renderRwShiftSlip } from "@/lib/printing/rw-thermal-layout";
+import { isHuaPos118ShiftOpenScope, isHuaPos118ShiftOpenRoute } from "./hua-pos118-shift-open-scope";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
 import { getCurrentLanguage, type Language } from "@/lib/i18n";
@@ -836,19 +837,26 @@ export async function queueRoutedShiftReport(args: {
   rwOperator?: string | null;
   rwCloseSummary?: ReturnType<typeof calculateShiftSalesSummary> & {cutoffAt:string};
   mainAuto?: boolean;
+  huaOpenPilot?: boolean;
   completedOrderIds?: string[];
 }) {
+  if (args.huaOpenPilot && (!args.opening || !args.autoFirst || !args.mainAuto ||
+    !isHuaPos118ShiftOpenScope(args.auth, args.session, args.runtimeDeviceCode) ||
+    args.idempotencyKey !== `shift-report:${args.shiftId}:auto-first-open-v1`)) {
+    throw new Error("hua_shift_open_scope_mismatch");
+  }
   let rwThermal=await rwThermalPrintEnabled(args.auth);
   const reportHtml = args.reportHtml?.trim() || null;
   if (reportHtml && reportHtml.length > 250_000) throw new Error("shift_report_html_too_large");
   const [language,supabase] = await Promise.all([getCurrentLanguage(),Promise.resolve(getSupabaseServiceClient())]);
-  const { data: shift, error: shiftError } = await supabase
+  const shiftQuery = supabase
     .from("shifts")
     .select("id,status,opening_cash,expected_cash,actual_cash,opened_at,closed_at,metadata,opened_by,closed_by")
     .eq("tenant_id", args.auth.tenantId!)
     .eq("branch_id", args.auth.branchId!)
-    .eq("id", args.shiftId)
-    .maybeSingle();
+    .eq("id", args.shiftId);
+  const scopedShiftQuery = args.huaOpenPilot ? shiftQuery.eq("device_code", args.runtimeDeviceCode!) : shiftQuery;
+  const { data: shift, error: shiftError } = await scopedShiftQuery.maybeSingle();
   if (shiftError) throw new Error(shiftError.message);
   if (!shift) throw new Error("shift_not_found");
   const recyclingMeta=(shift.metadata??{}) as Record<string,unknown>;
@@ -856,7 +864,7 @@ export async function queueRoutedShiftReport(args: {
   if(isRecyclingDaily)rwThermal=false;
   const mainThermal=args.mainAuto===true && !isRecyclingDaily && recyclingMeta.business_shift_mode!=="optical_daily";
   const thermalShift=rwThermal||mainThermal;
-  const windowsCore=!rwThermal&&!isRecyclingDaily&&recyclingMeta.business_shift_mode!=="optical_daily"&&args.session?await loadCoreWindowsPrintScope(args.session):null;
+  const windowsCore=!args.huaOpenPilot&&!rwThermal&&!isRecyclingDaily&&recyclingMeta.business_shift_mode!=="optical_daily"&&args.session?await loadCoreWindowsPrintScope(args.session):null;
   if(args.opening&&!thermalShift)throw new Error("rw_shift_print_not_enabled");
   if(args.opening){if(shift.status!=="open")throw new Error("shift_not_open");}
   else {if (shift.status !== "closed") throw new Error("shift_not_closed");}
@@ -963,6 +971,10 @@ export async function queueRoutedShiftReport(args: {
     routes=bound.length?bound:selectCoreWindowsShiftRoute(await resolvePrinterRoutes({auth:args.auth,purpose:"receipt",runtimeDeviceCode:windowsCore.deviceCode,legacyRole:"receipt"}),windowsCore);
     if(!routes.length)throw new Error("windows_core_shift_route_unassigned");
   }
+  if (args.huaOpenPilot) {
+    routes = routes.filter(isHuaPos118ShiftOpenRoute);
+    if (routes.length !== 1) return [];
+  }
   if (routes.length === 0) return [];
 
   const jobs = [];
@@ -1045,6 +1057,7 @@ export async function queueRwShiftTransition(args:{auth:AuthContext;session?:Pos
  try{
   const rwEnabled=await rwThermalPrintEnabled(args.auth);
   let mainAuto=false;
+  let huaOpenPilot=false;
   if(!rwEnabled&&args.allowMain&&args.auth.tenantId){
     const db=getSupabaseServiceClient();
     const {data:contracts,error}=await db.from("tenant_subscription_contracts").select("package_id,ended_at").eq("tenant_id",args.auth.tenantId).in("status",["active","trial"]).order("created_at",{ascending:false}).limit(4);
@@ -1053,12 +1066,15 @@ export async function queueRwShiftTransition(args:{auth:AuthContext;session?:Pos
     if(active.length===1){
       const {data:pkg,error:pkgError}=await db.from("subscription_packages").select("code").eq("id",active[0].package_id).maybeSingle();
       if(pkgError)throw new Error("shift_print_package_unavailable");
-      mainAuto=Boolean(pkg?.code&&String(pkg.code).toLowerCase()!=="custom");
+      const packageCode=String(pkg?.code??"").toLowerCase();
+      mainAuto=Boolean(packageCode&&packageCode!=="custom");
+      huaOpenPilot=packageCode==="custom" && args.kind==="open" &&
+        isHuaPos118ShiftOpenScope(args.auth,args.session,args.runtimeDeviceCode);
     }
   }
-  if(!rwEnabled&&!mainAuto)return "not_enabled";
+  if(!rwEnabled&&!mainAuto&&!huaOpenPilot)return "not_enabled";
   if(!args.runtimeDeviceCode)return "not_configured";
-  const jobs=await queueRoutedShiftReport({auth:args.auth,session:args.session,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,rwCloseSummary:args.closeSummary,completedOrderIds:args.completedOrderIds,mainAuto,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
+  const jobs=await queueRoutedShiftReport({auth:args.auth,session:args.session,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,rwCloseSummary:args.closeSummary,completedOrderIds:args.completedOrderIds,mainAuto:mainAuto||huaOpenPilot,huaOpenPilot,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
   return jobs.length?"queued":"not_configured";
  }catch(error){
   if(error instanceof Error&&/duplicate key|unique constraint/i.test(error.message))return "queued";

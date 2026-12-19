@@ -1,6 +1,8 @@
 "use client";
 
-import { memo, useCallback, useEffect, useRef } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { getFloorTableLabel, isHuaTableBranch } from "@/components/tables/floor-table-label";
+import type { FloorViewport } from "@/components/tables/floor-view-fit";
 import { FloorPlanCanvas } from "@/components/tables/floor-plan-canvas";
 import { FloorPlanToolbar } from "@/components/tables/floor-plan-toolbar";
 import { getTableStatusLabel } from "@/components/tables/table-i18n";
@@ -75,6 +77,12 @@ function PosTableBrowserInner({
   onTablePrefetch,
   onSelectTable
 }: Props) {
+  const huaSales = [...visibleTables, ...visibleFloorObjects, ...tableZones].some((item) => isHuaTableBranch(item.branch_id));
+  const [fitRequest, setFitRequest] = useState(0);
+  const fitViewport = useCallback((viewport: FloorViewport) => {
+    setTableZoom(() => viewport.zoom);
+    setTablePan(viewport.pan);
+  }, [setTableZoom, setTablePan]);
   const warmedTableIdsRef = useRef<Set<string>>(new Set());
   const prefetchRef = useRef(onTablePrefetch);
   const selectRef = useRef(onSelectTable);
@@ -146,7 +154,7 @@ function PosTableBrowserInner({
   );
 
   return (
-    <section className="posui-table-browser" aria-label={text.tableSelectTitle}>
+    <section className={`posui-table-browser${huaSales ? " is-hua-sales" : ""}${huaSales && tableViewMode === "floor" ? " is-hua-floor" : ""}`} aria-label={text.tableSelectTitle}>
       {tableViewMode === "list" ? (
         <>
           {!hideControls ? (
@@ -212,7 +220,7 @@ function PosTableBrowserInner({
                     {hasQrActivity ? (
                       <span className="posui-table-chip__qr-dot" aria-label={lang === "th" ? "มีรายการล่าสุดจาก QR" : "New QR activity"} />
                     ) : null}
-                    <strong>{table.table_code}</strong>
+                    <strong>{getFloorTableLabel(table, lang).primary}</strong>
                     <span>{getTableStatusLabel(lang, table.status)}</span>
                     {buffetLabel ? <em className="posui-table-chip__qr-badge">{buffetLabel}</em> : null}
                     {qrStatusLabel ? <em className="posui-table-chip__qr-badge">{qrStatusLabel}</em> : null}
@@ -260,13 +268,20 @@ function PosTableBrowserInner({
               onZoomIn={() => setTableZoom((value) => Math.min(2.4, value + 0.1))}
               onZoomOut={() => setTableZoom((value) => Math.max(0.4, value - 0.1))}
               onResetViewport={() => {
-                setTableZoom(() => 1);
-                setTablePan({ x: 0, y: 0 });
+                if (huaSales) {
+                  setFitRequest((value) => value + 1);
+                } else {
+                  setTableZoom(() => 1);
+                  setTablePan({ x: 0, y: 0 });
+                }
               }}
             />
             <FloorPlanCanvas
               tables={visibleTables}
               objects={visibleFloorObjects}
+              compactSales={huaSales}
+              fitRequest={fitRequest}
+              onFitViewport={fitViewport}
               zones={tableZones}
               lang={lang}
               selectedTableId={selectedTableId}
