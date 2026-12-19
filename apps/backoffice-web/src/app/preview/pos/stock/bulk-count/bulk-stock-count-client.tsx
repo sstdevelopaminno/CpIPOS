@@ -2,7 +2,7 @@
 import {useRef,useState} from "react";
 
 type Plan = {total:number;committed:number;eligible:number;delta:number;pendingValue:number;expires:number;
-  rows:{id:string;proof:string}[];blocked:{id:string;sku:string|null;name:string;blocked:"cost"|"mapping"|"quantity";quantity:number|null;cost:number|null}[]};
+  openingPending:number;openingCommitted:number;openingCost:number|null;rows:{id:string;proof:string;kind:"count_adjustment"|"opening_balance"}[];blocked:{id:string;sku:string|null;name:string;blocked:"cost"|"mapping"|"quantity";quantity:number|null;cost:number|null}[]};
 type Batch = {completed:string[];stopped:string|null};
 const endpoint="/api/backoffice/rw-bulk-stock-count";
 const batchSize=8;
@@ -25,7 +25,7 @@ export function BulkStockCountClient(){
   async function preview(){
     if(locked.current)return;locked.current=true;setBusy(true);setConfirmed(false);setMessage("");setPlan(null);
     try{const next=await call<Plan>();setPlan(next);setCompleted(next.committed);}
-    catch(e){setMessage(e instanceof Error&&e.message==="RW_BULK_CATALOG_CHANGED"?"รายการสินค้าเปลี่ยนจากขอบเขตที่อนุมัติ กรุณาให้ผู้ดูแลตรวจสอบใหม่":"ยังตรวจสอบข้อมูลไม่ได้ กรุณาลองตรวจสอบอีกครั้ง");}
+    catch(e){setMessage(e instanceof Error&&["RW_BULK_CATALOG_CHANGED","RW_BULK_OPENING_CHANGED"].includes(e.message)?"รายการสินค้าเปลี่ยนจากขอบเขตที่อนุมัติ กรุณาให้ผู้ดูแลตรวจสอบใหม่":"ยังตรวจสอบข้อมูลไม่ได้ กรุณาลองตรวจสอบอีกครั้ง");}
     finally{locked.current=false;setBusy(false);}
   }
   async function apply(){
@@ -46,7 +46,7 @@ export function BulkStockCountClient(){
     finally{setPlan(null);locked.current=false;setBusy(false);setRunning(false);}
   }
   return <section className="space-y-4 rounded-xl border bg-white p-4 text-slate-900">
-    <p className="text-sm text-slate-600">เพิ่ม 100 หน่วยจากยอดจริงของแต่ละสินค้าในขอบเขตที่อนุมัติ ใช้ต้นทุนเฉลี่ยเดิม ไม่รวมสินค้าที่ลบหรือปิดใช้งาน หากยังมีต้นทุนไม่ครบ ระบบจะไม่เริ่มบันทึก</p>
+    <p className="text-sm text-slate-600">เพิ่ม 100 หน่วยจากยอดจริงของแต่ละสินค้าในขอบเขตที่อนุมัติ ใช้ต้นทุนเฉลี่ยเดิม ไม่รวมสินค้าที่ลบหรือปิดใช้งาน ยอดยกมาต้นทุนชั่วคราวต้องอยู่ในกลุ่มที่อนุมัติเท่านั้น</p>
     <div className="flex flex-wrap gap-2">
       <button disabled={busy} onClick={preview} className="rounded-lg border px-4 py-2 font-semibold disabled:opacity-50">ตรวจสอบยอดและรายการสินค้า</button>
       {running&&<button onClick={()=>{stop.current=true;setMessage("กำลังหยุดหลังชุดปัจจุบัน");}} className="rounded-lg border border-red-300 px-4 py-2 text-red-700">หยุดหลังชุดปัจจุบัน</button>}
@@ -61,6 +61,7 @@ export function BulkStockCountClient(){
         <div><dt>ต้องตรวจสอบ</dt><dd className="text-xl font-semibold text-amber-700">{number(plan.blocked.length)}</dd></div>
       </dl>
       <p>จำนวนที่จะเพิ่ม (เฉพาะที่พร้อม) {number(plan.eligible*plan.delta)} หน่วย · มูลค่าสต๊อกเพิ่มโดยประมาณ ฿{number(plan.pendingValue)}</p>
+      {plan.openingCost!==null&&<p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">ต้นทุนยกมาชั่วคราว {number(plan.openingCost)} บาท/หน่วย เฉพาะ {number(plan.openingPending)} รายการที่ยังไม่บันทึก (บันทึกแล้ว {number(plan.openingCommitted)} รายการ) · เป็นราคาประเมินที่ผู้ดูแลอนุมัติ ไม่ใช่หลักฐานราคาซื้อจริง</p>}
       {plan.committed===plan.total&&<p className="font-semibold text-emerald-700">ตรวจสอบจากฐานข้อมูลแล้ว: บันทึกครบทุกสินค้า</p>}
       {plan.blocked.length>0&&<div className="space-y-2">
         <h2 className="font-semibold text-amber-800">ยังไม่สามารถเริ่มปรับยอดได้</h2>
@@ -72,7 +73,7 @@ export function BulkStockCountClient(){
       </div>}
       {plan.rows.length>0&&<>
         <label className="flex items-start gap-2"><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)} disabled={busy}/>
-          <span>ยืนยันว่าผลตรวจนับจริงของสินค้าทั้งหมดตรงกับการเพิ่ม 100 หน่วย และรับทราบผลต่อมูลค่าสต๊อก</span></label>
+          <span>ยืนยันว่าผลตรวจนับจริงของสินค้าทั้งหมดตรงกับการเพิ่ม 100 หน่วย และรับทราบผลต่อมูลค่าสต๊อก{plan.openingCost!==null?" รวมถึงต้นทุนยกมาชั่วคราวที่ระบุ":""}</span></label>
         <button disabled={busy||!confirmed} onClick={apply} className="rounded-lg bg-blue-700 px-4 py-2 font-bold text-white disabled:opacity-50">บันทึกเพิ่ม +100 ให้รายการที่เหลือ</button>
       </>}
     </>}

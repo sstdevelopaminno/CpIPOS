@@ -34,10 +34,22 @@ describe("controlled bulk count",()=>{
   expect(bulkStockProofAllowed(config,actor,other,expires,proof,now)).toBe(false);
   expect(bulkStockProofAllowed(config,actor,id,expires,proof,expires)).toBe(false);
   expect(bulkStockProofAllowed(config,actor,id,expires,proof.replace(/^./,proof[0]==="0"?"1":"0"),now)).toBe(false);
-  expect(parseBulkStockCommit({confirmed:true,expires,rows:[{id,proof}]}).rows).toHaveLength(1);
-  expect(()=>parseBulkStockCommit({confirmed:true,expires,rows:[{id,proof},{id,proof}]})).toThrow();
-  expect(()=>parseBulkStockCommit({confirmed:true,expires,rows:[{id,proof,delta:500}]})).toThrow();
-  expect(()=>parseBulkStockCommit({confirmed:false,expires,rows:[{id,proof}]})).toThrow();
+  expect(parseBulkStockCommit({confirmed:true,expires,rows:[{id,proof,kind:"count_adjustment"}]}).rows).toHaveLength(1);
+  expect(()=>parseBulkStockCommit({confirmed:true,expires,rows:[{id,proof,kind:"count_adjustment"},{id,proof,kind:"count_adjustment"}]})).toThrow();
+  expect(()=>parseBulkStockCommit({confirmed:true,expires,rows:[{id,proof,kind:"count_adjustment",delta:500}]})).toThrow();
+  expect(()=>parseBulkStockCommit({confirmed:false,expires,rows:[{id,proof,kind:"count_adjustment"}]})).toThrow();
+ });
+ it("pins provisional 15-baht opening and rejects purpose changes",()=>{
+  const openingEnv={...env,RW_BULK_STOCK_OPENING_COST:"15",RW_BULK_STOCK_OPENING_HASH:bulkStockCatalogHash([id]),RW_BULK_STOCK_OPENING_COUNT:"1"};
+  const c=bulkStockConfig(openingEnv)!;
+  expect(c.opening?.cost).toBe(15);
+  expect(bulkStockConfig({...openingEnv,RW_BULK_STOCK_OPENING_COST:"20"})).toBeNull();
+  expect(bulkStockConfig({...openingEnv,RW_BULK_STOCK_OPENING_HASH:""})).toBeNull();
+  const now=10000,expires=now+BULK_STOCK_PROOF_TTL,proof=bulkStockProof(c,actor,id,expires,"opening_balance");
+  expect(bulkStockProofAllowed(c,actor,id,expires,proof,now,"opening_balance")).toBe(true);
+  expect(bulkStockProofAllowed(c,actor,id,expires,proof,now,"count_adjustment")).toBe(false);
+  expect(bulkStockProofAllowed(config,actor,id,expires,proof,now,"opening_balance")).toBe(false);
+  expect(bulkStockProofAllowed({...c,opening:{...c.opening!,catalogHash:bulkStockCatalogHash([other])}},actor,id,expires,proof,now,"opening_balance")).toBe(false);
  });
  it("blocks unknown costs, shared ingredients, and overflow rather than fabricating cost",()=>{
   const p={id,sku:"1",name:"Test",stock_deduction_mode:"recipe_deduction"};

@@ -30,9 +30,10 @@ beforeEach(()=>{
   rw_warehouse_commands:[]
  };
  m.from.mockImplementation((table:string)=>{
-  const builder={select:vi.fn(),eq:vi.fn(),is:vi.fn(),order:vi.fn(),range:vi.fn(),maybeSingle:vi.fn()};
-  for(const method of [builder.select,builder.eq,builder.is,builder.order])method.mockReturnValue(builder);
+  const builder={select:vi.fn(),eq:vi.fn(),is:vi.fn(),in:vi.fn(),order:vi.fn(),range:vi.fn(),limit:vi.fn(),maybeSingle:vi.fn()};
+  for(const method of [builder.select,builder.eq,builder.is,builder.in,builder.order])method.mockReturnValue(builder);
   builder.range.mockImplementation(async(start:number,end:number)=>({data:(data[table]??[]).slice(start,end+1),error:null}));
+  builder.limit.mockImplementation(async(limit:number)=>({data:(data[table==="rw_warehouse_commands"?"opening_history":table]??[]).slice(0,limit),error:null}));
   builder.maybeSingle.mockResolvedValue({data:{stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:true},error:null});return builder;
  });
  m.rpc.mockImplementation(async(name:string,p:Record<string,unknown>)=>name==="rw_require_live_actor_v1"?{error:null}:
@@ -62,6 +63,29 @@ describe("bulk count route",()=>{
   expect((await POST(request({...body,confirmed:false}))).status).toBe(422);
   expect((await POST(request({...body,rows:[{...plan.rows[0],id:i1}]}))).status).toBe(409);
   expect(writes()).toHaveLength(2);
+ });
+ it("uses provisional 15 only on the pinned zero-stock SKU and records the distinct audit reason",async()=>{
+  vi.stubEnv("RW_BULK_STOCK_OPENING_COST","15");vi.stubEnv("RW_BULK_STOCK_OPENING_HASH",bulkStockCatalogHash([p2]));vi.stubEnv("RW_BULK_STOCK_OPENING_COUNT","1");
+  data.ingredients=[data.ingredients[0],{id:i2,name:"STOCK:B",base_unit:"piece",quantity_on_hand:0,avg_unit_cost:0}];
+  const plan=await preview();expect(plan.openingPending).toBe(1);expect(plan.pendingValue).toBe(2500);
+  expect(plan.rows.map((row:{kind:string})=>row.kind)).toEqual(["count_adjustment","opening_balance"]);
+  const response=await POST(request({confirmed:true,expires:plan.expires,rows:plan.rows}));
+  expect((await response.json()).data.completed).toEqual([p1,p2]);
+  expect(writes()[0][1]).toMatchObject({p_kind:"count_adjustment",p_opening_unit_cost:null});
+  expect(writes()[1][1]).toMatchObject({p_kind:"opening_balance",p_delta:100,p_opening_unit_cost:15,
+    p_request:bulkStockRequestId(config,p2),p_reason:bulkStockReason(config,"opening_balance"),p_evidence:bulkStockEvidence(config,p2,"opening_balance")});
+  expect((await POST(request({confirmed:true,expires:plan.expires,rows:[{...plan.rows[0],kind:"opening_balance"}]}))).status).toBe(409);
+  expect(writes()).toHaveLength(2);
+  data.rw_warehouse_commands=[{request_id:bulkStockRequestId(config,p2),payload:{product:p2,operation:"branch_stock_adjustment",kind:"opening_balance",
+   delta:100,opening_unit_cost:15,branch:branchId,reason:bulkStockReason(config,"opening_balance"),evidence:bulkStockEvidence(config,p2,"opening_balance")},result:{product_id:p2,movement_id:"movement"}}];
+  data.ingredients=[data.ingredients[0],{id:i2,name:"STOCK:B",base_unit:"piece",quantity_on_hand:100,avg_unit_cost:15}];
+  const next=await preview();expect(next.openingCommitted).toBe(1);expect(next.rows.map((row:{id:string})=>row.id)).toEqual([p1]);
+ });
+ it("rejects a changed pinned set or any earlier opening movement",async()=>{
+  vi.stubEnv("RW_BULK_STOCK_OPENING_COST","15");vi.stubEnv("RW_BULK_STOCK_OPENING_HASH",bulkStockCatalogHash([p2]));vi.stubEnv("RW_BULK_STOCK_OPENING_COUNT","1");
+  expect((await GET()).status).toBe(409);
+  data.ingredients=[data.ingredients[0],{id:i2,name:"STOCK:B",base_unit:"piece",quantity_on_hand:0,avg_unit_cost:0}];
+  data.stock_movements=[{ingredient_id:i2}];expect((await GET()).status).toBe(409);expect(writes()).toHaveLength(0);
  });
  it("stops immediately on uncertain RPC result; next preview uses retained command ledger",async()=>{
   const plan=await preview();
