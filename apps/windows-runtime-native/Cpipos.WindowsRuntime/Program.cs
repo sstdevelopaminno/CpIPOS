@@ -26,7 +26,10 @@ internal static class Program
                 MessageBoxIcon.Warning);
         }
 
-        Application.Run(options.UseLegacyWebPos ? new MainForm(options, bridge) : new NativePosForm(options, bridge));
+        using Form form = options.UseLegacyWebPos ? new MainForm(options, bridge) : new NativePosForm(options, bridge);
+        // Explicit local label integration only; normal customer runtime is unchanged.
+        using var labelIntegration = LabelRuntimeIntegration.AttachIfLocalQa(form, options);
+        Application.Run(form);
     }
 }
 
