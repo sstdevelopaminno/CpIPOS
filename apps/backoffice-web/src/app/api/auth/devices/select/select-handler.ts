@@ -20,6 +20,7 @@ type DeviceRow = {
   device_code: string;
   device_name: string;
   status: "active" | "inactive" | "maintenance";
+  metadata?: Record<string, unknown> | null;
 };
 
 type ActiveSessionRow = {
@@ -74,7 +75,15 @@ function pickNewestActiveSession(rows: Array<ActiveSessionRow | null | undefined
 }
 
 const DEVICE_SELECT_AUTH_TIMEOUT_MS = 30000;
+type MobileSelection = { tenantId: string; branchId: string; deviceId: string };
 export async function POST(request: Request) {
+  return selectDevice(request);
+}
+/** Internal only: never exposed as a public route handler argument. */
+export async function selectMobileCounterDevice(request: Request, expected: MobileSelection) {
+  return selectDevice(request, expected);
+}
+async function selectDevice(request: Request, mobile?: MobileSelection) {
   const startedAt = Date.now();
   const timedJsonError = (status: number, code: string, message: string) =>
     withTimingHeaders(jsonError(status, code, message), startedAt);
@@ -98,6 +107,12 @@ export async function POST(request: Request) {
     return timedJsonError(401, "missing_employee_context", "กรุณายืนยันตัวตนพนักงานก่อนเลือกเครื่องแคชเชียร์");
   }
 
+  if (mobile && (process.env.MOBILE_COUNTER_ONLY_DEPLOYMENT !== "true" ||
+      process.env.MOBILE_COUNTER_SESSION_ENABLED !== "true" ||
+      flow.tenantId !== mobile.tenantId || flow.branchId !== mobile.branchId || forceOverride)) {
+    return timedJsonError(403, "mobile_counter_denied", "เครื่องขายมือถือไม่ได้รับอนุญาต");
+  }
+
   const { ipAddress, userAgent } = getRequestMeta(request);
   const nowIso = new Date().toISOString();
 
@@ -109,7 +124,7 @@ export async function POST(request: Request) {
         evaluatePosEntryAccess(supabase, flow.tenantId, flow.branchId),
         supabase
           .from("branch_devices")
-          .select("id,device_code,device_name,status")
+          .select("id,device_code,device_name,status,metadata")
           .eq("tenant_id", flow.tenantId)
           .eq("branch_id", flow.branchId)
           .eq("device_code", selectedDeviceCode)
@@ -149,6 +164,25 @@ export async function POST(request: Request) {
     const device = deviceQuery.data;
     if (!device) {
       return timedJsonError(404, "device_not_found", "ไม่พบเครื่องแคชเชียร์ที่เลือก");
+    }
+
+    if (!mobile && device.metadata?.mobile_counter === true) {
+      return timedJsonError(403, "mobile_counter_only", "เครื่องนี้ใช้ผ่านระบบ Mobile Counter เท่านั้น");
+    }
+    if (mobile) {
+      // Restrict the initial pilot to frontline staff; no manager override or
+      // existing-session revocation. Recheck the exact registered device.
+      if (device.id !== mobile.deviceId || device.status !== "active" ||
+          employee.role !== "staff" || employee.permissions.includes("pos.device.override_in_use")) {
+        return timedJsonError(403, "mobile_counter_denied", "เครื่องหรือสิทธิ์พนักงานไม่ตรงกับโครงการทดลอง");
+      }
+      const verified = await supabase.from("branch_devices").select("id,is_active,status,metadata")
+        .eq("id",mobile.deviceId).eq("tenant_id",mobile.tenantId).eq("branch_id",mobile.branchId)
+        .eq("device_code",selectedDeviceCode).maybeSingle();
+      if (verified.error || !verified.data || verified.data.is_active !== true ||
+          verified.data.status !== "active" || verified.data.metadata?.mobile_counter !== true) {
+        return timedJsonError(403, "mobile_counter_denied", "ไม่สามารถยืนยันเครื่องขายมือถือได้");
+      }
     }
 
     if (device.status === "inactive") {
@@ -206,6 +240,9 @@ export async function POST(request: Request) {
 
     const activeSession = pickNewestActiveSession([activeSessionById.data, activeSessionByCode.data]);
     let overrideApplied = false;
+    if (activeSession && mobile) {
+      return timedJsonError(409, "device_in_use", "เครื่องมือถือมีกะผู้ใช้งานอยู่ กรุณาตรวจสอบก่อนเข้าสู่ระบบ");
+    }
     if (activeSession) {
       const accessDecision = resolveDeviceSessionAccess({
         activeSessionUserId: activeSession.user_id,
@@ -247,6 +284,9 @@ export async function POST(request: Request) {
 
     const deviceScopeQuery = await deviceScopeQueryPromise;
 
+    if (mobile && (deviceScopeQuery.error || (deviceScopeQuery.data?.scope_mode === "single_device" && deviceScopeQuery.data.device_id !== device.id))) {
+      return timedJsonError(403, "device_scope_denied", "ไม่สามารถยืนยันสิทธิ์เครื่องมือถือได้");
+    }
     if (deviceScopeQuery.error && !isMissingRelationError(deviceScopeQuery.error, "pos_user_device_scopes")) {
       return timedJsonError(500, "device_select_failed", "ไม่สามารถตรวจสอบขอบเขตอุปกรณ์ของผู้ใช้งานได้");
     }
@@ -299,7 +339,7 @@ export async function POST(request: Request) {
         loginContextId: contextId,
         loginMethod,
         metadata: {
-          source: "pre_entry_flow",
+          source: mobile ? "mobile_counter_pilot" : "pre_entry_flow",
           employee_auth_method: flow.employeeAuthMethod ?? "employee_code",
           employee_code: employee.employeeCode ?? flow.employeeCode ?? null,
           override_in_use_device: overrideApplied,
