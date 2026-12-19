@@ -33,6 +33,29 @@ node --test scripts/tests/post-pro-baseline-delta.test.mjs
 
 The script rejects different declared project/database identities, missing/reset counters, decreasing counters, invalid samples and nonchronological timestamps. Identity labels must be verified at acquisition; the offline script cannot authenticate the origin of input files. Exit 0 means comparable (not necessarily healthy), 2 means rebaseline required, and 1 means invalid input. Report cumulative counter deltas and rate, not elapsed-total values. The database connection count divided by the server maximum is a partial indicator, not a complete pool/server saturation metric. The SQL and comparator do not observe CPU, RAM, hardware IOPS, burst balance, or application latency.
 
+## Dashboard evidence captured on 2026-12-20 ICT
+
+Both existing instances still use Nano compute, despite the Pro organization subscription. Observations are from the signed-in Supabase infrastructure dashboards; they are not guarantees of future capacity.
+
+| Dashboard signal | CpiPOS-001 | Communications |
+|---|---:|---:|
+| CPU utilization, snapshot | 9% | 3% |
+| Memory utilization, snapshot | 62% | 49% |
+| CPU / memory values displayed for Dec 12–19 | 26% / 71% | 10% / 60% |
+| Minimum remaining disk IO burst balance, 7 days | 70% | 99% |
+| Disk used / allocated | 0.57 / 2 GB | 0.27 / 2 GB |
+| Provisioned disk IOPS / throughput | 3000 / 125 MB/s | 3000 / 125 MB/s |
+| Database connections, dashboard snapshot | 22/60 | 6/60 |
+| Latest completed backup (UTC) | Dec 18 22:03:19 | Dec 18 21:42:06 |
+
+Seven daily physical snapshots were visible for each project. Database backups do not include Storage objects; no restore test was performed. The infrastructure dashboard showed Spend Cap enabled for both, with an 8 GB disk limit. Compute hours themselves are not covered by Spend Cap. Health status is distinct from API and Postgres log events; Primary showed 24 Postgres errors and 24 API gateway warnings in its overview, which should be correlated with application errors and operational periods before any attribution.
+
+### Next controlled compute change
+
+The dashboard displayed Nano and Micro at the same $0.01344 per compute hour; Nano has up to 0.5 GB RAM and Micro has 1 GB RAM. Official Supabase documentation confirms equal pricing for Nano and Micro in paid organizations and downtime during upgrade. Recommendation: first upgrade **only CpiPOS-001** to Micro during an explicitly approved maintenance window after confirming all stores have paused transactions, a current backup is available, the approved scope and final displayed rate are unchanged, and rollback/incident paths are ready. Afterward verify project health, connections, application availability and actual retail/wholesale smoke tests; compare usage over a comparable business interval. Do not upgrade the Communications project concurrently. Defer larger paid compute, IOPS/disk adjustments and region changes while evidence does not justify them. A same hourly rate is not a guarantee of the invoice total, taxes or credits. No infrastructure change was made.
+
+Official references: https://supabase.com/docs/guides/platform/compute-and-disk and https://supabase.com/docs/guides/platform/manage-your-usage/compute .
+
 ## Decision gates
 
 1. In each existing Supabase dashboard, capture the Database report and Infrastructure settings for compute size, CPU, memory, actual read/write IOPS and throughput, Disk IO budget (including minimum balance), connection usage/pooler and 24h/7d patterns. Verify Backup status and the latest successfully completed backup. Do not change settings, purchase add-ons or initiate a restore in production. Compare with Vercel POS latency/error trends and store operating hours.
