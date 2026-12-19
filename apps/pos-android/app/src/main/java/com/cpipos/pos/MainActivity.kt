@@ -38,6 +38,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private var mdmAgent: PosMdmAgent? = null
     private var printAgent: PosPrintAgent? = null
+    private var qa51Button: android.widget.Button? = null
+    private val qa51Epoch = java.util.concurrent.atomic.AtomicLong()
+    private val qa51Resumed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val qa51Busy = java.util.concurrent.atomic.AtomicBoolean(false)
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var displayManager: DisplayManager? = null
     private var dualScreenPresentation: DualScreenPresentation? = null
@@ -178,6 +182,7 @@ class MainActivity : ComponentActivity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                hideQa51Control()
                 if (url == null || !isAllowedWebUri(Uri.parse(url))) {
                     view.stopLoading()
                     reportBlockedNavigation()
@@ -195,6 +200,7 @@ class MainActivity : ComponentActivity() {
                 applyCustomerDisplayV2Flag()
                 CookieManager.getInstance().flush()
                 nativePrintAgent.notifyPosSessionChanged()
+                refreshQa51Control(url)
             }
 
             override fun onReceivedError(
@@ -209,7 +215,19 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        setContentView(webView)
+        if (Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
+            val button = android.widget.Button(this).apply {
+                text = "QA51 · ทดสอบ 49:AE"
+                visibility = android.view.View.GONE
+                setOnClickListener { confirmQa51Test() }
+            }
+            qa51Button = button
+            setContentView(android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                addView(button, android.widget.LinearLayout.LayoutParams(-1, -2))
+                addView(webView, android.widget.LinearLayout.LayoutParams(-1, 0, 1f))
+            })
+        } else setContentView(webView)
         registerBackNavigation()
         agent.start()
         nativePrintAgent.start()
@@ -237,10 +255,14 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (::webView.isInitialized) webView.onResume()
         printAgent?.notifyPosSessionChanged()
+        qa51Resumed.set(true)
+        if (::webView.isInitialized) refreshQa51Control(webView.url)
         syncDualScreenPresentation()
     }
 
     override fun onPause() {
+        qa51Resumed.set(false)
+        hideQa51Control()
         CookieManager.getInstance().flush()
         if (::webView.isInitialized) webView.onPause()
         super.onPause()
@@ -252,6 +274,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        qa51Resumed.set(false)
+        hideQa51Control()
         orientationEpoch++
         orientationExecutor.shutdownNow()
         filePathCallback?.onReceiveValue(null)
@@ -266,6 +290,56 @@ class MainActivity : ComponentActivity() {
             webView.destroy()
         }
         super.onDestroy()
+    }
+
+    private fun hideQa51Control() {
+        if (qa51Button == null) return
+        qa51Epoch.incrementAndGet()
+        qa51Button?.visibility = android.view.View.GONE
+    }
+
+    private fun refreshQa51Control(url: String?) {
+        val button = qa51Button ?: return
+        hideQa51Control()
+        if (!qa51Resumed.get() || !isPosOrientationPage(url)) return
+        val epoch = qa51Epoch.get()
+        val current = { qa51Resumed.get() && qa51Epoch.get() == epoch }
+        printAgent?.checkQa51Availability(current) { allowed ->
+            runOnUiThread {
+                if (current() && !isDestroyed && isPosOrientationPage(webView.url)) {
+                    button.visibility = if (allowed) android.view.View.VISIBLE else android.view.View.GONE
+                    button.isEnabled = !qa51Busy.get()
+                }
+            }
+        }
+    }
+
+    private fun confirmQa51Test() {
+        val button = qa51Button ?: return
+        if (!qa51Resumed.get() || !isPosOrientationPage(webView.url) || qa51Busy.get()) return
+        val epoch = qa51Epoch.get()
+        val current = { qa51Resumed.get() && qa51Epoch.get() == epoch }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("พิมพ์ทดสอบ QA51 เท่านั้น")
+            .setMessage("เครื่องทดสอบ AB:0A:01:6C:49:AE เท่านั้น ไม่สร้างรายการขาย กรุณาตรวจว่ากระดาษพร้อมและไม่มีงานขายที่รอพิมพ์")
+            .setNegativeButton("ยกเลิก", null)
+            .setPositiveButton("พิมพ์ 1 ใบ") { _, _ ->
+                val agent = printAgent ?: return@setPositiveButton
+                if (!current() || !qa51Busy.compareAndSet(false, true)) return@setPositiveButton
+                button.isEnabled = false
+                agent.printQa51LocalTest(current) { message ->
+                    runOnUiThread {
+                        qa51Busy.set(false)
+                        if (!isDestroyed) {
+                            button.isEnabled = true
+                            if (current()) android.app.AlertDialog.Builder(this)
+                                .setTitle("ผลการส่งข้อมูล QA51")
+                                .setMessage(message)
+                                .setPositiveButton("ตกลง", null).show()
+                        }
+                    }
+                }
+            }.show()
     }
 
     private fun isPosOrientationPage(url: String?): Boolean {
