@@ -63,6 +63,7 @@ type PendingPaymentQueueItem = {
     transfer_verification_id?: string | null;
     transfer_override_approval_id?: string | null;
     skip_transfer_verification?: boolean;
+    restaurant_revision?: number;
     receipt_items?: CartItem[];
     discount_amount?: number;
     tax_total?: number;
@@ -414,6 +415,7 @@ export async function submitTransferPaymentWithEffects(args: {
       },
       body: JSON.stringify({
         order_id: pendingPaymentEntry.payload.order_id,
+        restaurant_revision: pendingPaymentEntry.payload.restaurant_revision,
         payment_lines: [
           {
             method: "bank_transfer",

@@ -1,0 +1,52 @@
+name: CUSTOM Restaurant candidate SQL (synthetic only)
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'docs/sql/custom-restaurant/**'
+      - 'docs/sql/tests/custom-restaurant-*'
+      - '.github/workflows/custom-restaurant-candidate-sql-ci.yml'
+jobs:
+  restaurant-synthetic-sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: custom_restaurant_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d custom_restaurant_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: custom_restaurant_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify source-only ingredient configuration on local fixture
+        shell: bash
+        run: |
+          test "$PGHOST" = "127.0.0.1"
+          test "$PGDATABASE" = "custom_restaurant_test"
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-ingredient-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/custom-restaurant/phase2-ingredient-choices-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-ingredient-assertions.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-food-ticket-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/custom-restaurant/phase3-food-ticket-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-food-ticket-assertions.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-writer-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/custom-restaurant/phase4-order-writer-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/custom-restaurant/phase4-protected-adapters-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-writer-assertions.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/custom-restaurant/phase5-checkout-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/custom-restaurant-checkout-assertions.sql

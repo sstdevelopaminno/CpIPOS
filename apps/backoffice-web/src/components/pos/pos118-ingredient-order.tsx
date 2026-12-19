@@ -7,8 +7,8 @@ import { moveIngredientOrder, visibleIngredientOrder } from "./pos118-ingredient
 const STORAGE_KEY = "pos_hua_ingredient_order_v1:" + POS118_PRINT_SCOPE.tenant_id + ":" + POS118_PRINT_SCOPE.branch_id + ":" + POS118_PRINT_SCOPE.device_code;
 type Ingredient = { ingredient_id: string; name: string };
 
-export function Pos118IngredientOrder<T extends Ingredient>({ enabled, ingredients, lang, children }: {
-  enabled: boolean; ingredients: T[]; lang: "th" | "en" | "lo"; children: (ordered: T[]) => ReactNode;
+export function Pos118IngredientOrder<T extends Ingredient>({ enabled, ingredients, lang, children, storageKey = STORAGE_KEY }: {
+  enabled: boolean; storageKey?: string; ingredients: T[]; lang: "th" | "en" | "lo"; children: (ordered: T[]) => ReactNode;
 }) {
   const [saved, setSaved] = useState<string[] | null>(null);
   const [editing, setEditing] = useState(false);
@@ -16,11 +16,11 @@ export function Pos118IngredientOrder<T extends Ingredient>({ enabled, ingredien
   useEffect(() => {
     if (!enabled) { setEditing(false); setSaved(null); return; }
     try {
-      const value: unknown = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "[]");
+      const value: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]");
       setSaved(Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []);
       setError(false);
     } catch { setSaved([]); setError(true); }
-  }, [enabled]);
+  }, [enabled, storageKey]);
   if (!enabled) return children(ingredients);
   const th = lang !== "en";
   const available = ingredients.map(item => item.ingredient_id);
@@ -29,8 +29,8 @@ export function Pos118IngredientOrder<T extends Ingredient>({ enabled, ingredien
   function persist(next: string[]) {
     if (saved === null) return;
     try {
-      if (next.length) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      else window.localStorage.removeItem(STORAGE_KEY);
+      if (next.length) window.localStorage.setItem(storageKey, JSON.stringify(next));
+      else window.localStorage.removeItem(storageKey);
       setSaved(next);
       setError(false);
     } catch { setError(true); }

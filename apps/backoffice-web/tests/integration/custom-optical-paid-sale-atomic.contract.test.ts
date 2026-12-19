@@ -10,9 +10,12 @@ describe("CUSTOM Optical stock-safe POS payment",()=>{
   expect(orderPay).toContain('isOptical ? "optical_complete_pos_payment_tx" : "complete_pos_payment_tx"');
   expect(orderPay).toContain("if (!isOptical) {");
   expect(service).toContain('isOptical ? "optical_complete_pos_payment_tx" : "complete_pos_payment_tx"');
-  expect(service).toContain('if (POS_FORCE_DIRECT_PAYMENT_COMPLETE && !isOptical)');
-  expect(service).toContain('if (!isOptical) {\n    const completedReplay');
+  expect(service).toContain('if (POS_FORCE_DIRECT_PAYMENT_COMPLETE && !isOptical && !customRestaurant)');
+  expect(service).toContain('if (!isOptical && !customRestaurant) {\n    const completedReplay');
   expect(service).toContain('if (isOptical) {\n      // Do not fall back');
+  expect(service).toContain('if (customRestaurant && isOptical) {');
+  expect(service).toContain('customRestaurant ? "custom_restaurant_complete_payment_v1" : isOptical ? "optical_complete_pos_payment_tx"');
+  expect(service).toContain('if (customRestaurant) {\n      return { ok: false as const, code: "restaurant_payment_review_required"');
  });
  it("atomic ledger cannot charge a second time, oversell, or bypass reservations",()=>{
   expect(db).toContain("unique(tenant_id,branch_id,order_id,product_id)");

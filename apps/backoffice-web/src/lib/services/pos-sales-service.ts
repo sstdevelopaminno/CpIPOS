@@ -1387,20 +1387,30 @@ export async function executeCompletePosPaymentTransaction(args: {
     payment_lines: Array<{ method: PaymentMethod; amount: number; reference_no?: string | null }>;
   };
   requestGroupId?: string;
+  customRestaurantRevision?: number;
   invokeRpc?: RpcInvoker;
 }) {
   const { auth, input, requestGroupId, invokeRpc = defaultRpcInvoker } = args;
+  const customRestaurant = args.customRestaurantRevision !== undefined;
+  if (customRestaurant && (!Number.isSafeInteger(args.customRestaurantRevision) || Number(args.customRestaurantRevision) < 1 || !requestGroupId)) {
+    return { ok: false as const, code: "restaurant_payment_revision_required", status: 409,
+      message: "Refresh the confirmed restaurant bill before taking payment." };
+  }
   const isOptical = Boolean(auth.tenantId && await requireOpticalRetailEntitlement(auth.tenantId));
+  if (customRestaurant && isOptical) {
+    return { ok: false as const, code: "custom_payment_profile_conflict", status: 409,
+      message: "The restaurant and optical payment profiles cannot be combined." };
+  }
   // CUSTOM Optical must always be finalized through the single DB transaction.
   // The legacy direct-payment fallback and pre-RPC replay never reconcile optical bins.
-  if (POS_FORCE_DIRECT_PAYMENT_COMPLETE && !isOptical) {
+  if (POS_FORCE_DIRECT_PAYMENT_COMPLETE && !isOptical && !customRestaurant) {
     return executeCompletePosPaymentDirectFallback({ auth, input, requestGroupId });
   }
   if (isOptical && !requestGroupId) {
     return { ok: false as const, code: "optical_payment_idempotency_required", status: 422,
       message: "Optical payment requires a persistent idempotency key." };
   }
-  if (!isOptical) {
+  if (!isOptical && !customRestaurant) {
     const completedReplay = await resolveCompletedPaymentReplay({
       auth,
       orderId: input.order_id,
@@ -1414,13 +1424,14 @@ export async function executeCompletePosPaymentTransaction(args: {
   let error: { message: string } | null = null;
   try {
     const rpcResult = await withTimeout(
-      invokeRpc<PosPaymentTxRow[]>(isOptical ? "optical_complete_pos_payment_tx" : "complete_pos_payment_tx", {
+      invokeRpc<PosPaymentTxRow[]>(customRestaurant ? "custom_restaurant_complete_payment_v1" : isOptical ? "optical_complete_pos_payment_tx" : "complete_pos_payment_tx", {
         p_tenant_id: auth.tenantId,
         p_branch_id: auth.branchId,
         p_order_id: input.order_id,
         p_received_by: auth.userId,
         p_payment_lines: input.payment_lines,
-        p_request_group_id: requestGroupId ?? null
+        p_request_group_id: requestGroupId ?? null,
+        ...(customRestaurant ? { p_expected_revision: args.customRestaurantRevision } : {})
       }),
       POS_TIMEOUT_POLICY.paymentCompleteMs,
       "pos_payment_tx"
@@ -1476,6 +1487,10 @@ export async function executeCompletePosPaymentTransaction(args: {
         request_group_id: requestGroupId ?? null
       }
     });
+    if (customRestaurant) {
+      return { ok: false as const, code: "restaurant_payment_review_required", status: 409,
+        message: "Restaurant payment was not confirmed. Review the current bill and preparation slip before retrying." };
+    }
     if (isOptical) {
       // Do not fall back to restaurant recipes after an Optical payment RPC error.
       return { ok: false as const, code: "optical_atomic_payment_failed", status: 409,

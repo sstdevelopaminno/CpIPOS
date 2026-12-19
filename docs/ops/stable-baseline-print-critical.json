@@ -179,11 +179,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
-      "blob": "d0d44d28e272b1ae6a1fabb7159ad10374ad9946"
+      "blob": "c578729455fe9d5bd2ac41655057ed764270a989"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "ca19267930419f2fc8014e8a7535ccab8dc5459a"
+      "blob": "bc0ae21b5837d43b0caa4ce1ae6e6036289604bc"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",

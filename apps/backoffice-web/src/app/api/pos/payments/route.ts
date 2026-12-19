@@ -1,3 +1,4 @@
+import { restaurantCheckoutReady } from "@/lib/server/custom-restaurant-release";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { PaymentMethod } from "@pos/shared-types";
@@ -19,6 +20,7 @@ import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { summarizePosTender } from "@/lib/pos-payment-tender";
 
 type CompletePaymentPayload = {
+  restaurant_revision?: number;
   order_id: string;
   payment_lines: Array<{
     method: PaymentMethod;
@@ -50,6 +52,7 @@ type ApprovalRow = {
 };
 
 type PaymentOrderLookupRow = {
+  metadata?: Record<string, unknown> | null;
   id: string;
   order_type: string;
   table_id: string | null;
@@ -118,7 +121,7 @@ export async function POST(req: Request) {
 
     const { data: paymentOrder, error: paymentOrderError } = await supabase
       .from("orders")
-      .select("id,order_type,table_id,external_order_code")
+      .select("id,order_type,table_id,external_order_code,metadata")
       .eq("tenant_id", auth.tenantId!)
       .eq("branch_id", auth.branchId!)
       .eq("id", body.order_id)
@@ -132,6 +135,14 @@ export async function POST(req: Request) {
       const response = fail("order_not_found", "Order not found in current branch.", 404);
       response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));
       return response;
+    }
+    const registeredRestaurantOrder = paymentOrder.metadata?.custom_restaurant_writer === 1;
+    if (registeredRestaurantOrder && (!Number.isSafeInteger(body.restaurant_revision) ||
+        Number(body.restaurant_revision) < 1 || !req.headers.get("x-idempotency-key")?.trim())) {
+      return fail("restaurant_payment_revision_required", "Refresh the confirmed restaurant bill before taking payment.", 409);
+    }
+    if (!registeredRestaurantOrder && body.restaurant_revision !== undefined) {
+      return fail("restaurant_payment_order_mismatch", "The selected order is not a registered restaurant bill.", 409);
     }
     const paymentMethod = body.payment_lines[0]?.method ?? "cash";
     const { hasCash, hasBankTransfer, cashDue, cashReceivedAmount, changeAmount } =
@@ -220,8 +231,16 @@ export async function POST(req: Request) {
       }
     }
 
+    // A registered bill cannot bypass operational flags, the branch allowlist,
+    // current CUSTOM grant or schema marker by calling the legacy payment API.
+    if (registeredRestaurantOrder && (!auth.tenantId || !auth.branchId ||
+      !await restaurantCheckoutReady(auth.tenantId, auth.branchId))) {
+      return fail("restaurant_payment_not_released", "Restaurant checkout is disabled for this branch.", 403);
+    }
+
     const requestGroupId = req.headers.get("x-idempotency-key")?.trim() || crypto.randomUUID();
-    const txResult = await executeCompletePosPaymentTransaction({ auth, input: { order_id: body.order_id, payment_lines: body.payment_lines }, requestGroupId });
+    const txResult = await executeCompletePosPaymentTransaction({ auth, input: { order_id: body.order_id, payment_lines: body.payment_lines }, requestGroupId,
+      ...(registeredRestaurantOrder ? { customRestaurantRevision: body.restaurant_revision } : {}) });
     if (!txResult.ok) {
       const response = fail(txResult.code, txResult.message, txResult.status);
       response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));

@@ -1,0 +1,7 @@
+# Phase 2B candidate – authoritative quotes and food-ticket delta
+
+Read-only cashier API for opted-in restaurant scope lists configured recipe-linked choices, current normal/special price, extra price, order, bounded signed thumbnails, and server-computed quote. Quote only: it cannot create a sale, alter stock or dispatch a print. It rejects unknown/out-of-scope ingredients, missing extra price, quantity bounds and unsupported modes. A manager's revision is included for future transactional order integration.
+
+Food ticket delta module computes additions and cancellations against the last immutable confirmed revision. Repeating an unchanged confirmation generates no delta. Reordering choice display or changing labels does not generate duplicative work. It does not enqueue or talk to a physical printer.
+
+Before integration, an existing transactional POS order writer must preserve structured choice and recipe quantity snapshots, check configuration revision and prices under the order lock, update stock atomically, and protect two-terminal edits. Do not repurpose the native-mobile-specific flag or call the kitchen dispatch endpoint. A separate confirmation transaction must lock the persisted order, reserve an immutable ticket revision and insert an idempotent existing print-queue row, with a verified no-cash-drawer print format and explicit reprint/recovery. Confirm physical receipt, shift slip, food slip, cutter and drawer separation on POS-118. No live configuration or release in this patch.

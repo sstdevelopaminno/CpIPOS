@@ -1,3 +1,4 @@
+import { restaurantReleaseConfigured } from "@/lib/server/custom-restaurant-release";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { OrderType } from "@pos/shared-types";
@@ -1128,6 +1129,10 @@ export async function POST(req: Request) {
     const supabase = getSupabaseServiceClient();
     const body = (await req.json()) as PosCreateOrderPayload;
     if (hasUnreleasedRwCheckout(body)) return fail("rw_canonical_checkout_not_released", "RW unit/credit extension is not released; use existing POS checkout.", 409);
+    if ((body.order_type === "dine_in" || body.order_type === "takeaway") &&
+        restaurantReleaseConfigured(scope.session.branch_id)) {
+      return fail("restaurant_checkout_refresh_required", "Refresh CpiPOS to use the restaurant checkout. Legacy order creation is disabled for this released branch.", 409);
+    }
     let usedShiftFallback = false;
 
     if (!body.shift_id) {
