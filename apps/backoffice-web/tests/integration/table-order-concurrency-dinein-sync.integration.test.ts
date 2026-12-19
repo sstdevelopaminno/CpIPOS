@@ -61,10 +61,22 @@ describe("Table order concurrency and dine-in bill sync hardening", () => {
   });
 
   it("keeps checkout loading under guaranteed error/finally handling", () => {
-    expect(posSalesModule).toContain("let payload: PendingSubmit | null = null;");
-    expect(posSalesModule).toContain("try {\n      const latestTaxSettings = await refreshTaxSettings();");
-    expect(posSalesModule).toContain("finally {\n      setSubmitting(false);\n      checkoutRequestLockRef.current = false;");
-    expect(posSalesModule).toContain("isConnectivityIssueMessage(rawMessage) && payload");
+    const checkout = posSalesModule.slice(
+      posSalesModule.indexOf("  async function handleCheckout() {"),
+      posSalesModule.indexOf("  async function retryPendingSubmit() {")
+    );
+    const guardedStart = checkout.indexOf("let payload: PendingSubmit | null = null;\n    try {");
+    const taxRefresh = checkout.indexOf("const latestTaxSettings = await refreshTaxSettings();", guardedStart);
+    const catchStart = checkout.indexOf("} catch (submitError) {", guardedStart);
+    const finallyStart = checkout.indexOf("} finally {", catchStart);
+    expect(guardedStart).toBeGreaterThanOrEqual(0);
+    expect(taxRefresh).toBeGreaterThan(guardedStart);
+    expect(catchStart).toBeGreaterThan(taxRefresh);
+    expect(finallyStart).toBeGreaterThan(catchStart);
+    expect(checkout.slice(catchStart, finallyStart)).toContain("isConnectivityIssueMessage(rawMessage) && payload");
+    expect(checkout.slice(finallyStart)).toContain(
+      "finally {\n      if (provisionalPreview) setTakeawayCreatingPreview(null);\n      setSubmitting(false);\n      checkoutRequestLockRef.current = false;"
+    );
   });
 
   it("keeps new business RPCs routed across data planes", () => {

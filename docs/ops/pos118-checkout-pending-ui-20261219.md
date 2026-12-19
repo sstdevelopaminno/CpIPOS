@@ -58,3 +58,18 @@ never replay transactions or print jobs.
   baseline commit, production checkpoint, rule and workflow unchanged.
 - Final independent review, full CI/Auth and applicable cross-package regression
   remain mandatory. Do not treat this amendment as permission to skip checks.
+
+## Regression assertion refinement
+- CI run [50438511898](https://github.com/sstdevelopaminno/CpIPOS/actions/runs/50438511898)
+  on `02e8fbd803521bf07a43f1196a8244eb17ba110b` passed Typecheck, Lint and
+  synthetic RW PostgreSQL; Vitest reported 2,330 passed and one failed.
+  The legacy test expected the tax refresh immediately after `try` and the
+  submitting cleanup immediately after `finally`, although both are still
+  protected by the original checkout error boundary.
+- Update only that existing regression assertion: isolate the checkout handler
+  and assert the guarded start, tax refresh, catch and finally occur in order;
+  verify offline queue handling remains inside catch and all three cleanup
+  operations remain inside finally. Retain all other migration/table/RPC
+  assertions. No runtime or fingerprint changes in this amendment.
+- Targeted local tests 8/8 and standalone assertion reproduction PASS.
+  Exact amended-head full CI/Auth, Code Review and Security Review re-required.
