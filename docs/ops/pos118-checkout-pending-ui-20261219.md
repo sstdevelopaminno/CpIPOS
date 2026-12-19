@@ -37,3 +37,24 @@ drawer and cutter. Confirm branch 001 and Core/RW/Optical unaffected by scope.
 No simulated results claimed as physical UAT. If regression, disable/rollback
 via prior known-good runtime or revert exact scoped patch and manifest changes;
 never replay transactions or print jobs.
+
+## Reviewed fingerprint amendment (2026-12-19 ICT)
+- Owner approved the smaller migration-free release instead of changing the
+  database or recovering another schema-access path. No new functionality
+  enabled for any other tenant, branch, device or package.
+- Exact reviewed source: `1a3ca5327a7137a38f22fac0dbfaaa36b66f5b28`.
+  Independent Codex source review completed without findings or unresolved
+  findings ([review receipt](https://github.com/sstdevelopaminno/CpIPOS/pull/783#issuecomment-7860157688));
+  review request included scope isolation, Auth/payment boundaries and cleanup.
+  No separate Security Review report was generated at this checkpoint.
+- Local targeted tests: 8/8 PASS (5 new pending-preview and 3 existing POS-118
+  cart/cash/ingredient tests); `git diff --check` PASS. Exact source CI
+  [50438290805](https://github.com/sstdevelopaminno/CpIPOS/actions/runs/50438290805)
+  Typecheck PASS; all remaining CI/Auth checks must pass on the final head.
+- Precise Core and Print Critical fingerprint changes only: `pos-sales-module.tsx`
+  `ca19267930419f2fc8014e8a7535ccab8dc5459a` → `fbec2810754e2d85e68e0453ce37d7663a8293e0`;
+  `pos-payment-modals.tsx` `d0d44d28e272b1ae6a1fabb7159ad10374ad9946` →
+  `11e4d8bf70c5658e7d1870fdc5f024765f0ed5c5`. Leave every other entry,
+  baseline commit, production checkpoint, rule and workflow unchanged.
+- Final independent review, full CI/Auth and applicable cross-package regression
+  remain mandatory. Do not treat this amendment as permission to skip checks.
