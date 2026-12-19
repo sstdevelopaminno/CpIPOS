@@ -7226,19 +7226,20 @@ export function PosSalesModule({
     }
     setSubmitting(true);
     pushSubmitMessage(text.submitting);
-    // PR #779 phase-1 UI-only extraction: reuse the already deployed exact
-    // POS-118 tenant/branch/device/native-bridge gate. Never change checkout.
-    const provisionalPreview = buildPos118ProvisionalCheckoutPreview({
-      enabled: pos118CheckoutPrintEnabled && !deviceSalesBlocked && !opticalRetailActive && startupRetailKind === null,
-      online: isOnline,
-      quickMode,
-      orderType,
-      hasBlockingOverlay: hasBlockingPaymentOverlay,
-      items: cart
-    });
-    if (provisionalPreview) setTakeawayCreatingPreview(provisionalPreview);
+    let provisionalPreview: ReturnType<typeof buildPos118ProvisionalCheckoutPreview> = null;
     let payload: PendingSubmit | null = null;
     try {
+      // PR #779 phase-1 UI-only extraction: reuse the already deployed exact
+      // POS-118 tenant/branch/device/native-bridge gate. Never change checkout.
+      provisionalPreview = buildPos118ProvisionalCheckoutPreview({
+        enabled: pos118CheckoutPrintEnabled && !deviceSalesBlocked && !opticalRetailActive && startupRetailKind === null,
+        online: isOnline,
+        quickMode,
+        orderType,
+        hasBlockingOverlay: hasBlockingPaymentOverlay,
+        items: cart
+      });
+      if (provisionalPreview) setTakeawayCreatingPreview(provisionalPreview);
       const latestTaxSettings = await refreshTaxSettings();
     const effectiveTaxBreakdown = latestTaxSettings
       ? calculateClientTaxBreakdown(taxBaseTotal, latestTaxSettings)

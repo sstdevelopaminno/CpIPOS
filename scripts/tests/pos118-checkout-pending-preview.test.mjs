@@ -58,9 +58,10 @@ test("existing checkout still waits for tax, queues only existing payload, uses 
   const at = expression => { const index = handler.indexOf(expression); assert.ok(index >= 0, expression); return index; };
   assert.match(sales, /const pos118CheckoutPrintEnabled = !retailWholesale && isPos118PrintScope\(\{ tenant_id: posScope\.tenantId, branch_id: posScope\.branchId, device_code: devicePolicy\?\.code \}\) && hasPos118NativePrintBridge\(\)/);
   assert.match(handler, /enabled: pos118CheckoutPrintEnabled && !deviceSalesBlocked && !opticalRetailActive && startupRetailKind === null/);
-  assert.ok(at("checkoutRequestLockRef.current = true") < at("const provisionalPreview"));
-  assert.ok(at("getCheckoutBlockingReason(") < at("const provisionalPreview"));
-  assert.ok(at('if (!shift || shift.status !== "open")') < at("const provisionalPreview"));
+  assert.ok(at("checkoutRequestLockRef.current = true") < at("provisionalPreview = buildPos118ProvisionalCheckoutPreview("));
+  assert.ok(at("getCheckoutBlockingReason(") < at("provisionalPreview = buildPos118ProvisionalCheckoutPreview("));
+  assert.ok(at('if (!shift || shift.status !== "open")') < at("provisionalPreview = buildPos118ProvisionalCheckoutPreview("));
+  assert.ok(at("try {\n      // PR #779 phase-1 UI-only extraction") < at("provisionalPreview = buildPos118ProvisionalCheckoutPreview("));
   assert.ok(at("if (provisionalPreview) setTakeawayCreatingPreview(provisionalPreview)") < at("await refreshTaxSettings()"));
   assert.ok(at("await refreshTaxSettings()") < at("buildCheckoutSubmitPayload("));
   assert.ok(at("buildCheckoutSubmitPayload(") < at("await submitOrder(payload)"));
