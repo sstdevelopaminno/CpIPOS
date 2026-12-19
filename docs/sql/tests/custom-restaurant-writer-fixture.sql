@@ -19,7 +19,7 @@ create unique index ux_orders_one_queued_dine_in_table on public.orders(tenant_i
 -- The phase-3 food fixture leaves its synthetic dine-in order queued.
 -- First prove the real partial unique index rejects a second queued bill;
 -- then finish that fixture's lifecycle before the phase-4 writer opens a bill.
-do $
+do $fixture_transition$
 declare v_constraint text;
 begin
   begin
@@ -38,7 +38,7 @@ begin
       and table_id='00000000-0000-0000-0000-000000000041'
       and status='queued';
   if not found then raise exception 'PHASE3_SYNTHETIC_ORDER_NOT_FOUND'; end if;
-end $;
+end $fixture_transition$;
 alter table public.order_items add column unit_price numeric,add column line_total numeric;
 alter table public.products add column price numeric default 50,add column name text default 'noodles',add column is_active boolean default true,add column category text default 'food';
 alter table public.recipes add column quantity_per_item numeric default 1;
