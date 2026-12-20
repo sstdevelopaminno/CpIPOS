@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Trusted Windows administrator only. Fixed Primary session pooler; schema only."""
+import base64
+import csv
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import warnings
+
+PROJECT = "deejlitaivfnsbwqdugy"
+HOST = "aws-1-ap-south-1.pooler.supabase.com"
+USER = "postgres." + PROJECT
+HELPER_SHA256 = "06a64f2ddf2159622b6006be2bc0629810f38f81f45e4e469b87047d9300b50d"
+OS_ENV = {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERPROFILE", "APPDATA",
+          "LOCALAPPDATA", "TEMP", "TMP", "COMSPEC", "PATHEXT"}
+GUARD = ("current_database()='postgres' AND current_user='postgres' "
+         "AND session_user='postgres' AND current_setting('transaction_read_only')='on' "
+         "AND current_setting('default_transaction_read_only')='on' "
+         "AND current_setting('statement_timeout')='15s' AND current_setting('lock_timeout')='2s'")
+
+
+def require(condition, code):
+    if not condition:
+        raise RuntimeError(code)
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if k.upper() in OS_ENV}
+
+
+def database_env(password, work):
+    env = clean_env()
+    env.update(PGHOST=HOST, PGPORT="5432", PGDATABASE="postgres", PGUSER=USER,
+               PGSSLMODE="verify-full", PGSSLROOTCERT="system", PGGSSENCMODE="disable",
+               PGCONNECT_TIMEOUT="10", PGCLIENTENCODING="UTF8",
+               PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000 -c lock_timeout=2000",
+               PGPASSFILE=str(Path(work) / "unused.pgpass"), PGPASSWORD=password)
+    return env
+
+
+def run(args, *, env, work, timeout, code):
+    try:
+        result = subprocess.run([str(a) for a in args], env=env, cwd=str(work),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=timeout, check=True)
+        return result.stdout
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError(code) from None
+
+
+def restrict_windows_directory(work):
+    # No schema bytes are written before the new directory has a verified private DACL.
+    root = Path(os.environ["SystemRoot"]) / "System32"
+    env = clean_env()
+    args = [root / "whoami.exe", "/user", "/fo", "csv", "/nh"]
+    rows = list(csv.reader(run(args, env=env, work=work, timeout=10, code="PRIVATE_ACL_FAILED").decode("ascii", errors="replace").splitlines()))
+    require(len(rows) == 1 and len(rows[0]) == 2, "PRIVATE_ACL_FAILED")
+    sid = rows[0][1]
+    require(re.fullmatch(r"S-1-[0-9]+(?:-[0-9]+)+", sid), "PRIVATE_ACL_FAILED")
+    env.update(CPI_PRIVATE_DIR=str(work), CPI_EXPECTED_SID=sid)
+    env["PATH"] = str(root) + os.pathsep + str(root / "WindowsPowerShell" / "v1.0")
+    env["PSModulePath"] = str(root / "WindowsPowerShell" / "v1.0" / "Modules")
+    command = ("$ErrorActionPreference='Stop'; "
+               "$a=Get-Acl -LiteralPath $env:CPI_PRIVATE_DIR; "
+               # Replace the entire DACL (not just the current user's ACE), keeping owner/group.
+               # CPython 3.13 mode 0700 may explicitly grant SYSTEM, Administrators and OWNER RIGHTS.
+               "$sddl='D:P(A;OICI;FA;;;'+$env:CPI_EXPECTED_SID+')'; "
+               "$a.SetSecurityDescriptorSddlForm($sddl,[System.Security.AccessControl.AccessControlSections]::Access); "
+               "Set-Acl -LiteralPath $env:CPI_PRIVATE_DIR -AclObject $a; "
+               "$a=Get-Acl -LiteralPath $env:CPI_PRIVATE_DIR; "
+               "$r=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])); "
+               "if (-not $a.AreAccessRulesProtected) {exit 21}; "
+               "if ($r.Count -ne 1) {exit 22}; "
+               "if ($r[0].IdentityReference.Value -ne $env:CPI_EXPECTED_SID) {exit 23}; "
+               "if ($r[0].IsInherited -or $r[0].AccessControlType -ne 'Allow') {exit 24}; "
+               "if (($r[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) "
+               "-ne [System.Security.AccessControl.FileSystemRights]::FullControl) {exit 25}; "
+               "if ($r[0].InheritanceFlags -ne ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor "
+               "[System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -or "
+               "$r[0].PropagationFlags -ne [System.Security.AccessControl.PropagationFlags]::None) {exit 26}; "
+               "'PRIVATE_ACL_OK'")
+    encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+    output = run([root / "WindowsPowerShell" / "v1.0" / "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                 env=env, work=work, timeout=60, code="PRIVATE_ACL_VERIFY_COMMAND_FAILED")
+    require(output.strip() == b"PRIVATE_ACL_OK", "PRIVATE_ACL_FAILED")
+
+
+def validate_clients(pg, work):
+    for name in ("psql", "pg_dump", "pg_restore"):
+        binary = Path(pg) / (name + ".exe")
+        output = run([binary, "--version"], env=clean_env(), work=work, timeout=10, code="PG17_CLIENT_REQUIRED")
+        require(re.fullmatch(rb"" + name.encode("ascii") + rb" \(PostgreSQL\) 17\.[0-9]+(?:\s+.*)?", output.strip()), "PG17_CLIENT_REQUIRED")
+
+
+def capture(pg, password, work):
+    env = database_env(password, work)
+    pg = Path(pg)
+    work = Path(work)
+    def query(sql, code):
+        return run([pg / "psql.exe", "-XAt", "-w", "-v", "ON_ERROR_STOP=1", "-c", sql],
+                   env=env, work=work, timeout=30, code=code).strip()
+    try:
+        version = query("SELECT current_setting('server_version_num') WHERE " + GUARD,
+                        "PRIVATE_EXPORT_READONLY_AUTH_FAILED")
+        require(re.fullmatch(rb"17[0-9]{4}", version), "PRIVATE_EXPORT_READONLY_AUTH_FAILED")
+        safe = query("SELECT CASE WHEN " + GUARD + " AND NOT EXISTS(SELECT 1 FROM pg_foreign_server) "
+                     "AND NOT EXISTS(SELECT 1 FROM pg_subscription) THEN 1 ELSE 0 END",
+                     "PRIVATE_EXPORT_EXTERNAL_CONNECTION_UNVERIFIABLE")
+        require(safe == b"1", "PRIVATE_EXPORT_EXTERNAL_CONNECTION_UNVERIFIABLE")
+        roles = query("SELECT coalesce(json_agg(rolname ORDER BY rolname),'[]'::json) FROM pg_roles "
+                      "WHERE left(rolname,3)<>'pg_' AND rolname<>'postgres' HAVING " + GUARD,
+                      "PRIVATE_EXPORT_ROLE_NAMES_FAILED")
+        require(isinstance(json.loads(roles), list), "PRIVATE_EXPORT_ROLE_NAMES_FAILED")
+        (work / "roles.json").write_bytes(roles)
+        run([pg / "pg_dump.exe", "-w", "--schema-only", "--format=custom", "--no-publications",
+             "--no-subscriptions", "--lock-wait-timeout=2s", "--file=" + str(work / "schema.dump")],
+            env=env, work=work, timeout=90, code="PRIVATE_EXPORT_SCHEMA_CAPTURE_FAILED")
+    finally:
+        env.pop("PGPASSWORD", None)
+    listing = run([pg / "pg_restore.exe", "--list", work / "schema.dump"], env=clean_env(),
+                  work=work, timeout=30, code="PRIVATE_EXPORT_TOC_FAILED")
+    (work / "toc").write_bytes(listing)
+    return version.decode("ascii")
+
+
+def handoff(helper, version, work, gh):
+    work = Path(work)
+    require(hashlib.sha256(Path(helper).read_bytes()).hexdigest() == HELPER_SHA256, "PRIVATE_EXPORT_HELPER_HASH_FAILED")
+    env = clean_env()
+    env.update(PYTHONUTF8="1", PYTHONNOUSERSITE="1", GH_PROMPT_DISABLED="1",
+               PATH=str(Path(gh).parent) + os.pathsep + str(Path(os.environ["SystemRoot"]) / "System32"))
+    bundle = work / "bundle.json"
+    run([sys.executable, "-I", "-X", "utf8", helper, "pack", work / "schema.dump", work / "roles.json",
+         work / "toc", version, bundle], env=env, work=work, timeout=20, code="PRIVATE_EXPORT_PACK_FAILED")
+    expected = hashlib.sha256(bundle.read_bytes()).hexdigest().encode("ascii")
+    result = run([sys.executable, "-I", "-X", "utf8", helper, "upload", bundle], env=env,
+                 work=work, timeout=180, code="PRIVATE_EXPORT_UPLOAD_FAILED_CHECK_TEMPORARY_SHARDS")
+    require(result.splitlines() == [b"PRIVATE_EXPORT_UPLOAD_PASS", b"PRIVATE_EXPORT_BUNDLE_SHA256=" + expected],
+            "PRIVATE_EXPORT_UPLOAD_FAILED_CHECK_TEMPORARY_SHARDS")
+    return expected.decode("ascii")
+
+
+def main():
+    require(os.name == "nt" and not (os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")), "TRUSTED_WINDOWS_ADMIN_REQUIRED")
+    require(sys.stdin.isatty() and sys.stderr.isatty(), "LOCAL_INTERACTIVE_CONSOLE_REQUIRED")
+    require(len(sys.argv) == 2 and sys.argv[1] == "capture-and-upload", "EXPLICIT_CAPTURE_AND_UPLOAD_REQUIRED")
+    helper = Path(__file__).resolve().parent.parent / "qa" / "pos118-private-schema-bundle.py"
+    require(hashlib.sha256(helper.read_bytes()).hexdigest() == HELPER_SHA256, "PRIVATE_EXPORT_HELPER_HASH_FAILED")
+    pg = Path(os.environ["USERPROFILE"]) / "Downloads" / "CPI-PG17" / "pgsql" / "bin"
+    gh = Path(os.environ["ProgramFiles"]) / "GitHub CLI" / "gh.exe"
+    require(gh.is_file(), "EXISTING_GITHUB_CLI_REQUIRED")
+    with tempfile.TemporaryDirectory(prefix="CPI-POS118-", dir=os.environ["LOCALAPPDATA"]) as directory:
+        work = Path(directory)
+        restrict_windows_directory(work)
+        validate_clients(pg, work)
+        run([gh, "auth", "status", "--hostname", "github.com"], env=clean_env(), work=work, timeout=20,
+            code="EXISTING_GITHUB_AUTH_REQUIRED")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            password = getpass.getpass("Existing CpiPOS-001 database password (local only): ")
+        require(bool(password), "EXISTING_DATABASE_PASSWORD_REQUIRED")
+        try:
+            version = capture(pg, password, work)
+        finally:
+            del password
+        digest = handoff(helper, version, work, gh)
+    print("PRIVATE_EXPORT_UPLOAD_PASS")
+    print("PRIVATE_EXPORT_BUNDLE_SHA256=" + digest)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as error:
+        # Only fixed uppercase reason codes; never echo subprocess stderr or arbitrary input.
+        code = str(error) if type(error) is RuntimeError else "PRIVATE_EXPORT_WINDOWS_FAILED"
+        if re.fullmatch(r"[A-Z][A-Z0-9_]{3,100}", code) is None:
+            code = "PRIVATE_EXPORT_WINDOWS_FAILED"
+        raise SystemExit(code) from None
