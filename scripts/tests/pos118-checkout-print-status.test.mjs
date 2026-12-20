@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  getPos118PrintStatus, isPos118PrintScope, POS118_PRINT_SCOPE
+  getPos118PrintStatus, getPos118ProfilePrintStatus, isPos118PrintScope, POS118_PRINT_SCOPE, POS118_PRINT_PROFILE_IDS
 } from "../../apps/backoffice-web/src/lib/printing/pos118-checkout-print-status.ts";
 
 const job = (id, status, copy_count = 1) => ({ id, status, copy_count });
@@ -35,10 +35,11 @@ const read = path => readFileSync(new URL("../../" + path, import.meta.url), "ut
 test("read-only document monitor enforces authenticated pilot and exact job scope", () => {
   const src = read("apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts");
   assert.match(src, /requirePosSession\(\)/);
-  assert.match(src, /if \(!isPos118PrintScope\(session\)\)/);
-  for (const field of ["tenant_id", "branch_id", "order_id", "printer_id", "printer_role", "connection_type", "metadata->>routing_runtime_device_code", "metadata->>request_source"]) {
+  assert.match(src, /if \(!isPos118PrintScope\(session\) \|\| session\.device_id !== POS118_DEVICE_ID\)/);
+  for (const field of ["tenant_id", "branch_id", "order_id", "printer_role", "connection_type", "metadata->>routing_runtime_device_code", "metadata->>request_source"]) {
     assert.ok(src.includes('.eq("' + field + '"'), field);
   }
+  assert.match(src, /\.in\("printer_id", \[\.\.\.POS118_PRINT_PROFILE_IDS\]\)/);
   assert.match(src, /query\.in\("id", ids\)/);
   assert.match(src, /"pos_payment" : "pos_payment_notice"/);
   assert.match(src, /\.limit\(POS118_MAX_JOBS \+ 1\)/);
@@ -62,4 +63,21 @@ test("cash, transfer and notice observe committed requests, no new print or sale
   assert.match(ui, /controller\?\.abort\(\)/);
   assert.match(ui, /credentials: "include"/);
   assert.doesNotMatch(ui, /method: "POST"|\/api\/pos\/payments|\/reprint/);
+});
+
+test("both fixed POS-118 profiles individually report queued/ACK, mixed or foreign profile cannot be sent or woken", () => {
+  assert.equal(POS118_PRINT_PROFILE_IDS.length, 2);
+  assert.equal(new Set(POS118_PRINT_PROFILE_IDS).size, 2);
+  const [old, newer] = POS118_PRINT_PROFILE_IDS;
+  const j = (id, status, printer_id, copy_count = 1) => ({ id, status, printer_id, copy_count });
+  for (const profile of [old, newer]) {
+    assert.equal(getPos118ProfilePrintStatus([j("one", "pending", profile)], null), "pending");
+    assert.equal(getPos118ProfilePrintStatus([j("one", "printed", profile)], ["one"]), "sent");
+    assert.equal(getPos118ProfilePrintStatus([j("one", "printed", profile, 2)], null), "waiting");
+  }
+  assert.equal(getPos118ProfilePrintStatus([j("one", "printed", old, 2), j("two", "printed", newer, 2)], null), "unknown");
+  assert.equal(getPos118ProfilePrintStatus([j("one", "pending", old), j("two", "printed", newer)], null), "unknown");
+  assert.equal(getPos118ProfilePrintStatus([j("one", "printed", "foreign")], null), "unknown");
+  assert.equal(getPos118ProfilePrintStatus([j("one", "pending", null)], null), "unknown");
+  assert.equal(getPos118ProfilePrintStatus([], null), "waiting");
 });

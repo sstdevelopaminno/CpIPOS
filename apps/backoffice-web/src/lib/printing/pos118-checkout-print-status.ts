@@ -12,6 +12,14 @@ export function isPos118PrintScope(scope: { tenant_id?: string | null; branch_id
     scope.device_code === POS118_PRINT_SCOPE.device_code;
 }
 
+// Both individually verified profiles belong to the same POS-118 station.
+// An allowlist for observation only, not a routing or duplicate-print policy.
+export const POS118_PRINT_PROFILE_IDS = [
+  POS118_PRINT_SCOPE.printer_id,
+  "02ee72c8-083f-4c6c-a101-2acddd6b5a5a"
+] as const;
+export const POS118_DEVICE_ID = "03af6b52-18e3-4a55-a480-8d10ba51d354";
+
 export type Pos118Document = "receipt" | "notice";
 export type Pos118PrintStatus = "waiting" | "pending" | "printing" | "sent" | "failed" | "unknown";
 export type Pos118JobState = { id: string; status: string; copy_count?: string | number | null };
@@ -30,4 +38,15 @@ export function getPos118PrintStatus(jobs: Pos118JobState[], expectedIds: string
   const copyCounts = jobs.map(job => Number(job.copy_count ?? 1));
   if (copyCounts.some(n => !Number.isInteger(n) || n < 1 || n > POS118_MAX_JOBS)) return "unknown";
   return jobs.length >= Math.max(...copyCounts) ? "sent" : "waiting";
+}
+
+export function getPos118ProfilePrintStatus(
+  jobs: Array<Pos118JobState & { printer_id?: string | null }>,
+  expectedIds: string[] | null
+): Pos118PrintStatus {
+  const profiles = new Set(jobs.map(job => job.printer_id));
+  // A mixed or unexpected profile set is ambiguous. Do not combine copy counts
+  // across two physical printers or wake an ambiguous spool.
+  if (profiles.size > 1 || jobs.some(job => !POS118_PRINT_PROFILE_IDS.some(id => id === job.printer_id))) return "unknown";
+  return getPos118PrintStatus(jobs, expectedIds);
 }
