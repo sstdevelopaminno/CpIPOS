@@ -60,7 +60,14 @@ WITH namespaces AS (
   SELECT 'schema' AS kind,nspname AS identity,jsonb_build_object('owner',pg_get_userbyid(nspowner),'acl',nspacl::text) AS definition FROM namespaces
   UNION ALL
   SELECT 'relation',format('%I.%I',nspname,relname),jsonb_build_object(
-    'kind',relkind,'owner',pg_get_userbyid(relowner),'acl',relacl::text,'persistence',relpersistence,
+    'kind',relkind,'owner',pg_get_userbyid(relowner),
+    -- pg_dump may restore implicit ACLs as NULL rather than an explicit owner-only
+    -- ACL. Compare the actual grantor/grantee/privilege/grant-option tuple set.
+    'acl',(SELECT coalesce(jsonb_agg(jsonb_build_array(pg_get_userbyid(x.grantor),
+       CASE WHEN x.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(x.grantee) END,x.privilege_type,x.is_grantable)
+       ORDER BY pg_get_userbyid(x.grantor),CASE WHEN x.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(x.grantee) END,x.privilege_type,x.is_grantable),'[]'::jsonb)
+       FROM aclexplode(coalesce(relacl,acldefault(CASE WHEN relkind='S' THEN 'S'::"char" ELSE 'r'::"char" END,relowner))) x),
+    'persistence',relpersistence,
     'rls',relrowsecurity,'force_rls',relforcerowsecurity,'options',reloptions,
     'partition_bound',pg_get_expr(relpartbound,oid),'partition_key',pg_get_partkeydef(oid),
     'view',CASE WHEN relkind IN ('v','m') THEN pg_get_viewdef(oid,false) END)
