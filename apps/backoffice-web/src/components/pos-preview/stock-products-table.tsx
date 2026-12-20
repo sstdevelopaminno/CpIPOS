@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
+import { RwStockAdvancedFilters } from "@/components/pos-preview/rw-stock-advanced-filters";
+import { activeRwFilterCount, EMPTY_RW_FILTERS, matchesRwAdvancedFilters, type RwAdvancedFilters } from "@/lib/retail-wholesale/stock-advanced-filters";
 import { handleStockKey } from "@/lib/retail-wholesale/stock-keys";
 import { BestSellersPopupButton } from "@/components/pos-preview/best-sellers-popup-button";
 import { CategoryManagePopupButton } from "@/components/pos-preview/category-manage-popup-button";
@@ -74,6 +76,7 @@ type ProductRow = {
   rw_wholesale_price?: number | null;
   rw_thumbnail?: string | null;
   updated_at?: string;
+  created_at?: string;
 };
 
 type SellableStockStatus = {
@@ -100,6 +103,7 @@ type Props = {
   branchOptions: BranchOption[];
   canManageCatalog: boolean;
   retailWholesale?: boolean;
+  rwAdvancedFiltersEnabled?: boolean;
   rwAtomicUat?: boolean;
   rwCatalogEnabled?: boolean;
   rwUnitOptions?: string[] | null;
@@ -187,6 +191,7 @@ export function StockProductsTable({
   branchOptions,
   canManageCatalog,
   retailWholesale = false,
+  rwAdvancedFiltersEnabled = false,
   rwAtomicUat = false,
   rwCatalogEnabled = false,
   rwUnitOptions = null,
@@ -233,6 +238,9 @@ export function StockProductsTable({
   const [notice, setNotice] = useState<string>("");
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [productSearchText, setProductSearchText] = useState("");
+  const [rwAdvancedOpen, setRwAdvancedOpen] = useState(false);
+  const [rwAdvanced, setRwAdvanced] = useState<RwAdvancedFilters>({...EMPTY_RW_FILTERS});
+  const rwAdvancedCount = rwAdvancedFiltersEnabled ? activeRwFilterCount(rwAdvanced) : 0;
   const batchQuery=rwBatchEnabled?productSearchText.trim().toUpperCase():"";
   const [batchLookup,setBatchLookup]=useState<{branch:string;query:string;data:CatalogBatchLookup|null;error:string}|null>(null);
   const activeBatch=RW_BATCH_PATTERN.test(batchQuery);
@@ -322,6 +330,7 @@ export function StockProductsTable({
     const keyword = productSearchText.trim().toLowerCase();
     return baseProductsByMode.filter((item) => {
       if (retailWholesale) {
+        if (rwAdvancedFiltersEnabled && !matchesRwAdvancedFilters(item, rwAdvanced, canManageCatalog)) return false;
         if(activeBatch&&batchResult?.data)return batchResult.data.productIds.includes(item.id);
         if(activeBatch&&batchResult?.error!=="RW_BATCH_NOT_FOUND")return false;
         return rwCatalogProductMatches(item, productSearchText, productCategoryFilter);
@@ -333,7 +342,7 @@ export function StockProductsTable({
       if (!keyword) return true;
       return `${item.name} ${item.sku ?? ""} ${item.category ?? ""}`.toLowerCase().includes(keyword);
     });
-  }, [baseProductsByMode, productCategoryFilter, productSearchText, retailWholesale,activeBatch,batchResult]);
+  }, [baseProductsByMode, productCategoryFilter, productSearchText, retailWholesale,activeBatch,batchResult,rwAdvancedFiltersEnabled,rwAdvanced,canManageCatalog]);
 
   const filteredIngredients = useMemo(() => {
     const keyword = ingredientSearchText.trim().toLowerCase();
@@ -944,6 +953,13 @@ const headerTools = (
         <button type="button" disabled={rwDataIncomplete||!reportRows.length||reportBusy||(rwBatchEnabled&&reportRows.length>1000)} onClick={()=>void printCatalog()} className="min-h-8 rounded-lg border border-blue-300 bg-white px-3 text-xs font-bold text-blue-900 disabled:opacity-50">{th?"พิมพ์ตาราง A4":"Print A4 table"}</button>
         {canManageCatalog&&<Link href={"/preview/pos/stock?branch_id="+encodeURIComponent(branchId)+"&view=bulk-add"} className="inline-flex min-h-8 items-center rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-900">{th?"นำเข้า CSV":"Import CSV"}</Link>}
       </>}
+      {retailWholesale && rwAdvancedFiltersEnabled && <button type="button"
+        aria-expanded={rwAdvancedOpen} aria-controls="rw-stock-advanced-filters"
+        onClick={() => setRwAdvancedOpen(open => !open)}
+        className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 text-xs font-bold text-blue-800">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"><path d="M3 4h18l-7 8v7l-4 1v-8z"/></svg>
+        {th ? "คัดกรอง" : "Filter"}{rwAdvancedCount ? ` (${rwAdvancedCount})` : ""}
+      </button>}
       {!retailWholesale&&<button
         type="button"
         onClick={() => setFilterPopupOpen(true)}
@@ -995,8 +1011,15 @@ const headerTools = (
             </svg>
             {refreshingStock ? (th ? "กำลังโหลด…" : "Loading…") : (th ? "รีเฟรช" : "Refresh")}
           </button>
-          <button type="button" disabled={!productSearchText&&productCategoryFilter==="all"} onClick={()=>{setProductSearchText("");setProductCategoryFilter("all");setCurrentPage(1);}} className="min-h-11 rounded-lg border border-slate-300 px-3 text-xs font-bold text-slate-700 disabled:opacity-50">{th?"ล้าง":"Clear"}</button></div>
+          <button type="button" disabled={!productSearchText&&productCategoryFilter==="all"&&!rwAdvancedCount} onClick={()=>{setProductSearchText("");setProductCategoryFilter("all");if(rwAdvancedFiltersEnabled){setRwAdvanced({...EMPTY_RW_FILTERS});setSelectedProductIds([]);}setCurrentPage(1);}} className="min-h-11 rounded-lg border border-slate-300 px-3 text-xs font-bold text-slate-700 disabled:opacity-50">{th?"ล้าง":"Clear"}</button></div>
       </section>}
+      {retailWholesale && rwAdvancedFiltersEnabled && rwAdvancedOpen && <RwStockAdvancedFilters
+        th={th} value={rwAdvanced} canManageCatalog={canManageCatalog}
+        onChange={next => { setRwAdvanced(next); setCurrentPage(1); setSelectedProductIds([]); }} />}
+      {retailWholesale && rwAdvancedFiltersEnabled && rwAdvancedCount > 0 && !rwAdvancedOpen && <div className="mb-2 flex items-center gap-2 text-xs text-blue-800">
+        <span>{th ? "ใช้ตัวกรองเพิ่มเติม" : "Advanced filters active"} ({rwAdvancedCount})</span>
+        <button type="button" className="underline" onClick={() => {setRwAdvanced({...EMPTY_RW_FILTERS});setCurrentPage(1);setSelectedProductIds([]);}}>{th ? "ล้าง" : "Clear"}</button>
+      </div>}
       {retailWholesale?<p className="mb-2 text-xs text-slate-500">{th?"— หมายถึงยังไม่มีข้อมูลที่ยืนยันได้ · จำนวนสต๊อกคือจำนวนที่ขายได้ในสาขา · ต้นทุนอ้างอิงใช้ประเมินกำไร แยกจากต้นทุนเฉลี่ยสต๊อก · ราคาออนไลน์/ขายส่งยังไม่เชื่อมระบบคิดเงิน":"— means no verified value · stock is branch sellable quantity · reference cost is separate from inventory average cost · online/wholesale pricing is not connected to checkout yet"}</p>:null}
       {!canManageCatalog ? (
         <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">
@@ -1165,7 +1188,7 @@ const headerTools = (
                     {item.special_price == null ? "-" : formatMoney(item.special_price)}
                   </td>
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-orange-600">{retailWholesale?(item.rw_wholesale_price==null?"—":formatMoney(item.rw_wholesale_price)):formatMoney(item.delivery_price_preview ?? item.price)}</td>
-                  <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = retailWholesale&&item.stock_on_hand_units==null&&item.is_active?{label:th?"รอตรวจสอบ":"Unverified",className:"border-slate-300 bg-slate-100 text-slate-700"}:getSellableStockStatus(item.stock_on_hand_units, item.is_active, th); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
+                  <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = retailWholesale&&rwAdvancedFiltersEnabled&&item.is_active&&typeof item.stock_on_hand_units==="number"&&item.stock_on_hand_units<0?{label:th?"สต๊อกติดลบ":"Negative stock",className:"border-red-300 bg-red-100 text-red-800"}:retailWholesale&&item.stock_on_hand_units==null&&item.is_active?{label:th?"รอตรวจสอบ":"Unverified",className:"border-slate-300 bg-slate-100 text-slate-700"}:getSellableStockStatus(item.stock_on_hand_units, item.is_active, th); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
                   <td className="sticky right-0 z-10 min-w-[132px] border-b border-l border-slate-100 bg-white px-3 py-3 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"><div className="flex flex-nowrap items-center gap-1.5">
                     {retailWholesale?<RwProductPopup stockAdjustmentEnabled={canManageCatalog&&rwBranchStockEnabled&&!rwDataIncomplete&&!rwAtomicUat} referenceCostEnabled={rwReferenceCostEnabled&&!rwDataIncomplete} th={th} branchId={branchId} categories={categoryList} unitOptions={rwUnitOptions} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
                     {!retailWholesale||rwAtomicUat?<StockRowActionIcons th={th} busy={busyProductId === item.id} onDelete={() => openDeactivateProductPopup(item)} onStock={() => openStockPopup(item)} disabled={!canManageCatalog}/>:canManageCatalog?<RwCatalogArchive th={th} branchId={branchId} items={[item]} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?"ลบสินค้า":"Delete"}/>:null}
