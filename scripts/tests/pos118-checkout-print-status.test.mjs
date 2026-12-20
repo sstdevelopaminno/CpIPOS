@@ -36,10 +36,12 @@ test("read-only document monitor enforces authenticated pilot and exact job scop
   const src = read("apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts");
   assert.match(src, /requirePosSession\(\)/);
   assert.match(src, /if \(!isPos118PrintScope\(session\)\)/);
-  for (const field of ["tenant_id", "branch_id", "order_id", "printer_id", "printer_role", "connection_type", "metadata->>routing_runtime_device_code", "metadata->>request_source"]) {
+  for (const field of ["tenant_id", "branch_id", "order_id", "printer_role", "connection_type", "metadata->>routing_runtime_device_code", "metadata->>request_source"]) {
     assert.ok(src.includes('.eq("' + field + '"'), field);
   }
   assert.match(src, /query\.in\("id", ids\)/);
+  assert.match(src, /\.in\("printer_id", \[POS118_PRINT_SCOPE\.printer_id,"02ee72c8-083f-4c6c-a101-2acddd6b5a5a"\]\)/);
+  assert.match(src, /new Set\(jobs\.map\(job=>job\.printer_id\)\)\.size>1/);
   assert.match(src, /"pos_payment" : "pos_payment_notice"/);
   assert.match(src, /\.limit\(POS118_MAX_JOBS \+ 1\)/);
   assert.doesNotMatch(src, /\.insert\(|\.update\(|\.delete\(|\.rpc\(|payload_html|payload_text|payload_json/);

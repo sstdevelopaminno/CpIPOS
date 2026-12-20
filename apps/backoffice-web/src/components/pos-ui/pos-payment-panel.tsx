@@ -46,6 +46,8 @@ type Props = {
   onTableQrOrder?: () => void;
   onPromotion?: () => void;
   onOpenCashDrawer?: () => void;
+  onConfirmFoodOrder?: () => void;
+  confirmFoodOrderDisabled?: boolean;
   onOpenWholesaleScan?: () => void;
   wholesaleScanDisabled?: boolean;
   showHoldBill?: boolean;
@@ -281,6 +283,8 @@ export function PosPaymentPanel({
   onTableQrOrder,
   onPromotion,
   onOpenCashDrawer,
+  onConfirmFoodOrder,
+  confirmFoodOrderDisabled = false,
   onOpenWholesaleScan,
   wholesaleScanDisabled = false,
   showHoldBill = true,
@@ -483,7 +487,15 @@ export function PosPaymentPanel({
           label: text.holdBill
         }
       : null,
-    showTableQrOrder
+    onConfirmFoodOrder
+      ? {
+          key: "food-print",
+          className: "posui-btn posui-btn--table-qr",
+          onClick: onConfirmFoodOrder,
+          disabled: Boolean(actionsDisabled || confirmFoodOrderDisabled || submitting),
+          label: "พิมพ์ใบรายการอาหาร"
+        }
+      : showTableQrOrder
       ? {
           key: "table-qr",
           className: "posui-btn posui-btn--table-qr",
