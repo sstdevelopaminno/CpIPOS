@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { parsePosOrientation, supportsPortrait } from "@/lib/hua-pos-orientation";
+import { isPos118HuaUiScope, parsePosOrientation, supportsPortrait } from "@/lib/hua-pos-orientation";
 import type { PosOrientation } from "@/lib/hua-pos-orientation";
 import { useViewportSize } from "@/lib/viewport-hooks";
 
@@ -62,7 +62,7 @@ export function HuaOrientationRoot({ scopeKey, children }: { scopeKey: string | 
   const portraitActive = enabled && mode === "portrait" && supportsPortrait(viewport.width, viewport.height, physicalPortrait);
   return (
     <OrientationContext.Provider value={{ enabled, mode, portraitActive, legacyLocked, error, setMode: select }}>
-      <main className="pos-app-root flex h-screen w-screen overflow-hidden bg-slate-50" data-hua-portrait-active={portraitActive ? "true" : undefined}>
+      <main className="pos-app-root flex h-screen w-screen overflow-hidden bg-slate-50" data-hua-portrait-active={portraitActive ? "true" : undefined} data-hua-pos118-ui={isPos118HuaUiScope(scopeKey) ? "true" : undefined}>
         {children}
       </main>
     </OrientationContext.Provider>
