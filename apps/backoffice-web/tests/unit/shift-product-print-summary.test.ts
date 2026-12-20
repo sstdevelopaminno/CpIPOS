@@ -54,7 +54,7 @@ describe("shift close product report", () => {
     expect(agent).toContain("resetWindowsHtmlWarmup()");
 
   });
-  it("auto prints only newly committed eligible main/RW shifts or exact Hua opening pilot, preserves specialist isolation",()=>{
+  it("auto prints only newly committed eligible main/RW shifts or exact Hua open/replacement close pilot, preserves specialist isolation",()=>{
     const src=(path:string)=>readFileSync(new URL("../../src/"+path,import.meta.url),"utf8");
     const open=src("app/api/pos/shifts/open/route.ts"),close=src("app/api/pos/shifts/close/route.ts");
     const routed=src("lib/printing/routed-print-service.ts");
@@ -63,10 +63,14 @@ describe("shift close product report", () => {
     expect(routed).toContain('packageCode!=="custom"');
     expect(routed).toContain('huaOpenPilot=packageCode==="custom" && args.kind==="open"');
     expect(routed).toContain("isHuaPos118ShiftOpenScope(args.auth,args.session,args.runtimeDeviceCode)");
-    expect(routed).toContain("routes = routes.filter(isHuaPos118ShiftOpenRoute)");
+    expect(routed).toContain("routes = routes.filter(route => isHuaPos118ShiftOpenRoute(route, allowReplacement))");
+    expect(routed).toContain("const allowReplacement = isHuaPos118ShiftReplacementScope(args.auth, args.session, args.runtimeDeviceCode)");
+    expect(routed).toContain('huaClosePilot=packageCode==="custom" && args.kind==="close"');
+    expect(routed).toContain("routes = routes.filter(isHuaPos118ShiftReplacementRoute)");
+    expect(routed).toContain('args.idempotencyKey !== `shift-report:${args.shiftId}:auto-first-close-v1`');
     expect(routed).toContain("if (routes.length !== 1) return [];");
     expect(routed).toContain("active.length===1");
-    expect(routed).toContain("if(!rwEnabled&&!mainAuto&&!huaOpenPilot)return");
+    expect(routed).toContain("if(!rwEnabled&&!mainAuto&&!huaOpenPilot&&!huaClosePilot)return");
     expect(routed).toContain("auto-first-${args.kind}-v1");
     expect(open.indexOf("await bindSessionToShift(createdShift.id)")).toBeLessThan(open.indexOf("await queueRwShiftTransition("));
     expect(close.indexOf("if (closeTotalsUpdate.error)")).toBeLessThan(close.indexOf("await queueRwShiftTransition("));
