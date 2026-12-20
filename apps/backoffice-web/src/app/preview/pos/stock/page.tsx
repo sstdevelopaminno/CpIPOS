@@ -324,7 +324,7 @@ export default async function PosStockPage({
     const queryActiveProducts = () =>
       supabase
         .from("products")
-        .select(retailWholesale && isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id) && selectedBranchId === scope.session.branch_id
+        .select<string,ProductRow>(retailWholesale && isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id) && selectedBranchId === scope.session.branch_id
           ? "id,sku,name,category,price,is_active,created_at,updated_at,stock_deduction_mode,metadata,sell_unit"
           : "id,sku,name,category,price,is_active,updated_at,stock_deduction_mode,metadata,sell_unit", { count: "exact" })
         .eq("tenant_id", auth.tenantId!)
@@ -342,7 +342,7 @@ export default async function PosStockPage({
       special_price: getProductSpecialPrice(row.metadata),
       stock_deduction_mode: row.stock_deduction_mode ?? "unit_only"
     }));
-    let productsCount = "count" in productResponseWithStockMode ? productResponseWithStockMode.count ?? 0 : productResponseWithStockMode.data?.length ?? 0;
+    let productsCount = "count" in productResponseWithStockMode ? Number(productResponseWithStockMode.count ?? 0) : productResponseWithStockMode.data?.length ?? 0;
     let productsError: PostgrestErrorLike | null = productResponseWithStockMode.error as PostgrestErrorLike | null;
 
     if (!retailWholesale && productsError && isMissingColumnError(productsError, "stock_deduction_mode")) {

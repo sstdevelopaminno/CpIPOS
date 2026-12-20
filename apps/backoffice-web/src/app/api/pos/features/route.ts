@@ -1,3 +1,4 @@
+import { suphalakWholesaleRollout } from "@/lib/server/suphalak-wholesale-access";
 import { isRetailWholesaleProfile, resolveRetailRuntimeModes } from "@/lib/retail-wholesale/profile";
 import { isFeatureUnlockEnabled } from "@/lib/feature-unlock";
 import { isCustomRestaurantCashierModeEnabled, hasCustomSalesModeFeatureGrant, hasCustomRecyclingManagementMenuGrant, hasCustomGroceryModuleGrant, hasCustomGroceryNotificationSettingsGrant } from "@/lib/custom-sales-entitlements";
@@ -311,7 +312,12 @@ export async function GET(request: Request) {
     const response = ok({
       tenant_id: scope.session.tenant_id,
       branch_id: scope.session.branch_id,
-      features: snapshot.features,
+      features: {
+        ...snapshot.features,
+        ...(snapshot.isCustom && "retailWholesale" in snapshot && snapshot.retailWholesale === true &&
+          suphalakWholesaleRollout(scope.session.tenant_id, scope.session.branch_id)
+          ? { suphalak_wholesale_checkout: true } : {})
+      },
       menu_policy: menuPolicy,
       is_custom: snapshot.isCustom,
       finance_access: financeAccess,

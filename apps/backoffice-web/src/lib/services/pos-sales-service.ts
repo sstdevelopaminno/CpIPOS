@@ -1154,6 +1154,7 @@ export async function executeCreatePosOrderTransaction(args: {
   };
   idempotencyKey?: string;
   invokeRpc?: RpcInvoker;
+  requireAtomicOrder?: boolean;
 }) {
   const { auth, input, idempotencyKey, invokeRpc = defaultRpcInvoker } = args;
   if (!auth.tenantId || !auth.branchId) {
@@ -1167,6 +1168,9 @@ export async function executeCreatePosOrderTransaction(args: {
   if (nativeAtomicRequired && shouldPreferDirectCreatePath(input.order_type)) {
     return { ok: false as const, code: "native_atomic_rpc_required", status: 503,
       message: "Native menu sales require the canonical atomic order transaction." };
+  }
+  if (args.requireAtomicOrder === true && shouldPreferDirectCreatePath(input.order_type)) {
+    return { ok:false as const, code:"rw_atomic_rpc_required", status:503, message:"Wholesale order requires atomic stock and order transaction." };
   }
   if (shouldPreferDirectCreatePath(input.order_type)) {
     return executeCreatePosOrderDirectFallback({
@@ -1273,9 +1277,10 @@ export async function executeCreatePosOrderTransaction(args: {
         return { ok: false as const, code: "native_atomic_rpc_required", status: 503,
           message: "Native order was not created: atomic stock and option transaction unavailable." };
       }
+      if (args.requireAtomicOrder === true) return {ok:false as const,code:"rw_atomic_rpc_required",status:503,message:"Wholesale order requires atomic stock and order transaction."};
       return executeCreatePosOrderDirectFallback({ auth, input, idempotencyKey });
     }
-    if (!nativeAtomicRequired && parsed.code === "insufficient_stock" && shouldSoftBypassInsufficientStock(input.order_type)) {
+    if (!nativeAtomicRequired && parsed.code === "insufficient_stock" && args.requireAtomicOrder !== true && shouldSoftBypassInsufficientStock(input.order_type)) {
       return executeCreatePosOrderDirectFallback({ auth, input, idempotencyKey, softBypassInsufficientStock: true });
     }
     return { ok: false as const, ...parsed };
