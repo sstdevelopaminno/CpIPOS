@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Trusted Windows administrator only. Fixed Primary session pooler; schema only."""
+import base64
 import csv
 import getpass
 import hashlib
@@ -73,8 +74,9 @@ def restrict_windows_directory(work):
                "$r[0].AccessControlType -ne 'Allow' -or "
                "($r[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) "
                "-ne [System.Security.AccessControl.FileSystemRights]::FullControl) {exit 1}; 'PRIVATE_ACL_OK'")
-    output = run([root / "WindowsPowerShell" / "v1.0" / "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                 env=env, work=work, timeout=15, code="PRIVATE_ACL_FAILED")
+    encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+    output = run([root / "WindowsPowerShell" / "v1.0" / "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                 env=env, work=work, timeout=60, code="PRIVATE_ACL_VERIFY_COMMAND_FAILED")
     require(output.strip() == b"PRIVATE_ACL_OK", "PRIVATE_ACL_FAILED")
 
 
