@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { RW_WINDOWS_SCAN_EVENT, RW_LATE_SUFFIX_MS, RW_SCAN_IDLE_MS, RW_MAX_WAITING_SCANS, rwCheckoutReady } from "@/lib/retail-wholesale/windows-scan-bridge";
-import { SUPHALAK_WHOLESALE_OPEN_EVENT } from "@/lib/retail-wholesale/suphalak-wholesale";
+import { SUPHALAK_WHOLESALE_OPEN_EVENT, isSuphalakWholesaleShortcut } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { openSuphalakWholesaleScanDialog } from "@/components/pos/suphalak-wholesale-scan-dialog";
 import { containsThaiProductText, isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { focusRetailScanner } from "@/lib/retail-wholesale/scanner-focus";
@@ -514,6 +514,36 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     const onRwCheckoutKey = (event: KeyboardEvent) => {
       clearRwLetterTimer();
       if (event.key !== "Shift" || event.ctrlKey || event.altKey || event.metaKey) resetRwShift();
+      // G is reserved for wholesale only on the exact entitled counter.
+      // An isolated letter opens the scanner; a following HID character
+      // cancels the timer so G-prefixed SKU bursts are preserved.
+      if (suphalakCounter && wholesaleUiEnabled && rwKeyboardGrantCurrent &&
+          generalSaleActive && !opticalActive && !event.defaultPrevented &&
+          isSuphalakWholesaleShortcut(event,rwWindowsScannerMode())) {
+        const field = scannerInput;
+        const active = document.activeElement;
+        const wholesaleButton = () => document.querySelector<HTMLButtonElement>('[data-testid="pos-suphalak-wholesale-scan"]');
+        const eligible = () => !destroyed && document.visibilityState === "visible" &&
+          suphalakCounter && wholesaleUiEnabled && rwKeyboardGrantCurrent && generalSaleActive && !opticalActive &&
+          !rwNameMode && !closeWholesaleDialog && !visibleRwDialogs().length &&
+          !scanBusy && !scanQueue.length && groceryScanTimer === null &&
+          Boolean(field?.isConnected && wholesaleButton()?.isConnected && !wholesaleButton()?.disabled && wholesaleButton()?.getClientRects().length);
+        if (!field || !eligible() || field.value.trim() || event.repeat) return;
+        if (active === field) {
+          const expected = asciiKeyFromScannerCode(event.code,event.key,event.shiftKey) ?? event.key;
+          rwLetterTimer = window.setTimeout(() => {
+            rwLetterTimer = null;
+            if (!eligible() || document.activeElement !== field || field.value !== expected) return;
+            field.value = "";
+            groceryFastKeyCount = 0;
+            clickRwButton(wholesaleButton());
+          },180);
+        } else if (active === document.body || active === document.documentElement || active?.closest('[data-testid="pos-grocery-bill-actions"]')) {
+          event.preventDefault(); event.stopPropagation();
+          clickRwButton(wholesaleButton());
+        }
+        return; // Do not invoke the legacy G = held-bill shortcut in this scope.
+      }
       if (!rwWindowsShortcutsEnabled() || event.defaultPrevented) { resetRwShift(); return; }
       const dialogs = visibleRwDialogs();
       if (event.key === "Escape" && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey && dialogs.length) {
@@ -1196,7 +1226,21 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
               status.textContent = lang === "th" ? "กรุณาจบรายการค้นหาเดิมก่อนเปิดขายส่ง" : "Finish the current scan before opening wholesale.";
               return;
             }
-            closeWholesaleDialog = openSuphalakWholesaleScanDialog({th:lang==="th",authorized,onClose:()=>{closeWholesaleDialog=null;focusRetailScanner(document,input);}});
+            const button = document.querySelector<HTMLButtonElement>('[data-testid="pos-suphalak-wholesale-scan"]');
+            if (!button || button.disabled || rwNameMode) return;
+            closeWholesaleDialog = openSuphalakWholesaleScanDialog({
+              th:lang==="th",authorized,
+              onAdded: product => {
+                lookupProductsById.set(product.id,product);
+                window.dispatchEvent(new CustomEvent<GeneralSaleLastScannedProduct>(GENERAL_SALE_LAST_SCANNED_EVENT,
+                  {detail:{id:product.id,sku:product.sku,name:product.name}}));
+              },
+              onClose:()=>{
+                closeWholesaleDialog=null;
+                rwCheckoutQuietUntil=window.performance.now()+RW_LATE_SUFFIX_MS;
+                focusRetailScanner(document,input);
+              }
+            });
           };
         }
         form.append(nameToggle);

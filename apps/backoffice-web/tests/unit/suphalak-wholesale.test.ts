@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getSuphalakWholesalePrice, suphalakWholesaleEnabled, validateSuphalakCounterLine } from "@/lib/retail-wholesale/suphalak-wholesale";
+import { getSuphalakWholesalePrice, getSuphalakWholesaleQuote, isSuphalakWholesaleShortcut, suphalakWholesaleEnabled, validateSuphalakCounterLine } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { buildCheckoutSubmitPayload } from "@/components/pos/features/checkout-flow";
 import { buildSanitizedOrderSubmitPayload } from "@/components/pos/services/pos-sales-service-module";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
@@ -19,6 +19,22 @@ describe("Suphalak 001 explicit wholesale", () => {
     expect(getSuphalakWholesalePrice(35,{rw_wholesale_price:"30.25",rw_wholesale_min_pieces:null},3)).toEqual({ok:true,unitPrice:30.25,minimum:1});
     expect(getSuphalakWholesalePrice(35,{rw_wholesale_price:30,rw_wholesale_min_pieces:5},4)).toEqual({ok:false,code:"rw_wholesale_minimum_not_met"});
     expect(getSuphalakWholesalePrice(35,{rw_wholesale_price:30,rw_wholesale_min_pieces:5},5)).toEqual({ok:true,unitPrice:30,minimum:5});
+  });
+  it("provides a read-only scanner quote without weakening minimum enforcement", () => {
+    const metadata={...product,rw_wholesale_min_pieces:3};
+    expect(getSuphalakWholesaleQuote(35,metadata)).toEqual({ok:true,unitPrice:30,minimum:3});
+    expect(getSuphalakWholesalePrice(35,metadata,1).ok).toBe(false);
+    expect(validateSuphalakCounterLine({mode:"wholesale",requestedPrice:30,quantity:2,retail:35,metadata,special:null}).ok).toBe(false);
+    expect(validateSuphalakCounterLine({mode:"wholesale",requestedPrice:30,quantity:3,retail:35,metadata,special:null}).ok).toBe(true);
+  });
+  it("recognizes the G shortcut on physical keyboards, without hijacking tablet Thai text or modifiers", () => {
+    const event={key:"g",code:"KeyG",ctrlKey:false,metaKey:false,altKey:false,isComposing:false};
+    expect(isSuphalakWholesaleShortcut(event,false)).toBe(true);
+    expect(isSuphalakWholesaleShortcut({...event,key:"G"},false)).toBe(true);
+    expect(isSuphalakWholesaleShortcut({...event,key:"เ"},false)).toBe(false);
+    expect(isSuphalakWholesaleShortcut({...event,key:"เ"},true)).toBe(true);
+    for(const patch of [{ctrlKey:true},{metaKey:true},{altKey:true},{isComposing:true},{key:"x",code:"KeyX"}])
+      expect(isSuphalakWholesaleShortcut({...event,...patch},true)).toBe(false);
   });
   it("never converts missing or invalid wholesale price into free or retail sales", () => {
     for(const metadata of [null,{}, {rw_wholesale_price:0}, {rw_wholesale_price:36}, {rw_wholesale_price:-5}, {rw_wholesale_price:"1e2"}])

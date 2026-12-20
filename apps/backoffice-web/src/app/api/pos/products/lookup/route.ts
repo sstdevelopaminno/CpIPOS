@@ -1,4 +1,4 @@
-import { getSuphalakWholesalePrice } from "@/lib/retail-wholesale/suphalak-wholesale";
+import { getSuphalakWholesalePrice, getSuphalakWholesaleQuote } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { requireSuphalakWholesaleScope } from "@/lib/server/suphalak-wholesale-access";
 import { FeatureGateError, requireTenantFeature } from "@/lib/feature-gate";
 import { fail, ok } from "@/lib/http";
@@ -65,6 +65,7 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const wholesale = searchParams.get("rw_price_mode") === "wholesale";
     const wholesaleQty = Number(searchParams.get("quantity") ?? "1");
+    const wholesaleScanQuote = wholesale && searchParams.get("rw_scan_quote") === "1";
     if (wholesale) requirePermission(scope,"sale:create");
     if (wholesale && !await requireSuphalakWholesaleScope(scope.session.tenant_id, scope.session.branch_id)) {
       return fail("rw_wholesale_scope_denied", "Wholesale sale is unavailable for this branch.", 403);
@@ -134,7 +135,12 @@ export async function GET(request: Request) {
     }
 
     const product = candidates[0];
-    const wholesalePrice = wholesale ? getSuphalakWholesalePrice(product.price, product.metadata, wholesaleQty) : null;
+    // Read-only scanner quote: return the configured minimum even before
+    // enough individual scans have arrived. The cart and checkout still
+    // enforce the minimum on the actual wholesale line quantity.
+    const wholesalePrice = wholesale ? (wholesaleScanQuote
+      ? getSuphalakWholesaleQuote(product.price, product.metadata)
+      : getSuphalakWholesalePrice(product.price, product.metadata, wholesaleQty)) : null;
     if (wholesalePrice && !wholesalePrice.ok) return fail(wholesalePrice.code, wholesalePrice.code, 409);
     const { data: recipeRows, error: recipeError } = await supabase
       .from("recipes")

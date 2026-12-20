@@ -604,10 +604,10 @@ export function PosPaymentPanel({
           ))}
           {onOpenWholesaleScan ? (
             <button type="button" onClick={onOpenWholesaleScan} disabled={wholesaleScanDisabled || submitting}
-              data-testid="pos-suphalak-wholesale-scan"
+              data-testid="pos-suphalak-wholesale-scan" aria-keyshortcuts="G"
               className="flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-emerald-400 bg-emerald-50 px-2 py-1.5 text-center text-xs font-bold text-emerald-900 shadow-sm enabled:hover:bg-emerald-100 disabled:opacity-50">
               <span aria-hidden="true" className="text-lg leading-none">▥</span>
-              <span>{opticalLanguage === "en" ? "Wholesale scan" : "ยิงขายส่ง"}</span>
+              <span>{opticalLanguage === "en" ? "Wholesale scan (G)" : "ยิงขายส่ง (G)"}</span>
             </button>
           ) : null}
         </div>

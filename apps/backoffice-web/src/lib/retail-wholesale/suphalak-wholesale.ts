@@ -10,7 +10,7 @@ function moneyMinor(raw: unknown): number | null {
   const n = Math.round(Number(raw) * 100);
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
-export function getSuphalakWholesalePrice(retail: unknown, metadata: unknown, quantity: number) {
+export function getSuphalakWholesaleQuote(retail: unknown, metadata: unknown) {
   const m = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata as Record<string, unknown> : {};
   const price = moneyMinor(m.rw_wholesale_price), base = moneyMinor(retail);
   if (price === null || price <= 0 || base === null || price > base) return { ok: false as const, code: "rw_wholesale_price_missing" };
@@ -18,8 +18,13 @@ export function getSuphalakWholesalePrice(retail: unknown, metadata: unknown, qu
   const min = rawMin == null || rawMin === "" ? 1 :
     typeof rawMin === "number" || (typeof rawMin === "string" && /^\d+$/.test(rawMin)) ? Number(rawMin) : NaN;
   if (!Number.isSafeInteger(min) || min < 1 || min > 9999) return { ok: false as const, code: "rw_wholesale_minimum_invalid" };
-  if (!Number.isSafeInteger(quantity) || quantity < min || quantity > 9999) return { ok: false as const, code: "rw_wholesale_minimum_not_met" };
   return { ok: true as const, unitPrice: price / 100, minimum: min };
+}
+export function getSuphalakWholesalePrice(retail: unknown, metadata: unknown, quantity: number) {
+  const quote = getSuphalakWholesaleQuote(retail, metadata);
+  if (!quote.ok) return quote;
+  if (!Number.isSafeInteger(quantity) || quantity < quote.minimum || quantity > 9999) return { ok: false as const, code: "rw_wholesale_minimum_not_met" };
+  return quote;
 }
 export function validateSuphalakCounterLine(input: { mode: unknown; requestedPrice: unknown; quantity: number; retail: unknown; metadata: unknown; special: number | null }) {
   if (input.mode !== undefined && input.mode !== "wholesale") return {ok:false as const, code:"rw_wholesale_mode_invalid"};
@@ -36,4 +41,18 @@ export function validateSuphalakCounterLine(input: { mode: unknown; requestedPri
   const special = moneyMinor(input.special);
   if (retail === null || requested === null || (requested !== retail && requested !== special)) return {ok:false as const,code:"rw_retail_price_changed"};
   return {ok:true as const,unitPrice:requested / 100};
+}
+
+// Scoped scan acknowledgement. A minimum-pending scan has not mutated the cart.
+export type SuphalakWholesaleScanResult = {
+  requestId: string;
+  status: "added" | "minimum" | "invalid" | "unavailable";
+  lineQuantity?: number;
+};
+
+// Do not consume Thai text or modified shortcuts on tablets; Windows HID
+// recovery may use the physical G key on a Thai keyboard layout.
+export function isSuphalakWholesaleShortcut(event: Pick<KeyboardEvent, "key" | "code" | "isComposing" | "ctrlKey" | "altKey" | "metaKey">, windows: boolean) {
+  return !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey &&
+    (event.key.toLowerCase() === "g" || (windows && event.code === "KeyG"));
 }

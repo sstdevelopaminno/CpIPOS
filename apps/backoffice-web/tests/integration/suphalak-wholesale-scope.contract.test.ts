@@ -27,7 +27,14 @@ it("rollout is dormant and uses one new scanner event, original checkout and dis
   expect(scanner).toContain("if (suphalakCounter && wholesaleUiEnabled)");
   expect(scanner).toContain("body.data.features?.suphalak_wholesale_checkout === true");
   expect(popup).toContain("dialog.showModal()");
-  expect(popup).toContain("rw_price_mode=wholesale");
+  expect(popup).toContain("rw_price_mode=wholesale&rw_scan_quote=1");
+  expect(popup).toContain("RW_SCAN_IDLE_MS");
+  expect(popup).not.toContain('add.type = "submit"');
+  expect(popup).not.toContain('qty.type = "number"');
+  expect(scanner).toContain("isSuphalakWholesaleShortcut(event,rwWindowsScannerMode())");
+  expect(scanner).toContain("field.value !== expected");
+  expect(sales).toContain('window.dispatchEvent(new Event("cpipos:pos-cart-mutated"))');
+  expect(sales).toContain('if (lineQuantity < Number(product.wholesale_minimum)) return {status:"minimum",lineQuantity}');
   expect(popup).toContain("if (busy || disposed) return");
   expect(sales).toContain('product.id + ":rw-wholesale"');
   expect(sales).toContain('rw_price_mode:"wholesale"');
@@ -37,6 +44,7 @@ it("rollout is dormant and uses one new scanner event, original checkout and dis
   const panel=source("components/pos-ui/pos-payment-panel.tsx");
   expect(panel).toContain('index === 4 && !onOpenWholesaleScan');
   expect(panel).toContain('data-testid="pos-suphalak-wholesale-scan"');
+  expect(panel).toContain('aria-keyshortcuts="G"');
   expect(sales).toContain('isSuphalakCounterScope(posScope.tenantId, posScope.branchId)');
 });
 it("reopens committed wholesale bills via a read-only scoped endpoint before ordinary checkout",()=>{
