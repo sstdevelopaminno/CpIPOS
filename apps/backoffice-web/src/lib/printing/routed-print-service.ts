@@ -16,7 +16,7 @@ import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
 import { nextOpticalMidnightUtc } from "@/lib/pos-optical-daily-shift";
 import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
 import { renderRwShiftSlip } from "@/lib/printing/rw-thermal-layout";
-import { isHuaPos118ShiftOpenScope, isHuaPos118ShiftOpenRoute } from "./hua-pos118-shift-open-scope";
+import { isHuaPos118ShiftOpenScope, isHuaPos118ShiftOpenRoute, isHuaPos118ShiftReplacementScope, isHuaPos118ShiftReplacementRoute } from "./hua-pos118-shift-open-scope";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
 import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
 import { getCurrentLanguage, type Language } from "@/lib/i18n";
@@ -838,6 +838,7 @@ export async function queueRoutedShiftReport(args: {
   rwCloseSummary?: ReturnType<typeof calculateShiftSalesSummary> & {cutoffAt:string};
   mainAuto?: boolean;
   huaOpenPilot?: boolean;
+  huaClosePilot?: boolean;
   completedOrderIds?: string[];
 }) {
   if (args.huaOpenPilot && (!args.opening || !args.autoFirst || !args.mainAuto ||
@@ -845,6 +846,12 @@ export async function queueRoutedShiftReport(args: {
     args.idempotencyKey !== `shift-report:${args.shiftId}:auto-first-open-v1`)) {
     throw new Error("hua_shift_open_scope_mismatch");
   }
+  if (args.huaClosePilot && (args.opening || args.huaOpenPilot || !args.autoFirst || !args.mainAuto ||
+    !isHuaPos118ShiftReplacementScope(args.auth, args.session, args.runtimeDeviceCode) ||
+    args.idempotencyKey !== `shift-report:${args.shiftId}:auto-first-close-v1`)) {
+    throw new Error("hua_shift_close_scope_mismatch");
+  }
+  const huaShiftPilot = args.huaOpenPilot || args.huaClosePilot;
   let rwThermal=await rwThermalPrintEnabled(args.auth);
   const reportHtml = args.reportHtml?.trim() || null;
   if (reportHtml && reportHtml.length > 250_000) throw new Error("shift_report_html_too_large");
@@ -855,7 +862,7 @@ export async function queueRoutedShiftReport(args: {
     .eq("tenant_id", args.auth.tenantId!)
     .eq("branch_id", args.auth.branchId!)
     .eq("id", args.shiftId);
-  const scopedShiftQuery = args.huaOpenPilot ? shiftQuery.eq("device_code", args.runtimeDeviceCode!) : shiftQuery;
+  const scopedShiftQuery = huaShiftPilot ? shiftQuery.eq("device_code", args.runtimeDeviceCode!) : shiftQuery;
   const { data: shift, error: shiftError } = await scopedShiftQuery.maybeSingle();
   if (shiftError) throw new Error(shiftError.message);
   if (!shift) throw new Error("shift_not_found");
@@ -864,7 +871,7 @@ export async function queueRoutedShiftReport(args: {
   if(isRecyclingDaily)rwThermal=false;
   const mainThermal=args.mainAuto===true && !isRecyclingDaily && recyclingMeta.business_shift_mode!=="optical_daily";
   const thermalShift=rwThermal||mainThermal;
-  const windowsCore=!args.huaOpenPilot&&!rwThermal&&!isRecyclingDaily&&recyclingMeta.business_shift_mode!=="optical_daily"&&args.session?await loadCoreWindowsPrintScope(args.session):null;
+  const windowsCore=!huaShiftPilot&&!rwThermal&&!isRecyclingDaily&&recyclingMeta.business_shift_mode!=="optical_daily"&&args.session?await loadCoreWindowsPrintScope(args.session):null;
   if(args.opening&&!thermalShift)throw new Error("rw_shift_print_not_enabled");
   if(args.opening){if(shift.status!=="open")throw new Error("shift_not_open");}
   else {if (shift.status !== "closed") throw new Error("shift_not_closed");}
@@ -972,7 +979,11 @@ export async function queueRoutedShiftReport(args: {
     if(!routes.length)throw new Error("windows_core_shift_route_unassigned");
   }
   if (args.huaOpenPilot) {
-    routes = routes.filter(isHuaPos118ShiftOpenRoute);
+    const allowReplacement = isHuaPos118ShiftReplacementScope(args.auth, args.session, args.runtimeDeviceCode);
+    routes = routes.filter(route => isHuaPos118ShiftOpenRoute(route, allowReplacement));
+    if (routes.length !== 1) return [];
+  } else if (args.huaClosePilot) {
+    routes = routes.filter(isHuaPos118ShiftReplacementRoute);
     if (routes.length !== 1) return [];
   }
   if (routes.length === 0) return [];
@@ -1031,6 +1042,7 @@ export async function queueRoutedShiftReport(args: {
       orderId: null,
       idempotencyKey: args.idempotencyKey ?? null,
       printerRole: route.printer.printer_role,
+      ...(huaShiftPilot ? { maxRetryCount: 1 } : {}),
       payloadText: thermalShift&&baseReportHtml ? baseReportHtml.replace(/<head[\s\S]*?<\/head>/i,"").replace(/<\/(?:h1|h2|tr|footer)>/gi,"\n").replace(/<\/(?:th|td)>/gi," ").replace(/<[^>]+>/g,"").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").trim()+productText : payload+productText,
       payloadJson: {
         shift_id: args.shiftId,
@@ -1058,6 +1070,7 @@ export async function queueRwShiftTransition(args:{auth:AuthContext;session?:Pos
   const rwEnabled=await rwThermalPrintEnabled(args.auth);
   let mainAuto=false;
   let huaOpenPilot=false;
+  let huaClosePilot=false;
   if(!rwEnabled&&args.allowMain&&args.auth.tenantId){
     const db=getSupabaseServiceClient();
     const {data:contracts,error}=await db.from("tenant_subscription_contracts").select("package_id,ended_at").eq("tenant_id",args.auth.tenantId).in("status",["active","trial"]).order("created_at",{ascending:false}).limit(4);
@@ -1070,11 +1083,13 @@ export async function queueRwShiftTransition(args:{auth:AuthContext;session?:Pos
       mainAuto=Boolean(packageCode&&packageCode!=="custom");
       huaOpenPilot=packageCode==="custom" && args.kind==="open" &&
         isHuaPos118ShiftOpenScope(args.auth,args.session,args.runtimeDeviceCode);
+      huaClosePilot=packageCode==="custom" && args.kind==="close" &&
+        isHuaPos118ShiftReplacementScope(args.auth,args.session,args.runtimeDeviceCode);
     }
   }
-  if(!rwEnabled&&!mainAuto&&!huaOpenPilot)return "not_enabled";
+  if(!rwEnabled&&!mainAuto&&!huaOpenPilot&&!huaClosePilot)return "not_enabled";
   if(!args.runtimeDeviceCode)return "not_configured";
-  const jobs=await queueRoutedShiftReport({auth:args.auth,session:args.session,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,rwCloseSummary:args.closeSummary,completedOrderIds:args.completedOrderIds,mainAuto:mainAuto||huaOpenPilot,huaOpenPilot,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
+  const jobs=await queueRoutedShiftReport({auth:args.auth,session:args.session,shiftId:args.shiftId,runtimeDeviceCode:args.runtimeDeviceCode,opening:args.kind==="open",rwOperator:args.operator,rwCloseSummary:args.closeSummary,completedOrderIds:args.completedOrderIds,mainAuto:mainAuto||huaOpenPilot||huaClosePilot,huaOpenPilot,huaClosePilot,autoFirst:true,idempotencyKey:`shift-report:${args.shiftId}:auto-first-${args.kind}-v1`});
   return jobs.length?"queued":"not_configured";
  }catch(error){
   if(error instanceof Error&&/duplicate key|unique constraint/i.test(error.message))return "queued";
