@@ -68,14 +68,10 @@ async function requireHuaPos118ActiveDevice(scope: PosSessionScope): Promise<voi
   }
 }
 
-async function hasImplicitPosApiPermission(scope: PosSessionScope, permission: PosPermission): Promise<boolean> {
+function hasImplicitPosApiPermission(scope: PosSessionScope, permission: PosPermission): boolean {
   const role = String(scope.session.role ?? "").trim().toLowerCase();
-  if (permission === "monitor:view" && role === "manager") return true;
-  if (permission === "tables:view" && isHuaPos118TableCashier(scope)) {
-    await requireHuaPos118ActiveDevice(scope);
-    return true;
-  }
-  return false;
+  return (permission === "monitor:view" && role === "manager") ||
+    (permission === "tables:view" && isHuaPos118TableCashier(scope));
 }
 
 async function requirePosSessionSingleFlight(): Promise<PosSessionScope> {
@@ -113,7 +109,8 @@ export async function getPosApiAuthContext(input: PosApiAuthInput = {}): Promise
       throw new PosGuardError("forbidden_kitchen_role", "Kitchen role cannot access this POS endpoint.", 403);
     }
     for (const permission of permissions) {
-      if (await hasImplicitPosApiPermission(scope, permission)) {
+      if (hasImplicitPosApiPermission(scope, permission)) {
+        if (permission === "tables:view") await requireHuaPos118ActiveDevice(scope);
         continue;
       }
       requirePermission(scope, permission);
