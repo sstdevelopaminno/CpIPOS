@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { RW_WINDOWS_SCAN_EVENT, RW_LATE_SUFFIX_MS, RW_SCAN_IDLE_MS, RW_MAX_WAITING_SCANS, rwCheckoutReady } from "@/lib/retail-wholesale/windows-scan-bridge";
+import { containsThaiProductText, isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { focusRetailScanner } from "@/lib/retail-wholesale/scanner-focus";
 import { rwKeyboardAction, rwWindowsKeyboardEnabled, type RwKeyboardStage } from "@/lib/retail-wholesale/windows-checkout-keyboard";
 import { formatSalesMoney, normalizeSalesCurrency } from "@/lib/pos-money";
@@ -46,6 +47,8 @@ type PosFeaturesResponse = {
     sales_modes?: { general_sale?: boolean; optical_retail?: boolean };
     is_custom?: boolean;
     retail_wholesale?: boolean;
+    tenant_id?: string;
+    branch_id?: string;
     is_internal_test_full?: boolean;
   } | null;
 };
@@ -411,6 +414,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     let generalSaleAllowed = false;
     let retailWholesale = false;
     let rwKeyboardGrantCurrent = false;
+    let suphalakCounter = false;
     const generalModeLabel = () => retailWholesale ? (lang === "th" ? "ค้าปลีก–ค้าส่ง (RW)" : lang === "lo" ? "ຂາຍຍ່ອຍ–ຂາຍສົ່ງ (RW)" : "Retail & Wholesale (RW)") : generalSaleUi[lang].generalMode;
     let opticalAllowed = false;
     let generalSaleActive = false;
@@ -1142,6 +1146,11 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       nameToggle.className = "posui-btn shrink-0";
       nameToggle.textContent = lang === "th" ? "ค้นหาชื่อสินค้า" : "Search by name";
       nameToggle.setAttribute("aria-pressed", "false");
+      if (!opticalActive && suphalakCounter) {
+        input.placeholder = lang === "th" ? "ยิงบาร์โค้ด / SKU หรือค้นหาชื่อสินค้า" : "Scan barcode / SKU or search by name";
+        input.lang = lang;
+        input.setAttribute("autocapitalize", "none");
+      }
       const scanPlaceholder = input.placeholder;
       const resetNameResults = () => {
         rwNameRequest?.abort();
@@ -1149,16 +1158,16 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         nameResults.replaceChildren();
         nameResults.hidden = true;
       };
-      const setNameMode = (enabled: boolean) => {
+      const setNameMode = (enabled: boolean, preserveValue = false) => {
         resetNameResults();
         clearRwLetterTimer();
         if (groceryScanTimer !== null) window.clearTimeout(groceryScanTimer);
         groceryScanTimer = null;
         groceryFastKeyCount = 0;
         rwNameMode = enabled;
-        input.value = "";
-        input.lang = enabled ? (lang === "th" ? "th" : lang) : "en";
-        input.setAttribute("autocapitalize", enabled ? "none" : "characters");
+        if (!preserveValue) input.value = "";
+        input.lang = enabled || suphalakCounter ? lang : "en";
+        input.setAttribute("autocapitalize", enabled || suphalakCounter ? "none" : "characters");
         input.placeholder = enabled ? (lang === "th" ? "พิมพ์ชื่อสินค้าไทย / อังกฤษ" : "Type product name") : scanPlaceholder;
         input.setAttribute("aria-label", enabled ? (lang === "th" ? "ค้นหาชื่อสินค้า" : "Search by name") : copy.skuAria);
         nameToggle.textContent = enabled ? (lang === "th" ? "กลับไปยิงบาร์โค้ด" : "Back to barcode") : (lang === "th" ? "ค้นหาชื่อสินค้า" : "Search by name");
@@ -1266,6 +1275,10 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
             if (code && !event.repeat) void submitScan(code, status, input, submit);
             return;
           }
+          // Tablet / soft-keyboard Thai input is text, not a physical Windows
+          // scanner key. Preserve Windows Thai-layout HID recovery; its explicit
+          // name button uses the same field with all remapping disabled.
+          if (suphalakCounter && rwKeyboardGrantCurrent && !rwWindowsScannerMode() && containsThaiProductText(event.key)) return;
           if (event.key.length !== 1) return;
           const now = window.performance.now();
           groceryFastKeyCount = now - groceryLastKeyAt <= OPTICAL_SCAN_KEY_INTERVAL_MS ? groceryFastKeyCount + 1 : 1;
@@ -1284,6 +1297,13 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         });
         input.addEventListener("input", (event) => {
           if (rwNameMode) { resetNameResults(); status.textContent = ""; return; }
+          if (suphalakCounter && rwKeyboardGrantCurrent && containsThaiProductText(input.value)) {
+            if (event instanceof InputEvent && event.isComposing) return;
+            // The input event also catches Thai paste and soft-keyboard composition.
+            // Do not submit a text search until the operator confirms it.
+            setNameMode(true, true);
+            return;
+          }
           if (rwLetterTimer !== null && input.value.length !== 1) clearRwLetterTimer();
           if (groceryScanTimer !== null) window.clearTimeout(groceryScanTimer);
           groceryScanTimer = null;
@@ -1303,6 +1323,9 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
             groceryFastKeyCount = 0;
             void submitScan(raw, status, input, submit, undefined, undefined, rw && !paste);
           }, paste ? 0 : rw ? RW_SCAN_IDLE_MS : OPTICAL_SCAN_IDLE_MS);
+        });
+        input.addEventListener("compositionend", () => {
+          if (suphalakCounter && rwKeyboardGrantCurrent && !rwNameMode && containsThaiProductText(input.value)) setNameMode(true, true);
         });
         input.addEventListener("blur", () => {
           clearRwLetterTimer();
@@ -1751,6 +1774,12 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
           && body?.data?.sales_modes?.general_sale === true);
         retailWholesale = generalSaleAllowed && body.data.is_custom === true && body.data.retail_wholesale === true;
         rwKeyboardGrantCurrent = retailWholesale;
+        const nextSuphalakCounter = retailWholesale && isSuphalakCounterScope(body.data.tenant_id, body.data.branch_id);
+        if (suphalakCounter !== nextSuphalakCounter) {
+          suphalakCounter = nextSuphalakCounter;
+          // Rebuild the scoped controls after a verified feature-snapshot change.
+          if (scannerPanel && !scanBusy && scanQueue.length === 0) removeScanner();
+        }
         // Optical is independently enabled by IT for this CUSTOM tenant.
         // The ordinary takeaway feature is not a prerequisite for entering its UI.
         opticalAllowed = isAuthorizedOpticalRetailMode(body.data);

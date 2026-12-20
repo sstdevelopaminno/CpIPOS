@@ -1,6 +1,7 @@
 import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
+import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { RwBulkCatalogEntry } from "@/components/pos-preview/rw-bulk-catalog-entry";
 import { MobileStock } from "@/components/pos-preview/mobile-stock";
@@ -50,6 +51,7 @@ type ProductRow = {
   price: number;
   is_active: boolean;
   updated_at: string;
+  created_at?: string;
   stock_deduction_mode?: "unit_only" | "recipe_deduction" | null;
   metadata?: Record<string, unknown> | null;
   is_recommended?: boolean;
@@ -322,7 +324,9 @@ export default async function PosStockPage({
     const queryActiveProducts = () =>
       supabase
         .from("products")
-        .select("id,sku,name,category,price,is_active,updated_at,stock_deduction_mode,metadata,sell_unit", { count: "exact" })
+        .select(retailWholesale && isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id) && selectedBranchId === scope.session.branch_id
+          ? "id,sku,name,category,price,is_active,created_at,updated_at,stock_deduction_mode,metadata,sell_unit"
+          : "id,sku,name,category,price,is_active,updated_at,stock_deduction_mode,metadata,sell_unit", { count: "exact" })
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", selectedBranchId)
         .eq("is_active", true)
@@ -746,6 +750,7 @@ export default async function PosStockPage({
             branchOptions={branchOptions}
             canManageCatalog={canManageCatalog}
             retailWholesale={retailWholesale}
+            rwAdvancedFiltersEnabled={retailWholesale && isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id) && selectedBranchId === scope.session.branch_id}
             rwAtomicUat={rwAtomicUat}
             rwCatalogEnabled={rwCatalogEnabled}
             rwUnitOptions={rwUnitOptions}
