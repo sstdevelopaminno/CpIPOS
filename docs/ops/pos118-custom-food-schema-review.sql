@@ -716,6 +716,28 @@ begin
     raise exception 'PRODUCT_NOT_FOUND:%', new.product_id;
   end if;
 
+
+  if tg_op = 'INSERT' and current_user = 'postgres'
+     and new.tenant_id = '5abc8248-7218-43fa-8e93-a3c64b74b81e'::uuid
+     and new.branch_id = 'deb0edfd-28eb-4e4f-ac2b-b31521818f71'::uuid
+     and v_order_type = 'takeaway'::public.order_type
+     and new.notes = 'ขายส่ง' and not (coalesce(new.metadata,'{}'::jsonb) ? 'native_selection') then
+    delete from app.suphalak_wholesale_permit_v1 permit
+    where (permit.tx_id,permit.request_id,permit.line_no) = (
+      select p.tx_id,p.request_id,p.line_no
+      from app.suphalak_wholesale_permit_v1 p
+      join public.orders o on o.id=new.order_id and o.tenant_id=new.tenant_id
+        and o.branch_id=new.branch_id and o.request_id=p.request_id
+      where p.tx_id=txid_current() and p.product_id=new.product_id
+        and p.quantity=new.quantity and p.unit_price=new.unit_price
+      order by p.line_no limit 1
+    );
+    if found then
+      new.line_total := round(new.unit_price * new.quantity,2);
+      return new;
+    end if;
+  end if;
+
   if v_order_type <> 'delivery_manual'::public.order_type then
     v_special_price := case
       when jsonb_typeof(v_product_metadata->'special_price')='number'
@@ -886,6 +908,28 @@ begin
 
   if not found then
     raise exception 'PRODUCT_NOT_FOUND:%', new.product_id;
+  end if;
+
+
+  if tg_op = 'INSERT' and current_user = 'postgres'
+     and new.tenant_id = '5abc8248-7218-43fa-8e93-a3c64b74b81e'::uuid
+     and new.branch_id = 'deb0edfd-28eb-4e4f-ac2b-b31521818f71'::uuid
+     and v_order_type = 'takeaway'::public.order_type
+     and new.notes = 'ขายส่ง' and not (coalesce(new.metadata,'{}'::jsonb) ? 'native_selection') then
+    delete from app.suphalak_wholesale_permit_v1 permit
+    where (permit.tx_id,permit.request_id,permit.line_no) = (
+      select p.tx_id,p.request_id,p.line_no
+      from app.suphalak_wholesale_permit_v1 p
+      join public.orders o on o.id=new.order_id and o.tenant_id=new.tenant_id
+        and o.branch_id=new.branch_id and o.request_id=p.request_id
+      where p.tx_id=txid_current() and p.product_id=new.product_id
+        and p.quantity=new.quantity and p.unit_price=new.unit_price
+      order by p.line_no limit 1
+    );
+    if found then
+      new.line_total := round(new.unit_price * new.quantity,2);
+      return new;
+    end if;
   end if;
 
   if v_order_type <> 'delivery_manual'::public.order_type then

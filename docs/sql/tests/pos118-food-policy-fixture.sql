@@ -175,3 +175,7 @@ create function app.current_order_ingredient_requirements(p_tenant_id uuid,p_bra
  where oi.tenant_id=p_tenant_id and oi.branch_id=p_branch_id and oi.order_id=p_order_id and oi.quantity>0
    and (not r.applies_when_takeaway_only or p_order_type='takeaway') group by r.ingredient_id
 $$;
+
+-- Current production wholesale permit consumed by the preserved price guard.
+create table app.suphalak_wholesale_permit_v1(tx_id bigint,request_id text,line_no integer,product_id uuid,quantity numeric,unit_price numeric,
+ primary key(tx_id,request_id,line_no));

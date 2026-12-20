@@ -262,3 +262,25 @@ begin
  raise notice 'POS118 dine-in/takeaway atomic replacement, price variants, rollback and stock ledger PASS';
 end;
 $$;
+
+-- Regression: current main's unrelated wholesale permit must survive intact.
+do $$
+declare t uuid:='5abc8248-7218-43fa-8e93-a3c64b74b81e'; b uuid:='deb0edfd-28eb-4e4f-ac2b-b31521818f71';
+  o uuid:=gen_random_uuid(); p uuid:=gen_random_uuid(); l uuid:=gen_random_uuid(); sh uuid:=gen_random_uuid();
+begin
+ insert into public.shifts values(sh,t,b,'RW-FIXTURE');
+ insert into public.orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,status,request_id)
+   values(o,t,b,sh,'wholesale','takeaway','walk_home','queued','rw-fixture');
+ insert into public.products(id,tenant_id,branch_id,category,name,price) values(p,t,b,'fixture','wholesale fixture',50);
+ begin
+   insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,notes,metadata)
+     values(l,t,b,o,p,2,40,80,'ขายส่ง','{}');
+   raise exception 'wholesale price without permit accepted';
+ exception when others then if sqlerrm not like 'UNTRUSTED_UNIT_PRICE:%' then raise; end if; end;
+ insert into app.suphalak_wholesale_permit_v1 values(txid_current(),'rw-fixture',1,p,2,40);
+ insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,notes,metadata)
+     values(l,t,b,o,p,2,40,80,'ขายส่ง','{}');
+ if (select line_total from public.order_items where id=l)<>80 or exists(select 1 from app.suphalak_wholesale_permit_v1 where request_id='rw-fixture')
+ then raise exception 'wholesale permit regression'; end if;
+ raise notice 'Suphalak wholesale permit preservation PASS';
+end; $$;
