@@ -8,7 +8,7 @@ test "$mode" = smoke || test "$mode" = protected || test "$mode" = private_expor
 candidate_profile="${2:-restaurant}"
 case "$candidate_profile" in
   restaurant) candidate_sha256='831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754' ;;
-  pos118) candidate_sha256='3061ab37c8bf4b2be37c99b5b6c32d3ac572d51b73c19479bd0226fe477c0b22' ;;
+  pos118) candidate_sha256='b89630dcd37ecb083cdecbe2724e44f7548b7203ef933507269e38dfe001332f' ;;
   *) echo 'UNKNOWN_REVIEWED_CANDIDATE'; exit 1 ;;
 esac
 # The helper accepts synthetic URLs in the disconnected smoke job, or reads

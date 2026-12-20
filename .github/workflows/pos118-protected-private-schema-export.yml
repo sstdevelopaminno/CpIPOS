@@ -52,8 +52,8 @@ jobs:
           umask 077
           python3 - <<'PY'
           import hashlib, os, pathlib, urllib.request
-          url = 'https://api.github.com/repos/sstdevelopaminno/CpIPOS/contents/supabase/migrations/20261220080341_pos118_custom_food_dormant.sql?ref=6ae0b42ebe2eeab64886a8de2b106f506a28cc9f'
-          expected = '3061ab37c8bf4b2be37c99b5b6c32d3ac572d51b73c19479bd0226fe477c0b22'
+          url = 'https://api.github.com/repos/sstdevelopaminno/CpIPOS/contents/supabase/migrations/20261220080341_pos118_custom_food_dormant.sql?ref=cbc39c4a7a497a9866bcd8170be1a03e974f47a0'
+          expected = 'b89630dcd37ecb083cdecbe2724e44f7548b7203ef933507269e38dfe001332f'
           req = urllib.request.Request(url, headers={'Authorization':'Bearer '+os.environ['GH_READ_TOKEN'], 'Accept':'application/vnd.github.raw+json', 'User-Agent':'CpiPOS-private-export-rehearsal'})
           with urllib.request.urlopen(req, timeout=30) as response:
               body = response.read(200000)
