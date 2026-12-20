@@ -7,6 +7,15 @@ on:
       - 'scripts/rehearse-custom-restaurant-primary-readonly.sh'
       - 'docs/ops/custom-restaurant-primary-readonly-rehearsal-20261219.md'
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: Fixed, reviewed immutable SQL candidate
+        type: choice
+        required: true
+        default: restaurant
+        options:
+          - restaurant
+          - pos118
 permissions:
   contents: read
 concurrency:
@@ -24,6 +33,7 @@ jobs:
         run: |
           bash -n scripts/rehearse-custom-restaurant-primary-readonly.sh
           bash scripts/rehearse-custom-restaurant-primary-readonly.sh smoke
+          if bash scripts/rehearse-custom-restaurant-primary-readonly.sh smoke unreviewed; then exit 1; fi
   protected-schema-only-rehearsal:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'sstdevelopaminno/CpIPOS'
     needs: disconnected-smoke
@@ -37,17 +47,22 @@ jobs:
       - name: Fetch only the immutable reviewed candidate SQL (no PR checkout)
         env:
           GH_READ_TOKEN: ${{ github.token }}
+          CPI_REHEARSAL_CANDIDATE: ${{ inputs.candidate }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           python3 - <<'PY'
           import hashlib, os, pathlib, urllib.request
-          url = 'https://api.github.com/repos/sstdevelopaminno/CpIPOS/contents/supabase/migrations/20261218181337_custom_restaurant_franchise_dormant.sql?ref=425e95597ba152eaea6c9f70c6f483ad777ca48a'
+          candidates = {
+              'restaurant': ('https://api.github.com/repos/sstdevelopaminno/CpIPOS/contents/supabase/migrations/20261218181337_custom_restaurant_franchise_dormant.sql?ref=425e95597ba152eaea6c9f70c6f483ad777ca48a', '831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754'),
+              'pos118': ('https://api.github.com/repos/sstdevelopaminno/CpIPOS/contents/supabase/migrations/20261220021801_pos118_custom_food_dormant.sql?ref=66f0db477e34130d1dff66fdcf12621f10a89c12', 'bd04f9d24b63935f59972deeeceb4fd642c92d9ac642d4008979c9e2096700a9'),
+          }
+          url, expected = candidates[os.environ['CPI_REHEARSAL_CANDIDATE']]
           req = urllib.request.Request(url, headers={'Authorization':'Bearer '+os.environ['GH_READ_TOKEN'], 'Accept':'application/vnd.github.raw+json', 'User-Agent':'CpiPOS-readonly-schema-rehearsal'})
           with urllib.request.urlopen(req, timeout=30) as response:
               body = response.read(200000)
-          assert hashlib.sha256(body).hexdigest() == '831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754'
+          assert hashlib.sha256(body).hexdigest() == expected
           (pathlib.Path(os.environ['RUNNER_TEMP'])/'cpi-restaurant-candidate.sql').write_bytes(body)
           print('IMMUTABLE_CANDIDATE_CHECKSUM_PASS')
           PY
@@ -56,7 +71,8 @@ jobs:
         env:
           CPI_SCHEMA_PREFLIGHT_ENABLED: ${{ vars.CPI_SCHEMA_PREFLIGHT_ENABLED }}
           CPI_SCHEMA_DATABASE_URL: ${{ secrets.CPI_SCHEMA_DATABASE_URL }}
-        run: bash scripts/rehearse-custom-restaurant-primary-readonly.sh protected
+          CPI_REHEARSAL_CANDIDATE: ${{ inputs.candidate }}
+        run: bash scripts/rehearse-custom-restaurant-primary-readonly.sh protected "$CPI_REHEARSAL_CANDIDATE"
       - name: Remove candidate and temporary work on exit
         if: always()
         run: rm -f "$RUNNER_TEMP/cpi-restaurant-candidate.sql"
