@@ -56,7 +56,7 @@ jobs:
           import hashlib, os, pathlib, urllib.request
           candidates = {
               'restaurant': ('https://api.github.com/repos/sstdevelopaminno/CpIPOS/contents/supabase/migrations/20261218181337_custom_restaurant_franchise_dormant.sql?ref=425e95597ba152eaea6c9f70c6f483ad777ca48a', '831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754'),
-              'pos118': ('https://api.github.com/repos/sstdevelopaminno/CpIPOS/contents/supabase/migrations/20261220021801_pos118_custom_food_dormant.sql?ref=66f0db477e34130d1dff66fdcf12621f10a89c12', 'bd04f9d24b63935f59972deeeceb4fd642c92d9ac642d4008979c9e2096700a9'),
+              'pos118': ('https://api.github.com/repos/sstdevelopaminno/CpIPOS/contents/supabase/migrations/20261220021801_pos118_custom_food_dormant.sql?ref=b53dcaaa43e6aab77896dbee79d27f1fef1f33be', '3b6883f2a0f9a7cda08c443425cd1c62eda5d600588a37b95503cb8f707346e5'),
           }
           url, expected = candidates[os.environ['CPI_REHEARSAL_CANDIDATE']]
           req = urllib.request.Request(url, headers={'Authorization':'Bearer '+os.environ['GH_READ_TOKEN'], 'Accept':'application/vnd.github.raw+json', 'User-Agent':'CpiPOS-readonly-schema-rehearsal'})
