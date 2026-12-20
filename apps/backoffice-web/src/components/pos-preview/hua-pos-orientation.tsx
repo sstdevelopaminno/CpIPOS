@@ -21,6 +21,9 @@ type OrientationContextValue = {
 };
 const OrientationContext = createContext<OrientationContextValue>({ enabled: false, mode: "landscape", portraitActive: false, legacyLocked: false, error: false, setMode: () => {} });
 export function useHuaOrientation() { return useContext(OrientationContext); }
+// Separate boolean context so cart media does not subscribe to resize/preference updates.
+const Pos118PresentationContext = createContext(false);
+export function usePos118Presentation() { return useContext(Pos118PresentationContext); }
 
 export function HuaOrientationRoot({ scopeKey, children }: { scopeKey: string | null; children: ReactNode }) {
   const [preference, setPreference] = useState<{ key: string | null; mode: PosOrientation }>({ key: null, mode: "landscape" });
@@ -62,9 +65,11 @@ export function HuaOrientationRoot({ scopeKey, children }: { scopeKey: string | 
   const portraitActive = enabled && mode === "portrait" && supportsPortrait(viewport.width, viewport.height, physicalPortrait);
   return (
     <OrientationContext.Provider value={{ enabled, mode, portraitActive, legacyLocked, error, setMode: select }}>
+      <Pos118PresentationContext.Provider value={isPos118HuaUiScope(scopeKey)}>
       <main className="pos-app-root flex h-screen w-screen overflow-hidden bg-slate-50" data-hua-portrait-active={portraitActive ? "true" : undefined} data-hua-pos118-ui={isPos118HuaUiScope(scopeKey) ? "true" : undefined}>
         {children}
       </main>
+      </Pos118PresentationContext.Provider>
     </OrientationContext.Provider>
   );
 }
