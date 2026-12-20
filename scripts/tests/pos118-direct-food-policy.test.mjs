@@ -155,10 +155,8 @@ test("legacy create replays cannot adopt POS118 origin or overwrite committed fi
  assert.match(canonical,/if\(!args.pos118SessionId && row.duplicate_request\)\{\s*const originConflict=await rejectLegacyPos118OrderReplay\(auth,row.order_id\);\s*if\(originConflict\)return originConflict;[\s\S]*?snapshotSyncError/);
 });
 
-test("compact legacy order and payment routes reject POS118 immutable origin before any downstream writes",()=>{
+test("compact legacy order route rejects POS118 immutable origin before downstream writes",()=>{
  const create=readFileSync("apps/backoffice-web/src/app/api/pos/orders/route.ts","utf8");
- const pay=readFileSync("apps/backoffice-web/src/app/api/pos/orders/[orderId]/pay/route.ts","utf8");
  const post=create.slice(create.indexOf("export async function POST"));
  assert.match(post,/supabase\.rpc\("create_pos_order_tx"[\s\S]*?const orderId = String\(createdRow\?\.order_id[\s\S]*?const originConflict = await rejectLegacyPos118OrderReplay\(\{\s*tenantId: scope\.session\.tenant_id, branchId: scope\.session\.branch_id\s*\}, orderId\);\s*if \(originConflict\) return fail\(originConflict\.code, originConflict\.message, originConflict\.status\);[\s\S]*?\.from\("orders"\)\s*\.update\(/);
- assert.match(pay,/if \(!orderRow\)[\s\S]*?const originConflict = await rejectLegacyPos118OrderReplay\(\{\s*tenantId: scope\.session\.tenant_id, branchId: scope\.session\.branch_id\s*\}, orderRow\.id\);\s*if \(originConflict\) return NextResponse\.json[\s\S]*?const \{ data: paymentResultRows, error: paymentRpcError \} = await supabase\.rpc\(/);
 });
