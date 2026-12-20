@@ -73,6 +73,50 @@ class ExportTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "actual Windows DACL regression")
     def test_actual_windows_dacl(self):
+        # Emulate the owner's non-elevated token in this isolated test process.
+        # Remove only SeSecurityPrivilege from this process token (not user
+        # rights, machine policy, or any other process); never enable privileges.
+        import ctypes
+        from ctypes import wintypes
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class LUID(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        class LUID_AND_ATTRIBUTES(ctypes.Structure):
+            _fields_ = [("Luid", LUID), ("Attributes", wintypes.DWORD)]
+
+        class TOKEN_PRIVILEGES(ctypes.Structure):
+            _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", LUID_AND_ATTRIBUTES * 1)]
+
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi.OpenProcessToken.restype = wintypes.BOOL
+        advapi.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(LUID)]
+        advapi.LookupPrivilegeValueW.restype = wintypes.BOOL
+        advapi.AdjustTokenPrivileges.argtypes = [wintypes.HANDLE, wintypes.BOOL, ctypes.POINTER(TOKEN_PRIVILEGES), wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+        advapi.AdjustTokenPrivileges.restype = wintypes.BOOL
+        token = wintypes.HANDLE()
+        self.assertTrue(advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x28, ctypes.byref(token)))
+        try:
+            luid = LUID()
+            self.assertTrue(advapi.LookupPrivilegeValueW(None, "SeSecurityPrivilege", ctypes.byref(luid)))
+            privileges = TOKEN_PRIVILEGES()
+            privileges.PrivilegeCount = 1
+            privileges.Privileges[0].Luid = luid
+            privileges.Privileges[0].Attributes = 4  # SE_PRIVILEGE_REMOVED
+            ctypes.set_last_error(0)
+            self.assertTrue(advapi.AdjustTokenPrivileges(token, False, ctypes.byref(privileges), 0, None, None))
+            self.assertIn(ctypes.get_last_error(), (0, 1300))  # absent is also acceptable
+        finally:
+            kernel.CloseHandle(token)
+        root = Path(os.environ["SystemRoot"]) / "System32"
+        privs = subprocess.check_output([str(root / "whoami.exe"), "/priv", "/fo", "csv", "/nh"], timeout=20)
+        self.assertNotIn(b"SeSecurityPrivilege", privs)
+        print("WINDOWS_NO_SESECURITYPRIVILEGE_PASS", flush=True)
         with tempfile.TemporaryDirectory(prefix="CPI-synthetic-", dir=os.environ["LOCALAPPDATA"]) as directory:
             work = Path(directory)
             # Seed an explicit non-user ACE, even on Python versions that do not

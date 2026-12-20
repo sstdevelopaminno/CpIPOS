@@ -67,13 +67,16 @@ def restrict_windows_directory(work):
     env["PATH"] = str(root) + os.pathsep + str(root / "WindowsPowerShell" / "v1.0")
     env["PSModulePath"] = str(root / "WindowsPowerShell" / "v1.0" / "Modules")
     command = ("$ErrorActionPreference='Stop'; "
-               "$a=Get-Acl -LiteralPath $env:CPI_PRIVATE_DIR; "
-               # Replace the entire DACL (not just the current user's ACE), keeping owner/group.
+               # Only load and persist the DACL. PowerShell Set-Acl can request
+               # SeSecurityPrivilege (SACL access) even for an access-only edit.
+               "$access=[System.Security.AccessControl.AccessControlSections]::Access; "
+               "$a=[System.IO.Directory]::GetAccessControl($env:CPI_PRIVATE_DIR,$access); "
+               # Replace the entire DACL (not just the current user's ACE), keeping owner/group/SACL.
                # CPython 3.13 mode 0700 may explicitly grant SYSTEM, Administrators and OWNER RIGHTS.
                "$sddl='D:P(A;OICI;FA;;;'+$env:CPI_EXPECTED_SID+')'; "
-               "$a.SetSecurityDescriptorSddlForm($sddl,[System.Security.AccessControl.AccessControlSections]::Access); "
-               "Set-Acl -LiteralPath $env:CPI_PRIVATE_DIR -AclObject $a; "
-               "$a=Get-Acl -LiteralPath $env:CPI_PRIVATE_DIR; "
+               "$a.SetSecurityDescriptorSddlForm($sddl,$access); "
+               "[System.IO.Directory]::SetAccessControl($env:CPI_PRIVATE_DIR,$a); "
+               "$a=[System.IO.Directory]::GetAccessControl($env:CPI_PRIVATE_DIR,$access); "
                "$r=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])); "
                "if (-not $a.AreAccessRulesProtected) {exit 21}; "
                "if ($r.Count -ne 1) {exit 22}; "
