@@ -1150,10 +1150,13 @@ export async function executeCreatePosOrderTransaction(args: {
       unit_price?: number | null;
       notes?: string | null;
       native_selection?: unknown;
+      rw_price_mode?: "wholesale";
     }>;
   };
   idempotencyKey?: string;
   invokeRpc?: RpcInvoker;
+  requireAtomicOrder?: boolean;
+  wholesaleSessionId?: string;
 }) {
   const { auth, input, idempotencyKey, invokeRpc = defaultRpcInvoker } = args;
   if (!auth.tenantId || !auth.branchId) {
@@ -1167,6 +1170,14 @@ export async function executeCreatePosOrderTransaction(args: {
   if (nativeAtomicRequired && shouldPreferDirectCreatePath(input.order_type)) {
     return { ok: false as const, code: "native_atomic_rpc_required", status: 503,
       message: "Native menu sales require the canonical atomic order transaction." };
+  }
+  if (args.requireAtomicOrder === true && shouldPreferDirectCreatePath(input.order_type)) {
+    return { ok:false as const, code:"rw_atomic_rpc_required", status:503, message:"Wholesale order requires atomic stock and order transaction." };
+  }
+  if (args.requireAtomicOrder && (!args.wholesaleSessionId || !idempotencyKey ||
+      input.order_type !== "takeaway" || input.channel !== "walk_home" ||
+      input.table_id || input.external_order_code || Number(input.gp_amount ?? 0) !== 0)) {
+    return {ok:false as const, code:"rw_atomic_rpc_required",status:422,message:"Wholesale checkout requires the authenticated counter request."};
   }
   if (shouldPreferDirectCreatePath(input.order_type)) {
     return executeCreatePosOrderDirectFallback({
@@ -1185,7 +1196,30 @@ export async function executeCreatePosOrderTransaction(args: {
         sharedOrderNo = await nextSharedOrderNo(input.order_type, auth.tenantId, auth.branchId);
       }
       const rpcResult = await withTimeout(
-        invokeRpc<PosOrderTxRow[]>("create_pos_order_tx", {
+        invokeRpc<PosOrderTxRow[]>(args.requireAtomicOrder ? "create_suphalak_wholesale_order_tx_v1" : "create_pos_order_tx", args.requireAtomicOrder ? {
+          p_tenant_id: auth.tenantId,
+          p_branch_id: auth.branchId,
+          p_shift_id: input.shift_id,
+          p_created_by: auth.userId,
+          p_session_id: args.wholesaleSessionId,
+          p_customer_name: input.customer_name ?? null,
+          p_notes: input.notes ?? null,
+          p_app_total_amount: input.app_total_amount,
+          p_discount_amount: input.discount_amount ?? 0,
+          p_tax_total: input.tax_total ?? 0,
+          p_grand_total: input.grand_total ?? Number((input.app_total_amount - (input.discount_amount ?? 0) + (input.tax_total ?? 0)).toFixed(2)),
+          p_snapshot: {
+            tax_lines: input.tax_lines ?? [],
+            member_name: input.member_name ?? null,
+            member_phone: input.member_phone ?? null,
+            member_code: input.member_code ?? null,
+            member_points: input.member_points ?? null,
+            member_stamps: input.member_stamps ?? null
+          },
+          p_items: input.items,
+          p_request_id: idempotencyKey,
+          p_order_no: sharedOrderNo
+        } : {
           p_tenant_id: auth.tenantId,
           p_branch_id: auth.branchId,
           p_shift_id: input.shift_id,
@@ -1273,9 +1307,10 @@ export async function executeCreatePosOrderTransaction(args: {
         return { ok: false as const, code: "native_atomic_rpc_required", status: 503,
           message: "Native order was not created: atomic stock and option transaction unavailable." };
       }
+      if (args.requireAtomicOrder === true) return {ok:false as const,code:"rw_atomic_rpc_required",status:503,message:"Wholesale order requires atomic stock and order transaction."};
       return executeCreatePosOrderDirectFallback({ auth, input, idempotencyKey });
     }
-    if (!nativeAtomicRequired && parsed.code === "insufficient_stock" && shouldSoftBypassInsufficientStock(input.order_type)) {
+    if (!nativeAtomicRequired && parsed.code === "insufficient_stock" && args.requireAtomicOrder !== true && shouldSoftBypassInsufficientStock(input.order_type)) {
       return executeCreatePosOrderDirectFallback({ auth, input, idempotencyKey, softBypassInsufficientStock: true });
     }
     return { ok: false as const, ...parsed };
@@ -1290,7 +1325,7 @@ export async function executeCreatePosOrderTransaction(args: {
   const resolvedTotalAmount = Number(
     (input.grand_total ?? (Number(input.app_total_amount ?? 0) - Number(input.discount_amount ?? 0) - Number(input.gp_amount ?? 0) + taxTotal)).toFixed(2)
   );
-  if (taxTotal !== 0 || input.tax_lines?.length || input.member_name || input.member_phone || input.member_code) {
+  if (!args.requireAtomicOrder && (taxTotal !== 0 || input.tax_lines?.length || input.member_name || input.member_phone || input.member_code)) {
     const { error: snapshotSyncError } = await getSupabaseServiceClient()
       .from("orders")
       .update({
