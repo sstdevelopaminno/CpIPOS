@@ -254,6 +254,18 @@ begin
    perform * from public.replace_pos118_food_order_tx(sid,args);
    if (select quantity_on_hand from public.ingredients where id=i)<>99 or (select total_amount from public.orders where id=o)<>55 then
      raise exception 'POS118_STOCK_RESTORE_MISMATCH'; end if;
+   -- The alternate legacy clear writer must reject this origin before mutating even when a different shift is presented.
+   if mode='dine_in' then
+     begin
+       perform * from app.replace_queued_dine_in_order_tx(t,b,gen_random_uuid(),actor,o,tid,'[]',0,0,0,0,0,'[]');
+       raise exception 'POS118_LEGACY_CLEAR_ACCEPTED';
+     exception when others then
+       if sqlerrm<>'POS118_REQUIRES_SCOPED_REPLACEMENT' then raise; end if;
+     end;
+     if (select quantity_on_hand from public.ingredients where id=i)<>99 or (select shift_id from public.orders where id=o)<>sh
+       or (select total_amount from public.orders where id=o)<>55
+     then raise exception 'POS118_LEGACY_CLEAR_DRIFT'; end if;
+   end if;
    -- Add back after reduction, reduce again for takeaway, then cancel. Net-ledger restore must never exceed the initial on-hand stock.
    args:=jsonb_set(jsonb_set(jsonb_set(args,'{items,0,quantity}','2'),'{app_total_amount}','110'),'{grand_total}','110');
    perform * from public.replace_pos118_food_order_tx(sid,args);

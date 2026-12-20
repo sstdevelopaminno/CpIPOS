@@ -1289,6 +1289,32 @@ export async function POST(req: Request) {
         return fail("pos118_order_mode_invalid","รูปแบบรายการอาหารไม่รองรับ",422);
       if(!scope.session.shift_id || scope.session.shift_id!==body.shift_id)
         return fail("shift_not_open","ต้องใช้กะของเครื่อง POS-118 เท่านั้น",409);
+      // Recover the committed create before performing mutable catalog pricing
+      // or queue checks. Only exact authenticated POS118-origin requests can
+      // return an existing order; an unrelated request ID is a conflict.
+      const requestId=req.headers.get("x-idempotency-key")?.trim();
+      if(!body.order_id && requestId && /^pos-sale-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId)){
+        const prior=await supabase.from("orders")
+          .select("id,order_no,status,order_type,channel,table_id,shift_id,created_by,created_at,total_amount,tax_total,metadata")
+          .eq("tenant_id",scope.session.tenant_id).eq("branch_id",scope.session.branch_id).eq("request_id",requestId).maybeSingle();
+        if(prior.error)return fail("pos118_request_lookup_unavailable","ตรวจสอบบิลเดิมไม่สำเร็จ กรุณาลองใหม่",503);
+        if(prior.data){
+          const order=prior.data;
+          const origin=await supabase.from("pos118_food_order_origin").select("shift_id,device_id")
+            .eq("tenant_id",scope.session.tenant_id).eq("branch_id",scope.session.branch_id).eq("order_id",order.id).maybeSingle();
+          if(origin.error)return fail("pos118_order_origin_unavailable","ตรวจสอบที่มาของบิลไม่สำเร็จ",503);
+          if(!origin.data || origin.data.shift_id!==scope.session.shift_id || origin.data.device_id!==scope.session.device_id ||
+             order.shift_id!==scope.session.shift_id || order.created_by!==scope.session.user_id || order.order_type!==body.order_type ||
+             order.channel!==body.channel || (order.table_id??null)!==(body.table_id??null))
+            return fail("pos118_request_origin_conflict","รหัสรายการนี้ไม่ตรงกับบิลของเครื่องและกะปัจจุบัน",409);
+          const metadata=order.metadata && typeof order.metadata==="object" && !Array.isArray(order.metadata)
+            ? order.metadata as Record<string,unknown> : {};
+          // Return authoritative stored financial fields, not a fresh quote.
+          return ok({id:order.id,order_no:order.order_no,status:order.status,order_type:order.order_type,
+            channel:order.channel,table_id:order.table_id,created_at:order.created_at,total_amount:order.total_amount,
+            tax_total:order.tax_total,tax_lines:Array.isArray(metadata.tax_lines)?metadata.tax_lines:[],duplicate_request:true},200);
+        }
+      }
     }
     // Orders already committed under the pilot cannot be adopted by another
     // terminal or silently converted into a legacy non-atomic replacement.

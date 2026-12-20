@@ -34,6 +34,7 @@ function isUuid(value: string): boolean {
 }
 
 function mapRpcError(message: string) {
+  if (message.includes("POS118_REQUIRES_SCOPED_REPLACEMENT")) return { code: "pos118_requires_scoped_replacement", status: 409 };
   if (message.includes("ORDER_NOT_QUEUED")) return { code: "order_not_updatable", status: 409 };
   if (message.includes("ORDER_NOT_FOUND")) return { code: "order_not_found", status: 404 };
   if (message.includes("TABLE_BILL_ORDER_CONFLICT")) return { code: "table_bill_order_conflict", status: 409 };

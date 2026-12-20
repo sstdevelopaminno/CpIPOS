@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "5f4f0e679ef04044f10fda568e5068801fb4eba2"
+      "blob": "20b72aaef678ec5ebe86d24a452861e679f424bc"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -675,7 +675,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/sales/route.ts",
-      "blob": "ce564bc1550e9669aca115279e229ba20e9cd2d5"
+      "blob": "6a4789e10ccadeae7cb13eee129b0d0bf134d322"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/recipe-products/route.ts",

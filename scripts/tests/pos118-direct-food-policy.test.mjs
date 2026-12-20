@@ -107,9 +107,26 @@ test("food draft request is retired only after an acknowledged bill and persists
  assert.match(action,/if\(!pending\)\{[\s\S]*?idempotencyKey:newIdempotencyKey\(\)/);
  assert.match(action,/retainPos118FoodSave\(pending\);[\s\S]*?submitOrder\(pending.payload/);
  assert.match(action,/setActiveOrder\(saved\);[\s\S]*?localStorage.setItem\(ACTIVE_ORDER_KEY,JSON.stringify\(saved\)\);[\s\S]*?retirePos118FoodSave\(pending.payload.idempotencyKey\);/);
- assert.doesNotMatch(action.slice(action.indexOf("}catch(error)")),/retirePos118FoodSave/);
+ assert.match(action,/if\(newlyRetained && !acknowledged && pending && preTransactionRejection\)/);
  const checkout=ui.slice(ui.indexOf("async function handleCheckout()"),ui.indexOf("async function retryPendingSubmit()"));
  assert.match(checkout,/readPos118FoodSave\(\)[\s\S]*?await confirmPos118FoodOrder\(false\);\s*return;/);
  assert.match(ui,/localStorage.setItem\(pos118FoodSaveStorageKey,JSON.stringify\(value\)\)/);
  assert.match(ui,/function clearCart\(\)\s*\{\s*if \(pos118FoodConfirmLockRef.current \|\| rejectPos118PendingEdit\(\)\) return/);
+});
+
+test("committed food request is recovered before repricing; alternate legacy clear is guarded transactionally",()=>{
+ const sales=readFileSync("apps/backoffice-web/src/app/api/pos/sales/route.ts","utf8");
+ const lookup=sales.indexOf('const requestId=req.headers.get("x-idempotency-key")');
+ const pricing=sales.indexOf("const pricing = await resolveOrderPricing",lookup);
+ assert.ok(lookup>0 && pricing>lookup);
+ const block=sales.slice(lookup,pricing);
+ assert.match(block,/eq\("request_id",requestId\)/);
+ assert.match(block,/origin.data.device_id!==scope.session.device_id/);
+ assert.match(block,/order.created_by!==scope.session.user_id/);
+ assert.match(block,/duplicate_request:true/);
+ const sql=readFileSync("docs/ops/pos118-custom-food-schema-review.sql","utf8");
+ assert.match(sql,/POS118_DINE_REPLACE_FUNCTION_DRIFT/);
+ assert.match(sql,/POS118_REQUIRES_SCOPED_REPLACEMENT/);
+ const clear=readFileSync("apps/backoffice-web/src/app/api/pos/sales/clear-dine-in/route.ts","utf8");
+ assert.match(clear,/POS118_REQUIRES_SCOPED_REPLACEMENT.*status: 409/);
 });

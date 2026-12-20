@@ -49,6 +49,9 @@ jobs:
           cancellation=sql.split('$void_expected$')[1]
           assert cancellation.startswith('CREATE OR REPLACE FUNCTION app.void_order_and_restore_stock_tx(')
           print(cancellation+';')
+          legacy_dine=sql.split('$dine_expected$')[1]
+          assert legacy_dine.startswith('CREATE OR REPLACE FUNCTION app.replace_queued_dine_in_order_tx(')
+          print(legacy_dine+';')
           print("create trigger trg_order_items_enforce_catalog_price before insert or update of order_id,product_id,quantity,unit_price,line_total on public.order_items for each row execute function app.enforce_non_delivery_catalog_unit_price();")
           PY
           psql -X -v ON_ERROR_STOP=1 -f /tmp/pos118-original-function.sql

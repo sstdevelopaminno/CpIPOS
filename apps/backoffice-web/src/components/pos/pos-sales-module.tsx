@@ -9889,6 +9889,8 @@ export function PosSalesModule({
     const signature=pending?.signature??buildCartSignature(snapshot);
     const mutation=pending?.mutation??(tableId?(dineInCashierMutationVersionRef.current[tableId]??0):0);
     let saved=activeOrder?.status==="queued"?activeOrder:null;
+    let newlyRetained=false;
+    let acknowledged=false;
     try {
       if(pending || !saved || lastCommittedCartSignature!==signature){
         if(!pending){
@@ -9903,8 +9905,10 @@ export function PosSalesModule({
           pending={payload,signature,snapshot,tableSessionId:selectedTable?.active_session_id??null,mutation,member:selectedMember};
           // If durable retention fails, do not send a possibly unrecoverable POST.
           retainPos118FoodSave(pending);
+          newlyRetained=true;
         }
         const recovered=await submitOrder(pending.payload,{applyUiResult:false});
+        acknowledged=true;
         if(!recovered || recovered.status!=="queued" ||
            (pending.payload.payload.order_id && recovered.id!==pending.payload.payload.order_id) ||
            (saved && recovered.id!==saved.id)) throw new Error("ยังไม่ทราบผลบันทึก กรุณาตรวจสอบบิลเดิมก่อน");
@@ -9941,7 +9945,19 @@ export function PosSalesModule({
       if(!response.ok || body?.data?.queued!==true)throw new Error(body?.error?.message??"ไม่สามารถส่งใบรายการอาหารเข้าคิวพิมพ์");
       if(body.data.status==="pending")wakeNativePrintAgent();
       pushSubmitMessage(body.data.status==="printed"?"มีการตอบรับงานพิมพ์เดิมแล้ว กรุณาตรวจสอบกระดาษ ไม่ส่งซ้ำ":body.data.status==="printing"?"งานเดิมกำลังพิมพ์ กรุณารอ":"ส่งใบรายการอาหารเข้าคิว 49:AE แล้ว: "+saved.order_no);
-    }catch(error){pushSubmitMessage(error instanceof Error?error.message:"ไม่สามารถยืนยันรายการอาหาร");}
+    }catch(error){
+      const message=error instanceof Error?error.message:"ไม่สามารถยืนยันรายการอาหาร";
+      // The server emits these exact structured errors before any order
+      // transaction. Release only a fresh first attempt, never an earlier
+      // uncertain request (which might still have committed).
+      const preTransactionRejection=/^(pos118_ingredient_price_changed|pos118_ingredient_scope_invalid): HTTP 409: /.test(message) ||
+        /^pos118_ingredient_pricing_unavailable: HTTP 503: /.test(message);
+      if(newlyRetained && !acknowledged && pending && preTransactionRejection){
+        try {retirePos118FoodSave(pending.payload.idempotencyKey);}
+        catch {pushSubmitMessage("กรุณาตรวจสอบบิลที่รอยืนยันก่อนแก้ไข");return;}
+      }
+      pushSubmitMessage(message);
+    }
     finally{
       pos118FoodConfirmLockRef.current=false;
       checkoutRequestLockRef.current=false;
