@@ -55,3 +55,18 @@ test("manager-controlled prices use a distinct restricted table, not legacy brow
  assert.match(api,/from\("pos118_custom_ingredient_prices"\)\.upsert/);
  assert.match(api,/if\(ingredient.error\|\|!ingredient.data\)/);
 });
+
+
+test("direct food queue permits the first claim only, no automatic replay",()=>{
+ const service=readFileSync("apps/backoffice-web/src/lib/pos118/direct-food-print.ts","utf8");
+ assert.match(service,/maxRetryCount:1,/);
+ assert.doesNotMatch(service,/maxRetryCount:0,/);
+ assert.match(service,/idempotencyKey:`food:/);
+});
+test("food confirm has bounded request including body and does not auto retry, with lock cleanup",()=>{
+ const ui=readFileSync("apps/backoffice-web/src/components/pos/pos-sales-module.tsx","utf8");
+ const action=ui.slice(ui.indexOf("async function confirmPos118FoodOrder()"),ui.indexOf("function renderCartContent()"));
+ assert.match(action,/fetchJsonWithTimeout[\s\S]*?\/api\/pos\/pos118-food-confirm[\s\S]*?15000,0/);
+ assert.doesNotMatch(action,/await fetch\("\/api\/pos\/pos118-food-confirm"/);
+ assert.match(action,/finally\s*\{\s*pos118FoodConfirmLockRef\.current=false;\s*checkoutRequestLockRef\.current=false;\s*setSubmitting\(false\)/);
+});
