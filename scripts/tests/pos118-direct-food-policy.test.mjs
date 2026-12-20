@@ -143,3 +143,14 @@ test("scoped new order commits financial snapshot and dine-in attachment with st
  assert.match(service,/!args.pos118SessionId && input.order_type === "dine_in"/);
  assert.match(service,/metadata.pos118_financial_snapshot_v1!==true/);
 });
+
+test("legacy create replays cannot adopt POS118 origin or overwrite committed financial snapshot",()=>{
+ const service=readFileSync("apps/backoffice-web/src/lib/services/pos-sales-service.ts","utf8");
+ const helper=service.slice(service.indexOf("async function rejectLegacyPos118OrderReplay"),service.indexOf("function firstRow"));
+ assert.match(helper,/auth.tenantId!==POS118_DIRECT_SCOPE.tenant_id/);
+ assert.match(helper,/from\("pos118_food_order_origin"\).select\("order_id"\)/);
+ assert.match(helper,/pos118_request_origin_conflict/);
+ assert.match(service,/if \(existingOrder\) \{\s*const originConflict=await rejectLegacyPos118OrderReplay\(auth,existingOrder.id\);\s*if\(originConflict\)return originConflict;/);
+ const canonical=service.slice(service.indexOf("export async function executeCreatePosOrderTransaction"));
+ assert.match(canonical,/if\(!args.pos118SessionId && row.duplicate_request\)\{\s*const originConflict=await rejectLegacyPos118OrderReplay\(auth,row.order_id\);\s*if\(originConflict\)return originConflict;[\s\S]*?snapshotSyncError/);
+});

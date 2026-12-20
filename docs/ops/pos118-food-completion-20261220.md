@@ -29,3 +29,5 @@ Owner direction: complete HUA Ramkhamhaeng 118 branch 002, POS-118 only before t
 
 ## Create recovery financial completion
 - The scoped create RPC now takes the server-derived financial snapshot and commits tax, total, member metadata and the exact locked dine-in table/session attachment in the same transaction as order, origin and stock. Duplicate requests never rewrite that snapshot. The scoped service no longer performs the generic post-commit snapshot or attachment writes, and both normal response and exact committed-request recovery require the persisted financial completion marker and read stored totals. Synthetic fixture exercises atomic tax/member/attachment and duplicate no-rewrite. Actual schema/financial rehearsal and physical UAT remain mandatory; no production writes.
+
+- Security-focused re-review identified legacy request-ID replay against an existing pilot's order: exact-branch immutable-origin lookup now rejects both canonical and fallback legacy replay before post-create financial/table writes or returning an existing order. Other scopes unchanged; no SQL change.
