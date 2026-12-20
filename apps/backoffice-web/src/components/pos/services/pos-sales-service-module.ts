@@ -47,7 +47,7 @@ type PendingSubmit = {
     tax_total?: number;
     grand_total?: number;
     tax_lines?: Array<{ id: string; label: string; rate_pct: number; mode: string; amount: number }>;
-    items: Array<{ product_id: string; quantity: number; unit_price?: number; notes?: string | null; rw_price_mode?: "wholesale" }>;
+    items: Array<{ product_id: string; quantity: number; unit_price?: number; notes?: string | null }>;
   };
 };
 
@@ -198,8 +198,7 @@ export function buildSanitizedOrderSubmitPayload(payload: PendingSubmit["payload
       product_id: String(item.product_id ?? "").trim(),
       quantity: Number(item.quantity),
       unit_price: item.unit_price === undefined ? undefined : toSafeNumber(item.unit_price, 0),
-      notes: String(item.notes ?? "").trim() || null,
-      ...(item.rw_price_mode ? {rw_price_mode:item.rw_price_mode} : {})
+      notes: String(item.notes ?? "").trim() || null
     }))
   };
 }

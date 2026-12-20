@@ -7,7 +7,6 @@ export type CheckoutCartItem = {
   quantity: number;
   price: number;
   notes?: string | null;
-  rw_price_mode?: "wholesale";
 };
 
 export type CheckoutActiveOrder = {
@@ -72,7 +71,7 @@ export type PendingSubmitPayload = {
   tax_total?: number;
   grand_total?: number;
   tax_lines?: Array<{ id: string; label: string; rate_pct: number; mode: string; amount: number }>;
-  items: Array<{ product_id: string; quantity: number; unit_price?: number; notes?: string | null; rw_price_mode?: "wholesale" }>;
+  items: Array<{ product_id: string; quantity: number; unit_price?: number; notes?: string | null }>;
 };
 
 export type PendingSubmitShape = {
@@ -158,7 +157,7 @@ export function buildCheckoutSubmitPayload(args: {
       app_total_amount: subtotal,
       discount_amount: summaryDiscount,
       gp_amount: 0,
-      items: cart.map((item) => ({ product_id: item.product_id, quantity: item.quantity, unit_price: item.price, notes: item.notes ?? null, ...(item.rw_price_mode ? {rw_price_mode:item.rw_price_mode} : {}) }))
+      items: cart.map((item) => ({ product_id: item.product_id, quantity: item.quantity, unit_price: item.price, notes: item.notes ?? null }))
     }
   };
 }

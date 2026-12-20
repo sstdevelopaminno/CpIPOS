@@ -2,6 +2,7 @@ import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
+import { normalizeVerifiedRwStockQuantity } from "@/lib/retail-wholesale/stock-advanced-filters";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { RwBulkCatalogEntry } from "@/components/pos-preview/rw-bulk-catalog-entry";
 import { MobileStock } from "@/components/pos-preview/mobile-stock";
@@ -502,11 +503,13 @@ export default async function PosStockPage({
         const i=Array.isArray(r.ingredients)?r.ingredients[0]:r.ingredients;
         if(i?.id)uses.set(i.id,(uses.get(i.id)??0)+1);
       }
+      const allowSignedStock = isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id) && selectedBranchId === scope.session.branch_id;
       for(const p of productsData){
         const group=groups.get(p.id)??[],r=group[0],i=Array.isArray(r?.ingredients)?r.ingredients[0]:r?.ingredients;
-        if(p.stock_deduction_mode==="recipe_deduction"&&group.length===1&&i?.id&&uses.get(i.id)===1&&i.name?.startsWith(FALLBACK_INGREDIENT_PREFIX)&&i.base_unit==="piece"&&Number(r.quantity_per_item)===1&&r.applies_when_takeaway_only===false&&i.quantity_on_hand!==null&&i.quantity_on_hand!==undefined&&Number.isSafeInteger(Number(i.quantity_on_hand))&&Number(i.quantity_on_hand)>=0){
+        const quantity = normalizeVerifiedRwStockQuantity(i?.quantity_on_hand, allowSignedStock);
+        if(p.stock_deduction_mode==="recipe_deduction"&&group.length===1&&i?.id&&uses.get(i.id)===1&&i.name?.startsWith(FALLBACK_INGREDIENT_PREFIX)&&i.base_unit==="piece"&&Number(r.quantity_per_item)===1&&r.applies_when_takeaway_only===false&&quantity!==null){
           verifiedRwProducts.add(p.id);
-          recipeStockByProduct.set(p.id,Number(i.quantity_on_hand));
+          recipeStockByProduct.set(p.id,quantity);
         }else recipeStockByProduct.set(p.id,null);
       }
     }

@@ -73,3 +73,12 @@ export function matchesRwAdvancedFilters(row: Row, f: RwAdvancedFilters, canSeeC
   }
   return true;
 }
+
+// Only use after the server has verified the product's private piece mapping.
+// Preserve signed deficits for the scoped inventory audit; other scopes keep
+// their established non-negative display policy.
+export function normalizeVerifiedRwStockQuantity(raw: unknown, allowSigned: boolean): number | null {
+  if (typeof raw !== "number" && (typeof raw !== "string" || !/^-?\d+(?:\.\d+)?$/.test(raw.trim()))) return null;
+  const quantity = Number(raw);
+  return Number.isSafeInteger(quantity) && (allowSigned || quantity >= 0) ? quantity : null;
+}

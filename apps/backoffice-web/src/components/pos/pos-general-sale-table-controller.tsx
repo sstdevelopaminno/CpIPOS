@@ -2,7 +2,6 @@
 
 import { useEffect } from "react";
 import { RW_WINDOWS_SCAN_EVENT, RW_LATE_SUFFIX_MS, RW_SCAN_IDLE_MS, RW_MAX_WAITING_SCANS, rwCheckoutReady } from "@/lib/retail-wholesale/windows-scan-bridge";
-import { openSuphalakWholesaleScanDialog } from "@/components/pos/suphalak-wholesale-scan-dialog";
 import { containsThaiProductText, isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { focusRetailScanner } from "@/lib/retail-wholesale/scanner-focus";
 import { rwKeyboardAction, rwWindowsKeyboardEnabled, type RwKeyboardStage } from "@/lib/retail-wholesale/windows-checkout-keyboard";
@@ -416,8 +415,6 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     let retailWholesale = false;
     let rwKeyboardGrantCurrent = false;
     let suphalakCounter = false;
-    let wholesaleUiEnabled = false;
-    let closeWholesaleDialog: (()=>void)|null = null;
     const generalModeLabel = () => retailWholesale ? (lang === "th" ? "ค้าปลีก–ค้าส่ง (RW)" : lang === "lo" ? "ຂາຍຍ່ອຍ–ຂາຍສົ່ງ (RW)" : "Retail & Wholesale (RW)") : generalSaleUi[lang].generalMode;
     let opticalAllowed = false;
     let generalSaleActive = false;
@@ -658,8 +655,6 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     };
 
     const removeScanner = () => {
-      closeWholesaleDialog?.();
-      closeWholesaleDialog = null;
       rwNameRequest?.abort();
       rwNameRequest = null;
       rwNameMode = false;
@@ -1184,18 +1179,6 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         input.focus();
       };
       if (!opticalActive && retailWholesale) {
-        if (suphalakCounter && wholesaleUiEnabled) {
-          const wholesaleButton = document.createElement("button");
-          wholesaleButton.type = "button";
-          wholesaleButton.className = "posui-btn shrink-0 border border-emerald-500 bg-emerald-50 font-bold text-emerald-800";
-          wholesaleButton.textContent = lang === "th" ? "ขายส่ง" : "Wholesale";
-          wholesaleButton.addEventListener("click", () => {
-            const authorized = () => !destroyed && generalSaleActive && !opticalActive && suphalakCounter && wholesaleUiEnabled && rwKeyboardGrantCurrent;
-            if (!authorized() || scanBusy || scanQueue.length || groceryScanTimer !== null || closeWholesaleDialog || visibleRwDialogs().length || input.value.trim()) return;
-            closeWholesaleDialog = openSuphalakWholesaleScanDialog({th:lang==="th",authorized,onClose:()=>{closeWholesaleDialog=null;focusRetailScanner(document,input);}});
-          });
-          form.append(wholesaleButton);
-        }
         form.append(nameToggle);
         nameToggle.addEventListener("click", () => {
           if (scanBusy || scanQueue.length || groceryScanTimer !== null || (!rwNameMode && !rwKeyboardGrantCurrent)) return;
@@ -1792,11 +1775,8 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         retailWholesale = generalSaleAllowed && body.data.is_custom === true && body.data.retail_wholesale === true;
         rwKeyboardGrantCurrent = retailWholesale;
         const nextSuphalakCounter = retailWholesale && isSuphalakCounterScope(body.data.tenant_id, body.data.branch_id);
-        const nextWholesaleUi = nextSuphalakCounter && body.data.features?.suphalak_wholesale_checkout === true;
-        if (suphalakCounter !== nextSuphalakCounter || wholesaleUiEnabled !== nextWholesaleUi) {
+        if (suphalakCounter !== nextSuphalakCounter) {
           suphalakCounter = nextSuphalakCounter;
-          wholesaleUiEnabled = nextWholesaleUi;
-          if (!wholesaleUiEnabled) {closeWholesaleDialog?.();closeWholesaleDialog=null;}
           // Rebuild the scoped controls after a verified feature-snapshot change.
           if (scannerPanel && !scanBusy && scanQueue.length === 0) removeScanner();
         }
