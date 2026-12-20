@@ -18,10 +18,10 @@ done
 test "$ready" -ge 3 || { echo METADATA_FIXTURE_NOT_READY; exit 1; }
 docker exec "$container" createdb -U postgres -T template0 cpi_metadata_fixture >/dev/null
 admin() { docker exec -i "$container" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d cpi_metadata_fixture "$@"; }
-probe() { docker exec -i "$container" psql -XAtq -v ON_ERROR_STOP=1 -U cpi_metadata_probe -d cpi_metadata_fixture "$@"; }
+probe() { docker exec -i -e PGPASSWORD=synthetic-probe-only "$container" psql -h 127.0.0.1 -XAtq -v ON_ERROR_STOP=1 -U cpi_metadata_probe -d cpi_metadata_fixture "$@"; }
 admin < docs/sql/tests/pos118-metadata-only-fixture.sql >"$work/setup.log" 2>&1 || { echo METADATA_FIXTURE_SETUP_FAILED; exit 1; }
 snapshot() {
-  probe < scripts/qa/pos118-metadata-only-probe.sql >"$1" 2>"$work/probe.err" || { echo METADATA_PROBE_FAILED; exit 1; }
+  probe < scripts/qa/pos118-metadata-only-probe.sql >"$1" 2>"$work/probe.err" || { echo METADATA_PROBE_FAILED; grep -E '^(psql:|ERROR:|FATAL:|LINE |HINT:|CONTEXT:)' "$work/probe.err" | head -12 || true; exit 1; }
   python3 - "$1" <<'PY'
 import json,sys
 from pathlib import Path
