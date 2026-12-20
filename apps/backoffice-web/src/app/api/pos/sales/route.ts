@@ -19,7 +19,7 @@ import { POS_GUARDS } from "@/lib/pos-resilience";
 import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-list-service";
 import { parsePosItemNotes } from "@/lib/pos-item-notes";
 import { calculatePos118IngredientSurcharge, parsePos118IngredientSelection, type Pos118PricedIngredient } from "@/lib/pos118-ingredient-surcharge";
-import { resolvePos118DirectFoodRoute } from "@/lib/pos118/direct-food-print";
+import { loadPos118DirectFoodPolicy } from "@/lib/pos118/direct-food-policy";
 import { dispatchOrderToKitchen, queueMissingKitchenPrintJobsForOrder } from "@/lib/services/kitchen-routing-service";
 import { loadTableQrAutomationPolicyForScope } from "@/lib/services/table-qr-automation-policy-service";
 import { executeCreatePosOrderTransaction } from "@/lib/services/pos-sales-service";
@@ -126,7 +126,7 @@ function authFromPosScope(scope: PosSessionScope): PosSalesAuthContext {
 async function queueKitchenPrintRecoveryForPosOrder(args: { auth: PosSalesAuthContext; orderId: string; runtimeDeviceCode?: string | null;session?:PosSessionScope["session"] }) {
   if (!args.orderId) return;
   try {
-    if (args.session && await resolvePos118DirectFoodRoute(args.auth,args.session)) return;
+    if (args.session && await loadPos118DirectFoodPolicy(args.session)) return;
     await queueMissingKitchenPrintJobsForOrder({
       auth: args.auth,
       orderId: args.orderId,
@@ -1266,7 +1266,7 @@ export async function POST(req: Request) {
       body.items = checked.items;
     }
 
-    const pos118CustomPricingEnabled=Boolean(await resolvePos118DirectFoodRoute(auth,scope.session));
+    const pos118CustomPricingEnabled=await loadPos118DirectFoodPolicy(scope.session);
     const pricing = await resolveOrderPricing({ auth, body, pos118CustomPricingEnabled });
     if (!pricing.ok) {
       return fail(pricing.code, pricing.message, pricing.status);

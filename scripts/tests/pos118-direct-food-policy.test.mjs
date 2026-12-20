@@ -1,0 +1,32 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {POS118_DIRECT_SCOPE,isPos118DirectScope,isPos118FoodPrintRoute,foodJobCanBeReported} from "../../apps/backoffice-web/src/lib/pos118/direct-food-scope.ts";
+const route={source:"assignment",printerDeviceId:"b9833c1f-9c4d-4563-9f55-bd8122e4831a",runtimeDeviceCode:"POS-118",copies:1,printer:{id:"02ee72c8-083f-4c6c-a101-2acddd6b5a5a",tenant_id:POS118_DIRECT_SCOPE.tenant_id,branch_id:POS118_DIRECT_SCOPE.branch_id,printer_role:"receipt",enabled:true,connection_type:"BLUETOOTH_BRIDGE",paper_width_mm:80,metadata:{bluetooth_address:"AB:0A:01:6C:49:AE",transport_mode:"bluetooth",qa_only:true,qa55_live_receipt_enabled:true,qa56_food_order_enabled:true,qa55_raster_mode:"group192-5ms-qa55",auto_cut:true,agent_device_code:"POS-118",print_mode:"agent"}}};
+test("POS-118 allows only exact tenant, branch, device code and device ID",()=>{
+ assert.equal(isPos118DirectScope(POS118_DIRECT_SCOPE),true);
+ for(const field of Object.keys(POS118_DIRECT_SCOPE)) assert.equal(isPos118DirectScope({...POS118_DIRECT_SCOPE,[field]:"other"}),false,field);
+});
+test("direct order slip allows only qualified receipt assignment",()=>{
+ assert.equal(isPos118FoodPrintRoute(route),true);
+ for(const [key,value] of [["source","legacy"],["runtimeDeviceCode","POS-119"],["copies",2],["printerDeviceId","other"]])
+  assert.equal(isPos118FoodPrintRoute({...route,[key]:value}),false,key);
+ for(const [key,value] of [["id","other"],["tenant_id","other"],["branch_id","other"],["printer_role","kitchen"],["enabled",false],["connection_type","USB"],["paper_width_mm",58]])
+  assert.equal(isPos118FoodPrintRoute({...route,printer:{...route.printer,[key]:value}}),false,key);
+ for(const [key,value] of [["bluetooth_address","AB:0A:8B:7E:2E:6D"],["bluetooth_mac","AB:0A:8B:7E:2E:6D"],["qa56_food_order_enabled",false],["qa55_live_receipt_enabled",false],["qa_only",false],["auto_cut",false],["agent_device_code","other"],["qa55_raster_mode","other"],["print_mode","server"],["server_direct_print",true],["process_on_server",true],["transport_mode","usb"]])
+  assert.equal(isPos118FoodPrintRoute({...route,printer:{...route.printer,metadata:{...route.printer.metadata,[key]:value}}}),false,key);
+});
+test("ambiguous or failed prior job not reported as newly queued",()=>{
+ for(const status of ["pending","printing","printed"])assert.equal(foodJobCanBeReported(status),true);
+ for(const status of ["retrying","failed","cancelled","unknown",""])assert.equal(foodJobCanBeReported(status),false);
+});
+test("independent policy source and database gate are not coupled to printer assignment",()=>{
+ const policy=readFileSync("apps/backoffice-web/src/lib/pos118/direct-food-policy.ts","utf8");
+ const sql=readFileSync("docs/ops/pos118-custom-food-schema-review.sql","utf8");
+ assert.match(policy,/pos118_custom_food_policy/);
+ assert.doesNotMatch(policy,/printer_profiles|resolvePrinterRoutes/);
+ assert.match(sql,/FROM public.pos118_custom_food_policy p/);
+ assert.match(sql,/s.device_code='POS-118'/);
+ assert.match(sql,/NOT EXISTS \(SELECT 1 FROM public.kitchen_tickets/);
+ assert.doesNotMatch(sql,/insert into public.pos118_custom_food_policy/i);
+});

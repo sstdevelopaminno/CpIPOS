@@ -2,7 +2,8 @@ import "server-only";
 import { createHash } from "node:crypto";
 import type { AuthContext } from "@/lib/auth-context";
 import type { PosSessionRow } from "@/lib/pos-session-guard";
-import { isPos118PrintScope } from "@/lib/printing/pos118-checkout-print-status";
+import { isPos118DirectScope, isPos118FoodPrintRoute } from "./direct-food-scope";
+import { loadPos118DirectFoodPolicy } from "./direct-food-policy";
 import { enqueuePrintJob } from "@/lib/printing/print-service";
 import { resolvePrinterRoutes } from "@/lib/printing/printer-routing-service";
 import { loadReceiptStoreProfile } from "@/lib/services/store-profile-service";
@@ -12,24 +13,15 @@ function asRecord(value:unknown):Record<string,unknown>{return value&&typeof val
 /** Private POS-118 direct food slip, routed only to the already qualified 49:AE
  * receipt assignment. No kitchen ticket, no payment, no fallback, no drawer. */
 export async function resolvePos118DirectFoodRoute(auth: AuthContext, session: PosSessionRow) {
-  if (!isPos118PrintScope(session) || auth.tenantId !== session.tenant_id || auth.branchId !== session.branch_id ||
-      session.device_id !== "03af6b52-18e3-4a55-a480-8d10ba51d354") return null;
+  if (!isPos118DirectScope(session) || auth.tenantId !== session.tenant_id || auth.branchId !== session.branch_id) return null;
   const routes = await resolvePrinterRoutes({auth, purpose:"receipt", runtimeDeviceCode:session.device_code, legacyRole:"receipt"});
-  if (routes.length !== 1) return null;
-  const route = routes[0], m = asRecord(route.printer.metadata);
-  if (route.source !== "assignment" || route.printer.id !== "02ee72c8-083f-4c6c-a101-2acddd6b5a5a" ||
-      route.printerDeviceId !== "b9833c1f-9c4d-4563-9f55-bd8122e4831a" || route.runtimeDeviceCode !== "POS-118" ||
-      route.copies !== 1 || route.printer.printer_role !== "receipt" || !route.printer.enabled ||
-      route.printer.connection_type !== "BLUETOOTH_BRIDGE" || route.printer.paper_width_mm !== 80 ||
-      m.bluetooth_address !== "AB:0A:01:6C:49:AE" ||
-      (m.bluetooth_mac && m.bluetooth_mac !== "AB:0A:01:6C:49:AE") ||
-      m.transport_mode !== "bluetooth" || m.qa_only !== true || m.qa55_live_receipt_enabled !== true ||
-      m.qa56_food_order_enabled !== true || m.qa55_raster_mode !== "group192-5ms-qa55" ||
-      m.auto_cut !== true || m.agent_device_code !== "POS-118" || m.print_mode !== "agent" || m.server_direct_print === true || m.process_on_server === true) return null;
+  if (routes.length !== 1 || !isPos118FoodPrintRoute(routes[0])) return null;
+  const route=routes[0];
   return route;
 }
 
 export async function queuePos118DirectFoodOrder(args: { auth: AuthContext; session: PosSessionRow; orderId: string }) {
+  if (!await loadPos118DirectFoodPolicy(args.session)) throw new Error("pos118_food_policy_disabled");
   const route = await resolvePos118DirectFoodRoute(args.auth,args.session);
   if (!route) throw new Error("pos118_food_order_route_disabled");
   const db = getSupabaseServiceClient();
@@ -53,6 +45,6 @@ export async function queuePos118DirectFoodOrder(args: { auth: AuthContext; sess
   // of the same order contents resolves to the same queued job.
   const revision=createHash("sha256").update(JSON.stringify(items.map(x=>JSON.stringify(x)).sort())).digest("hex").slice(0,24);
   const html=renderKitchenTicketHtml({directFoodOrder:true,languageCode:"th",storeName:profile?.display_name??profile?.name??branch.data?.name??"ร้านฮั้วก๋วยเตี๋ยว",branchName:branch.data?.name??"สาขา 002",zoneName:"",zoneCode:"",queueNo:0,roundNo:1,orderNo:order.order_no,orderType:order.order_type,tableLabel:table.data?.table_code??null,ticketId:order.id,eventType:"new",createdAtIso:order.updated_at,paperWidthMm:80,items});
-  const job=await enqueuePrintJob({auth:args.auth,printer:route.printer,orderId:order.id,kitchenTicketId:null,idempotencyKey:`food:${order.id}:${revision}:${route.printer.id}`,printerRole:"receipt",payloadText:`ใบรายการอาหาร ${order.order_no}`,payloadJson:{document_type:"food_order",order_no:order.order_no,items},metadata:{request_source:"pos_food_order_confirm",document_type:"food_order",paper_width_mm:80,payload_format:"receipt_html_v1",payload_html:html,routing_source:"assignment",routing_purpose:"receipt",routing_printer_device_id:route.printerDeviceId,routing_runtime_device_code:route.runtimeDeviceCode,copy_number:1,copy_count:1}});
+  const job=await enqueuePrintJob({auth:args.auth,printer:route.printer,orderId:order.id,kitchenTicketId:null,idempotencyKey:`food:${order.id}:${revision}:${route.printer.id}`,printerRole:"receipt",maxRetryCount:0,payloadText:`ใบรายการอาหาร ${order.order_no}`,payloadJson:{document_type:"food_order",order_no:order.order_no,items},metadata:{request_source:"pos_food_order_confirm",document_type:"food_order",paper_width_mm:80,payload_format:"receipt_html_v1",payload_html:html,routing_source:"assignment",routing_purpose:"receipt",routing_printer_device_id:route.printerDeviceId,routing_runtime_device_code:route.runtimeDeviceCode,copy_number:1,copy_count:1}});
   return [job];
 }

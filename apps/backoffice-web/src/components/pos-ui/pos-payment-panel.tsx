@@ -617,18 +617,24 @@ export function PosPaymentPanel({
       )}
 
       <div className="posui-payment-actions posui-payment-actions--single" style={{ display: "grid", gridTemplateColumns: "1fr", gap: 8 }}>
-        {(onOpenCashDrawer || onConfirmFoodOrder) && !groceryRetail ? (
-          <div className={onConfirmFoodOrder ? "grid grid-cols-2 gap-2" : "grid grid-cols-1"}>
-          {onOpenCashDrawer ? <button
+        {onConfirmFoodOrder && !groceryRetail ? (
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={handleOpenCashDrawerClick}
+              disabled={!onOpenCashDrawer || openCashDrawerDisabled || cashDrawerBusy || submitting}
+              className="posui-btn posui-btn--cash-drawer">
+              {cashDrawerBusy ? openingCashDrawerLabel : openCashDrawerLabel}
+            </button>
+            <button type="button" className="posui-btn posui-btn--primary" disabled={confirmFoodOrderDisabled || submitting} onClick={onConfirmFoodOrder}>ยืนยันรายการอาหาร</button>
+          </div>
+        ) : onOpenCashDrawer && !groceryRetail ? (
+          <button
             type="button"
             onClick={handleOpenCashDrawerClick}
             disabled={openCashDrawerDisabled || cashDrawerBusy || submitting}
             className="posui-btn posui-btn--cash-drawer"
           >
             {cashDrawerBusy ? openingCashDrawerLabel : openCashDrawerLabel}
-          </button> : onConfirmFoodOrder ? <button type="button" className="posui-btn posui-btn--cash-drawer" disabled>{openCashDrawerLabel}</button> : null}
-          {onConfirmFoodOrder ? <button type="button" className="posui-btn posui-btn--primary" disabled={confirmFoodOrderDisabled || submitting} onClick={onConfirmFoodOrder}>ยืนยันรายการอาหาร</button> : null}
-          </div>
+          </button>
         ) : null}
         <button
           type="button"

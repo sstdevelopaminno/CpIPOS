@@ -2412,25 +2412,36 @@ export function PosSalesModule({
   const [seenTableQrActivity, setSeenTableQrActivity] = useState<Record<string, string>>(() => readStoredJson<Record<string, string>>(TABLE_QR_ACTIVITY_SEEN_KEY) ?? {});
   const [devicePolicy, setDevicePolicy] = useState<PosSalesDevicePolicy | null>(null);
   const pos118CheckoutPrintEnabled = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code }) && hasPos118NativePrintBridge();
+  const pos118CustomScope = !retailWholesale && isPos118PrintScope({tenant_id:posScope.tenantId,branch_id:posScope.branchId,device_code:devicePolicy?.code});
+  const [pos118FoodPolicy,setPos118FoodPolicy]=useState<boolean|null>(null);
   const [pos118FoodReady,setPos118FoodReady]=useState(false);
   const pos118FoodConfirmLockRef=useRef(false);
   const pos118FoodRequestRef=useRef<{key:string;requestId:string}|null>(null);
-  const pos118DirectFoodEnabled=pos118CheckoutPrintEnabled && pos118FoodReady;
+  const pos118DirectFoodEnabled=pos118CustomScope && pos118FoodPolicy===true;
+  const pos118FoodPolicyUnknown=pos118CustomScope && pos118FoodPolicy===null;
   useEffect(()=>{
+    setPos118FoodPolicy(null);
     setPos118FoodReady(false);
-    if(!pos118CheckoutPrintEnabled) return;
-    let live=true;
+    if(!pos118CustomScope) return;
+    let live=true,inFlight=false;
     const refresh=async()=>{
+      if(inFlight||!live)return;
+      inFlight=true;
       try {
         const response=await fetch("/api/pos/pos118-food-confirm",{cache:"no-store",credentials:"include"});
         const body=await response.json();
-        if(live)setPos118FoodReady(response.ok && body?.data?.enabled===true);
+        if(!live)return;
+        if(response.ok && typeof body?.data?.enabled==="boolean"){
+          setPos118FoodPolicy(body.data.enabled);
+          setPos118FoodReady(body.data.enabled===true && body.data.route_ready===true);
+        } else setPos118FoodReady(false);
       }catch{if(live)setPos118FoodReady(false);}
+      finally{inFlight=false;}
     };
     void refresh();
     const timer=window.setInterval(()=>void refresh(),15000);
     return ()=>{live=false;window.clearInterval(timer);};
-  },[pos118CheckoutPrintEnabled, posScope.tenantId,posScope.branchId,devicePolicy?.code]);
+  },[pos118CustomScope, posScope.tenantId,posScope.branchId,devicePolicy?.code]);
   const pos118ReceiptPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "receipt");
   const pos118NoticePrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "notice");
   const [transferSlipFile, setTransferSlipFile] = useState<File | null>(null);
@@ -6006,6 +6017,7 @@ export function PosSalesModule({
   function confirmModifierDraft() {
     if (pos118FoodConfirmLockRef.current) return;
     if (!modifierDraft) return;
+    if(pos118FoodPolicyUnknown){pushSubmitMessage("กำลังตรวจสอบการตั้งค่า POS-118 กรุณาลองใหม่");return;}
     const canAddPrice = quickMode !== "delivery";
     const customPrice = pos118DirectFoodEnabled && canAddPrice && modifierDraft.product.has_recipe_deduction;
     const configuredExtra = customPrice ? (modifierIngredientsLoading || modifierIngredientsLoadedFor!==modifierDraft.product.id ? null : getPos118ExtraPrice(modifierDraft.notes)) : 0;
@@ -6918,7 +6930,7 @@ export function PosSalesModule({
   const restaurantQrPolicyScope = `${posScope.tenantId ?? ""}:${posScope.branchId ?? ""}`;
   // Fail closed while loading an unfamiliar branch: never dispatch a Dine-in
   // ticket automatically before the effective cashier-review policy is known.
-  const restaurantQrKitchenHardeningActive = pos118DirectFoodEnabled || !restaurantQrReviewPolicy
+  const restaurantQrKitchenHardeningActive = pos118DirectFoodEnabled || pos118FoodPolicyUnknown || !restaurantQrReviewPolicy
     || restaurantQrReviewPolicy.scope !== restaurantQrPolicyScope
     || restaurantQrReviewPolicy.required;
   useEffect(() => {
@@ -7225,6 +7237,7 @@ export function PosSalesModule({
   }
   async function handleCheckout() {
     if (isBusy || checkoutRequestLockRef.current) return;
+    if(pos118FoodPolicyUnknown){pushSubmitMessage("กำลังตรวจสอบการตั้งค่า POS-118 กรุณาลองใหม่");return;}
     if (opticalRetailActive && !posCurrencyResolved) {
       pushSubmitMessage(localSaleLabel("ยังตรวจสอบสกุลเงินหน้าขายไม่ได้ กรุณาเชื่อมต่อและเปิดหน้าขายใหม่", "Sales currency not verified. Reconnect and reopen checkout."));
       return;
@@ -9629,6 +9642,7 @@ export function PosSalesModule({
        isBusy || !isOnline || !shift?.id || shift.status!=="open" || !cart.length ||
        (orderType!=="takeaway" && orderType!=="dine_in") ||
        (orderType==="dine_in" && (!selectedTable?.id || !selectedTable.active_session_id))) return;
+    if(!pos118FoodReady || !pos118CheckoutPrintEnabled){pushSubmitMessage("เครื่องพิมพ์ 49:AE ยังไม่พร้อม กรุณาตรวจสอบการเชื่อมต่อ");return;}
     pos118FoodConfirmLockRef.current=true;
     checkoutRequestLockRef.current=true;
     setSubmitting(true);
@@ -9663,8 +9677,8 @@ export function PosSalesModule({
       const response=await fetch("/api/pos/pos118-food-confirm",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({order_id:saved.id})});
       const body=await response.json().catch(()=>null);
       if(!response.ok || body?.data?.queued!==true)throw new Error(body?.error?.message??"ไม่สามารถส่งใบรายการอาหารเข้าคิวพิมพ์");
-      wakeNativePrintAgent();
-      pushSubmitMessage(`ส่งใบรายการอาหารเข้าคิว 49:AE แล้ว: ${saved.order_no}`);
+      if(body.data.status==="pending")wakeNativePrintAgent();
+      pushSubmitMessage(body.data.status==="printed"?"มีการตอบรับงานพิมพ์เดิมแล้ว กรุณาตรวจสอบกระดาษ ไม่ส่งซ้ำ":body.data.status==="printing"?"งานเดิมกำลังพิมพ์ กรุณารอ":"ส่งใบรายการอาหารเข้าคิว 49:AE แล้ว: "+saved.order_no);
     }catch(error){pushSubmitMessage(error instanceof Error?error.message:"ไม่สามารถยืนยันรายการอาหาร");}
     finally{
       pos118FoodConfirmLockRef.current=false;
@@ -9696,7 +9710,7 @@ export function PosSalesModule({
             <div className="hidden" aria-hidden="true">{renderCartList()}</div>
             <PosGroceryLastScannedPreview product={cart.length > 0 ? lastGroceryScannedProduct : null} language={lang} />
           </div>
-        ) : showPos118FoodReview && !pos118DirectFoodEnabled ? (
+        ) : showPos118FoodReview && !pos118DirectFoodEnabled && !pos118FoodPolicyUnknown ? (
           <Pos118FoodReview key={`${shift?.id}:${orderType}:${selectedTable?.id ?? "takeaway"}:${selectedTable?.active_session_id ?? ""}`}
             items={cart} lang={lang} tableCode={orderType === "dine_in" ? selectedTable?.table_code ?? null : null}>
             {renderCartList()}

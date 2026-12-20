@@ -1,5 +1,7 @@
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { fail, ok } from "@/lib/http";
+import { requirePosSession } from "@/lib/pos-session-guard";
+import { isPos118DirectScope } from "@/lib/pos118/direct-food-scope";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 
 type PostgrestLikeError = {
@@ -72,7 +74,7 @@ export async function GET(req: Request) {
       )
     );
     const configuredPrices = new Map<string, number | null>();
-    if(auth.tenantId==="81c69db0-930a-4312-9319-80fcf61b4449" && auth.branchId==="98845064-c288-42ad-bf7c-80185e40c90b" && (data??[]).length>0){
+    if(auth.tenantId==="81c69db0-930a-4312-9319-80fcf61b4449" && auth.branchId==="98845064-c288-42ad-bf7c-80185e40c90b" && (data??[]).length>0 && await requirePosSession().then(scope=>isPos118DirectScope(scope.session)).catch(()=>false)){
       const ids=[...new Set((data??[]).map(row=>String(row.ingredient_id)))];
       const priceResult=await supabase.from("ingredients").select("id,pos118_extra_price_satang")
         .eq("tenant_id",auth.tenantId).eq("branch_id",auth.branchId).in("id",ids);

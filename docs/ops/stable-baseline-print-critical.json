@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "fdce392ea9d5cf7b6d174267ea11c127e0d826b3"
+      "blob": "2ada2eca876a498abef5b046c2ee8097d442df8a"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -644,6 +644,38 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/hua-pos118-shift-open-scope.ts",
       "blob": "20e1dc7a278a3e6322306f88657a8baa8551e7d0"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/pos118-food-confirm/route.ts",
+      "blob": "a17568c606401e6d1dc851abfafe78515ab6bff7"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118/direct-food-policy.ts",
+      "blob": "3e1d0cfdaba4ac76f42818e5e80c53bb7f113eac"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118/direct-food-scope.ts",
+      "blob": "5b9707ed34db7a3827b91ec6937def6420fa4091"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118/direct-food-print.ts",
+      "blob": "69dd24c27d67c7dd97015f2c3bab1a7fa2bcbdc8"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118/direct-food-template.ts",
+      "blob": "b253cb70b9c142a790ef682edad8f7ec0f02ce5a"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos-ui/pos-payment-panel.tsx",
+      "blob": "e0245dce6b8f4f1124d867669b5076d711b81b07"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118-ingredient-surcharge.ts",
+      "blob": "326501cd0044069b78011f4b2e16ad5b373c3ddc"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/sales/route.ts",
+      "blob": "2f5657e0b3ec323c83ad3d9b207b0ae5650a71d8"
     }
   ]
 }
