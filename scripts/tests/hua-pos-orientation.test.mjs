@@ -9,9 +9,8 @@ const source = read(root + "lib/hua-pos-orientation.ts");
 const js = source.replace(/export type PosOrientation[^;]+;\n/, "")
   .replace(/export /g, "").replace(/session: \{[^}]+\}/, "session")
   .replace(/\): string \| null/g, ")").replace(/value: unknown\): PosOrientation/g, "value)")
-  .replace(/scopeKey: string \| null\): boolean/g, "scopeKey)")
   .replace(/width: number, height: number, physicalPortrait: boolean \| null = null\): boolean/g, "width, height, physicalPortrait = null)");
-const {huaOrientationScopeKey, isPos118HuaUiScope, parsePosOrientation, supportsPortrait, HUA_ORIENTATION_TENANT, HUA_ORIENTATION_BRANCH} = runInNewContext(js + "\n;({huaOrientationScopeKey,isPos118HuaUiScope,parsePosOrientation,supportsPortrait,HUA_ORIENTATION_TENANT,HUA_ORIENTATION_BRANCH})");
+const {huaOrientationScopeKey, parsePosOrientation, supportsPortrait, HUA_ORIENTATION_TENANT, HUA_ORIENTATION_BRANCH} = runInNewContext(js + "\n;({huaOrientationScopeKey,parsePosOrientation,supportsPortrait,HUA_ORIENTATION_TENANT,HUA_ORIENTATION_BRANCH})");
 const eligible={tenant_id:HUA_ORIENTATION_TENANT,branch_id:HUA_ORIENTATION_BRANCH,device_id:"device-118",device_code:"POS-118",role:"owner"};
 test("orientation preference is isolated to verified branch and assigned device",()=>{
   const key=huaOrientationScopeKey(eligible);
@@ -53,29 +52,4 @@ test("portrait UI opt-in scopes CSS, preserves print agent and component identit
   assert.match(css,/data-hua-portrait-active="true"/);
   assert.doesNotMatch(css,/@media print/);
   assert.match(css,/\.posui-cart-summary-bar \{ display: block/);
-});
-test("POS-118 presentation accepts exactly the server-produced tenant, branch and device key",()=>{
-  const target={...eligible,device_id:"03af6b52-18e3-4a55-a480-8d10ba51d354"};
-  const key=huaOrientationScopeKey(target);
-  assert.equal(isPos118HuaUiScope(key),true);
-  for(const other of [{tenant_id:"other"},{branch_id:"other"},{device_id:"other-device"},{device_id:null},{role:"kitchen"}]){
-    assert.equal(isPos118HuaUiScope(huaOrientationScopeKey({...target,...other})),false);
-  }
-  assert.equal(isPos118HuaUiScope(null),false);
-  assert.equal(isPos118HuaUiScope(key+":other"),false);
-});
-test("POS-118 layout extension is screen only, with no unscoped selectors",()=>{
-  const orientation=read(root+"components/pos-preview/hua-pos-orientation.tsx");
-  const sidebar=read(root+"components/pos-preview/pos-shell-sidebar.tsx");
-  const css=read(root+"app/preview/pos/hua-pos-orientation.css");
-  assert.match(orientation,/data-hua-pos118-ui=\{isPos118HuaUiScope\(scopeKey\) \? "true" : undefined\}/);
-  assert.match(sidebar,/data-pos-shell-menu-scroll="true"/);
-  const scoped=css.slice(css.indexOf("/* POS-118 appearance only:"));
-  assert.match(scoped,/@media screen/);
-  assert.doesNotMatch(scoped,/@media print/);
-  const selectors=[...scoped.matchAll(/^\s*(\.pos-app-root[^\n]+)\s*\{/gm)].map(x=>x[1]);
-  assert.equal(selectors.length,7);
-  for(const selector of selectors) assert.match(selector,/^\.pos-app-root\[data-hua-pos118-ui="true"\] /);
-  assert.match(scoped,/\[data-pos-shell-menu-scroll="true"\]/);
-  assert.match(scoped,/\.posui-cart-drawer__body/);
 });

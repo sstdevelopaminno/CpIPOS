@@ -239,31 +239,3 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 240px);
   }
 }
-
-/* POS-118 appearance only: the existing authenticated orientation root owns
- * the scope. No transaction, authorization, or print behavior changes. */
-@media screen {
-  .pos-app-root[data-hua-pos118-ui="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) [data-pos-shell-menu-scroll="true"] {
-    min-width: 0; overflow-x: auto; overflow-y: hidden;
-    touch-action: pan-x; overscroll-behavior-x: contain; scrollbar-width: thin;
-  }
-  .pos-app-root[data-hua-pos118-ui="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) [data-pos-shell-menu-scroll="true"] > div {
-    min-width: max-content; width: max-content;
-  }
-  .pos-app-root[data-hua-pos118-ui="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) [data-pos-shell-menu-scroll="true"] nav {
-    flex: 0 0 auto; width: max-content; overflow: visible;
-  }
-  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer-backdrop {
-    align-items: center; justify-items: center; padding: 12px; box-sizing: border-box;
-  }
-  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer {
-    box-sizing: border-box; width: min(94vw, 1050px); max-width: calc(100vw - 24px);
-    max-height: calc(100dvh - 24px); border-radius: 18px;
-  }
-  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer__body {
-    overflow-y: auto; overscroll-behavior: contain; padding: 14px;
-  }
-  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer :is(.posui-btn,.posui-inline-action,.posui-cart-item__sum .posui-cart-action,.posui-qty-row button) {
-    min-height: 44px; min-width: 44px; font-size: 16px;
-  }
-}
