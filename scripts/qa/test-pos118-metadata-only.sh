@@ -41,6 +41,17 @@ guard_deny() {
   grep -Eq 'METADATA_PROBE_(IDENTITY|DATA_OR_DEFINER_ACCESS)_REJECTED' "$work/invalid.err"
 }
 snapshot "$work/base.json"
+# Benchmark selected catalog projection against a real schema-only dump/restore
+# in the same disposable container. Both databases are synthetic and empty of
+# real data. Database-level ACLs are re-created explicitly, not silently ignored.
+docker exec "$container" pg_dump -U postgres --schema-only --format=custom cpi_metadata_fixture > "$work/fixture.dump"
+docker exec "$container" createdb -U postgres -T template0 cpi_metadata_fixture_restore >/dev/null
+docker exec -i "$container" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d cpi_metadata_fixture_restore -c 'REVOKE CREATE,TEMP ON DATABASE cpi_metadata_fixture_restore FROM PUBLIC' >/dev/null
+docker exec -i "$container" pg_restore -U postgres --exit-on-error -d cpi_metadata_fixture_restore < "$work/fixture.dump" > "$work/restore.log" 2>&1 || { echo METADATA_BENCHMARK_RESTORE_FAILED; exit 1; }
+docker exec -i -e PGPASSWORD=synthetic-probe-only "$container" psql -h 127.0.0.1 -XAtq -v ON_ERROR_STOP=1 -U cpi_metadata_probe -d cpi_metadata_fixture_restore < scripts/qa/pos118-metadata-only-probe.sql > "$work/restored.json" 2> "$work/restore-probe.err" || { echo METADATA_BENCHMARK_PROBE_FAILED; grep -E '^(psql:|ERROR:|FATAL:|LINE |HINT:|CONTEXT:)' "$work/restore-probe.err" | head -12 || true; exit 1; }
+if ! cmp -s "$work/base.json" "$work/restored.json"; then echo METADATA_BENCHMARK_PROJECTION_MISMATCH; exit 1; fi
+test "$(docker exec "$container" psql -XAtq -U postgres -d cpi_metadata_fixture_restore -c 'SELECT (SELECT count(*) FROM public.synthetic_orders)+(SELECT count(*) FROM app.synthetic_internal)')" = 0
+echo METADATA_SYNTHETIC_SCHEMA_DUMP_RESTORE_PROJECTION_PASS
 snapshot "$work/repeat.json"
 cmp -s "$work/base.json" "$work/repeat.json"
 echo METADATA_DETERMINISTIC_PASS

@@ -7,7 +7,7 @@ SET LOCAL statement_timeout = '15s';
 SET LOCAL lock_timeout = '2s';
 DO $guard$
 BEGIN
-  IF current_database() <> 'cpi_metadata_fixture'
+  IF current_database() NOT IN ('cpi_metadata_fixture','cpi_metadata_fixture_restore')
      OR current_user <> 'cpi_metadata_probe'
      OR session_user <> current_user
      OR current_setting('transaction_read_only') <> 'on'
