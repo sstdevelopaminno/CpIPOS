@@ -63,12 +63,16 @@ def restrict_windows_directory(work):
     require(len(rows) == 1 and len(rows[0]) == 2, "PRIVATE_ACL_FAILED")
     sid = rows[0][1]
     require(re.fullmatch(r"S-1-[0-9]+(?:-[0-9]+)+", sid), "PRIVATE_ACL_FAILED")
-    run([root / "icacls.exe", work, "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"],
-        env=env, work=work, timeout=15, code="PRIVATE_ACL_FAILED")
     env.update(CPI_PRIVATE_DIR=str(work), CPI_EXPECTED_SID=sid)
     env["PATH"] = str(root) + os.pathsep + str(root / "WindowsPowerShell" / "v1.0")
     env["PSModulePath"] = str(root / "WindowsPowerShell" / "v1.0" / "Modules")
     command = ("$ErrorActionPreference='Stop'; "
+               "$a=Get-Acl -LiteralPath $env:CPI_PRIVATE_DIR; "
+               # Replace the entire DACL (not just the current user's ACE), keeping owner/group.
+               # CPython 3.13 mode 0700 may explicitly grant SYSTEM, Administrators and OWNER RIGHTS.
+               "$sddl='D:P(A;OICI;FA;;;'+$env:CPI_EXPECTED_SID+')'; "
+               "$a.SetSecurityDescriptorSddlForm($sddl,[System.Security.AccessControl.AccessControlSections]::Access); "
+               "Set-Acl -LiteralPath $env:CPI_PRIVATE_DIR -AclObject $a; "
                "$a=Get-Acl -LiteralPath $env:CPI_PRIVATE_DIR; "
                "$r=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])); "
                "if (-not $a.AreAccessRulesProtected) {exit 21}; "
@@ -76,7 +80,11 @@ def restrict_windows_directory(work):
                "if ($r[0].IdentityReference.Value -ne $env:CPI_EXPECTED_SID) {exit 23}; "
                "if ($r[0].IsInherited -or $r[0].AccessControlType -ne 'Allow') {exit 24}; "
                "if (($r[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) "
-               "-ne [System.Security.AccessControl.FileSystemRights]::FullControl) {exit 25}; 'PRIVATE_ACL_OK'")
+               "-ne [System.Security.AccessControl.FileSystemRights]::FullControl) {exit 25}; "
+               "if ($r[0].InheritanceFlags -ne ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor "
+               "[System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -or "
+               "$r[0].PropagationFlags -ne [System.Security.AccessControl.PropagationFlags]::None) {exit 26}; "
+               "'PRIVATE_ACL_OK'")
     encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
     output = run([root / "WindowsPowerShell" / "v1.0" / "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                  env=env, work=work, timeout=60, code="PRIVATE_ACL_VERIFY_COMMAND_FAILED")

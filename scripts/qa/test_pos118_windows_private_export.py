@@ -75,6 +75,12 @@ class ExportTests(unittest.TestCase):
     def test_actual_windows_dacl(self):
         with tempfile.TemporaryDirectory(prefix="CPI-synthetic-", dir=os.environ["LOCALAPPDATA"]) as directory:
             work = Path(directory)
+            # Seed an explicit non-user ACE, even on Python versions that do not
+            # create mode-0700 directories with explicit Windows default ACEs.
+            root = Path(os.environ["SystemRoot"]) / "System32"
+            subprocess.run([str(root / "icacls.exe"), str(work), "/grant:r", "*S-1-5-18:(OI)(CI)F"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=True, timeout=20)
             # Diagnostic output only for synthetic ACL commands; no database login,
             # archive, production credential or GitHub handoff exists in this test.
             def acl_fixture_run(args, *, env, work, timeout, code):
