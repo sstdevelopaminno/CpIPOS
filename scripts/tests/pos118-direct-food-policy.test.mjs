@@ -180,3 +180,15 @@ test("POS118 unchanged items do not skip discount, tax or member changes before 
  const confirm=ui.slice(ui.indexOf("async function confirmPos118FoodOrder("),ui.indexOf("function renderCartContent()"));
  assert.match(confirm,/lastCommittedCartSignature!==signature \|\| !matchesPos118SavedFinancials\(saved,[\s\S]*?total: taxBreakdown.grand_total/);
 });
+
+test("POS118 authenticated recovery of a closed bill clears its durable intent before any print or new sale",()=>{
+ const ui=readFileSync("apps/backoffice-web/src/components/pos/pos-sales-module.tsx","utf8");
+ const confirm=ui.slice(ui.indexOf("async function confirmPos118FoodOrder("),ui.indexOf("function renderCartContent()"));
+ const identity=confirm.indexOf("if(!recovered?.id ||");
+ const terminal=confirm.indexOf('if(["cancelled","completed","paid"].includes(recovered.status))');
+ const queued=confirm.indexOf('if(recovered.status!=="queued")');
+ assert.ok(identity>=0 && terminal>identity && queued>terminal);
+ const terminalBlock=confirm.slice(terminal,queued);
+ assert.match(terminalBlock,/clearClosedBillUiState\([\s\S]*?localStorage\.removeItem\(ACTIVE_ORDER_KEY\);\s*retirePos118FoodSave\(pending.payload.idempotencyKey\);[\s\S]*?return;/);
+ assert.doesNotMatch(terminalBlock,/submitOrder\(|fetchJsonWithTimeout\(|wakeNativePrintAgent\(/);
+});

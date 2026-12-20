@@ -9916,9 +9916,23 @@ export function PosSalesModule({
         }
         const recovered=await submitOrder(pending.payload,{applyUiResult:false});
         acknowledged=true;
-        if(!recovered || recovered.status!=="queued" ||
+        if(!recovered?.id ||
            (pending.payload.payload.order_id && recovered.id!==pending.payload.payload.order_id) ||
            (saved && recovered.id!==saved.id)) throw new Error("ยังไม่ทราบผลบันทึก กรุณาตรวจสอบบิลเดิมก่อน");
+        // An authenticated recovery may find that the original bill was paid
+        // or cancelled while its initial response was lost. Retire that exact
+        // intent after clearing the local draft; never create or print again.
+        if(["cancelled","completed","paid"].includes(recovered.status)){
+          clearClosedBillUiState({clearReceipt:true,tableId:tableId??null,resetDelivery:false});
+          setDineInSessionBillNo(null);
+          setSelectedTable(null);
+          localStorage.removeItem(ACTIVE_ORDER_KEY);
+          retirePos118FoodSave(pending.payload.idempotencyKey);
+          void fetchPosTables().catch(()=>undefined);
+          pushSubmitMessage("ตรวจสอบแล้ว บิลเดิมปิดหรือยกเลิกแล้ว ไม่ส่งรายการหรือพิมพ์ซ้ำ");
+          return;
+        }
+        if(recovered.status!=="queued") throw new Error("ยังไม่ทราบผลบันทึก กรุณาตรวจสอบบิลเดิมก่อน");
         saved=recovered;
         if(pending.member) saved={...saved,member_name:pending.member.name,member_phone:pending.member.phone,
           member_code:pending.member.member_token??pending.member.id,member_points:pending.member.points,member_stamps:pending.member.stamps};
