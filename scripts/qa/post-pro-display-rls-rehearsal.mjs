@@ -133,11 +133,33 @@ try {
     'ALTER POLICY '+t+'_select ON public.'+t+' TO anon;',
     'ALTER POLICY '+t+'_select ON public.'+t+' USING (true);',
     'CREATE POLICY extra ON public.'+t+' FOR SELECT TO authenticated USING (true);',
-    'ALTER TABLE public.'+t+' DISABLE ROW LEVEL SECURITY;'
+    'ALTER TABLE public.'+t+' DISABLE ROW LEVEL SECURITY;',
+    'ALTER TABLE public.'+t+' FORCE ROW LEVEL SECURITY;',
+    'REVOKE SELECT ON public.'+t+' FROM authenticated;',
+    'ALTER TABLE public.'+t+' RENAME TO fixture_missing_table;'
   ]) {
     await db.exec('BEGIN; '+drift);
     try { await assertGate('BLOCKED_SCHEMA_DRIFT',t); } finally { await db.exec('ROLLBACK'); }
   }
+  for (const drift of [
+    "ALTER FUNCTION app.has_branch_access(uuid,uuid) VOLATILE;",
+    "ALTER FUNCTION app.is_it_admin() SET search_path TO pg_catalog;",
+    "ALTER FUNCTION app.is_it_admin() SECURITY INVOKER;",
+    "CREATE OR REPLACE FUNCTION app.is_it_admin() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public AS $$ SELECT true $$;",
+    "GRANT EXECUTE ON FUNCTION app.has_branch_access(uuid,uuid) TO anon;",
+    "ALTER ROLE authenticated BYPASSRLS;",
+    "ALTER ROLE service_role NOBYPASSRLS;"
+  ]) {
+    await db.exec('BEGIN; '+drift);
+    try { await assertGate('BLOCKED_SCHEMA_DRIFT'); } finally { await db.exec('ROLLBACK'); }
+  }
+  await assertGate('CANDIDATE_ONLY');
+  await db.exec('ALTER FUNCTION app.has_branch_access(uuid,uuid) VOLATILE;');
+  await assert.rejects(db.exec(forward), /display RLS preflight drift/);
+  passed++;
+  await db.exec('ROLLBACK;');
+  await assertPolicyCounts(2);
+  await db.exec('ALTER FUNCTION app.has_branch_access(uuid,uuid) STABLE;');
   await assertGate('CANDIDATE_ONLY');
   // Ensure the actual forward script refuses a committed policy drift atomically.
   await db.exec('ALTER POLICY '+t+'_select ON public.'+t+' USING (true);');
@@ -154,6 +176,13 @@ try {
   await assertGate('BLOCKED_SCHEMA_DRIFT');
   const after=await phase('after');
   await check('complete pre/post result equality',after,before);
+  // A changed role/helper contract also blocks the reverse script.
+  await db.exec('REVOKE EXECUTE ON FUNCTION app.is_it_admin() FROM authenticated;');
+  await assert.rejects(db.exec(reverse), /display RLS reverse preflight drift/);
+  passed++;
+  await db.exec('ROLLBACK;');
+  await assertPolicyCounts(1);
+  await db.exec('GRANT EXECUTE ON FUNCTION app.is_it_admin() TO authenticated;');
   // The reverse script must not overwrite or restore over unexpected live policy state.
   await db.exec('ALTER POLICY '+t+'_write ON public.'+t+' USING (true);');
   await assert.rejects(db.exec(reverse), /display RLS reverse preflight drift/);
