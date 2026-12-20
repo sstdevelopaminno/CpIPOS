@@ -163,6 +163,13 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       });
     }
 
+    // A queued POS-118 food slip can never authorize a paid receipt reprint.
+    if(scope.session.tenant_id==="81c69db0-930a-4312-9319-80fcf61b4449" && scope.session.branch_id==="98845064-c288-42ad-bf7c-80185e40c90b"){
+      const paid=await getSupabaseServiceClient().from("orders").select("status,payment_completed_at")
+        .eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).eq("id",orderId).maybeSingle();
+      if(paid.error)throw new Error(paid.error.message);
+      if(!paid.data||paid.data.status!=="completed"||!paid.data.payment_completed_at)return fail("receipt_not_completed","เฉพาะรายการที่ชำระเงินแล้วเท่านั้น",409);
+    }
     const result = await queueRoutedReceiptReprint({
       auth,
       orderId,

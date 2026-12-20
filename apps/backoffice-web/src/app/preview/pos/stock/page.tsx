@@ -744,6 +744,7 @@ export default async function PosStockPage({
             products={productsForTable}
             categoryList={categoryList}
             ingredientList={ingredientList}
+            pos118IngredientPricing={scope.session.tenant_id==="81c69db0-930a-4312-9319-80fcf61b4449" && scope.session.branch_id==="98845064-c288-42ad-bf7c-80185e40c90b" && scope.session.device_code==="POS-118" && scope.session.device_id==="03af6b52-18e3-4a55-a480-8d10ba51d354" && ["owner","manager"].includes(scope.session.role) && selectedBranchId===scope.session.branch_id && canManageCatalog}
             deliveryRates={deliveryRatesForAddProduct}
             unitStockList={unitStockList}
             allowNegativeStock={allowNegativeStock}
