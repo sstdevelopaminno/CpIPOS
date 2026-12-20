@@ -4,7 +4,7 @@
 set -euo pipefail
 umask 077
 mode="${1:-}"
-test "$mode" = smoke || test "$mode" = protected
+test "$mode" = smoke || test "$mode" = protected || test "$mode" = private_export
 candidate_profile="${2:-restaurant}"
 case "$candidate_profile" in
   restaurant) candidate_sha256='831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754' ;;
@@ -151,6 +151,7 @@ else:
 PY
 }
 if [ "$mode" = smoke ]; then schema_connection_url smoke; fi
+if [ "$mode" = private_export ]; then test "$candidate_profile" = pos118; fi
 image='supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e'
 work="$(mktemp -d)"
 container="cpi-restaurant-schema-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
@@ -180,6 +181,24 @@ if [ "$mode" = smoke ]; then
   docker exec "$container" createdb -U postgres -T template0 cpi_restaurant_smoke_restore >/dev/null
   docker exec -i "$container" pg_restore -U postgres --exit-on-error -d cpi_restaurant_smoke_restore < "$work/smoke.dump" > "$work/smoke-restore.log" 2>&1
   test "$(docker exec "$container" psql -XAt -U postgres -d cpi_restaurant_smoke_restore -c "select count(*) from public.smoke_marker")" = "0"
+  # Exercise the closed-export pack/unpack path with a real disconnected
+  # schema-only archive. No secrets, no Production connection.
+  python3 scripts/qa/pos118-private-schema-bundle.py selftest
+  printf '[]\n' > "$work/smoke-roles.json"
+  docker exec -i "$container" pg_restore --list < "$work/smoke.dump" > "$work/smoke.toc" 2>"$work/smoke.toc.err"
+  python3 scripts/qa/pos118-private-schema-bundle.py pack "$work/smoke.dump" "$work/smoke-roles.json" "$work/smoke.toc" 170006 "$work/smoke-bundle.json" >"$work/smoke-pack.log"
+  python3 - "$work" <<'PYTEST'
+import hashlib, os, pathlib, subprocess, sys
+w=pathlib.Path(sys.argv[1])
+raw=(w/'smoke-bundle.json').read_bytes()
+out=w/'unpacked'
+out.mkdir()
+env=os.environ.copy()
+for i in range(32):
+    env[f'CPI_POS118_SCHEMA_EXPORT_{i+1:02d}']=raw[i*40000:(i+1)*40000].decode('ascii')
+subprocess.run(['python3','scripts/qa/pos118-private-schema-bundle.py','unpack',str(out),hashlib.sha256(raw).hexdigest()],env=env,check=True)
+assert (out/'schema.dump').read_bytes()==(w/'smoke.dump').read_bytes()
+PYTEST
   echo 'RESTAURANT_DISCONNECTED_SCHEMA_RESTORE_SMOKE_PASS'
   exit 0
 fi
@@ -187,6 +206,7 @@ test "$GITHUB_REPOSITORY" = sstdevelopaminno/CpIPOS
 test "$GITHUB_REF" = refs/heads/main
 test "$GITHUB_EVENT_NAME" = workflow_dispatch
 test "${CPI_SCHEMA_PREFLIGHT_ENABLED:-}" = true
+if [ "$mode" = protected ]; then
 test -n "${CPI_SCHEMA_DATABASE_URL:-}"
 # Validate and normalize only the exact known bracketed DNS form, before libpq
 # sees it. No other host, TLS option, role, credential, or query is rewritten.
@@ -208,6 +228,24 @@ test "$("$client/psql" -XAt -v ON_ERROR_STOP=1 -c "select case when not exists(s
 # Role names only; no passwords, no credentials, no LOGIN or admin roles copied.
 # Names are SQL-quoted by PostgreSQL; only explicitly recreate absent roles locally.
 "$client/psql" -XAt -v ON_ERROR_STOP=1 -c "select coalesce(json_agg(rolname order by rolname),'[]'::json) from pg_roles where left(rolname,3)<>'pg_' and rolname<>'postgres'" > "$work/role-names.json" 2>"$work/roles.err"
+# Schema-only capture, never rows or secrets from table contents. Bounded
+# locks and wall clock. No uploads or output of schema contents/errors to logs.
+timeout 90 "$client/pg_dump" --schema-only --format=custom --no-subscriptions --no-publications --lock-wait-timeout=2s --file="$work/schema.dump" > "$work/dump.stdout" 2>"$work/dump.err" || { echo 'READONLY_SCHEMA_CAPTURE_FAILED'; exit 1; }
+unset PGDATABASE PGOPTIONS PGCONNECT_TIMEOUT
+echo 'CPI_PRIMARY_SCHEMA_ONLY_CAPTURE_PASS'
+else
+  # Explicit independent owner-export handoff. No DATABASE_URL, secret
+  # credentials or connection path may be supplied to the disconnected restore.
+  test "${CPI_POS118_PRIVATE_EXPORT_ENABLED:-}" = true
+  test -z "${CPI_SCHEMA_DATABASE_URL:-}"
+  set +x
+  unset PGHOST PGHOSTADDR PGPORT PGUSER PGPASSWORD PGDATABASE PGSERVICE PGSERVICEFILE PGOPTIONS DATABASE_URL SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID
+  python3 scripts/qa/pos118-private-schema-bundle.py unpack "$work" "${CPI_POS118_EXPORT_SHA256:?}"
+  for i in {01..32}; do unset "CPI_POS118_SCHEMA_EXPORT_$i"; done
+  docker exec -i "$container" pg_restore --list < "$work/schema.dump" >"$work/export.toc" 2>"$work/export.toc.err" || { echo 'PRIVATE_EXPORT_TOC_REJECTED'; exit 1; }
+  python3 scripts/qa/pos118-private-schema-bundle.py toc "$work/export.toc"
+  echo 'CPI_PRIMARY_PRIVATE_SCHEMA_EXPORT_ACCEPTED'
+fi
 python3 - "$work" <<'PY'
 import json, pathlib, re, sys
 work=pathlib.Path(sys.argv[1])
@@ -218,15 +256,10 @@ with (work/'roles.sql').open('w') as target:
     for role in roles:
         target.write(f'''DO $role$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='{role}') THEN CREATE ROLE "{role}" NOLOGIN; END IF; END $role$;\n''')
 PY
-# Schema-only capture, never rows or secrets from table contents. Bounded
-# locks and wall clock. No uploads or output of schema contents/errors to logs.
-timeout 90 "$client/pg_dump" --schema-only --format=custom --no-subscriptions --no-publications --lock-wait-timeout=2s --file="$work/schema.dump" > "$work/dump.stdout" 2>"$work/dump.err" || { echo 'READONLY_SCHEMA_CAPTURE_FAILED'; exit 1; }
-unset PGDATABASE PGOPTIONS PGCONNECT_TIMEOUT
-echo 'CPI_PRIMARY_SCHEMA_ONLY_CAPTURE_PASS'
 # All subsequent commands are against the disconnected disposable container.
 # Do not transfer the production URL or any GitHub token into the container.
 local_sql < "$work/roles.sql" > "$work/role-restore.log" 2>&1 || { echo 'LOCAL_ROLE_RESTORE_FAILED'; exit 1; }
-docker exec -i "$container" pg_restore -U postgres --exit-on-error --no-owner -d cpi_restaurant_rehearsal < "$work/schema.dump" > "$work/schema-restore.log" 2>&1 || { echo 'ISOLATED_SCHEMA_RESTORE_FAILED'; exit 1; }
+docker exec -i "$container" pg_restore -U postgres --exit-on-error --schema-only --no-owner --no-subscriptions --no-publications -d cpi_restaurant_rehearsal < "$work/schema.dump" > "$work/schema-restore.log" 2>&1 || { echo 'ISOLATED_SCHEMA_RESTORE_FAILED'; exit 1; }
 echo 'CPI_PRIMARY_SCHEMA_ONLY_RESTORE_PASS'
 # Candidate is a fixed reviewed immutable file fetched by the trusted workflow
 # before the protected step; no feature-branch scripts are executed.

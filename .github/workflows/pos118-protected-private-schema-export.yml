@@ -1,0 +1,105 @@
+name: CPI POS118 protected owner schema-only export rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/pos118-protected-private-schema-export.yml'
+      - 'scripts/qa/pos118-private-schema-bundle.py'
+      - 'scripts/ops/prepare-pos118-private-schema-export.sh'
+      - 'scripts/rehearse-custom-restaurant-primary-readonly.sh'
+      - 'docs/ops/pos118-protected-private-schema-export.md'
+  workflow_dispatch:
+    inputs:
+      bundle_sha256:
+        description: SHA256 displayed by the trusted owner upload (only digest; no secret contents)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: cpi-primary-restaurant-schema-readonly
+  cancel-in-progress: false
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Secret-free validation (actual synthetic archive is also covered by existing rehearsal smoke)
+        shell: bash
+        run: |
+          bash -n scripts/ops/prepare-pos118-private-schema-export.sh
+          bash -n scripts/rehearse-custom-restaurant-primary-readonly.sh
+          python3 scripts/qa/pos118-private-schema-bundle.py selftest
+  protected-private-export-rehearsal:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'sstdevelopaminno/CpIPOS'
+    needs: smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pos-schema-readonly
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch immutable reviewed POS118 candidate SQL only
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import hashlib, os, pathlib, urllib.request
+          url = 'https://api.github.com/repos/sstdevelopaminno/CpIPOS/contents/supabase/migrations/20261220080341_pos118_custom_food_dormant.sql?ref=dc5d0b37cff2b46008a284c898825af8482ac23a'
+          expected = '3d9ecc96902362dd5a35bcd0ec611ef446778ca6dea73f90f47e505aff76e20d'
+          req = urllib.request.Request(url, headers={'Authorization':'Bearer '+os.environ['GH_READ_TOKEN'], 'Accept':'application/vnd.github.raw+json', 'User-Agent':'CpiPOS-private-export-rehearsal'})
+          with urllib.request.urlopen(req, timeout=30) as response:
+              body = response.read(200000)
+          assert hashlib.sha256(body).hexdigest() == expected
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'cpi-restaurant-candidate.sql').write_bytes(body)
+          print('IMMUTABLE_CANDIDATE_CHECKSUM_PASS')
+          PY
+      - name: Validate private handoff and rehearse in disconnected PostgreSQL
+        env:
+          CPI_SCHEMA_PREFLIGHT_ENABLED: ${{ vars.CPI_SCHEMA_PREFLIGHT_ENABLED }}
+          CPI_POS118_PRIVATE_EXPORT_ENABLED: ${{ vars.CPI_POS118_PRIVATE_EXPORT_ENABLED }}
+          CPI_POS118_EXPORT_SHA256: ${{ inputs.bundle_sha256 }}
+          CPI_POS118_SCHEMA_EXPORT_01: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_01 }}
+          CPI_POS118_SCHEMA_EXPORT_02: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_02 }}
+          CPI_POS118_SCHEMA_EXPORT_03: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_03 }}
+          CPI_POS118_SCHEMA_EXPORT_04: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_04 }}
+          CPI_POS118_SCHEMA_EXPORT_05: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_05 }}
+          CPI_POS118_SCHEMA_EXPORT_06: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_06 }}
+          CPI_POS118_SCHEMA_EXPORT_07: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_07 }}
+          CPI_POS118_SCHEMA_EXPORT_08: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_08 }}
+          CPI_POS118_SCHEMA_EXPORT_09: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_09 }}
+          CPI_POS118_SCHEMA_EXPORT_10: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_10 }}
+          CPI_POS118_SCHEMA_EXPORT_11: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_11 }}
+          CPI_POS118_SCHEMA_EXPORT_12: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_12 }}
+          CPI_POS118_SCHEMA_EXPORT_13: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_13 }}
+          CPI_POS118_SCHEMA_EXPORT_14: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_14 }}
+          CPI_POS118_SCHEMA_EXPORT_15: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_15 }}
+          CPI_POS118_SCHEMA_EXPORT_16: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_16 }}
+          CPI_POS118_SCHEMA_EXPORT_17: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_17 }}
+          CPI_POS118_SCHEMA_EXPORT_18: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_18 }}
+          CPI_POS118_SCHEMA_EXPORT_19: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_19 }}
+          CPI_POS118_SCHEMA_EXPORT_20: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_20 }}
+          CPI_POS118_SCHEMA_EXPORT_21: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_21 }}
+          CPI_POS118_SCHEMA_EXPORT_22: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_22 }}
+          CPI_POS118_SCHEMA_EXPORT_23: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_23 }}
+          CPI_POS118_SCHEMA_EXPORT_24: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_24 }}
+          CPI_POS118_SCHEMA_EXPORT_25: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_25 }}
+          CPI_POS118_SCHEMA_EXPORT_26: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_26 }}
+          CPI_POS118_SCHEMA_EXPORT_27: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_27 }}
+          CPI_POS118_SCHEMA_EXPORT_28: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_28 }}
+          CPI_POS118_SCHEMA_EXPORT_29: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_29 }}
+          CPI_POS118_SCHEMA_EXPORT_30: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_30 }}
+          CPI_POS118_SCHEMA_EXPORT_31: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_31 }}
+          CPI_POS118_SCHEMA_EXPORT_32: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_32 }}
+        shell: bash
+        run: bash scripts/rehearse-custom-restaurant-primary-readonly.sh private_export pos118
+      - name: Remove immutable candidate on exit
+        if: always()
+        run: rm -f "$RUNNER_TEMP/cpi-restaurant-candidate.sql"
