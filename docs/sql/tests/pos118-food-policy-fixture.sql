@@ -4,7 +4,10 @@ create schema extensions;
 create role anon nologin;
 create role authenticated nologin;
 create role service_role nologin bypassrls;
+-- Enum labels independently checked against the live Primary catalog (metadata only).
 create type public.order_type as enum ('dine_in','takeaway','delivery_manual');
+create type public.order_status as enum ('draft','queued','preparing','completed','cancelled');
+create type public.shift_status as enum ('open','closed','suspended');
 -- Simulate branch-access authorization only in the disposable fixture.
 create function app.has_branch_access(t uuid,b uuid) returns boolean language sql stable as $$
  select current_setting('pos118.fixture.branch_access',true)='allowed'
@@ -14,8 +17,8 @@ create table public.ingredients(id uuid primary key, tenant_id uuid not null, br
 create table public.recipes(tenant_id uuid not null,branch_id uuid not null,product_id uuid not null,ingredient_id uuid not null);
 grant select on public.ingredients to service_role;
 grant usage on schema app to service_role;
-create table public.shifts(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,device_code text,status text not null default 'open');
-create table public.orders(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,shift_id uuid,order_no text,order_type text,table_id uuid,customer_name text,notes text,channel text,status text,created_by uuid,request_id text,created_at timestamptz default now());
+create table public.shifts(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,device_code text,status public.shift_status not null default 'open');
+create table public.orders(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,shift_id uuid,order_no text,order_type public.order_type,table_id uuid,customer_name text,notes text,channel text,status public.order_status,created_by uuid,request_id text,created_at timestamptz default now());
 create table public.products(id uuid primary key,tenant_id uuid,branch_id uuid,category text,name text,price numeric not null default 50,metadata jsonb not null default '{"special_price":60}',is_active boolean not null default true);
 create table public.order_items(id uuid primary key,tenant_id uuid,branch_id uuid,order_id uuid,product_id uuid,quantity numeric,notes text,metadata jsonb,name text,unit_price numeric not null default 50,line_total numeric not null default 50);
 create table public.kitchen_zones(id uuid primary key, tenant_id uuid, branch_id uuid,is_active boolean);
@@ -149,10 +152,10 @@ CREATE OR REPLACE FUNCTION app.create_pos_order_tx(p_tenant_id uuid, p_branch_id
  begin
   select o.id,o.order_no,o.status,o.created_at into existing from public.orders o
     where o.tenant_id=p_tenant_id and o.branch_id=p_branch_id and o.request_id=p_request_id;
-  if found then return query select existing.id,existing.order_no,existing.status,existing.created_at,true;return;end if;
+  if found then return query select existing.id,existing.order_no,existing.status::text,existing.created_at,true;return;end if;
   insert into public.orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,status,created_by,request_id,table_id)
-    values(oid,p_tenant_id,p_branch_id,p_shift_id,coalesce(p_order_no,'fixture'),p_order_type::text,p_channel,'queued',p_created_by,p_request_id,p_table_id);
-  return query select o.id,o.order_no,o.status,o.created_at,false from public.orders o where o.id=oid;
+    values(oid,p_tenant_id,p_branch_id,p_shift_id,coalesce(p_order_no,'fixture'),p_order_type,p_channel,'queued',p_created_by,p_request_id,p_table_id);
+  return query select o.id,o.order_no,o.status::text,o.created_at,false from public.orders o where o.id=oid;
  end;
 $stub$;
 
@@ -165,7 +168,7 @@ alter table public.recipes add column quantity_per_item numeric default 1,add co
 create table public.table_bill_sessions(id uuid primary key,tenant_id uuid,branch_id uuid,table_id uuid,order_id uuid,status text,
  closed_at timestamptz,opened_at timestamptz default now(),updated_at timestamptz default now(),metadata jsonb default '{}');
 create table public.branch_inventory_settings(tenant_id uuid,branch_id uuid,allow_negative_stock boolean);
-create type public.stock_movement_type as enum ('sale_deduction','sale_void_restore');
+create type public.stock_movement_type as enum ('purchase','sale_deduction','manual_adjustment','waste','sale_void_restore');
 create table public.stock_movements(tenant_id uuid,branch_id uuid,ingredient_id uuid,movement_type public.stock_movement_type,
  quantity_delta numeric,reason text,ref_table text,ref_id uuid,created_by uuid,request_id text);
 create function app.current_order_ingredient_requirements(p_tenant_id uuid,p_branch_id uuid,p_order_id uuid,p_order_type public.order_type)

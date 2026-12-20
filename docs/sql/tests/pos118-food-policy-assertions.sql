@@ -34,7 +34,7 @@ begin
    update public.pos_sessions set device_code=dev where id=sid;
    if exists(select 1 from app.pos118_food_tx_context) then raise exception 'transaction authority leaked'; end if;
  else
-   insert into public.orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,status) values(o,t,b,s,'fixture',kind,chan,'queued');
+   insert into public.orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,status) values(o,t,b,s,'fixture',kind::public.order_type,chan,'queued');
  end if;
  insert into public.products values(p,t,b,'noodles','fixture');
  insert into public.kitchen_zones values(z,t,b,true);
