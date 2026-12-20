@@ -30,3 +30,13 @@ CREATE VIEW public.synthetic_open AS SELECT id FROM public.synthetic_orders WHER
 GRANT USAGE ON SCHEMA app,public TO cpi_metadata_probe;
 INSERT INTO public.synthetic_orders (tenant_id,note) VALUES ('00000000-0000-4000-8000-000000000001','SYNTHETIC_ROW_NOT_METADATA');
 INSERT INTO app.synthetic_internal VALUES (1,'SYNTHETIC_INTERNAL_ROW_NOT_METADATA');
+
+-- v2 coverage: a scoped default ACL, inherited/partitioned topology and a
+-- manually owned sequence. All names and data are synthetic.
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA app GRANT SELECT ON TABLES TO cpi_fixture_other;
+CREATE TABLE app.synthetic_parent_a (id integer);
+CREATE TABLE app.synthetic_parent_b (id integer);
+CREATE TABLE app.synthetic_child () INHERITS (app.synthetic_parent_a);
+CREATE TABLE app.synthetic_partitioned (id integer) PARTITION BY RANGE (id);
+CREATE TABLE app.synthetic_partition_one PARTITION OF app.synthetic_partitioned FOR VALUES FROM (0) TO (100);
+CREATE SEQUENCE app.synthetic_owned_seq OWNED BY app.synthetic_internal.id;

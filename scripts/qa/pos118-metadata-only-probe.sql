@@ -114,8 +114,38 @@ WITH namespaces AS (
     jsonb_build_object('type',format_type(s.seqtypid,NULL),'start',s.seqstart,'min',s.seqmin,'max',s.seqmax,
       'increment',s.seqincrement,'cycle',s.seqcycle,'cache',s.seqcache)
   FROM relations r JOIN pg_sequence s ON s.seqrelid=r.oid
+  UNION ALL
+  -- Ownership is distinct from sequence parameters and defaults. Preserve
+  -- SERIAL (auto dependency) and identity (internal dependency) topology.
+  SELECT 'sequence_owner',format('%I.%I',r.nspname,r.relname),
+    jsonb_build_object('table',format('%I.%I',n.nspname,c.relname),
+      'column',a.attname,'dependency',d.deptype)
+  FROM relations r JOIN pg_depend d ON d.classid='pg_class'::regclass AND d.objid=r.oid
+    AND d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjsubid>0 AND d.deptype IN ('a','i')
+  JOIN pg_class c ON c.oid=d.refobjid JOIN pg_namespace n ON n.oid=c.relnamespace
+  JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=d.refobjsubid
+  WHERE r.relkind='S'
+  UNION ALL
+  -- Include parent identity and order, not only the child's columns/bounds.
+  SELECT 'inheritance',format('%I.%I:%s',r.nspname,r.relname,i.inhseqno),
+    jsonb_build_object('parent',format('%I.%I',n.nspname,c.relname),
+      'parent_kind',c.relkind,'detach_pending',i.inhdetachpending)
+  FROM relations r JOIN pg_inherits i ON i.inhrelid=r.oid
+  JOIN pg_class c ON c.oid=i.inhparent JOIN pg_namespace n ON n.oid=c.relnamespace
+  WHERE r.relkind IN ('r','p','f')
+  UNION ALL
+  -- Global and scoped default ACLs affect newly created objects. They are
+  -- catalog metadata only, distinct from current effective relation grants.
+  SELECT 'default_acl',format('%I:%s:%s',pg_get_userbyid(d.defaclrole),
+      CASE WHEN d.defaclnamespace=0 THEN '<global>' ELSE format('%I',n.nspname) END,d.defaclobjtype),
+    jsonb_build_object('acl',(SELECT coalesce(jsonb_agg(jsonb_build_array(pg_get_userbyid(x.grantor),
+      CASE WHEN x.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(x.grantee) END,x.privilege_type,x.is_grantable)
+      ORDER BY pg_get_userbyid(x.grantor),CASE WHEN x.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(x.grantee) END,x.privilege_type,x.is_grantable),'[]'::jsonb)
+      FROM aclexplode(d.defaclacl) x))
+  FROM pg_default_acl d LEFT JOIN namespaces n ON n.oid=d.defaclnamespace
+  WHERE d.defaclnamespace=0 OR n.oid IS NOT NULL
 )
-SELECT jsonb_build_object('format','cpi-metadata-prototype-v1','objects',
+SELECT jsonb_build_object('format','cpi-metadata-prototype-v2','objects',
   coalesce(jsonb_agg(jsonb_build_array(kind,identity,definition) ORDER BY kind COLLATE "C",identity COLLATE "C"),'[]'::jsonb))
 FROM entries;
 COMMIT;

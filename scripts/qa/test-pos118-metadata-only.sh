@@ -27,8 +27,9 @@ import json,sys
 from pathlib import Path
 data=Path(sys.argv[1]).read_text()
 obj=json.loads(data)
-assert obj['format']=='cpi-metadata-prototype-v1'
+assert obj['format']=='cpi-metadata-prototype-v2'
 assert len(obj['objects'])>=12
+assert {'default_acl','inheritance','sequence_owner'} <= {entry[0] for entry in obj['objects']}
 assert 'SYNTHETIC_ROW_NOT_METADATA' not in data
 assert 'SYNTHETIC_INTERNAL_ROW_NOT_METADATA' not in data
 PY
@@ -96,6 +97,10 @@ changed "ALTER TABLE public.synthetic_orders DISABLE TRIGGER synthetic_guard" "A
 changed "CREATE OR REPLACE FUNCTION app.synthetic_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER SET search_path TO pg_catalog AS 'SELECT 2'" "CREATE OR REPLACE FUNCTION app.synthetic_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER SET search_path TO pg_catalog AS 'SELECT 1'"
 changed "CREATE OR REPLACE VIEW public.synthetic_open AS SELECT id FROM public.synthetic_orders WHERE state='paid'" "CREATE OR REPLACE VIEW public.synthetic_open AS SELECT id FROM public.synthetic_orders WHERE state='open'"
 changed "GRANT SELECT ON public.synthetic_orders TO cpi_fixture_other" "REVOKE SELECT ON public.synthetic_orders FROM cpi_fixture_other"
+changed "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA app GRANT INSERT ON TABLES TO cpi_fixture_other" "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA app REVOKE INSERT ON TABLES FROM cpi_fixture_other"
+changed "ALTER TABLE app.synthetic_child NO INHERIT app.synthetic_parent_a; ALTER TABLE app.synthetic_child INHERIT app.synthetic_parent_b" "ALTER TABLE app.synthetic_child NO INHERIT app.synthetic_parent_b; ALTER TABLE app.synthetic_child INHERIT app.synthetic_parent_a"
+changed "ALTER SEQUENCE app.synthetic_owned_seq OWNED BY NONE" "ALTER SEQUENCE app.synthetic_owned_seq OWNED BY app.synthetic_internal.id"
+echo METADATA_DEFAULT_ACL_AND_TOPOLOGY_DRIFT_PASS
 # ACL NULL and explicit default can differ; function privilege drift uses
 # already explicit ACL from fixture, while table grant/revoke is checked below.
 echo METADATA_SCHEMA_DRIFT_COVERAGE_PASS
