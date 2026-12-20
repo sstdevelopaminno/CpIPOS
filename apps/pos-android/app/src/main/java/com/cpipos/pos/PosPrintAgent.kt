@@ -262,7 +262,7 @@ class PosPrintAgent(
         claim = { tickOnce() },
         mayContinue = {
             started.get() && !Thread.currentThread().isInterrupted &&
-                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE in setOf(50, 51, 52, 53, 54, 55, 56, 57) &&
+                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE in setOf(50, 51, 52, 53, 54, 55, 56, 57, 58) &&
                 prefs.getString(PREF_DEVICE_CODE, null) == "POS-118" &&
                 !observedSessionFingerprint.isNullOrBlank() &&
                 readBootstrapSession()?.fingerprint == observedSessionFingerprint
@@ -440,6 +440,7 @@ class PosPrintAgent(
 
         var qa55ReceiptAuthorized = false
         var qa57DrawerAuthorized = false
+        var qa58ReuseAuthorized = false
         if (Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
             Qa51LocalTestPolicy.blocksQueuedPrinter(parsed.printer.id,
                 parsed.printer.metadata.optString("bluetooth_address"), parsed.printer.metadata.optString("bluetooth_mac"))) {
@@ -467,11 +468,11 @@ class PosPrintAgent(
                     orderPresent = !row.isNull("order_id") && row.optString("order_id").isNotBlank(),
                     drawer = jm.optString("command").trim().equals("open_cash_drawer", true) ||
                         parsed.payloadText.trim() == "OPEN_CASH_DRAWER",
-                    foodOrderEnabled = BuildConfig.VERSION_CODE in setOf(56, 57) && pm.optBoolean("qa56_food_order_enabled", false),
+                    foodOrderEnabled = BuildConfig.VERSION_CODE in setOf(56, 57, 58) && pm.optBoolean("qa56_food_order_enabled", false),
                     documentType = jm.optString("document_type"),
-                    shiftReportEnabled = BuildConfig.VERSION_CODE == 57 && pm.optBoolean("qa57_shift_report_enabled", false),
+                    shiftReportEnabled = BuildConfig.VERSION_CODE in setOf(57, 58) && pm.optBoolean("qa57_shift_report_enabled", false),
                     routingSource = jm.optString("routing_source"),
-                    drawerEnabled = BuildConfig.VERSION_CODE == 57 && pm.optBoolean("qa57_cash_drawer_enabled", false) &&
+                    drawerEnabled = BuildConfig.VERSION_CODE in setOf(57, 58) && pm.optBoolean("qa57_cash_drawer_enabled", false) &&
                         pm.optBoolean("cash_drawer_enabled", false),
                     exactDrawerCommand = jm.optString("command") == "open_cash_drawer" && parsed.payloadText == "OPEN_CASH_DRAWER",
                     drawerEventId = jm.optString("cash_drawer_event_id"),
@@ -481,7 +482,8 @@ class PosPrintAgent(
                     drawerOffMs = jm.optInt("drawer_pulse_off_ms", -1)
                 )
             qa55ReceiptAuthorized = Qa51LocalTestPolicy.allowsLiveReceipt(scope)
-            qa57DrawerAuthorized = BuildConfig.VERSION_CODE == 57 && Qa51LocalTestPolicy.allowsQa57Drawer(scope)
+            qa57DrawerAuthorized = BuildConfig.VERSION_CODE in setOf(57, 58) && Qa51LocalTestPolicy.allowsQa57Drawer(scope)
+            qa58ReuseAuthorized = Qa51LocalTestPolicy.allowsQa58ReceiptReuse(BuildConfig.VERSION_NAME,BuildConfig.VERSION_CODE,scope,pm.optBoolean("qa58_receipt_connection_reuse_enabled",false))
             if (!qa55ReceiptAuthorized && !qa57DrawerAuthorized) {
                 reportFailure(agentKey, jobId, attemptId, "qa55_receipt_route_blocked",
                     "QA55 receipt scope or activation is not permitted", false, JSONObject().put("runtime", "android_native"))
@@ -514,7 +516,7 @@ class PosPrintAgent(
 
         val printStartedAt = SystemClock.elapsedRealtime()
         try {
-            val result = transport.print(parsed, deviceCode, qa55ReceiptAuthorized, qa57DrawerAuthorized)
+            val result = transport.print(parsed, deviceCode, qa55ReceiptAuthorized, qa57DrawerAuthorized,qa58ReuseAuthorized)
             val nativePrintMs = (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L)
             lastPrintDurationMs = nativePrintMs
 
@@ -549,6 +551,7 @@ class PosPrintAgent(
                     .put("raster_phase_ms", result.rasterPhaseMs)
                     .put("qa55_live_receipt_pilot", true.takeIf { qa55ReceiptAuthorized })
                     .put("qa57_cash_drawer_pilot", true.takeIf { qa57DrawerAuthorized })
+                    .put("qa58_receipt_connection_reuse_pilot", true.takeIf { qa58ReuseAuthorized })
                     .put("bytes_sent", result.bytesSent)
                     .put("dedupe_replay", false)
             )

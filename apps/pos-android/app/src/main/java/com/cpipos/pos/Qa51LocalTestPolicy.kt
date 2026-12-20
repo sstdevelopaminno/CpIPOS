@@ -12,7 +12,7 @@ internal object Qa51LocalTestPolicy {
     const val AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"
     const val DEVICE_CODE = "POS-118"
 
-    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57)
+    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58)
     fun showLocalTestControl(version: String, code: Int) = version == "1.0.36" && code == 55
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
@@ -68,7 +68,15 @@ internal object Qa51LocalTestPolicy {
             s.htmlPresent && !s.drawer && (explicitTest || routedReceipt || shiftReport)
     }
 
-    // QA57 only. Restrict cash drawer to an authenticated controller event, never an arbitrary receipt
+    /** Never share a socket unless the exact authenticated receipt route and explicit QA58 flag allow it. */
+    fun allowsQa58ReceiptReuse(version:String,code:Int,s:LiveReceiptScope,reuseEnabled:Boolean):Boolean =
+        version=="1.0.36" && code==58 && reuseEnabled && allowsLiveReceipt(s) &&
+        !s.testPrint && s.orderPresent && s.routingSource=="assignment" &&
+        ((s.routingPurpose=="receipt" && s.source=="pos_payment") ||
+         (s.routingPurpose=="reprint" && s.source=="receipt_history_reprint") ||
+         (s.routingPurpose=="receipt" && s.source=="pos_food_order_confirm" && s.foodOrderEnabled && s.documentType=="food_order"))
+
+    // QA57/QA58 only. Restrict cash drawer to an authenticated controller event, never an arbitrary receipt
     // or a user-provided pulse. The physical drawer must be attached to the nominated printer.
     fun allowsQa57Drawer(s: LiveReceiptScope): Boolean {
         val event = s.drawerEventId?.let { runCatching { java.util.UUID.fromString(it).toString() == it.lowercase() }.getOrDefault(false) } == true

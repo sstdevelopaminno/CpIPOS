@@ -21,7 +21,8 @@ class Qa51LocalTestPolicyTest {
         assertFalse(policy.isBuild("1.0.36", 54))
         assertTrue(policy.isBuild("1.0.36", 56))
         assertTrue(policy.isBuild("1.0.36", 57))
-        assertFalse(policy.isBuild("1.0.36", 58))
+        assertTrue(policy.isBuild("1.0.36", 58))
+        assertFalse(policy.isBuild("1.0.36", 59))
         assertTrue(policy.showLocalTestControl("1.0.36", 55))
         assertFalse(policy.showLocalTestControl("1.0.36", 56))
         assertTrue(allowed())
@@ -57,6 +58,11 @@ class Qa51LocalTestPolicyTest {
             "receipt", policy.TEST_DEVICE, policy.DEVICE_CODE, "pos_payment", false, true, false
         )
         assertTrue(policy.allowsLiveReceipt(valid))
+        val reuse=valid.copy(routingSource="assignment")
+        assertTrue(policy.allowsQa58ReceiptReuse("1.0.36",58,reuse,true))
+        assertFalse(policy.allowsQa58ReceiptReuse("1.0.36",57,reuse,true))
+        assertFalse(policy.allowsQa58ReceiptReuse("1.0.36",58,reuse,false))
+        listOf(reuse.copy(routingSource="legacy_role"),reuse.copy(branch="other"),reuse.copy(source="shift_open"),reuse.copy(drawer=true),reuse.copy(sessionCurrent=false),reuse.copy(testPrint=true),reuse.copy(routedDevice="other"),reuse.copy(address=policy.MAIN_MAC)).forEach { assertFalse(policy.allowsQa58ReceiptReuse("1.0.36",58,it,true)) }
         assertTrue(policy.allowsLiveReceipt(valid.copy(routingPurpose="reprint", source="receipt_history_reprint")))
         val food = valid.copy(source="pos_food_order_confirm", foodOrderEnabled=true, documentType="food_order")
         assertTrue(policy.allowsLiveReceipt(food))
