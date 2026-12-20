@@ -5,6 +5,12 @@ set -euo pipefail
 umask 077
 mode="${1:-}"
 test "$mode" = smoke || test "$mode" = protected
+candidate_profile="${2:-restaurant}"
+case "$candidate_profile" in
+  restaurant) candidate_sha256='831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754' ;;
+  pos118) candidate_sha256='3d9ecc96902362dd5a35bcd0ec611ef446778ca6dea73f90f47e505aff76e20d' ;;
+  *) echo 'UNKNOWN_REVIEWED_CANDIDATE'; exit 1 ;;
+esac
 # The helper accepts synthetic URLs in the disconnected smoke job, or reads
 # the existing Environment secret only in protected mode. Never log a URL or
 # include it in a command-line argument. Any unexpected syntax fails closed.
@@ -225,7 +231,7 @@ echo 'CPI_PRIMARY_SCHEMA_ONLY_RESTORE_PASS'
 # Candidate is a fixed reviewed immutable file fetched by the trusted workflow
 # before the protected step; no feature-branch scripts are executed.
 candidate="${RUNNER_TEMP:?}/cpi-restaurant-candidate.sql"
-printf '%s  %s\n' '831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754' "$candidate" | sha256sum -c -
+printf '%s  %s\n' "$candidate_sha256" "$candidate" | sha256sum -c -
 python3 - "$candidate" "$work/rollback.sql" <<'PY'
 from pathlib import Path
 import sys
@@ -242,6 +248,7 @@ snapshot > "$work/after.sql" 2>"$work/after.err"
 cmp -s "$work/before.sql" "$work/after.sql" || { echo 'PRODUCTION_SHAPED_SCHEMA_ROLLBACK_DRIFT'; exit 1; }
 echo 'PRODUCTION_SHAPED_ATOMIC_SCHEMA_ROLLBACK_PASS'
 local_sql < "$candidate" > "$work/migration-install.log" 2>&1 || { echo 'PRODUCTION_SHAPED_DORMANT_INSTALL_FAILED'; exit 1; }
+if [ "$candidate_profile" = restaurant ]; then
 local_sql > "$work/verify.log" 2>&1 <<'SQL'
 do $check$ begin
   if not exists(select 1 from public.custom_restaurant_writer_release_guard where version=1)
@@ -259,5 +266,79 @@ do $check$ begin
   end if;
 end $check$;
 SQL
+else
+local_sql > "$work/verify.log" 2>&1 <<'SQL'
+do $check$ begin
+  if to_regclass('public.pos118_custom_food_policy') is null
+     or to_regclass('public.pos118_custom_ingredient_prices') is null
+     or to_regprocedure('app.validate_pos118_custom_ingredient_price_scope()') is null then
+    raise exception 'POS118_INCOMPLETE_INSTALL';
+  end if;
+  if exists(select 1 from public.pos118_custom_food_policy)
+     or exists(select 1 from public.pos118_custom_ingredient_prices) then
+    raise exception 'POS118_UNEXPECTED_ACTIVATION';
+  end if;
+  if (select count(*) from pg_class where oid in ('public.pos118_custom_food_policy'::regclass,'public.pos118_custom_ingredient_prices'::regclass) and relrowsecurity) <> 2 then
+    raise exception 'POS118_RLS_MISSING';
+  end if;
+  if has_table_privilege('anon','public.pos118_custom_food_policy','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+     or has_table_privilege('authenticated','public.pos118_custom_food_policy','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+     or has_table_privilege('anon','public.pos118_custom_ingredient_prices','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+     or has_table_privilege('authenticated','public.pos118_custom_ingredient_prices','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+     or has_function_privilege('anon','app.validate_pos118_custom_ingredient_price_scope()','EXECUTE')
+     or has_function_privilege('authenticated','app.validate_pos118_custom_ingredient_price_scope()','EXECUTE') then
+    raise exception 'POS118_UNEXPECTED_PUBLIC_PRIVILEGE';
+  end if;
+  if not has_table_privilege('service_role','public.pos118_custom_food_policy','SELECT')
+     or has_table_privilege('service_role','public.pos118_custom_food_policy','INSERT,UPDATE,DELETE,TRUNCATE')
+     or not has_table_privilege('service_role','public.pos118_custom_ingredient_prices','SELECT')
+     or not has_table_privilege('service_role','public.pos118_custom_ingredient_prices','INSERT')
+     or not has_table_privilege('service_role','public.pos118_custom_ingredient_prices','UPDATE')
+     or has_table_privilege('service_role','public.pos118_custom_ingredient_prices','DELETE,TRUNCATE')
+     or not exists(select 1 from pg_trigger where tgrelid='public.pos118_custom_ingredient_prices'::regclass and tgname='pos118_custom_ingredient_price_scope' and not tgisinternal and tgenabled='O')
+     or strpos(pg_get_functiondef('app.enqueue_kitchen_order(uuid,uuid,uuid,text,text,uuid[])'::regprocedure),'POS-118 only, independent of printer readiness')=0 then
+    raise exception 'POS118_SCOPE_OR_PRIVILEGE_MISSING';
+  end if;
+  if to_regclass('public.pos118_food_order_origin') is null or to_regclass('app.pos118_food_tx_context') is null
+     or to_regprocedure('public.create_pos118_food_order_tx(uuid,jsonb)') is null
+     or to_regprocedure('public.replace_pos118_food_order_tx(uuid,jsonb)') is null then
+    raise exception 'POS118_ORIGIN_OR_EDIT_MISSING';
+  end if;
+  if exists(select 1 from public.pos118_food_order_origin) or exists(select 1 from app.pos118_food_tx_context)
+     or has_table_privilege('authenticated','public.pos118_food_order_origin','SELECT,INSERT,UPDATE,DELETE')
+     or has_table_privilege('anon','public.pos118_food_order_origin','SELECT,INSERT,UPDATE,DELETE')
+     or has_table_privilege('service_role','public.pos118_food_order_origin','INSERT,UPDATE,DELETE')
+     or has_table_privilege('service_role','app.pos118_food_tx_context','SELECT,INSERT,UPDATE,DELETE')
+     or has_table_privilege('authenticated','app.pos118_food_tx_context','SELECT,INSERT,UPDATE,DELETE')
+     or has_function_privilege('anon','public.create_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or has_function_privilege('authenticated','public.create_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or has_function_privilege('anon','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or has_function_privilege('authenticated','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or not has_function_privilege('service_role','public.create_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or not has_function_privilege('service_role','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or not has_table_privilege('service_role','public.pos118_food_order_origin','SELECT')
+     or not exists(select 1 from pg_trigger where tgrelid='public.orders'::regclass and tgname='pos118_food_order_origin' and not tgisinternal and tgenabled='O')
+     or strpos(pg_get_functiondef('app.enforce_non_delivery_catalog_unit_price()'::regprocedure),'app.suphalak_wholesale_permit_v1')=0 then
+    raise exception 'POS118_ORIGIN_SECURITY_OR_WHOLESALE_REGRESSION';
+  end if;
+  if to_regprocedure('app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)') is null
+     or to_regprocedure('app.validate_pos118_catalog_notes_update()') is null then
+    raise exception 'POS118_CATALOG_GUARD_MISSING';
+  end if;
+  if not exists(select 1 from pg_proc where oid='app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)'::regprocedure and prosecdef)
+     or has_function_privilege('anon','app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)','EXECUTE')
+     or not has_function_privilege('authenticated','app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)','EXECUTE')
+     or not has_function_privilege('service_role','app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)','EXECUTE')
+     or has_function_privilege('anon','app.validate_pos118_catalog_notes_update()','EXECUTE')
+     or has_function_privilege('authenticated','app.validate_pos118_catalog_notes_update()','EXECUTE')
+     or has_function_privilege('service_role','app.validate_pos118_catalog_notes_update()','EXECUTE')
+     or not exists(select 1 from pg_trigger where tgrelid='public.order_items'::regclass and tgname='pos118_catalog_notes_price_guard' and not tgisinternal and tgenabled='O')
+     or not exists(select 1 from pg_trigger where tgrelid='public.order_items'::regclass and tgfoid='app.enforce_non_delivery_catalog_unit_price()'::regprocedure and not tgisinternal and tgenabled='O')
+     or strpos(pg_get_functiondef('app.enforce_non_delivery_catalog_unit_price()'::regprocedure),'pos118_catalog_surcharge_for_order')=0 then
+    raise exception 'POS118_CATALOG_GUARD_SCOPE_OR_PRIVILEGE_MISSING';
+  end if;
+end $check$;
+SQL
+fi
 echo 'PRODUCTION_SHAPED_DORMANT_SCHEMA_INSTALL_PASS'
 echo 'Schema-only rehearsal; not production data, full role-membership equivalence, load, or physical UAT.'
