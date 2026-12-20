@@ -199,6 +199,17 @@ for i in range(32):
 subprocess.run(['python3','scripts/qa/pos118-private-schema-bundle.py','unpack',str(out),hashlib.sha256(raw).hexdigest()],env=env,check=True)
 assert (out/'schema.dump').read_bytes()==(w/'smoke.dump').read_bytes()
 PYTEST
+  # Real PG17 archive descriptor regression: a server with no user mapping.
+  # The validator must reject it even if a pre-capture catalog check missed it.
+  printf 'CREATE FOREIGN DATA WRAPPER cpi_synthetic_fdw; CREATE SERVER cpi_synthetic_server FOREIGN DATA WRAPPER cpi_synthetic_fdw;\n' | local_sql > "$work/foreign-fixture.log" 2>&1
+  docker exec "$container" pg_dump -U postgres --schema-only --format=custom cpi_restaurant_rehearsal > "$work/foreign-fixture.dump"
+  docker exec -i "$container" pg_restore --list < "$work/foreign-fixture.dump" > "$work/foreign-fixture.toc" 2>"$work/foreign-fixture.err"
+  grep -Eq '^[0-9]+;[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+SERVER[[:space:]]' "$work/foreign-fixture.toc" || { echo 'PRIVATE_EXPORT_SERVER_DESCRIPTOR_NOT_TESTED'; exit 1; }
+  if python3 scripts/qa/pos118-private-schema-bundle.py toc "$work/foreign-fixture.toc" > "$work/foreign-fixture-check.log" 2>&1; then
+    echo 'PRIVATE_EXPORT_SERVER_UNEXPECTEDLY_ALLOWED'; exit 1
+  fi
+  grep -qx 'PRIVATE_EXPORT_VALIDATION_FAILED' "$work/foreign-fixture-check.log"
+  echo 'PRIVATE_EXPORT_REAL_PG17_SERVER_REJECTION_PASS'
   echo 'RESTAURANT_DISCONNECTED_SCHEMA_RESTORE_SMOKE_PASS'
   exit 0
 fi

@@ -30,6 +30,7 @@ def require(condition):
 def validate_toc(toc):
     # pg_restore --list contains a header and one entry per TOC item. Reject
     # data-bearing and external-connection entries before any schema restore.
+    # PostgreSQL 17 uses SERVER (not FOREIGN SERVER) for pg_foreign_server.
     require(isinstance(toc, str))
     entries = 0
     for line in toc.splitlines():
@@ -38,7 +39,7 @@ def validate_toc(toc):
         m = re.fullmatch(r"\d+;\s+\d+\s+\d+\s+(.+)", line)
         require(m is not None)
         item = m.group(1)
-        require(not re.match(r"(TABLE DATA|SEQUENCE SET|MATERIALIZED VIEW DATA|BLOB(S| DATA| COMMENTS)?|LARGE OBJECT|STATISTICS DATA|SUBSCRIPTION|PUBLICATION|FOREIGN SERVER|USER MAPPING)(\s|$)", item))
+        require(not re.match(r"(TABLE DATA|SEQUENCE SET|MATERIALIZED VIEW DATA|BLOB(S| DATA| COMMENTS)?|LARGE OBJECT|STATISTICS DATA|SUBSCRIPTION|PUBLICATION|SERVER|FOREIGN SERVER|USER MAPPING)(\s|$)", item))
         entries += 1
     require(entries > 0)
 
@@ -132,7 +133,7 @@ def main():
         assert unpack(valid,sha,now)[0].startswith(b"PGDMP")
         assert b"".join(x.encode("ascii") for x in shards(valid))==valid
         validate_toc("; PostgreSQL archive\n6; 1259 100 TABLE public fixture postgres")
-        for bad in ["TABLE DATA public fixture postgres","SEQUENCE SET public fixture postgres","MATERIALIZED VIEW DATA public fixture postgres","BLOB 123 postgres","SUBSCRIPTION - s postgres","FOREIGN SERVER - s postgres","USER MAPPING - m postgres","PUBLICATION - p postgres"]:
+        for bad in ["TABLE DATA public fixture postgres","SEQUENCE SET public fixture postgres","MATERIALIZED VIEW DATA public fixture postgres","BLOB 123 postgres","SUBSCRIPTION - s postgres","SERVER - s postgres","FOREIGN SERVER - s postgres","USER MAPPING - m postgres","PUBLICATION - p postgres"]:
             try: validate_toc("7; 0 0 "+bad)
             except ValueError: pass
             else: raise AssertionError("unsafe TOC")
