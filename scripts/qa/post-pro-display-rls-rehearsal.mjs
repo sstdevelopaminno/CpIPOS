@@ -13,6 +13,8 @@ const { PGlite } = await import(pathToFileURL(modulePath).href);
 const db = new PGlite();
 const fixture = await fs.readFile(new URL('./post-pro-display-rls-fixture.sql', import.meta.url), 'utf8');
 const guard = await fs.readFile(new URL('../../docs/sql/post-pro-display-rls-preflight-readonly.sql', import.meta.url), 'utf8');
+const forward = await fs.readFile(new URL('./post-pro-display-rls-forward.qa.sql', import.meta.url), 'utf8');
+const reverse = await fs.readFile(new URL('./post-pro-display-rls-rollback.qa.sql', import.meta.url), 'utf8');
 const tables = ['pos_customer_display_pairings','pos_customer_display_policies','pos_customer_display_states'];
 const uuid = n => '00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const scopes = [
@@ -137,15 +139,30 @@ try {
     try { await assertGate('BLOCKED_SCHEMA_DRIFT',t); } finally { await db.exec('ROLLBACK'); }
   }
   await assertGate('CANDIDATE_ONLY');
+  // Ensure the actual forward script refuses a committed policy drift atomically.
+  await db.exec('ALTER POLICY '+t+'_select ON public.'+t+' USING (true);');
+  await assert.rejects(db.exec(forward), /display RLS preflight drift/);
+  passed++;
+  await db.exec('ROLLBACK;');
+  await assertPolicyCounts(2);
+  await db.exec('ALTER POLICY '+t+'_select ON public.'+t+' USING (app.has_branch_access(tenant_id, branch_id));');
+  await assertGate('CANDIDATE_ONLY');
   const before=await phase('before');
   // This is the proposed operation, carried out ONLY in this ephemeral DB.
-  await db.exec('BEGIN; '+tables.map(t=>'DROP POLICY '+t+'_select ON public.'+t+';').join('\n')+' COMMIT;');
+  await db.exec(forward);
   await assertPolicyCounts(1);
   await assertGate('BLOCKED_SCHEMA_DRIFT');
   const after=await phase('after');
   await check('complete pre/post result equality',after,before);
+  // The reverse script must not overwrite or restore over unexpected live policy state.
+  await db.exec('ALTER POLICY '+t+'_write ON public.'+t+' USING (true);');
+  await assert.rejects(db.exec(reverse), /display RLS reverse preflight drift/);
+  passed++;
+  await db.exec('ROLLBACK;');
+  await assertPolicyCounts(1);
+  await db.exec('ALTER POLICY '+t+'_write ON public.'+t+' USING (app.has_branch_access(tenant_id, branch_id));');
   // Restore exactly the prior SELECT policy, and compare again.
-  await db.exec('BEGIN; '+tables.map(t=>'CREATE POLICY '+t+'_select ON public.'+t+' FOR SELECT TO authenticated USING (app.has_branch_access(tenant_id, branch_id));').join('\n')+' COMMIT;');
+  await db.exec(reverse);
   await assertPolicyCounts(2);
   await assertGate('CANDIDATE_ONLY');
   const restored=await phase('restored');
