@@ -64,7 +64,7 @@ test("only scoped, auto-first CUSTOM close with exact replacement; device-bound 
   assert.match(service,/args\.huaClosePilot && \(args\.opening \|\| args\.huaOpenPilot \|\| !args\.autoFirst \|\| !args\.mainAuto/);
   assert.match(service,/const scopedShiftQuery = huaShiftPilot \? shiftQuery\.eq\("device_code"/);
   assert.match(service,/else if \(args\.huaClosePilot\) \{\s*routes = routes\.filter\(isHuaPos118ShiftReplacementRoute\);\s*if \(routes\.length !== 1\) return \[\]/);
-  assert.match(service,/thermalShift\? .*renderRwShiftSlip/s);
+  assert.match(service,/thermalShift\s*\?\s*renderRwShiftSlip/);
   assert.match(service,/huaShiftPilot \? \{ maxRetryCount: 1 \}/);
   assert.match(service,/if\(!rwEnabled&&!mainAuto&&!huaOpenPilot&&!huaClosePilot\)return "not_enabled"/);
 });
