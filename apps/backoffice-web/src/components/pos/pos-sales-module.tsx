@@ -63,7 +63,8 @@ import { beginPosActionTrace, clearPosTraceEvents, endPosActionTrace, readPosTra
 import { naturalCompareTableCode } from "@/lib/table-management";
 import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-snapshot";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
-import { calculatePos118IngredientSurcharge, parsePos118IngredientSelection, formatPos118IngredientSelection } from "@/lib/pos118-ingredient-surcharge";
+import { calculatePos118IngredientSurcharge, parsePos118IngredientSelection, formatPos118IngredientSelection, adjustPos118IngredientSelection } from "@/lib/pos118-ingredient-surcharge";
+import { usePos118CartImages } from "@/components/pos/use-pos118-cart-images";
 import { isPos118PrintScope } from "@/lib/printing/pos118-checkout-print-status";
 import { hasPos118NativePrintBridge, Pos118CheckoutPrintProgress, usePos118CheckoutPrint } from "./pos118-checkout-print-progress";
 import type { RwReceiptAttempt, RwNoticeAttempt } from "@/lib/printing/rw-checkout-print-progress";
@@ -2412,7 +2413,8 @@ export function PosSalesModule({
   const [seenTableQrActivity, setSeenTableQrActivity] = useState<Record<string, string>>(() => readStoredJson<Record<string, string>>(TABLE_QR_ACTIVITY_SEEN_KEY) ?? {});
   const [devicePolicy, setDevicePolicy] = useState<PosSalesDevicePolicy | null>(null);
   const pos118CheckoutPrintEnabled = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code }) && hasPos118NativePrintBridge();
-  const pos118CustomScope = !retailWholesale && isPos118PrintScope({tenant_id:posScope.tenantId,branch_id:posScope.branchId,device_code:devicePolicy?.code});
+  const pos118CustomScope = !retailWholesale && isPos118PrintScope({tenant_id:posScope.tenantId,branch_id:posScope.branchId,device_code:devicePolicy?.code}) && devicePolicy?.id==="03af6b52-18e3-4a55-a480-8d10ba51d354";
+  const pos118CartImages = usePos118CartImages(pos118CustomScope, cart);
   const [pos118FoodPolicy,setPos118FoodPolicy]=useState<boolean|null>(null);
   const [pos118FoodReady,setPos118FoodReady]=useState(false);
   const pos118FoodConfirmLockRef=useRef(false);
@@ -2424,12 +2426,12 @@ export function PosSalesModule({
     setPos118FoodReady(false);
     if(!pos118CustomScope) return;
     let live=true,inFlight=false;
+    const controller=new AbortController();
     const refresh=async()=>{
       if(inFlight||!live)return;
       inFlight=true;
       try {
-        const response=await fetch("/api/pos/pos118-food-confirm",{cache:"no-store",credentials:"include"});
-        const body=await response.json();
+        const { response, body }=await fetchJsonWithTimeout<ApiErrorBody & {data?: {enabled?: boolean; route_ready?: boolean}}>("/api/pos/pos118-food-confirm",{cache:"no-store",credentials:"include",signal:controller.signal}, 5000, 0);
         if(!live)return;
         if(response.ok && typeof body?.data?.enabled==="boolean"){
           setPos118FoodPolicy(body.data.enabled);
@@ -2440,7 +2442,7 @@ export function PosSalesModule({
     };
     void refresh();
     const timer=window.setInterval(()=>void refresh(),15000);
-    return ()=>{live=false;window.clearInterval(timer);};
+    return ()=>{live=false;controller.abort();window.clearInterval(timer);};
   },[pos118CustomScope, posScope.tenantId,posScope.branchId,devicePolicy?.code]);
   const pos118ReceiptPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "receipt");
   const pos118NoticePrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "notice");
@@ -6020,7 +6022,7 @@ export function PosSalesModule({
     if(pos118FoodPolicyUnknown){pushSubmitMessage("กำลังตรวจสอบการตั้งค่า POS-118 กรุณาลองใหม่");return;}
     const canAddPrice = quickMode !== "delivery";
     const customPrice = pos118DirectFoodEnabled && canAddPrice && modifierDraft.product.has_recipe_deduction;
-    const configuredExtra = customPrice ? (modifierIngredientsLoading || modifierIngredientsLoadedFor!==modifierDraft.product.id ? null : getPos118ExtraPrice(modifierDraft.notes)) : 0;
+    const configuredExtra = customPrice ? (modifierIngredientsLoading || modifierIngredientsError || modifierIngredientsLoadedFor!==modifierDraft.product.id ? null : getPos118ExtraPrice(modifierDraft.notes)) : 0;
     if(customPrice && configuredExtra===null){pushSubmitMessage("ยังไม่ได้ตั้งราคาวัตถุดิบเพิ่ม หรือข้อมูลตัวเลือกไม่พร้อม กรุณาตรวจสอบการจัดการวัตถุดิบ");return;}
     const effectiveExtraPrice=customPrice?Number(configuredExtra)/100:modifierDraft.extraPrice;
     const specialSelected = modifierDraft.useSpecialPrice && getSelectableSpecialPrice(modifierDraft.product) !== null;
@@ -6093,6 +6095,18 @@ export function PosSalesModule({
         return {...current,notes:formatPos118IngredientSelection(next),linkedIngredientQuantity:next.reduce((sum,x)=>sum+x.quantity,0)};
       }
       return { ...current, notes: toggleIngredientInNotes(current.notes, value, current.linkedIngredientQuantity) };
+    });
+  }
+
+  function adjustPos118IngredientQuantity(name: string, delta: number) {
+    if (!pos118DirectFoodEnabled || pos118FoodConfirmLockRef.current) return;
+    setModifierDraft(current => {
+      if (!current) return current;
+      const selected=getPos118SelectedIngredients(current.notes);
+      const ingredient=modifierIngredients.find(x=>x.name===name);
+      if (!selected || !ingredient) return current;
+      const next=adjustPos118IngredientSelection(selected,{name,priceSatang:ingredient.pos118_extra_price_satang??null},delta);
+      return {...current,notes:formatPos118IngredientSelection(next),linkedIngredientQuantity:next.reduce((sum,x)=>sum+x.quantity,0)};
     });
   }
 
@@ -8940,8 +8954,9 @@ export function PosSalesModule({
           const isEditingQuantity = editingCartQtyLineId === cartLineId;
           return (
           <article key={cartLineId} className="posui-cart-item">
-            <div className="posui-cart-thumb" aria-hidden>
-              {item.name.slice(0, 1).toUpperCase()}
+            <div className={`posui-cart-thumb${pos118CustomScope ? " pos118-cart-thumb" : ""}`} aria-hidden
+              style={pos118CustomScope && pos118CartImages[item.product_id] ? {backgroundImage:`url(${pos118CartImages[item.product_id]})`} : undefined}>
+              {!(pos118CustomScope && pos118CartImages[item.product_id]) ? item.name.slice(0, 1).toUpperCase() : null}
             </div>
             <div className="posui-cart-item__info">
               <p>{item.name}</p>
@@ -9751,14 +9766,14 @@ export function PosSalesModule({
               ? undefined
               : () => setMemberMaintenanceOpen(true)
           }
-          onTableQrOrder={() => setTableQrModalOpen(true)}
+          onTableQrOrder={pos118DirectFoodEnabled ? undefined : () => setTableQrModalOpen(true)}
           onPromotion={openDiscountPopup}
           onOpenCashDrawer={cashDrawerReady ? openCashDrawerManually : undefined}
           onConfirmFoodOrder={pos118DirectFoodEnabled && (orderType==="dine_in" || orderType==="takeaway") ? () => void confirmPos118FoodOrder() : undefined}
           confirmFoodOrderDisabled={!showPos118FoodReview || isBusy}
           showHoldBill={quickMode === "home"}
           showTableQrOrder={
-            orderType === "dine_in" &&
+            !pos118DirectFoodEnabled && orderType === "dine_in" &&
             !tableBrowserOpen &&
             Boolean(selectedTable?.id && selectedTable.active_session_id)
           }
@@ -9838,7 +9853,7 @@ export function PosSalesModule({
 
   const modifierPos118Pricing = Boolean(pos118DirectFoodEnabled && quickMode!=="delivery" && modifierDraft?.product.has_recipe_deduction);
   const modifierPos118Selection=modifierDraft && modifierPos118Pricing ? getPos118SelectedIngredients(modifierDraft.notes):null;
-  const modifierPos118Extra=modifierDraft && modifierPos118Pricing && modifierIngredientsLoadedFor===modifierDraft.product.id && !modifierIngredientsLoading ? getPos118ExtraPrice(modifierDraft.notes):null;
+  const modifierPos118Extra=modifierDraft && modifierPos118Pricing && modifierIngredientsLoadedFor===modifierDraft.product.id && !modifierIngredientsLoading && !modifierIngredientsError ? getPos118ExtraPrice(modifierDraft.notes):null;
   const modifierHasSelectedIngredient = modifierDraft ? hasSelectedIngredientInNotes(modifierDraft.notes, modifierIngredients) : false;
   const modifierSpecialPrice = modifierDraft ? getSelectableSpecialPrice(modifierDraft.product) : null;
   const modifierBasePrice = modifierDraft ? getProductBasePrice(modifierDraft.product, modifierDraft.useSpecialPrice) : 0;
@@ -11202,6 +11217,18 @@ export function PosSalesModule({
                   ) : null}
                   {orderedIngredients.map((ingredient) => {
                     const selected = isIngredientSelectedInNotes(modifierDraft.notes, ingredient.name);
+                    if (modifierPos118Pricing) {
+                      const count=modifierPos118Selection?.find(x=>x.name===ingredient.name)?.quantity??0;
+                      return <div key={ingredient.ingredient_id} className={`rounded-xl border px-3 py-2 ${count ? "border-orange-500 bg-orange-50" : "border-slate-200 bg-white"}`}>
+                        <button type="button" className="block min-h-10 text-left font-bold text-slate-900" aria-pressed={count>0} onClick={()=>toggleModifierIngredient(ingredient.name)}>{ingredient.name}</button>
+                        <small className="block text-xs text-slate-600">{ingredient.pos118_extra_price_satang==null?"ยังไม่ตั้งราคาเพิ่ม":`${formatMoney(ingredient.pos118_extra_price_satang/100)} / หน่วยเพิ่ม`}</small>
+                        <div className="mt-2 flex items-center gap-2">
+                          <button type="button" className="posui-btn" disabled={count===0} aria-label={`ลด ${ingredient.name}`} onClick={()=>adjustPos118IngredientQuantity(ingredient.name,-1)}>−</button>
+                          <strong className="min-w-6 text-center" aria-label={`จำนวน ${ingredient.name}`}>{count}</strong>
+                          <button type="button" className="posui-btn" disabled={count>=99} aria-label={`เพิ่ม ${ingredient.name}`} onClick={()=>adjustPos118IngredientQuantity(ingredient.name,1)}>+</button>
+                        </div>
+                      </div>;
+                    }
                     return (
                       <button
                         key={ingredient.ingredient_id}
@@ -11237,15 +11264,15 @@ export function PosSalesModule({
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <span className="text-xs font-bold text-slate-600">{localSaleLabel("จำนวนวัตถุดิบที่เลือก", "Linked Ingredient Qty")}</span>
-                  <div className="mt-2 flex items-center justify-between gap-2">
+                  {modifierPos118Pricing ? <strong className="mt-2 block text-xl text-slate-900">{modifierPos118Selection?.reduce((sum,x)=>sum+x.quantity,0)??0} หน่วย</strong> : <div className="mt-2 flex items-center justify-between gap-2">
                     <button type="button" className="posui-btn" disabled={!modifierHasSelectedIngredient} onClick={() => adjustLinkedIngredientQuantity(-1)}>
                       -
                     </button>
-                    <strong className="text-xl text-slate-900">{modifierPos118Pricing ? (modifierPos118Selection?.reduce((sum,x)=>sum+x.quantity,0)??0) : modifierDraft.linkedIngredientQuantity}</strong>
+                    <strong className="text-xl text-slate-900">{modifierDraft.linkedIngredientQuantity}</strong>
                     <button type="button" className="posui-btn" disabled={!modifierHasSelectedIngredient} onClick={() => adjustLinkedIngredientQuantity(1)}>
                       +
                     </button>
-                  </div>
+                  </div>}
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <span className="text-xs font-bold text-slate-600">{localSaleLabel("ราคาเพิ่มวัตถุดิบ", "Extra Ingredient Price")}</span>
@@ -11290,7 +11317,7 @@ export function PosSalesModule({
                   className="block min-h-28 w-full resize-y rounded-xl border-2 border-slate-300 bg-white px-4 py-3 text-base font-medium leading-6 text-slate-950 shadow-sm outline-none placeholder:text-slate-500 focus:border-blue-600 focus:ring-4 focus:ring-blue-100"
                 />
                 <small className="text-xs font-medium leading-5 text-slate-600">
-                  {localSaleLabel("ข้อความนี้จะแสดงที่ครัวและบนใบเสร็จของรายการนี้", "This detail will appear in Kitchen and on this item's receipt line.")}
+                  {pos118DirectFoodEnabled ? "ข้อความนี้จะแสดงบนใบรายการอาหารและใบเสร็จ" : localSaleLabel("ข้อความนี้จะแสดงที่ครัวและบนใบเสร็จของรายการนี้", "This detail will appear in Kitchen and on this item's receipt line.")}
                 </small>
               </label>
               <div className="mt-3 rounded-xl border border-orange-100 bg-orange-50 px-3 py-2 text-sm font-bold text-orange-700">

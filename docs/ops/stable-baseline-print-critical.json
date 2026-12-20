@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "f98c99e7c2266acf2d910fa6db5c70dbee10f51f"
+      "blob": "7db89a2a95e47e315434319a1ee92918d14b492e"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -659,7 +659,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/pos118/direct-food-print.ts",
-      "blob": "eace8efbc3b420b24ec504a3ceaecf55d943a8d5"
+      "blob": "763b923e88750dc27f5f10f5662456e84d9aa13d"
     },
     {
       "path": "apps/backoffice-web/src/lib/pos118/direct-food-template.ts",
@@ -667,15 +667,15 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos-ui/pos-payment-panel.tsx",
-      "blob": "e0245dce6b8f4f1124d867669b5076d711b81b07"
+      "blob": "c3c7a94d1f9495027c374033e42fd2c8bece62f7"
     },
     {
       "path": "apps/backoffice-web/src/lib/pos118-ingredient-surcharge.ts",
-      "blob": "326501cd0044069b78011f4b2e16ad5b373c3ddc"
+      "blob": "79cd3a25bc90372ec2997bc6b94287b7cbff6b61"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/sales/route.ts",
-      "blob": "a77d8528bbb36b03dd58426b0658ee50e8a7c35d"
+      "blob": "0a52a5eacd4a956edec7887855882878dd9989f1"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/recipe-products/route.ts",

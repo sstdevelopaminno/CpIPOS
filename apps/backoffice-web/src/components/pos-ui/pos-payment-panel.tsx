@@ -483,7 +483,15 @@ export function PosPaymentPanel({
           label: text.holdBill
         }
       : null,
-    showTableQrOrder
+    onConfirmFoodOrder
+      ? {
+          key: "food-print",
+          className: "posui-btn posui-btn--table-qr",
+          onClick: onConfirmFoodOrder,
+          disabled: Boolean(actionsDisabled || confirmFoodOrderDisabled || submitting),
+          label: "พิมพ์ใบรายการอาหาร"
+        }
+      : showTableQrOrder
       ? {
           key: "table-qr",
           className: "posui-btn posui-btn--table-qr",
@@ -617,16 +625,7 @@ export function PosPaymentPanel({
       )}
 
       <div className="posui-payment-actions posui-payment-actions--single" style={{ display: "grid", gridTemplateColumns: "1fr", gap: 8 }}>
-        {onConfirmFoodOrder && !groceryRetail ? (
-          <div className="grid grid-cols-2 gap-2">
-            <button type="button" onClick={handleOpenCashDrawerClick}
-              disabled={!onOpenCashDrawer || openCashDrawerDisabled || cashDrawerBusy || submitting}
-              className="posui-btn posui-btn--cash-drawer">
-              {cashDrawerBusy ? openingCashDrawerLabel : openCashDrawerLabel}
-            </button>
-            <button type="button" className="posui-btn posui-btn--primary" disabled={confirmFoodOrderDisabled || submitting} onClick={onConfirmFoodOrder}>ยืนยันรายการอาหาร</button>
-          </div>
-        ) : onOpenCashDrawer && !groceryRetail ? (
+        {onOpenCashDrawer && !groceryRetail ? (
           <button
             type="button"
             onClick={handleOpenCashDrawerClick}

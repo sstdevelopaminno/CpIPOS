@@ -37,3 +37,13 @@ export function parsePos118IngredientSelection(notes: string, ingredients: reado
 export function formatPos118IngredientSelection(items: readonly Pos118NamedSelection[]): string {
   return items.map(item=>item.quantity>1?`${item.name} x${item.quantity}`:item.name).join(", ");
 }
+
+/** Change one option independently, preserving selection order and the included first portion. */
+export function adjustPos118IngredientSelection(items: readonly Pos118NamedSelection[], ingredient: Pos118PricedIngredient, delta: number): Pos118NamedSelection[] {
+  if (delta !== 1 && delta !== -1) return [...items];
+  const index=items.findIndex(item=>item.name===ingredient.name);
+  if(index<0) return delta>0?[...items,{...ingredient,quantity:1}]:[...items];
+  const count=Math.min(99,items[index].quantity+delta);
+  if(count===0)return items.filter((_,i)=>i!==index);
+  return items.map((item,i)=>i===index?{...ingredient,quantity:count}:item);
+}

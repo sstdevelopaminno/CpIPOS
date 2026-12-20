@@ -257,8 +257,11 @@
     align-items: center; justify-items: center; padding: 12px; box-sizing: border-box;
   }
   .pos-app-root[data-hua-pos118="true"] .posui-cart-drawer {
-    box-sizing: border-box; width: min(100%, 820px); max-width: calc(100vw - 24px);
+    box-sizing: border-box; width: min(94vw, 1050px); max-width: calc(100vw - 24px);
     max-height: calc(100dvh - 24px); border-radius: 18px;
+  }
+  .pos-app-root[data-hua-pos118="true"] .posui-cart-drawer .pos118-cart-thumb {
+    width: 76px; height: 76px; flex: 0 0 76px; background-size: cover; background-position: center; border-radius: 12px;
   }
   .pos-app-root[data-hua-pos118="true"] .posui-cart-drawer__body {
     overflow-y: auto; overscroll-behavior: contain; padding: 14px;

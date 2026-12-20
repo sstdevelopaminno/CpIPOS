@@ -126,7 +126,7 @@ function authFromPosScope(scope: PosSessionScope): PosSalesAuthContext {
 async function queueKitchenPrintRecoveryForPosOrder(args: { auth: PosSalesAuthContext; orderId: string; runtimeDeviceCode?: string | null;session?:PosSessionScope["session"] }) {
   if (!args.orderId) return;
   try {
-    if (args.session && await loadPos118DirectFoodPolicy(args.session)) return;
+    // Existing kitchen tickets still need recovery. Direct food orders have none.
     await queueMissingKitchenPrintJobsForOrder({
       auth: args.auth,
       orderId: args.orderId,

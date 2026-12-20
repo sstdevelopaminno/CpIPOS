@@ -37,7 +37,12 @@ export async function queuePos118DirectFoodOrder(args: { auth: AuthContext; sess
     order.table_id ? db.from("dining_tables").select("table_code").eq("id",order.table_id).eq("tenant_id",tenant_id).eq("branch_id",branch_id).maybeSingle() : Promise.resolve({data:null,error:null})
   ]);
   if (branch.error || !branch.data || shift.error || !shift.data || lines.error || !lines.data?.length || table.error || (order.table_id && !table.data)) throw new Error("pos118_food_order_snapshot_unavailable");
-  const items=lines.data.filter(row=>asRecord(row.metadata).bill_line_state!=="cancelled").map(row=>({name:String(row.name??"").trim(),quantity:Number(row.quantity),notes:typeof row.notes==="string"?row.notes:null,productId:String(row.product_id)}));
+  const liveLines=lines.data.filter(row=>asRecord(row.metadata).bill_line_state!=="cancelled");
+  const missingIds=[...new Set(liveLines.filter(row=>!String(row.name??"").trim()).map(row=>String(row.product_id)))];
+  const catalog=missingIds.length?await db.from("products").select("id,name").eq("tenant_id",tenant_id).eq("branch_id",branch_id).in("id",missingIds):{data:[],error:null};
+  if(catalog.error)throw new Error("pos118_food_order_snapshot_unavailable");
+  const names=new Map((catalog.data??[]).map(row=>[String(row.id),String(row.name??"").trim()]));
+  const items=liveLines.map(row=>({name:String(row.name??"").trim()||names.get(String(row.product_id))||"",quantity:Number(row.quantity),notes:typeof row.notes==="string"?row.notes:null,productId:String(row.product_id)}));
   if (!items.length || items.some(row=>!row.name || !Number.isFinite(row.quantity) || row.quantity<=0)) throw new Error("pos118_food_order_invalid_items");
   const check=await db.from("orders").select("status,updated_at").eq("id",order.id).eq("tenant_id",tenant_id).eq("branch_id",branch_id).maybeSingle();
   if (check.error || check.data?.status!=="queued" || check.data.updated_at!==order.updated_at) throw new Error("pos118_food_order_changed");
