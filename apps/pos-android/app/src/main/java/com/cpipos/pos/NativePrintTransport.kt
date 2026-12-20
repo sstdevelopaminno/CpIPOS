@@ -128,7 +128,7 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optBoolean("android_fast_raster_pilot", false),
             job.printer.metadata.optBoolean("auto_cut", false)
         )
-        val continuousPilot = !qa55ReceiptPilot && fastPilot && (BuildConfig.VERSION_CODE !in setOf(50, 51, 52, 53, 54, 55) || speedPilot) && ThermalCompatibility.usePos118Continuous(
+        val continuousPilot = !qa55ReceiptPilot && fastPilot && (BuildConfig.VERSION_CODE !in setOf(50, 51, 52, 53, 54, 55, 56) || speedPilot) && ThermalCompatibility.usePos118Continuous(
             BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, job.printer.id,
             job.printer.metadata.optString("bluetooth_name", "").trim(),
             job.printer.metadata.optString("bluetooth_address", "").trim(),

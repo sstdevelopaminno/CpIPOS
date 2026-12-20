@@ -262,7 +262,7 @@ class PosPrintAgent(
         claim = { tickOnce() },
         mayContinue = {
             started.get() && !Thread.currentThread().isInterrupted &&
-                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE in setOf(50, 51, 52, 53, 54, 55) &&
+                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE in setOf(50, 51, 52, 53, 54, 55, 56) &&
                 prefs.getString(PREF_DEVICE_CODE, null) == "POS-118" &&
                 !observedSessionFingerprint.isNullOrBlank() &&
                 readBootstrapSession()?.fingerprint == observedSessionFingerprint
@@ -466,7 +466,9 @@ class PosPrintAgent(
                     testPrint = jm.optBoolean("test_print", false),
                     orderPresent = !row.isNull("order_id") && row.optString("order_id").isNotBlank(),
                     drawer = jm.optString("command").trim().equals("open_cash_drawer", true) ||
-                        parsed.payloadText.trim() == "OPEN_CASH_DRAWER"
+                        parsed.payloadText.trim() == "OPEN_CASH_DRAWER",
+                    foodOrderEnabled = BuildConfig.VERSION_CODE == 56 && pm.optBoolean("qa56_food_order_enabled", false),
+                    documentType = jm.optString("document_type")
                 )
             )
             if (!qa55ReceiptAuthorized) {

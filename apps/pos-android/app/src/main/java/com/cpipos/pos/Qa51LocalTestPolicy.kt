@@ -12,7 +12,8 @@ internal object Qa51LocalTestPolicy {
     const val AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"
     const val DEVICE_CODE = "POS-118"
 
-    fun isBuild(version: String, code: Int) = version == "1.0.36" && code == 55
+    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56)
+    fun showLocalTestControl(version: String, code: Int) = version == "1.0.36" && code == 55
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
         agent == AGENT && deviceCode == DEVICE_CODE && tenant == TENANT && branch == BRANCH &&
@@ -33,7 +34,8 @@ internal object Qa51LocalTestPolicy {
         val liveEnabled: Boolean, val autoCut: Boolean, val profileDevice: String?,
         val sessionCurrent: Boolean, val role: String?, val htmlPresent: Boolean,
         val routingPurpose: String?, val routedDevice: String?, val routedCode: String?,
-        val source: String?, val testPrint: Boolean, val orderPresent: Boolean, val drawer: Boolean
+        val source: String?, val testPrint: Boolean, val orderPresent: Boolean, val drawer: Boolean,
+        val foodOrderEnabled: Boolean = false, val documentType: String? = null
     )
 
     // Server-authenticated claim + exact assigned profile and terminal. Only canonical receipt
@@ -43,7 +45,9 @@ internal object Qa51LocalTestPolicy {
         val routedReceipt = !s.testPrint && s.orderPresent &&
             s.routedDevice == TEST_DEVICE && s.routedCode == DEVICE_CODE &&
             ((s.routingPurpose == "receipt" && s.source == "pos_payment") ||
-                (s.routingPurpose == "reprint" && s.source == "receipt_history_reprint"))
+                (s.routingPurpose == "reprint" && s.source == "receipt_history_reprint") ||
+                (s.routingPurpose == "receipt" && s.source == "pos_food_order_confirm" &&
+                    s.foodOrderEnabled && s.documentType == "food_order"))
         return s.agent == AGENT && s.claimedBy == AGENT && s.deviceCode == DEVICE_CODE &&
             s.tenant == TENANT && s.branch == BRANCH && s.jobProfile == TEST_PROFILE &&
             s.printerProfile == TEST_PROFILE && isTestMac(s.address) &&

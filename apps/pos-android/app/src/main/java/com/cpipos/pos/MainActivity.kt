@@ -215,7 +215,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        if (Qa51LocalTestPolicy.isBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
+        if (Qa51LocalTestPolicy.showLocalTestControl(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
             val button = android.widget.Button(this).apply {
                 text = "QA55 · ทดสอบใบยาว 49:AE"
                 visibility = android.view.View.GONE
