@@ -69,6 +69,7 @@ import { naturalCompareTableCode } from "@/lib/table-management";
 import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-snapshot";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
 import { calculatePos118IngredientSurcharge, parsePos118IngredientSelection, formatPos118IngredientSelection, adjustPos118IngredientSelection } from "@/lib/pos118-ingredient-surcharge";
+import { matchesPos118SavedFinancials } from "@/lib/pos118/food-financial-match";
 import { isPos118PrintScope } from "@/lib/printing/pos118-checkout-print-status";
 import { hasPos118NativePrintBridge, Pos118CheckoutPrintProgress, usePos118CheckoutPrint } from "./pos118-checkout-print-progress";
 import type { RwReceiptAttempt, RwNoticeAttempt } from "@/lib/printing/rw-checkout-print-progress";
@@ -7534,6 +7535,10 @@ export function PosSalesModule({
     const cartSnapshot = cart.map((item) => ({ ...item }));
     const cartSnapshotSignature = buildCartSignature(cartSnapshot);
     const currentQueuedOrder = activeOrder?.status === "queued" ? activeOrder : null;
+    const pos118FinancialsMatch = !pos118DirectFoodEnabled || matchesPos118SavedFinancials(currentQueuedOrder, {
+      total: effectiveTotal, tax: effectiveTaxBreakdown.tax_total,
+      memberCode: selectedMember?.member_token ?? selectedMember?.id ?? null
+    });
     const canSkipDineInSubmit = shouldSkipDineInSubmit({
       orderType,
       currentQueuedOrder,
@@ -7541,13 +7546,12 @@ export function PosSalesModule({
       lastCommittedCartSignature,
       cartSnapshotSignature,
       total: effectiveTotal
-    });
+    }) && pos118FinancialsMatch;
 
     const canSkipPos118TakeawaySubmit=pos118DirectFoodEnabled && orderType==="takeaway" &&
       currentQueuedOrder?.order_type==="takeaway" && Boolean(lastCommittedCartSignature) &&
       lastCommittedCartSignature===cartSnapshotSignature &&
-      Math.abs(Number(currentQueuedOrder.total_amount)-effectiveTotal)<0.005 &&
-      String(currentQueuedOrder.member_code??"")===String(selectedMember?.member_token??selectedMember?.id??"");
+      pos118FinancialsMatch;
     if ((canSkipDineInSubmit || canSkipPos118TakeawaySubmit) && currentQueuedOrder) {
       setReviewOrder(
         buildReviewOrder({
@@ -9892,7 +9896,10 @@ export function PosSalesModule({
     let newlyRetained=false;
     let acknowledged=false;
     try {
-      if(pending || !saved || lastCommittedCartSignature!==signature){
+      if(pending || !saved || lastCommittedCartSignature!==signature || !matchesPos118SavedFinancials(saved,{
+        total: taxBreakdown.grand_total, tax: taxBreakdown.tax_total,
+        memberCode: selectedMember?.member_token ?? selectedMember?.id ?? null
+      })){
         if(!pending){
           const payload=buildCheckoutSubmitPayload({
             idempotencyKey:newIdempotencyKey(),

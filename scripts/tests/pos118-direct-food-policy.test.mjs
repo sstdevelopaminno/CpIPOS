@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {POS118_DIRECT_SCOPE,isPos118DirectScope,isPos118FoodPrintRoute,foodJobCanBeReported} from "../../apps/backoffice-web/src/lib/pos118/direct-food-scope.ts";
+import {matchesPos118SavedFinancials} from "../../apps/backoffice-web/src/lib/pos118/food-financial-match.ts";
 const route={source:"assignment",printerDeviceId:"b9833c1f-9c4d-4563-9f55-bd8122e4831a",runtimeDeviceCode:"POS-118",copies:1,printer:{id:"02ee72c8-083f-4c6c-a101-2acddd6b5a5a",tenant_id:POS118_DIRECT_SCOPE.tenant_id,branch_id:POS118_DIRECT_SCOPE.branch_id,printer_role:"receipt",enabled:true,connection_type:"BLUETOOTH_BRIDGE",paper_width_mm:80,metadata:{bluetooth_address:"AB:0A:01:6C:49:AE",transport_mode:"bluetooth",qa_only:true,qa55_live_receipt_enabled:true,qa56_food_order_enabled:true,qa55_raster_mode:"group192-5ms-qa55",auto_cut:true,agent_device_code:"POS-118",print_mode:"agent"}}};
 test("POS-118 allows only exact tenant, branch, device code and device ID",()=>{
  assert.equal(isPos118DirectScope(POS118_DIRECT_SCOPE),true);
@@ -159,4 +160,23 @@ test("compact legacy order route rejects POS118 immutable origin before downstre
  const create=readFileSync("apps/backoffice-web/src/app/api/pos/orders/route.ts","utf8");
  const post=create.slice(create.indexOf("export async function POST"));
  assert.match(post,/supabase\.rpc\("create_pos_order_tx"[\s\S]*?const orderId = String\(createdRow\?\.order_id[\s\S]*?const originConflict = await rejectLegacyPos118OrderReplay\(\{\s*tenantId: scope\.session\.tenant_id, branchId: scope\.session\.branch_id\s*\}, orderId\);\s*if \(originConflict\) return fail\(originConflict\.code, originConflict\.message, originConflict\.status\);[\s\S]*?\.from\("orders"\)\s*\.update\(/);
+});
+
+test("POS118 unchanged items do not skip discount, tax or member changes before food confirm or payment",()=>{
+ const saved={total_amount:100,tax_total:0,member_code:null};
+ const expected={total:100,tax:0,memberCode:null};
+ assert.equal(matchesPos118SavedFinancials(saved,expected),true);
+ assert.equal(matchesPos118SavedFinancials(saved,{...expected,total:90}),false);
+ assert.equal(matchesPos118SavedFinancials({...saved,total_amount:90},{...expected,total:100}),false);
+ assert.equal(matchesPos118SavedFinancials(saved,{...expected,tax:7}),false);
+ assert.equal(matchesPos118SavedFinancials(saved,{...expected,memberCode:"new-member"}),false);
+ assert.equal(matchesPos118SavedFinancials({...saved,tax_total:null},expected),false);
+ assert.equal(matchesPos118SavedFinancials(null,expected),false);
+ const ui=readFileSync("apps/backoffice-web/src/components/pos/pos-sales-module.tsx","utf8");
+ const checkout=ui.slice(ui.indexOf("async function handleCheckout()"),ui.indexOf("async function retryPendingSubmit()"));
+ assert.match(checkout,/const pos118FinancialsMatch = !pos118DirectFoodEnabled \|\| matchesPos118SavedFinancials\(currentQueuedOrder/);
+ assert.match(checkout,/shouldSkipDineInSubmit\(\{[\s\S]*?\}\) && pos118FinancialsMatch;/);
+ assert.match(checkout,/canSkipPos118TakeawaySubmit=[\s\S]*?pos118FinancialsMatch;/);
+ const confirm=ui.slice(ui.indexOf("async function confirmPos118FoodOrder("),ui.indexOf("function renderCartContent()"));
+ assert.match(confirm,/lastCommittedCartSignature!==signature \|\| !matchesPos118SavedFinancials\(saved,[\s\S]*?total: taxBreakdown.grand_total/);
 });
