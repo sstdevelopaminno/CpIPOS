@@ -675,7 +675,15 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/sales/route.ts",
-      "blob": "2f5657e0b3ec323c83ad3d9b207b0ae5650a71d8"
+      "blob": "a77d8528bbb36b03dd58426b0658ee50e8a7c35d"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recipe-products/route.ts",
+      "blob": "7a5a7f46b44fdb8684c3581c13f562f6563639f9"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/pos118-ingredient-prices/route.ts",
+      "blob": "370c327592e93ae439d84a72864a5c437f40488d"
     }
   ]
 }

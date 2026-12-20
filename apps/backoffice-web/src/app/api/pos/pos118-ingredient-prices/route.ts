@@ -14,9 +14,12 @@ export async function GET(req:Request){
  try{
  const s=await allowed(); const id=new URL(req.url).searchParams.get("id");
  if(!s||!id||!POS118_UUID.test(id))return fail("pos118_price_scope","ไม่สามารถเข้าถึงราคาวัตถุดิบ",403);
- const row=await getSupabaseServiceClient().from("ingredients").select("id,pos118_extra_price_satang").eq("id",id).eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).maybeSingle();
- if(row.error||!row.data)return fail("pos118_price_unavailable","ยังไม่พร้อมตั้งราคาเพิ่ม",409);
- return ok({price_satang:row.data.pos118_extra_price_satang});
+ const db=getSupabaseServiceClient();
+ const ingredient=await db.from("ingredients").select("id").eq("id",id).eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).not("name","ilike","STOCK:%").not("name","ilike","__archived__:%").maybeSingle();
+ if(ingredient.error||!ingredient.data)return fail("pos118_price_unavailable","ไม่พบวัตถุดิบในสาขานี้",409);
+ const row=await db.from("pos118_custom_ingredient_prices").select("price_satang").eq("ingredient_id",id).eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).maybeSingle();
+ if(row.error)return fail("pos118_price_unavailable","ยังไม่พร้อมตั้งราคาเพิ่ม",409);
+ return ok({price_satang:row.data?.price_satang??null});
  }catch{return fail("pos118_price_scope","ไม่สามารถเข้าถึงราคาวัตถุดิบ",403);}
 }
 export async function POST(req:Request){
@@ -24,8 +27,11 @@ export async function POST(req:Request){
  const s=await allowed(),b=await req.json().catch(()=>null);
  if(!s||typeof b?.id!=="string"||!POS118_UUID.test(b.id))return fail("pos118_price_scope","ไม่มีสิทธิ์แก้ไขราคาวัตถุดิบ",403);
  if(!Number.isSafeInteger(b.price_satang)||b.price_satang<0||b.price_satang>9999999)return fail("pos118_price_invalid","ราคาเพิ่มไม่ถูกต้อง",422);
- const row=await getSupabaseServiceClient().from("ingredients").update({pos118_extra_price_satang:b.price_satang}).eq("id",b.id).eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).not("name","ilike","STOCK:%").not("name","ilike","__archived__:%").select("id,pos118_extra_price_satang").maybeSingle();
+ const db=getSupabaseServiceClient();
+ const ingredient=await db.from("ingredients").select("id").eq("id",b.id).eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).not("name","ilike","STOCK:%").not("name","ilike","__archived__:%").maybeSingle();
+ if(ingredient.error||!ingredient.data)return fail("pos118_price_scope","ไม่พบวัตถุดิบในสาขานี้",403);
+ const row=await db.from("pos118_custom_ingredient_prices").upsert({tenant_id:s.tenant_id,branch_id:s.branch_id,ingredient_id:b.id,price_satang:b.price_satang},{onConflict:"tenant_id,branch_id,ingredient_id"}).select("price_satang").single();
  if(row.error||!row.data)return fail("pos118_price_save_failed","บันทึกราคาเพิ่มไม่สำเร็จ",409);
- return ok({price_satang:row.data.pos118_extra_price_satang});
+ return ok({price_satang:row.data.price_satang});
  }catch{return fail("pos118_price_scope","ไม่มีสิทธิ์แก้ไขราคาวัตถุดิบ",403);}
 }

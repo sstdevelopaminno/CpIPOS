@@ -76,9 +76,9 @@ export async function GET(req: Request) {
     const configuredPrices = new Map<string, number | null>();
     if(auth.tenantId==="81c69db0-930a-4312-9319-80fcf61b4449" && auth.branchId==="98845064-c288-42ad-bf7c-80185e40c90b" && (data??[]).length>0 && await requirePosSession().then(scope=>isPos118DirectScope(scope.session)).catch(()=>false)){
       const ids=[...new Set((data??[]).map(row=>String(row.ingredient_id)))];
-      const priceResult=await supabase.from("ingredients").select("id,pos118_extra_price_satang")
-        .eq("tenant_id",auth.tenantId).eq("branch_id",auth.branchId).in("id",ids);
-      if(!priceResult.error)for(const row of priceResult.data??[])configuredPrices.set(String(row.id),row.pos118_extra_price_satang==null?null:Number(row.pos118_extra_price_satang));
+      const priceResult=await supabase.from("pos118_custom_ingredient_prices").select("ingredient_id,price_satang")
+        .eq("tenant_id",auth.tenantId).eq("branch_id",auth.branchId).in("ingredient_id",ids);
+      if(!priceResult.error)for(const row of priceResult.data??[])configuredPrices.set(String(row.ingredient_id),row.price_satang==null?null:Number(row.price_satang));
     }
     const ingredientsByProduct: Record<string, Array<{ ingredient_id: string; name: string; base_unit: string; quantity_per_item: number; quantity_on_hand: number; pos118_extra_price_satang?: number | null }>> = {};
     for (const row of data ?? []) {

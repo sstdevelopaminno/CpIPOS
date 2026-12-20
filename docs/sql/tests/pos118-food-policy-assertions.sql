@@ -17,7 +17,7 @@ declare
  b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
  d uuid:='03af6b52-18e3-4a55-a480-8d10ba51d354';
  other_t uuid:=gen_random_uuid(); other_b uuid:=gen_random_uuid();
- old_order uuid; direct_order uuid; other_order uuid; take_order uuid; qr_order uuid; mode_order uuid; p uuid;
+ old_order uuid; direct_order uuid; other_order uuid; take_order uuid; qr_order uuid; mode_order uuid; p uuid; good_ing uuid:=gen_random_uuid(); other_ing uuid:=gen_random_uuid();
 begin
  if has_table_privilege('anon','public.pos118_custom_food_policy','SELECT') or has_table_privilege('authenticated','public.pos118_custom_food_policy','UPDATE') or has_table_privilege('service_role','public.pos118_custom_food_policy','UPDATE') then raise exception 'policy permission leak'; end if;
  if not has_table_privilege('service_role','public.pos118_custom_food_policy','SELECT') then raise exception 'policy read missing'; end if;
@@ -50,16 +50,27 @@ begin
  if not exists(select 1 from public.kitchen_tickets where order_id=qr_order) then raise exception 'QR path changed'; end if;
  mode_order:=app.test_food_order(t,b,'POS-118','storefront','delivery');
  if not exists(select 1 from public.kitchen_tickets where order_id=mode_order) then raise exception 'other mode affected'; end if;
- -- Ingredient constraint rejects off-scope and negative amounts.
- insert into public.ingredients values(gen_random_uuid(),t,b,500);
+ -- Pricing table is not exposed to ordinary browser sessions.
+ if has_table_privilege('authenticated','public.pos118_custom_ingredient_prices','UPDATE') or
+    has_table_privilege('authenticated','public.pos118_custom_ingredient_prices','INSERT') or
+    has_table_privilege('anon','public.pos118_custom_ingredient_prices','SELECT') then raise exception 'ingredient price browser privilege leak'; end if;
+ if not has_table_privilege('service_role','public.pos118_custom_ingredient_prices','UPDATE') then raise exception 'price editor service privilege missing'; end if;
+ insert into public.ingredients values(good_ing,t,b),(other_ing,other_t,b);
+ insert into public.pos118_custom_ingredient_prices values(t,b,good_ing,500);
  begin
-   insert into public.ingredients values(gen_random_uuid(),other_t,b,500);
+   insert into public.pos118_custom_ingredient_prices values(other_t,b,other_ing,500);
    raise exception 'other tenant ingredient price not rejected';
  exception when check_violation then null; end;
  begin
-   insert into public.ingredients values(gen_random_uuid(),t,b,-1);
+   insert into public.pos118_custom_ingredient_prices values(t,b,other_ing,500);
+   raise exception 'mismatched ingredient ownership not rejected';
+ exception when check_violation then null; end;
+ begin
+   update public.pos118_custom_ingredient_prices set price_satang=-1 where ingredient_id=good_ing;
    raise exception 'negative ingredient price not rejected';
  exception when check_violation then null; end;
+ delete from public.ingredients where id=good_ing;
+ if exists(select 1 from public.pos118_custom_ingredient_prices where ingredient_id=good_ing) then raise exception 'ingredient price orphan'; end if;
  begin
    insert into public.pos118_custom_food_policy values(t,other_b,d,true);
    raise exception 'other branch policy not rejected';
@@ -67,3 +78,14 @@ begin
  raise notice 'POS118 scoped policy, default-off, trigger insertion/add/cancel, legacy and other-scope, RLS privileges and surcharge constraints PASS';
 end;
 $$;
+
+-- Exercise the actual restricted service-role write/read, not just postgres owner.
+insert into public.ingredients values('60000000-0000-4000-8000-000000000001','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b');
+set role service_role;
+insert into public.pos118_custom_ingredient_prices values('81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','60000000-0000-4000-8000-000000000001',500);
+update public.pos118_custom_ingredient_prices set price_satang=700 where ingredient_id='60000000-0000-4000-8000-000000000001';
+select price_satang from public.pos118_custom_ingredient_prices where ingredient_id='60000000-0000-4000-8000-000000000001';
+reset role;
+DO $$ BEGIN
+ IF (select price_satang from public.pos118_custom_ingredient_prices where ingredient_id='60000000-0000-4000-8000-000000000001')<>700 THEN raise exception 'service role edit failed'; END IF;
+END; $$;

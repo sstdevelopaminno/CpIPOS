@@ -5,6 +5,8 @@ create role anon nologin;
 create role authenticated nologin;
 create role service_role nologin bypassrls;
 create table public.ingredients(id uuid primary key, tenant_id uuid not null, branch_id uuid not null);
+grant select on public.ingredients to service_role;
+grant usage on schema app to service_role;
 create table public.shifts(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,device_code text);
 create table public.orders(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,shift_id uuid,order_no text,order_type text,table_id uuid,customer_name text,notes text,channel text,status text);
 create table public.products(id uuid primary key,tenant_id uuid,branch_id uuid,category text,name text);

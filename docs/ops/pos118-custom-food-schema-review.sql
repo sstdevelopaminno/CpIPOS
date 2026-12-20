@@ -20,13 +20,36 @@ create table public.pos118_custom_food_policy (
 alter table public.pos118_custom_food_policy enable row level security;
 revoke all on public.pos118_custom_food_policy from public, anon, authenticated, service_role;
 grant select on public.pos118_custom_food_policy to service_role;
-alter table public.ingredients add column pos118_extra_price_satang integer;
-alter table public.ingredients add constraint ingredients_pos118_extra_price_scope
- check (pos118_extra_price_satang is null or (
-   tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
-   and branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid
-   and pos118_extra_price_satang between 0 and 9999999
- ));
+-- Store manager-controlled option prices outside the broadly writable ingredients table.
+create table public.pos118_custom_ingredient_prices (
+  tenant_id uuid not null,
+  branch_id uuid not null,
+  ingredient_id uuid not null references public.ingredients(id) on delete cascade,
+  price_satang integer not null check (price_satang between 0 and 9999999),
+  primary key (tenant_id,branch_id,ingredient_id),
+  constraint pos118_custom_ingredient_prices_scope check (
+    tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+    and branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid
+  )
+);
+create index pos118_custom_ingredient_prices_ingredient_idx on public.pos118_custom_ingredient_prices(ingredient_id);
+alter table public.pos118_custom_ingredient_prices enable row level security;
+revoke all on public.pos118_custom_ingredient_prices from public, anon, authenticated, service_role;
+grant select,insert,update on public.pos118_custom_ingredient_prices to service_role;
+create function app.validate_pos118_custom_ingredient_price_scope() returns trigger
+ language plpgsql set search_path to 'pg_catalog','public','app' as $scope$
+begin
+  if not exists(select 1 from public.ingredients i where i.id=new.ingredient_id
+    and i.tenant_id=new.tenant_id and i.branch_id=new.branch_id) then
+    raise exception 'POS118_INGREDIENT_SCOPE_INVALID' using errcode='23514';
+  end if;
+  return new;
+end;
+$scope$;
+revoke all on function app.validate_pos118_custom_ingredient_price_scope() from public,anon,authenticated;
+grant execute on function app.validate_pos118_custom_ingredient_price_scope() to service_role;
+create trigger pos118_custom_ingredient_price_scope before insert or update on public.pos118_custom_ingredient_prices
+ for each row execute function app.validate_pos118_custom_ingredient_price_scope();
 -- Abort on any drift; do not overwrite a newer production function.
 do $guard$
 begin

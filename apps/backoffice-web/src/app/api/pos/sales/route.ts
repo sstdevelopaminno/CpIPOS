@@ -415,17 +415,23 @@ async function resolveOrderPricing(args: {
     // cashier is not allowed to author the surcharge. Existing modes unchanged.
     if(args.pos118CustomPricingEnabled && ["dine_in","takeaway"].includes(body.order_type)){
       const [recipes,meta]=await Promise.all([
-        supabase.from("recipes").select("product_id,ingredients(name,pos118_extra_price_satang)").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).in("product_id",productIds),
+        supabase.from("recipes").select("product_id,ingredient_id,ingredients(name,tenant_id,branch_id)").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).in("product_id",productIds),
         supabase.from("products").select("id,metadata").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).in("id",productIds)
       ]);
       if(recipes.error||meta.error)return {ok:false,code:"pos118_ingredient_pricing_unavailable",status:503,message:"ยังไม่สามารถตรวจสอบราคาวัตถุดิบ กรุณาลองใหม่"};
+      const ingredientIds=[...new Set((recipes.data??[]).map(row=>String(row.ingredient_id)))];
+      const priceRows=ingredientIds.length ? await supabase.from("pos118_custom_ingredient_prices")
+        .select("ingredient_id,price_satang").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).in("ingredient_id",ingredientIds) : {data:[],error:null};
+      if(priceRows.error)return {ok:false,code:"pos118_ingredient_pricing_unavailable",status:503,message:"ยังไม่สามารถตรวจสอบราคาวัตถุดิบ กรุณาลองใหม่"};
+      const priceByIngredient=new Map((priceRows.data??[]).map(row=>[String(row.ingredient_id),Number(row.price_satang)]));
       const byProduct=new Map<string,Pos118PricedIngredient[]>();
       for(const row of recipes.data??[]){
         const ing=Array.isArray(row.ingredients)?row.ingredients[0]:row.ingredients;
-        if(!ing?.name || String(ing.name).startsWith("STOCK:"))continue;
+        if(!ing?.name || ing.tenant_id!==auth.tenantId || ing.branch_id!==auth.branchId)return {ok:false,code:"pos118_ingredient_scope_invalid",status:409,message:"ตรวจสอบวัตถุดิบของเมนูไม่สำเร็จ"};
+        if(String(ing.name).startsWith("STOCK:"))continue;
         const key=String(row.product_id);
         const list=byProduct.get(key)??[];
-        list.push({name:String(ing.name),priceSatang:ing.pos118_extra_price_satang==null?null:Number(ing.pos118_extra_price_satang)});
+        list.push({name:String(ing.name),priceSatang:priceByIngredient.get(String(row.ingredient_id))??null});
         byProduct.set(key,list);
       }
       for(const item of normalizedItems){

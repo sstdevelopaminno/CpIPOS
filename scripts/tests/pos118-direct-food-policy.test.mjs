@@ -41,3 +41,17 @@ test("receipt history cannot retry POS118 food-order spool as a paid receipt",()
  const pos=readFileSync("apps/backoffice-web/src/app/api/pos/receipts/[orderId]/reprint/route.ts","utf8");
  assert.match(pos,/paid\.data\.status!=="completed"/);
 });
+
+test("manager-controlled prices use a distinct restricted table, not legacy browser-writable ingredients",()=>{
+ const sql=readFileSync("docs/ops/pos118-custom-food-schema-review.sql","utf8");
+ assert.match(sql,/create table public\.pos118_custom_ingredient_prices/);
+ assert.match(sql,/alter table public\.pos118_custom_ingredient_prices enable row level security/);
+ assert.match(sql,/revoke all on public\.pos118_custom_ingredient_prices from public, anon, authenticated, service_role/);
+ assert.match(sql,/grant select,insert,update on public\.pos118_custom_ingredient_prices to service_role/);
+ assert.match(sql,/POS118_INGREDIENT_SCOPE_INVALID/);
+ assert.doesNotMatch(sql,/alter table public\.ingredients add column/);
+ const api=readFileSync("apps/backoffice-web/src/app/api/pos/pos118-ingredient-prices/route.ts","utf8");
+ assert.match(api,/\["owner","manager"\]\.includes\(scope\.session\.role\)/);
+ assert.match(api,/from\("pos118_custom_ingredient_prices"\)\.upsert/);
+ assert.match(api,/if\(ingredient.error\|\|!ingredient.data\)/);
+});
