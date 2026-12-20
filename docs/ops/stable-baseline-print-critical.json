@@ -631,11 +631,11 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-checkout-print-status.ts",
-      "blob": "bb1ee652b1226dfa4ebcb41999f6d7817989a90b"
+      "blob": "863574c37aac2bbae0a8940d46738e4e91428578"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts",
-      "blob": "ff3d6e1e168df157cffd7d219d62a8df45396dce"
+      "blob": "c384b40dd26c20c0bb8d3e6104c464d8a1fadc51"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx",
