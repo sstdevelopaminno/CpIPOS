@@ -7,11 +7,6 @@ export function huaOrientationScopeKey(session: { tenant_id?: string | null; bra
       !session.device_id?.trim() || !session.device_code?.trim() || (session.role ?? "").trim().toLowerCase() === "kitchen") return null;
   return `cpipos:hua-orientation:v1:${session.tenant_id}:${session.branch_id}:${session.device_id}`;
 }
-// Presentation only: the caller receives this key from the existing server-side
-// Custom-package, role, branch and active-device policy. Never use it to authorize writes.
-export function isPos118HuaUiScope(scopeKey: string | null): boolean {
-  return scopeKey === `cpipos:hua-orientation:v1:${HUA_ORIENTATION_TENANT}:${HUA_ORIENTATION_BRANCH}:03af6b52-18e3-4a55-a480-8d10ba51d354`;
-}
 export function parsePosOrientation(value: unknown): PosOrientation {
   return value === "portrait" ? "portrait" : "landscape";
 }

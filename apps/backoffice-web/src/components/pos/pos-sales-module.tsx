@@ -23,9 +23,6 @@ import { composePosItemNotes, formatPosItemNotesForDisplay, parsePosItemNotes } 
 import { shouldOpenPosItemDetailPopup } from "@/lib/pos-item-detail-popup-policy";
 import { PosPaymentModals } from "@/components/pos/pos-payment-modals";
 import { PosProductCatalog } from "@/components/pos/pos-product-catalog";
-import { usePos118Presentation } from "@/components/pos-preview/hua-pos-orientation";
-import { Pos118CartThumbnail, usePos118CartMedia } from "@/components/pos/pos118-cart-media";
-import { HUA_ORIENTATION_TENANT, HUA_ORIENTATION_BRANCH } from "@/lib/hua-pos-orientation";
 import { PosGroceryLastScannedPreview } from "@/components/pos/pos-grocery-last-scanned-preview";
 import { PosSalesMetaDetails } from "@/components/pos/pos-sales-meta-details";
 import { TableQrOrderModal } from "@/components/pos/table-qr-order-modal";
@@ -2418,12 +2415,6 @@ export function PosSalesModule({
   const [dineInKitchenSendingNotice, setDineInKitchenSendingNotice] = useState<{ tableCode: string; itemCount: number } | null>(null);
   const [seenTableQrActivity, setSeenTableQrActivity] = useState<Record<string, string>>(() => readStoredJson<Record<string, string>>(TABLE_QR_ACTIVITY_SEEN_KEY) ?? {});
   const [devicePolicy, setDevicePolicy] = useState<PosSalesDevicePolicy | null>(null);
-  const pos118UiEnabled = usePos118Presentation();
-  const pos118CartMediaEnabled = pos118UiEnabled && !retailWholesale && !opticalRetailActive && startupRetailKind === null
-    && posScope.tenantId === HUA_ORIENTATION_TENANT && posScope.branchId === HUA_ORIENTATION_BRANCH
-    && devicePolicy?.id === "03af6b52-18e3-4a55-a480-8d10ba51d354" && devicePolicy.status === "active" && !devicePolicy.block_sales
-    && (quickMode === "home" || quickMode === "dine_in");
-  const pos118CartImages = usePos118CartMedia(pos118CartMediaEnabled, cart);
   const pos118CheckoutPrintEnabled = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code }) && hasPos118NativePrintBridge();
   const pos118ReceiptPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "receipt");
   const pos118NoticePrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "notice");
@@ -9015,7 +9006,7 @@ export function PosSalesModule({
           return (
           <article key={cartLineId} className="posui-cart-item">
             <div className="posui-cart-thumb" aria-hidden>
-              {pos118CartMediaEnabled ? <Pos118CartThumbnail name={item.name} url={pos118CartImages[item.product_id]} /> : item.name.slice(0, 1).toUpperCase()}
+              {item.name.slice(0, 1).toUpperCase()}
             </div>
             <div className="posui-cart-item__info">
               <p>{item.name}</p>
