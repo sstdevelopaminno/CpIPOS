@@ -19,7 +19,7 @@ import { POS_GUARDS } from "@/lib/pos-resilience";
 import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-list-service";
 import { parsePosItemNotes } from "@/lib/pos-item-notes";
 import { calculatePos118IngredientSurcharge, parsePos118IngredientSelection, type Pos118PricedIngredient } from "@/lib/pos118-ingredient-surcharge";
-import { resolvePos118DirectFoodRoute } from "@/lib/printing/routed-print-service";
+import { resolvePos118DirectFoodRoute } from "@/lib/pos118/direct-food-print";
 import { dispatchOrderToKitchen, queueMissingKitchenPrintJobsForOrder } from "@/lib/services/kitchen-routing-service";
 import { loadTableQrAutomationPolicyForScope } from "@/lib/services/table-qr-automation-policy-service";
 import { executeCreatePosOrderTransaction } from "@/lib/services/pos-sales-service";

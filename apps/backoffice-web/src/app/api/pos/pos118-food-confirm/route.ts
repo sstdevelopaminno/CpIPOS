@@ -3,7 +3,7 @@ import { fail, ok } from "@/lib/http";
 import { requirePosSession, requirePermission, PosGuardError } from "@/lib/pos-session-guard";
 import { loadPosRuntimeDevicePolicyForSession } from "@/lib/pos-device-status";
 import { isPos118PrintScope, POS118_UUID } from "@/lib/printing/pos118-checkout-print-status";
-import { queuePos118DirectFoodOrder, resolvePos118DirectFoodRoute } from "@/lib/printing/routed-print-service";
+import { queuePos118DirectFoodOrder, resolvePos118DirectFoodRoute } from "@/lib/pos118/direct-food-print";
 import { requireTenantFeature, FeatureGateError } from "@/lib/feature-gate";
 
 async function allowed() {

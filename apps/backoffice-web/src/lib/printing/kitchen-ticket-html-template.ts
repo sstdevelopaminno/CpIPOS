@@ -21,7 +21,6 @@ export type KitchenTicketHtmlInput = {
   eventType: string;
   createdAtIso: string;
   paperWidthMm: 58 | 80;
-  directFoodOrder?: boolean;
   languageCode?: "th" | "en" | "lo";
   items: KitchenTicketHtmlItem[];
 };
@@ -167,29 +166,29 @@ export function renderKitchenTicketHtml(input: KitchenTicketHtmlInput) {
 <body>
   <main class="ticket">
     <section class="center">
-      <div class="title${cancelTicket ? " cancel-title" : ""}">${cancelTicket ? L("!!! ยกเลิกรายการ !!!","!!! CANCEL ITEMS !!!","!!! ຍົກເລີກລາຍການ !!!") : input.directFoodOrder ? L("ใบรายการอาหาร","Food order","ໃບສັ່ງອາຫານ") : L("ใบสั่งอาหารเข้าครัว","Kitchen order","ໃບສັ່ງອາຫານ")}</div>
+      <div class="title${cancelTicket ? " cancel-title" : ""}">${cancelTicket ? L("!!! ยกเลิกรายการ !!!","!!! CANCEL ITEMS !!!","!!! ຍົກເລີກລາຍການ !!!") : L("ใบสั่งอาหารเข้าครัว","Kitchen order","ໃບສັ່ງອາຫານ")}</div>
       ${cancelTicket ? `<div class="cancel-notice">${L("หยุดทำ / ยกเลิกรายการด้านล่าง","Stop / cancel items below","ຢຸດເຮັດ / ຍົກເລີກລາຍການລຸ່ມນີ້")}</div>` : ""}
       <div class="store">${escapeHtml(input.storeName)}</div>
       <div>${escapeHtml(input.branchName)}</div>
-      ${input.directFoodOrder ? "" : `<div class="zone">${escapeHtml(input.zoneName)}</div>`}
-      <div class="badge">${input.directFoodOrder ? L("รายการอาหารทั้งหมด · ไม่ใช่ใบเสร็จรับเงิน","Full order · not a payment receipt","ລາຍການອາຫານ") : eventLabel(input.eventType,L)}</div>
+      <div class="zone">${escapeHtml(input.zoneName)}</div>
+      <div class="badge">${eventLabel(input.eventType,L)}</div>
     </section>
     ${tableLabel ? `<section class="table-box"><span>${L("โต๊ะ","Table","ໂຕະ")}</span><strong>${escapeHtml(tableLabel)}</strong></section>` : ""}
-    ${input.directFoodOrder ? "" : `<section class="queue">
+    <section class="queue">
       <div><span>${L("คิว","Queue","ຄິວ")}</span><strong>${escapeHtml(input.queueNo)}</strong></div>
       <div><span>${L("รอบ","Round","ຮອບ")}</span><strong>${escapeHtml(input.roundNo)}</strong></div>
-    </section>`}
+    </section>
     <section class="meta">
       <div class="row"><span>${L("เลขที่ออเดอร์","Order no.","ເລກອໍເດີ")}</span><strong>${escapeHtml(input.orderNo)}</strong></div>
       <div class="row"><span>${L("ประเภท","Type","ປະເພດ")}</span><strong>${escapeHtml(orderTypeLabel(input.orderType,L))}</strong></div>
       <div class="row"><span>${L("เวลา","Time","ເວລາ")}</span><strong>${escapeHtml(thaiDateTime(input.createdAtIso,lang))}</strong></div>
     </section>
     <section class="items">${itemRows}</section>
-    ${input.directFoodOrder ? "" : `<section class="footer">
+    <section class="footer">
       <div>${L("เลขที่ใบครัว:","Kitchen ticket:","ເລກໃບຄົວ:")} ${escapeHtml(input.ticketId)}</div>
       <div>${L("โซนครัว:","Kitchen zone:","ໂຊນຄົວ:")} ${escapeHtml(input.zoneCode)}</div>
       <div>${L("เหตุการณ์:","Event:","ເຫດການ:")} ${escapeHtml(eventLabel(input.eventType,L))}</div>
-    </section>`}
+    </section>
   </main>
 </body>
 </html>`;
