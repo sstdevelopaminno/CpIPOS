@@ -118,6 +118,103 @@ $create$;
 revoke all on function public.create_pos118_food_order_tx(uuid,jsonb) from public,anon,authenticated,service_role;
 grant execute on function public.create_pos118_food_order_tx(uuid,jsonb) to service_role;
 
+-- Restricted replacement for both cashier modes. The existing web takeaway
+-- delete/insert is non-atomic and the legacy dine-in RPC reconciles only Native
+-- stock, so retain cancelled lines and reconcile the recipe ledger here.
+create function public.replace_pos118_food_order_tx(p_session_id uuid,p_args jsonb)
+returns table(order_id uuid,order_no text,order_status text,created_at timestamptz,total_amount numeric)
+language plpgsql security definer set search_path to 'pg_catalog','public','app','extensions' as $replace$
+declare
+  s public.pos_sessions%rowtype; o public.orders%rowtype; tbl public.table_bill_sessions%rowtype;
+  oid uuid:=(p_args->>'order_id')::uuid; tid uuid:=(p_args->>'table_id')::uuid;
+  kind text:=p_args->>'order_type'; items jsonb:=p_args->'items';
+  line jsonb; product public.products%rowtype; qty numeric; price numeric;
+  v_subtotal numeric:=round((p_args->>'app_total_amount')::numeric,2);
+  v_discount numeric:=round(coalesce((p_args->>'discount_amount')::numeric,0),2);
+  v_tax numeric:=round(coalesce((p_args->>'tax_total')::numeric,0),2);
+  v_total numeric:=round((p_args->>'grand_total')::numeric,2); stored_subtotal numeric;
+  stock record; allow_negative boolean;
+begin
+  select * into s from public.pos_sessions ps where ps.id=p_session_id
+    and ps.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+    and ps.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid
+    and ps.device_id='03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid and ps.device_code='POS-118'
+    and ps.status='active' and ps.expires_at>now() for share;
+  if not found or s.shift_id is null or s.shift_id is distinct from (p_args->>'shift_id')::uuid
+    or s.user_id is distinct from (p_args->>'actor_user_id')::uuid then raise exception 'POS118_SESSION_SCOPE_INVALID' using errcode='42501'; end if;
+  perform 1 from public.shifts sh where sh.id=s.shift_id and sh.tenant_id=s.tenant_id and sh.branch_id=s.branch_id
+    and sh.device_code='POS-118' and sh.status='open' for share;
+  if not found then raise exception 'POS118_SHIFT_NOT_OPEN'; end if;
+  perform 1 from public.pos118_custom_food_policy p where p.tenant_id=s.tenant_id and p.branch_id=s.branch_id and p.device_id=s.device_id and p.enabled for share;
+  if not found then raise exception 'POS118_POLICY_DISABLED'; end if;
+  if not coalesce((kind='dine_in' and tid is not null) or (kind='takeaway' and tid is null),false)
+    or jsonb_typeof(items) is distinct from 'array' or jsonb_array_length(items) not between 1 and 200
+    or v_subtotal is null or v_total is null or v_discount<0 or v_tax<0 or v_total<0
+    or coalesce((p_args->>'gp_amount')::numeric,0)<>0
+  then raise exception 'POS118_REPLACE_INVALID'; end if;
+  if kind='dine_in' then
+    select * into tbl from public.table_bill_sessions bs where bs.tenant_id=s.tenant_id and bs.branch_id=s.branch_id
+      and bs.table_id=tid and bs.status in ('open','ordering') and bs.closed_at is null
+      order by bs.opened_at desc limit 1 for update;
+    if not found or tbl.order_id is distinct from oid then raise exception 'TABLE_BILL_ORDER_CONFLICT'; end if;
+  end if;
+  select * into o from public.orders ord where ord.id=oid and ord.tenant_id=s.tenant_id and ord.branch_id=s.branch_id for update;
+  if not found or o.status::text<>'queued' or o.shift_id is distinct from s.shift_id or o.order_type::text is distinct from kind
+    or o.table_id is distinct from tid or not coalesce((kind='dine_in' and o.channel='storefront') or (kind='takeaway' and o.channel='walk_home'),false)
+    or not exists(select 1 from public.pos118_food_order_origin x where x.order_id=oid and x.tenant_id=s.tenant_id and x.branch_id=s.branch_id and x.shift_id=s.shift_id)
+    or exists(select 1 from public.kitchen_tickets k where k.order_id=oid and k.tenant_id=s.tenant_id and k.branch_id=s.branch_id)
+  then raise exception 'POS118_ORDER_ORIGIN_CONFLICT'; end if;
+  if exists(select 1 from public.order_items oi where oi.order_id=oid and oi.tenant_id=s.tenant_id and oi.branch_id=s.branch_id and oi.quantity>0 and oi.metadata ? 'native_selection')
+  then raise exception 'POS118_NATIVE_SELECTION_UNSUPPORTED'; end if;
+  update public.order_items oi set quantity=0,line_total=0,
+    metadata=coalesce(oi.metadata,'{}'::jsonb)||jsonb_build_object('bill_line_state','cancelled','cancelled_quantity',oi.quantity,'pos_edit_cancelled_at',now())
+    where oi.order_id=oid and oi.tenant_id=s.tenant_id and oi.branch_id=s.branch_id and oi.quantity>0;
+  for line in select value from jsonb_array_elements(items) loop
+    qty:=(line->>'quantity')::numeric; price:=(line->>'unit_price')::numeric;
+    if qty is null or qty<=0 or qty>999 or round(qty,3)<>qty or price is null or price<0 or round(price,2)<>price
+      or line ? 'native_selection' or line ? 'rw_price_mode' then raise exception 'POS118_LINE_INVALID'; end if;
+    select * into product from public.products p where p.id=(line->>'product_id')::uuid and p.tenant_id=s.tenant_id and p.branch_id=s.branch_id and p.is_active;
+    if not found then raise exception 'PRODUCT_NOT_FOUND'; end if;
+    insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,notes,name,metadata)
+      values(gen_random_uuid(),s.tenant_id,s.branch_id,oid,product.id,qty,price,round(qty*price,2),line->>'notes',product.name,'{"source":"pos118_food_edit"}');
+  end loop;
+  select round(coalesce(sum(oi.line_total),0),2) into stored_subtotal from public.order_items oi
+    where oi.order_id=oid and oi.tenant_id=s.tenant_id and oi.branch_id=s.branch_id and oi.quantity>0;
+  if stored_subtotal<>v_subtotal then raise exception 'POS118_TOTAL_MISMATCH'; end if;
+  select coalesce(b.allow_negative_stock,false) into allow_negative from public.branch_inventory_settings b where b.tenant_id=s.tenant_id and b.branch_id=s.branch_id limit 1;
+  for stock in with desired as (
+      select * from app.current_order_ingredient_requirements(s.tenant_id,s.branch_id,oid,kind::public.order_type)
+    ), already as (
+      select sm.ingredient_id,(-sum(sm.quantity_delta))::bigint qty from public.stock_movements sm
+      where sm.tenant_id=s.tenant_id and sm.branch_id=s.branch_id and sm.ref_table='orders' and sm.ref_id=oid
+        and sm.movement_type in ('sale_deduction','sale_void_restore') group by sm.ingredient_id
+    )
+    select coalesce(d.ingredient_id,a.ingredient_id) ingredient_id,coalesce(d.required_qty_grams,0)-coalesce(a.qty,0) delta
+    from desired d full join already a on a.ingredient_id=d.ingredient_id
+    where coalesce(d.required_qty_grams,0)<>coalesce(a.qty,0) order by coalesce(d.ingredient_id,a.ingredient_id)
+  loop
+    update public.ingredients i set quantity_on_hand=round(i.quantity_on_hand-stock.delta,0)
+      where i.id=stock.ingredient_id and i.tenant_id=s.tenant_id and i.branch_id=s.branch_id
+      and (stock.delta<=0 or coalesce(allow_negative,false) or i.quantity_on_hand>=stock.delta);
+    if not found then raise exception 'POS118_STOCK_UNAVAILABLE:%',stock.ingredient_id; end if;
+    insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,reason,ref_table,ref_id,created_by,request_id)
+      values(s.tenant_id,s.branch_id,stock.ingredient_id,case when stock.delta>0 then 'sale_deduction'::public.stock_movement_type else 'sale_void_restore'::public.stock_movement_type end,
+      -stock.delta,'POS118 food edit stock reconciliation','orders',oid,s.user_id,null);
+  end loop;
+  update public.orders ord set subtotal=v_subtotal,discount_amount=v_discount,gp_amount=0,tax_total=v_tax,grand_total=v_total,total_amount=v_total,
+    metadata=coalesce(ord.metadata,'{}'::jsonb)||jsonb_build_object('tax_lines',coalesce(p_args->'tax_lines','[]'::jsonb),
+      'member_name',p_args->'member_name','member_phone',p_args->'member_phone','member_code',p_args->'member_code',
+      'member_points',p_args->'member_points','member_stamps',p_args->'member_stamps','updated_from','pos118_food_edit'),updated_at=now()
+    where ord.id=oid and ord.tenant_id=s.tenant_id and ord.branch_id=s.branch_id returning * into o;
+  if kind='dine_in' then
+    update public.table_bill_sessions bs set status='ordering',metadata=coalesce(bs.metadata,'{}'::jsonb)||jsonb_build_object('last_order_id',oid,'last_order_no',o.order_no),updated_at=now() where bs.id=tbl.id;
+  end if;
+  return query select o.id,o.order_no,o.status::text,o.created_at,o.total_amount;
+end;
+$replace$;
+revoke all on function public.replace_pos118_food_order_tx(uuid,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.replace_pos118_food_order_tx(uuid,jsonb) to service_role;
+
 -- Store manager-controlled option prices outside the broadly writable ingredients table.
 create table public.pos118_custom_ingredient_prices (
   tenant_id uuid not null,

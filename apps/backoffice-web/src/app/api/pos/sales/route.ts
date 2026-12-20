@@ -632,12 +632,32 @@ async function resolveOrderPricing(args: {
 async function updateQueuedPosOrder(args: {
   auth: Awaited<ReturnType<typeof getPosApiAuthContext>>;
   body: PosCreateOrderPayload;
+  pos118SessionId?: string;
 }) {
   const { auth, body } = args;
   const supabase = getSupabaseServiceClient();
   const targetOrderId = body.order_id?.trim();
   if (!targetOrderId) {
     return { ok: false as const, code: "invalid_order_id", status: 422, message: "order_id is required for update." };
+  }
+
+  if(args.pos118SessionId){
+    // Server-normalized price and total only. SQL validates session, immutable
+    // origin, table/shift and reconciles stock and financial totals atomically.
+    const {data,error}=await supabase.rpc("replace_pos118_food_order_tx",{
+      p_session_id:args.pos118SessionId,p_args:{
+        order_id:targetOrderId,actor_user_id:auth.userId,shift_id:body.shift_id,
+        order_type:body.order_type,table_id:body.table_id??null,items:body.items,
+        app_total_amount:body.app_total_amount,discount_amount:body.discount_amount??0,
+        gp_amount:body.gp_amount??0,tax_total:body.tax_total??0,grand_total:body.grand_total,
+        tax_lines:body.tax_lines??[],member_name:body.member_name??null,member_phone:body.member_phone??null,
+        member_code:body.member_code??null,member_points:body.member_points??null,member_stamps:body.member_stamps??null
+      }
+    });
+    const row=(Array.isArray(data)?data[0]:data) as {order_id:string;order_no:string;order_status:string;created_at:string;total_amount:number}|null;
+    if(error||!row)return {ok:false as const,code:"pos118_atomic_order_update_failed",status:409,message:"แก้ไขรายการอาหารไม่สำเร็จ ระบบยังเก็บบิลเดิมไว้ กรุณาตรวจสอบราคา สต๊อก และกะของเครื่อง"};
+    return {ok:true as const,data:{id:row.order_id,order_no:row.order_no,status:row.order_status,
+      total_amount:row.total_amount,created_at:row.created_at,duplicate_request:false,updated_existing:true}};
   }
 
   // Committed wholesale bills can be paid/cancelled but never replaced by
@@ -1282,8 +1302,6 @@ export async function POST(req: Request) {
         return fail("pos118_order_origin_conflict","บิลนี้ต้องจัดการจากเครื่อง POS-118 ในกะเดิม",409);
       if(pos118CustomPricingEnabled && !origin.data)
         return fail("pos118_legacy_order","กรุณาปิดบิลเดิมก่อนใช้รายการอาหารรูปแบบใหม่",409);
-      if(origin.data && body.order_type!=="dine_in")
-        return fail("pos118_atomic_takeaway_update_required","ไม่สามารถแก้บิลกลับบ้านที่บันทึกแล้ว กรุณาชำระเงินรายการเดิมหรือยกเลิกบิลก่อนสร้างใหม่",409);
     }
 
     let effectiveShiftId = String(body.shift_id ?? "").trim();
@@ -1314,7 +1332,7 @@ export async function POST(req: Request) {
       if (latestOpenShiftError) {
         return fail("shift_query_failed", latestOpenShiftError.message, 500);
       }
-      if (hasWholesaleSelection || pos118CustomPricingEnabled || !latestOpenShift?.id) {
+      if (hasWholesaleSelection || !latestOpenShift?.id || pos118CustomPricingEnabled) {
         return fail("shift_not_open", "Open shift is required before creating POS sale.", 409);
       }
       effectiveShiftId = latestOpenShift.id;
@@ -1365,9 +1383,9 @@ export async function POST(req: Request) {
     };
 
     if (normalizedBody.order_id) {
-      const updated = await updateQueuedPosOrder({ auth, body: normalizedBody });
+      const updated = await updateQueuedPosOrder({ auth, body: normalizedBody, pos118SessionId:pos118CustomPricingEnabled?scope.session.id:undefined });
       if (!updated.ok) {
-        if (normalizedBody.native_mobile !== true && normalizedBody.order_type !== "dine_in" && (updated.code === "order_not_updatable" || updated.code === "order_not_found")) {
+        if (!pos118CustomPricingEnabled && normalizedBody.native_mobile !== true && normalizedBody.order_type !== "dine_in" && (updated.code === "order_not_updatable" || updated.code === "order_not_found")) {
           normalizedBody.order_id = undefined;
         } else {
           const response = fail(updated.code, updated.message, updated.status);

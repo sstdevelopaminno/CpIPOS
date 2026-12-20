@@ -60,6 +60,8 @@ jobs:
             files=(supabase/migrations/*_pos118_custom_food_dormant.sql)
             test "${#files[@]}" = 1
             cmp docs/ops/pos118-custom-food-schema-review.sql "${files[0]}"
+            version="$(basename "${files[0]}" | cut -d_ -f1)"
+            [[ "$version" > "20261220050109" ]]
             echo "VERIFIED_GENERATED_MIGRATION=${files[0]}"
             exit 0
           fi
@@ -76,7 +78,7 @@ jobs:
           [[ "$file" =~ ^supabase/migrations/([0-9]{14})_pos118_custom_food_dormant\.sql$ ]]
           version="${BASH_REMATCH[1]}"
           latest="$(git ls-files supabase/migrations/ | sed -nE 's@^supabase/migrations/([0-9]{12,17})_.*\.sql$@\1@p' | LC_ALL=C sort | tail -1)"
-          [[ -n "$latest" && "$version" > "$latest" && "$version" > "20261217051519" ]]
+          [[ -n "$latest" && "$version" > "$latest" && "$version" > "20261220050109" ]]
           cp docs/ops/pos118-custom-food-schema-review.sql "$file"
           cmp docs/ops/pos118-custom-food-schema-review.sql "$file"
           echo "VERIFIED_GENERATED_MIGRATION=$file"

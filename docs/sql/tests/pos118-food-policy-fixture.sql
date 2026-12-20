@@ -155,3 +155,23 @@ CREATE OR REPLACE FUNCTION app.create_pos_order_tx(p_tenant_id uuid, p_branch_id
   return query select o.id,o.order_no,o.status,o.created_at,false from public.orders o where o.id=oid;
  end;
 $stub$;
+
+-- Synthetic ledger/table contract for exercising the new real replacement RPC.
+alter table public.orders add column subtotal numeric default 0,add column discount_amount numeric default 0,
+ add column gp_amount numeric default 0,add column tax_total numeric default 0,add column grand_total numeric default 0,
+ add column total_amount numeric default 0,add column metadata jsonb default '{}',add column updated_at timestamptz default now();
+alter table public.ingredients add column quantity_on_hand numeric default 100;
+alter table public.recipes add column quantity_per_item numeric default 1,add column applies_when_takeaway_only boolean default false;
+create table public.table_bill_sessions(id uuid primary key,tenant_id uuid,branch_id uuid,table_id uuid,order_id uuid,status text,
+ closed_at timestamptz,opened_at timestamptz default now(),updated_at timestamptz default now(),metadata jsonb default '{}');
+create table public.branch_inventory_settings(tenant_id uuid,branch_id uuid,allow_negative_stock boolean);
+create type public.stock_movement_type as enum ('sale_deduction','sale_void_restore');
+create table public.stock_movements(tenant_id uuid,branch_id uuid,ingredient_id uuid,movement_type public.stock_movement_type,
+ quantity_delta numeric,reason text,ref_table text,ref_id uuid,created_by uuid,request_id text);
+create function app.current_order_ingredient_requirements(p_tenant_id uuid,p_branch_id uuid,p_order_id uuid,p_order_type public.order_type)
+ returns table(ingredient_id uuid,required_qty_grams bigint) language sql stable as $$
+ select r.ingredient_id,sum(round(oi.quantity*r.quantity_per_item,0))::bigint
+ from public.order_items oi join public.recipes r on r.product_id=oi.product_id and r.tenant_id=oi.tenant_id and r.branch_id=oi.branch_id
+ where oi.tenant_id=p_tenant_id and oi.branch_id=p_branch_id and oi.order_id=p_order_id and oi.quantity>0
+   and (not r.applies_when_takeaway_only or p_order_type='takeaway') group by r.ingredient_id
+$$;

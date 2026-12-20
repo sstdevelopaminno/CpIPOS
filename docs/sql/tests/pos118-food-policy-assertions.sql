@@ -203,3 +203,62 @@ do $$ begin
  exception when insufficient_privilege then null; end;
 end; $$;
 reset role;
+
+-- Real scoped edit RPC against the disposable ledger. Same noodle selection
+-- with two base prices must remain two lines, not merge into higher price.
+do $$
+declare
+ t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ d uuid:='03af6b52-18e3-4a55-a480-8d10ba51d354'; o uuid; p uuid; i uuid; sid uuid; sh uuid; actor uuid; tid uuid;
+ args jsonb; mode text; previous_count bigint;
+begin
+ update public.pos118_custom_food_policy set enabled=true where tenant_id=t and branch_id=b and device_id=d;
+ foreach mode in array array['dine_in','takeaway'] loop
+   o:=app.test_food_order(t,b,'POS-118',case when mode='dine_in' then 'storefront' else 'walk_home' end,mode,true);
+   select x.session_id,x.shift_id into sid,sh from public.pos118_food_order_origin x where x.order_id=o;
+   select ps.user_id into actor from public.pos_sessions ps where ps.id=sid;
+   select ord.table_id into tid from public.orders ord where ord.id=o;
+   if mode='dine_in' then insert into public.table_bill_sessions(id,tenant_id,branch_id,table_id,order_id,status)
+     values(gen_random_uuid(),t,b,tid,o,'ordering'); end if;
+   select product_id into p from public.order_items oi where oi.order_id=o limit 1;
+   i:=gen_random_uuid();
+   insert into public.ingredients(id,tenant_id,branch_id,name,quantity_on_hand) values(i,t,b,'เส้นเล็ก',99);
+   insert into public.recipes(tenant_id,branch_id,product_id,ingredient_id,quantity_per_item) values(t,b,p,i,1);
+   insert into public.pos118_custom_ingredient_prices values(t,b,i,500);
+   insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,ref_table,ref_id)
+     values(t,b,i,'sale_deduction',-1,'orders',o);
+   args:=jsonb_build_object('order_id',o,'actor_user_id',actor,'shift_id',sh,'order_type',mode,'table_id',tid,
+     'app_total_amount',120,'discount_amount',0,'tax_total',0,'grand_total',120,'items',jsonb_build_array(
+       jsonb_build_object('product_id',p,'quantity',1,'unit_price',55,'notes','เส้นเล็ก x2'),
+       jsonb_build_object('product_id',p,'quantity',1,'unit_price',65,'notes','เส้นเล็ก x2')));
+   perform * from public.replace_pos118_food_order_tx(sid,args);
+   if (select count(*) from public.order_items where order_id=o and quantity>0)<>2
+      or (select sum(line_total) from public.order_items where order_id=o)<>120
+      or (select total_amount from public.orders where id=o)<>120
+      or (select quantity_on_hand from public.ingredients where id=i)<>98
+      or exists(select 1 from public.kitchen_tickets where order_id=o)
+   then raise exception 'POS118_ATOMIC_EDIT_MISMATCH %',mode; end if;
+   -- Failed quote must restore old rows, order and stock automatically.
+   select count(*) into previous_count from public.order_items where order_id=o;
+   begin
+     perform * from public.replace_pos118_food_order_tx(sid,jsonb_set(args,'{items,1,unit_price}','64'));
+     raise exception 'forged quote accepted';
+   exception when others then if sqlerrm not like 'UNTRUSTED_POS118_INGREDIENT_PRICE:%' then raise; end if; end;
+   if (select count(*) from public.order_items where order_id=o)<>previous_count
+      or (select total_amount from public.orders where id=o)<>120
+      or (select quantity_on_hand from public.ingredients where id=i)<>98 then raise exception 'POS118_EDIT_ROLLBACK_DRIFT'; end if;
+   -- Repeated update must not charge stock twice; reducing one line restores stock.
+   perform * from public.replace_pos118_food_order_tx(sid,args);
+   if (select quantity_on_hand from public.ingredients where id=i)<>98 then raise exception 'POS118_EDIT_REPLAY_STOCK_DRIFT'; end if;
+   args:=jsonb_set(jsonb_set(jsonb_set(args,'{items}',jsonb_build_array(args->'items'->0)),'{app_total_amount}','55'),'{grand_total}','55');
+   perform * from public.replace_pos118_food_order_tx(sid,args);
+   if (select quantity_on_hand from public.ingredients where id=i)<>99 or (select total_amount from public.orders where id=o)<>55 then
+     raise exception 'POS118_STOCK_RESTORE_MISMATCH'; end if;
+ end loop;
+ if has_function_privilege('authenticated','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+   or has_function_privilege('anon','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+   or not has_function_privilege('service_role','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+ then raise exception 'POS118_REPLACE_PRIVILEGE_LEAK'; end if;
+ raise notice 'POS118 dine-in/takeaway atomic replacement, price variants, rollback and stock ledger PASS';
+end;
+$$;

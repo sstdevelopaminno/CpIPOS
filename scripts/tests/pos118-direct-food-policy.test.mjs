@@ -88,3 +88,15 @@ test("order proof requires server-authorized session and prevents legacy fallbac
  assert.match(print,/order\.shift_id!==args\.session\.shift_id/);
  assert.match(print,/from\("pos118_food_order_origin"\)/);
 });
+
+test("committed pilot food orders use scoped atomic edit for both modes",()=>{
+ const sql=readFileSync("docs/ops/pos118-custom-food-schema-review.sql","utf8");
+ const route=readFileSync("apps/backoffice-web/src/app/api/pos/sales/route.ts","utf8");
+ assert.match(sql,/create function public\.replace_pos118_food_order_tx/);
+ assert.match(sql,/grant execute on function public\.replace_pos118_food_order_tx\(uuid,jsonb\) to service_role/);
+ assert.match(sql,/app\.current_order_ingredient_requirements\(s\.tenant_id,s\.branch_id,oid,kind::public\.order_type\)/);
+ assert.match(sql,/POS118_TOTAL_MISMATCH/);
+ assert.match(sql,/POS118_STOCK_UNAVAILABLE/);
+ assert.match(route,/supabase\.rpc\("replace_pos118_food_order_tx"/);
+ assert.match(route,/!pos118CustomPricingEnabled && normalizedBody\.native_mobile/);
+});
