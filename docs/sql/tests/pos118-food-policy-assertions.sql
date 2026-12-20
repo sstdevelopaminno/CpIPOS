@@ -48,7 +48,7 @@ begin
  if not exists(select 1 from public.kitchen_tickets where order_id=other_order) then raise exception 'other tenant affected'; end if;
  qr_order:=app.test_food_order(t,b,'POS-118','table_qr','dine_in');
  if not exists(select 1 from public.kitchen_tickets where order_id=qr_order) then raise exception 'QR path changed'; end if;
- mode_order:=app.test_food_order(t,b,'POS-118','storefront','delivery');
+ mode_order:=app.test_food_order(t,b,'POS-118','storefront','delivery_manual');
  if not exists(select 1 from public.kitchen_tickets where order_id=mode_order) then raise exception 'other mode affected'; end if;
  -- Pricing table is not exposed to ordinary browser sessions.
  if has_table_privilege('authenticated','public.pos118_custom_ingredient_prices','UPDATE') or
@@ -89,3 +89,89 @@ reset role;
 DO $$ BEGIN
  IF (select price_satang from public.pos118_custom_ingredient_prices where ingredient_id='60000000-0000-4000-8000-000000000001')<>700 THEN raise exception 'service role edit failed'; END IF;
 END; $$;
+
+-- Exercise the real guarded production catalog trigger (not just quote arithmetic)
+-- across initial insert, replacement, notes-only mutation, rejection and cancellation.
+DO $$
+declare
+ t uuid:='81c69db0-930a-4312-9319-80fcf61b4449';
+ b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ d uuid:='03af6b52-18e3-4a55-a480-8d10ba51d354';
+ o uuid; p uuid; line uuid:=gen_random_uuid(); special_line uuid:=gen_random_uuid();
+ i uuid:=gen_random_uuid(); j uuid:=gen_random_uuid(); missing uuid:=gen_random_uuid();
+ qr uuid; other uuid; legacy uuid; bad uuid:=gen_random_uuid();
+begin
+ update public.pos118_custom_food_policy set enabled=true where tenant_id=t and branch_id=b and device_id=d;
+ o:=app.test_food_order(t,b,'POS-118','storefront','dine_in');
+ select product_id into p from public.order_items where order_id=o limit 1;
+ insert into public.ingredients(id,tenant_id,branch_id,name) values(i,t,b,'เส้นเล็ก'),(j,t,b,'เส้นใหญ่'),(missing,t,b,'บะหมี่');
+ insert into public.recipes values(t,b,p,i),(t,b,p,j),(t,b,p,missing);
+ insert into public.pos118_custom_ingredient_prices values(t,b,i,500),(t,b,j,700);
+ insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,quantity,notes,metadata,name,unit_price)
+ values(line,t,b,o,p,2,'เส้นเล็ก x2','{}','fixture',55);
+ if (select line_total from public.order_items where id=line)<>110 then raise exception 'regular surcharge total mismatch'; end if;
+ insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,quantity,notes,metadata,name,unit_price)
+ values(special_line,t,b,o,p,1,'เส้นเล็ก, เส้นใหญ่','{}','fixture',67);
+ if (select line_total from public.order_items where id=special_line)<>67 then raise exception 'special surcharge total mismatch'; end if;
+ update public.order_items set notes='เส้นใหญ่ x2',unit_price=57 where id=line;
+ if (select line_total from public.order_items where id=line)<>114 then raise exception 'replacement surcharge total mismatch'; end if;
+ -- Free text is independent from options (including comma).
+ update public.order_items set notes=E'เส้นใหญ่ x2\n[[CPIPOS_ITEM_DETAIL]]:detail,%20text' where id=line;
+ begin
+   update public.order_items set notes='เส้นใหญ่ x3' where id=line;
+   raise exception 'notes-only stale price accepted';
+ exception when others then if sqlerrm not like 'UNTRUSTED_POS118_INGREDIENT_PRICE:%' then raise; end if; end;
+ begin
+   update public.order_items set metadata='{"native_selection":{"price_kind":"regular"}}' where id=line;
+   raise exception 'native marker bypass accepted';
+ exception when others then if sqlerrm not like 'UNTRUSTED_POS118_INGREDIENT_PRICE:%' and sqlerrm<>'POS118_SELECTION_INVALID' then raise; end if; end;
+ begin
+   insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,quantity,notes,metadata,name,unit_price)
+   values(bad,t,b,o,p,1,'บะหมี่ x2','{}','fixture',50);
+   raise exception 'missing rate accepted';
+ exception when others then if sqlerrm<>'POS118_INGREDIENT_RATE_MISSING' then raise; end if; end;
+ begin
+   insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,quantity,notes,metadata,name,unit_price)
+   values(bad,t,b,o,p,1,'เส้นเล็ก x2','{}','fixture',50);
+   raise exception 'forged base price accepted';
+ exception when others then if sqlerrm not like 'UNTRUSTED_POS118_INGREDIENT_PRICE:%' then raise; end if; end;
+ begin
+   insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,quantity,notes,metadata,name,unit_price)
+   values(bad,t,b,o,p,1,'เส้นเล็ก, เส้นเล็ก','{}','fixture',55);
+   raise exception 'duplicate option accepted';
+ exception when others then if sqlerrm<>'POS118_SELECTION_INVALID' then raise; end if; end;
+ -- Cancellation preserves the prior price but zeroes the line.
+ update public.order_items set quantity=0,metadata='{"bill_line_state":"cancelled"}' where id=line;
+ if (select line_total from public.order_items where id=line)<>0 then raise exception 'cancellation total mismatch'; end if;
+ qr:=app.test_food_order(t,b,'POS-118','table_qr','dine_in');
+ other:=app.test_food_order(t,b,'POS-119','storefront','dine_in');
+ for o in select unnest(array[qr,other]) loop
+   select product_id into p from public.order_items where order_id=o limit 1;
+   insert into public.recipes values(t,b,p,i);
+   begin
+     insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,quantity,notes,metadata,name,unit_price)
+     values(bad,t,b,o,p,1,'เส้นเล็ก x2','{}','fixture',55);
+     raise exception 'nonpilot legacy price boundary bypass accepted';
+   exception when others then if sqlerrm not like 'UNTRUSTED_UNIT_PRICE:%' then raise; end if; end;
+ end loop;
+ update public.pos118_custom_food_policy set enabled=false where tenant_id=t and branch_id=b and device_id=d;
+ legacy:=app.test_food_order(t,b,'POS-118','storefront','dine_in');
+ select product_id into p from public.order_items where order_id=legacy limit 1;
+ insert into public.recipes values(t,b,p,i);
+ begin
+   insert into public.order_items(id,tenant_id,branch_id,order_id,product_id,quantity,notes,metadata,name,unit_price)
+   values(bad,t,b,legacy,p,1,'เส้นเล็ก x2','{}','fixture',55);
+   raise exception 'dormant surcharge accepted';
+ exception when others then if sqlerrm not like 'UNTRUSTED_UNIT_PRICE:%' then raise; end if; end;
+ if has_function_privilege('anon','app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)','EXECUTE') then raise exception 'anon helper privilege'; end if;
+ raise notice 'POS118 authoritative catalog price + notes update + cancellation + nonpilot isolation PASS';
+end;
+$$;
+set role authenticated;
+do $$ begin
+ begin
+   perform app.pos118_catalog_surcharge_for_order('81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',gen_random_uuid(),gen_random_uuid(),null);
+   raise exception 'unauthorized branch helper call accepted';
+ exception when insufficient_privilege then null; end;
+end; $$;
+reset role;
