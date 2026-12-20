@@ -73,7 +73,7 @@ internal object Qa51LocalTestPolicy {
     fun allowsQa57Drawer(s: LiveReceiptScope): Boolean {
         val event = s.drawerEventId?.let { runCatching { java.util.UUID.fromString(it).toString() == it.lowercase() }.getOrDefault(false) } == true
         val cashPayment = s.source == "cash_drawer_controller" && s.drawerTrigger == "cash_payment" && s.orderPresent
-        val manual = s.source == "cash_drawer" && s.drawerTrigger == "manual"
+        val manual = s.source == "cash_drawer_controller" && s.drawerTrigger == "manual"
         return exactProfile(s) && s.drawerEnabled && s.drawer && s.exactDrawerCommand &&
             !s.htmlPresent && !s.testPrint && event && (cashPayment || manual) &&
             s.drawerPin == 0 && s.drawerOnMs == 50 && s.drawerOffMs == 250
