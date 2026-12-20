@@ -49,7 +49,21 @@ docker exec "$container" createdb -U postgres -T template0 cpi_metadata_fixture_
 docker exec -i "$container" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d cpi_metadata_fixture_restore -c 'REVOKE CREATE,TEMP ON DATABASE cpi_metadata_fixture_restore FROM PUBLIC' >/dev/null
 docker exec -i "$container" pg_restore -U postgres --exit-on-error -d cpi_metadata_fixture_restore < "$work/fixture.dump" > "$work/restore.log" 2>&1 || { echo METADATA_BENCHMARK_RESTORE_FAILED; exit 1; }
 docker exec -i -e PGPASSWORD=synthetic-probe-only "$container" psql -h 127.0.0.1 -XAtq -v ON_ERROR_STOP=1 -U cpi_metadata_probe -d cpi_metadata_fixture_restore < scripts/qa/pos118-metadata-only-probe.sql > "$work/restored.json" 2> "$work/restore-probe.err" || { echo METADATA_BENCHMARK_PROBE_FAILED; grep -E '^(psql:|ERROR:|FATAL:|LINE |HINT:|CONTEXT:)' "$work/restore-probe.err" | head -12 || true; exit 1; }
-if ! cmp -s "$work/base.json" "$work/restored.json"; then echo METADATA_BENCHMARK_PROJECTION_MISMATCH; exit 1; fi
+if ! cmp -s "$work/base.json" "$work/restored.json"; then
+  echo METADATA_BENCHMARK_PROJECTION_MISMATCH
+  # Synthetic fixture only: report differing object/field identities, never values.
+  python3 - "$work/base.json" "$work/restored.json" <<'PY'
+import json,sys
+from pathlib import Path
+a,b=({(k,i):d for k,i,d in json.loads(Path(p).read_text())['objects']} for p in sys.argv[1:])
+for key in sorted(set(a)|set(b)):
+    if key not in a or key not in b:
+        print('SYNTHETIC_COVERAGE_DIFF', *key)
+    elif a[key]!=b[key]:
+        print('SYNTHETIC_FIELD_DIFF', *key, ','.join(k for k in sorted(set(a[key])|set(b[key])) if a[key].get(k)!=b[key].get(k)))
+PY
+  exit 1
+fi
 test "$(docker exec "$container" psql -XAtq -U postgres -d cpi_metadata_fixture_restore -c 'SELECT (SELECT count(*) FROM public.synthetic_orders)+(SELECT count(*) FROM app.synthetic_internal)')" = 0
 echo METADATA_SYNTHETIC_SCHEMA_DUMP_RESTORE_PROJECTION_PASS
 snapshot "$work/repeat.json"
