@@ -4,6 +4,8 @@ import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
+import { SUPHALAK_WHOLESALE_EVENT, SUPHALAK_WHOLESALE_OPEN_EVENT, SUPHALAK_WHOLESALE_NOTE } from "@/lib/retail-wholesale/suphalak-wholesale";
+import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { RW_WINDOWS_SCAN_EVENT } from "@/lib/retail-wholesale/windows-scan-bridge";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT, buildCoreDisplaySaleState } from "@/lib/customer-display-v2";
 import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration, getCoreWindowsReceiptProfile, primeCoreSaleReceiptLogo } from "@/lib/printing/windows-local-printer-test";
@@ -138,6 +140,8 @@ type ProductRow = {
   is_out_of_stock?: boolean;
   is_recommended?: boolean;
   special_price?: number | null;
+  wholesale_unit_price?: number;
+  wholesale_minimum?: number;
 };
 
 type DeliveryChannelConfigRow = {
@@ -263,6 +267,7 @@ type CartItem = {
   quantity: number;
   price: number;
   notes?: string | null;
+  rw_price_mode?: "wholesale";
 };
 
 type ReceiptItemDetails = {
@@ -329,7 +334,7 @@ type PendingSubmit = {
     tax_total?: number;
     grand_total?: number;
     tax_lines?: Array<{ id: string; label: string; rate_pct: number; mode: string; amount: number }>;
-    items: Array<{ product_id: string; quantity: number; unit_price?: number; notes?: string | null }>;
+    items: Array<{ product_id: string; quantity: number; unit_price?: number; notes?: string | null; rw_price_mode?: "wholesale" }>;
   };
 };
 
@@ -1451,8 +1456,8 @@ const RECEIPT_BRIDGE_REQUEST_TIMEOUT_MS = 4500;
 const DINE_IN_KITCHEN_AUTO_SEND_DELAY_MS = 1200;
 const ACTIVE_TABLE_BILL_SYNC_INTERVAL_MS = 2000;
 
-function newIdempotencyKey() {
-  return `pos-sale-${crypto.randomUUID()}`;
+function newIdempotencyKey(wholesale = false) {
+  return `pos-sale-${wholesale ? "rw-" : ""}${crypto.randomUUID()}`;
 }
 
 function formatMoney(value: number): string {
@@ -5884,6 +5889,51 @@ export function PosSalesModule({
     return () => { window.removeEventListener(RW_WINDOWS_SCAN_EVENT,receive); rwScanAddRef.current=null; };
   },[retailWholesale]);
 
+  const wholesaleScanAddRef = useRef<((product: ProductRow, quantity: number) => boolean) | null>(null);
+  useLayoutEffect(() => {
+    wholesaleScanAddRef.current = null;
+    if (!retailWholesale || !isSuphalakCounterScope(posScope.tenantId, posScope.branchId) ||
+        enabledFeatures?.suphalak_wholesale_checkout !== true || opticalRetailActive ||
+        startupRetailKind !== "general_sale" || quickMode !== "home" || orderType !== "takeaway") return;
+    cartRef.current = cart;
+    wholesaleScanAddRef.current = (product, quantity) => {
+      if (isBusy || !isOnline || checkoutRequestLockRef.current || activeOrder || shift?.status !== "open" ||
+          reviewOrder || cashReviewOrder || transferReviewOrder || receiptSession ||
+          product.is_active === false || product.is_out_of_stock === true ||
+          !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 9999 ||
+          typeof product.wholesale_unit_price !== "number" || !Number.isFinite(product.wholesale_unit_price) ||
+          product.wholesale_unit_price <= 0 || product.wholesale_unit_price > product.price ||
+          !Number.isSafeInteger(product.wholesale_minimum) || quantity < Number(product.wholesale_minimum)) return false;
+      const stock = product.stock_on_hand_units;
+      const existingQty = cartRef.current.filter(row => row.product_id === product.id).reduce((sum,row) => sum + row.quantity,0);
+      if (!allowNegativeStock && stock != null && existingQty + quantity > stock) {
+        showOutOfStockNotice(product.name);
+        return false;
+      }
+      const lineId = product.id + ":rw-wholesale";
+      const oldLine = cartRef.current.find(row => row.cart_line_id === lineId);
+      if (oldLine && (oldLine.price !== product.wholesale_unit_price || oldLine.quantity + quantity > 9999)) return false;
+      const unitPrice = product.wholesale_unit_price;
+      setCart(current => oldLine
+        ? current.map(row => row.cart_line_id === lineId ? {...row,quantity:row.quantity+quantity} : row)
+        : [...current,{cart_line_id:lineId,product_id:product.id,name:product.name,quantity,price:unitPrice,notes:SUPHALAK_WHOLESALE_NOTE,rw_price_mode:"wholesale"}]);
+      return true;
+    };
+  });
+  useLayoutEffect(() => {
+    if (!retailWholesale || !isSuphalakCounterScope(posScope.tenantId,posScope.branchId)) return;
+    const receive = (event: Event) => {
+      const detail = (event as CustomEvent<{requestId:string;product:ProductRow;quantity:number}>).detail;
+      if (!detail?.requestId) return;
+      let status: GeneralSaleAddProductResult["status"] = "unavailable";
+      try { flushSync(() => { if (detail.product?.id && wholesaleScanAddRef.current?.(detail.product, detail.quantity)) status="added"; }); }
+      catch { status="invalid"; }
+      window.dispatchEvent(new CustomEvent<GeneralSaleAddProductResult>(GENERAL_SALE_ADD_PRODUCT_RESULT_EVENT,{detail:{requestId:detail.requestId,status}}));
+    };
+    window.addEventListener(SUPHALAK_WHOLESALE_EVENT, receive);
+    return () => { window.removeEventListener(SUPHALAK_WHOLESALE_EVENT, receive); wholesaleScanAddRef.current=null; };
+  },[retailWholesale,posScope.tenantId,posScope.branchId]);
+
   function removeFromCart(cartLineId: string) {
     markDineInCashierCartMutation();
     setCart((current) => current.filter((row) => (row.cart_line_id ?? row.product_id) !== cartLineId));
@@ -7287,7 +7337,7 @@ export function PosSalesModule({
     }
 
       payload = buildCheckoutSubmitPayload({
-      idempotencyKey: newIdempotencyKey(),
+      idempotencyKey: newIdempotencyKey(cart.some(row => row.rw_price_mode === "wholesale")),
       activeOrder: activeOrder?.status === "queued" ? activeOrder : null,
       shiftId: shift!.id,
       orderType,
@@ -7316,6 +7366,11 @@ export function PosSalesModule({
         });
       }
 
+      if (!isOnline && cartSnapshot.some(item => item.rw_price_mode === "wholesale")) {
+        setTakeawayCreatingPreview(null);
+        pushSubmitMessage(localSaleLabel("รายการขายส่งต้องเชื่อมต่ออินเทอร์เน็ต กรุณาลองใหม่", "Wholesale sales require an online connection."));
+        return;
+      }
       if (!isOnline) {
       setTakeawayCreatingPreview(null);
       enqueuePendingSubmit(payload);
@@ -9635,6 +9690,12 @@ export function PosSalesModule({
           onTableQrOrder={() => setTableQrModalOpen(true)}
           onPromotion={openDiscountPopup}
           onOpenCashDrawer={cashDrawerReady ? openCashDrawerManually : undefined}
+          onOpenWholesaleScan={groceryRetail && retailWholesale && orderType === "takeaway" &&
+            enabledFeatures?.suphalak_wholesale_checkout === true &&
+            isSuphalakCounterScope(posScope.tenantId, posScope.branchId)
+            ? () => window.dispatchEvent(new Event(SUPHALAK_WHOLESALE_OPEN_EVENT)) : undefined}
+          wholesaleScanDisabled={isBusy || !isOnline || Boolean(activeOrder) || shift?.status !== "open" ||
+            Boolean(reviewOrder || cashReviewOrder || transferReviewOrder || receiptSession)}
           showHoldBill={quickMode === "home"}
           showTableQrOrder={
             orderType === "dine_in" &&
