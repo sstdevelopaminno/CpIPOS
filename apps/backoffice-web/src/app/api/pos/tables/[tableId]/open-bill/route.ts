@@ -1,4 +1,4 @@
-import { getPosApiAuthContext } from "@/lib/pos-api-auth";
+import { getPosTableCashierMutationAuthContext } from "@/lib/pos-api-auth";
 import { fail, ok } from "@/lib/http";
 import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
@@ -32,7 +32,7 @@ export async function POST(req: Request, context: { params: Promise<{ tableId: s
     return response;
   };
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "tables:manage" });
+    const { auth, staffShiftId } = await getPosTableCashierMutationAuthContext();
     await requirePosApiFeature(auth, "table_management");
     const { tableId } = await context.params;
     if (!tableId) {
@@ -43,9 +43,11 @@ export async function POST(req: Request, context: { params: Promise<{ tableId: s
     const now = Date.now();
     const scopeKey = `${auth.tenantId}:${auth.branchId}`;
     const cachedOpenShift = openShiftByScopeCache.get(scopeKey);
-    let openShiftId: string | null = null;
+    let openShiftId: string | null = staffShiftId;
 
-    if (cachedOpenShift && cachedOpenShift.expiresAt > now) {
+    if (staffShiftId) {
+      openBillPerf.shift_bound_session_ms = 0;
+    } else if (cachedOpenShift && cachedOpenShift.expiresAt > now) {
       openShiftId = cachedOpenShift.shiftId;
       openBillPerf.shift_cache_hit_ms = 0;
     } else {

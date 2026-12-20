@@ -64,6 +64,7 @@ export function PosShellSidebar({ lang, settingsLabel, placement }: Props) {
   const [menuPolicy, setMenuPolicy] = useState<Record<string, boolean>>({});
   const [isCustom, setIsCustom] = useState(false);
   const [financeAllowed, setFinanceAllowed] = useState(false);
+  const [huaStaffReceiptAllowed, setHuaStaffReceiptAllowed] = useState(false);
   const [opticalMenuAllowed,setOpticalMenuAllowed] = useState(false);
   const [recyclingMenuAllowed,setRecyclingMenuAllowed] = useState(false);
   const [customBrand,setCustomBrand] = useState<{system_name:string;accent_color:string;sidebar_color:string;logo_url:string|null}|null>(null);
@@ -130,19 +131,23 @@ export function PosShellSidebar({ lang, settingsLabel, placement }: Props) {
     async function loadFeatures() {
       try {
         const response = await fetch("/api/pos/features?refresh=1", { cache: "no-store" });
-        const body = (await response.json().catch(() => null)) as { data?: { features?: Record<string, boolean>; menu_policy?: Record<string, boolean>; is_custom?: boolean; is_internal_test_full?:boolean; finance_access?:boolean; sales_modes?:{optical_retail?:boolean;recycling?:boolean} } | null } | null;
+        const body = (await response.json().catch(() => null)) as { data?: { tenant_id?: string; branch_id?: string; features?: Record<string, boolean>; menu_policy?: Record<string, boolean>; is_custom?: boolean; is_internal_test_full?:boolean; finance_access?:boolean; sales_modes?:{optical_retail?:boolean;recycling?:boolean} } | null } | null;
         if (!response.ok || !body?.data?.features || !body.data.menu_policy || typeof body.data.is_custom !== "boolean") throw new Error("POS menu policy unavailable");
         if (!cancelled) {
           setEnabledFeatures(body?.data?.features ?? {});
           setMenuPolicy(body?.data?.menu_policy ?? {});
           setIsCustom(body?.data?.is_custom === true);
           setFinanceAllowed(body?.data?.finance_access === true);
+          setHuaStaffReceiptAllowed(body.data.is_custom === true &&
+            body.data.tenant_id === "81c69db0-930a-4312-9319-80fcf61b4449" &&
+            body.data.branch_id === "98845064-c288-42ad-bf7c-80185e40c90b" &&
+            body.data.features.receipt_reprint_history === true);
           setOpticalMenuAllowed(Boolean((body?.data?.is_custom || body?.data?.is_internal_test_full) && body?.data?.sales_modes?.optical_retail === true));
           setRecyclingMenuAllowed(Boolean((body?.data?.is_custom || body?.data?.is_internal_test_full) && body?.data?.sales_modes?.recycling === true));
           setPolicyReady(true);
         }
       } catch {
-        if (!cancelled){setPolicyReady(false);setEnabledFeatures(null);setOpticalMenuAllowed(false);setRecyclingMenuAllowed(false);setFinanceAllowed(false);}
+        if (!cancelled){setPolicyReady(false);setEnabledFeatures(null);setOpticalMenuAllowed(false);setRecyclingMenuAllowed(false);setFinanceAllowed(false);setHuaStaffReceiptAllowed(false);}
       }
     }
     // Refresh the IT menu policy when staff returns to this tab after an IT
@@ -300,6 +305,7 @@ export function PosShellSidebar({ lang, settingsLabel, placement }: Props) {
             opticalMenuAllowed={opticalMenuAllowed}
             recyclingMenuAllowed={recyclingMenuAllowed}
             financeAllowed={financeAllowed}
+            huaStaffReceiptAllowed={huaStaffReceiptAllowed}
             onLockedFeature={() => setPackageLockOpen(true)}
             onLockedMenu={setItLockedMenu}
           />
