@@ -254,6 +254,21 @@ begin
    perform * from public.replace_pos118_food_order_tx(sid,args);
    if (select quantity_on_hand from public.ingredients where id=i)<>99 or (select total_amount from public.orders where id=o)<>55 then
      raise exception 'POS118_STOCK_RESTORE_MISMATCH'; end if;
+   -- Add back after reduction, reduce again for takeaway, then cancel. Net-ledger restore must never exceed the initial on-hand stock.
+   args:=jsonb_set(jsonb_set(jsonb_set(args,'{items,0,quantity}','2'),'{app_total_amount}','110'),'{grand_total}','110');
+   perform * from public.replace_pos118_food_order_tx(sid,args);
+   if (select quantity_on_hand from public.ingredients where id=i)<>98 then raise exception 'POS118_EDIT_ADD_BACK_DRIFT'; end if;
+   if mode='takeaway' then
+     args:=jsonb_set(jsonb_set(jsonb_set(args,'{items,0,quantity}','1'),'{app_total_amount}','55'),'{grand_total}','55');
+     perform * from public.replace_pos118_food_order_tx(sid,args);
+   end if;
+   perform * from app.void_order_and_restore_stock_tx(t,b,o,actor,'fixture cancel',false);
+   if (select quantity_on_hand from public.ingredients where id=i)<>100 or (select status from public.orders where id=o)<>'cancelled'
+     or (select sum(quantity_delta) from public.stock_movements where ref_id=o and ingredient_id=i)<>0
+   then raise exception 'POS118_CANCEL_NET_STOCK_DRIFT %',mode; end if;
+   perform * from app.void_order_and_restore_stock_tx(t,b,o,actor,'fixture replay',false);
+   if (select quantity_on_hand from public.ingredients where id=i)<>100 then raise exception 'POS118_CANCEL_REPLAY_DRIFT'; end if;
+
  end loop;
  if has_function_privilege('authenticated','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
    or has_function_privilege('anon','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
@@ -284,3 +299,19 @@ begin
  then raise exception 'wholesale permit regression'; end if;
  raise notice 'Suphalak wholesale permit preservation PASS';
 end; $$;
+
+-- A same-branch non-POS118-origin order retains the legacy restore calculation.
+do $$
+declare t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ o uuid; i uuid:=gen_random_uuid();
+begin
+ o:=app.test_food_order(t,b,'POS-119','walk_home','takeaway',false);
+ insert into public.ingredients(id,tenant_id,branch_id,quantity_on_hand) values(i,t,b,90);
+ insert into public.stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,ref_table,ref_id)
+ values(t,b,i,'sale_deduction',-10,'orders',o),(t,b,i,'sale_void_restore',3,'orders',o);
+ perform * from app.void_order_and_restore_stock_tx(t,b,o,null,'fixture legacy cancel',false);
+ if (select quantity_on_hand from public.ingredients where id=i)<>100 then
+   raise exception 'POS118_VOID_LEGACY_SCOPE_DRIFT';
+ end if;
+end;
+$$;

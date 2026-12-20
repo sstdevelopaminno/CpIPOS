@@ -65,7 +65,7 @@ test("direct food queue permits the first claim only, no automatic replay",()=>{
 });
 test("food confirm has bounded request including body and does not auto retry, with lock cleanup",()=>{
  const ui=readFileSync("apps/backoffice-web/src/components/pos/pos-sales-module.tsx","utf8");
- const action=ui.slice(ui.indexOf("async function confirmPos118FoodOrder()"),ui.indexOf("function renderCartContent()"));
+ const action=ui.slice(ui.indexOf("async function confirmPos118FoodOrder("),ui.indexOf("function renderCartContent()"));
  assert.match(action,/fetchJsonWithTimeout[\s\S]*?\/api\/pos\/pos118-food-confirm[\s\S]*?15000,0/);
  assert.doesNotMatch(action,/await fetch\("\/api\/pos\/pos118-food-confirm"/);
  assert.match(action,/finally\s*\{\s*pos118FoodConfirmLockRef\.current=false;\s*checkoutRequestLockRef\.current=false;\s*setSubmitting\(false\)/);
@@ -99,4 +99,17 @@ test("committed pilot food orders use scoped atomic edit for both modes",()=>{
  assert.match(sql,/POS118_STOCK_UNAVAILABLE/);
  assert.match(route,/supabase\.rpc\("replace_pos118_food_order_tx"/);
  assert.match(route,/!pos118CustomPricingEnabled && normalizedBody\.native_mobile/);
+});
+
+test("food draft request is retired only after an acknowledged bill and persists through uncertain retries",()=>{
+ const ui=readFileSync("apps/backoffice-web/src/components/pos/pos-sales-module.tsx","utf8");
+ const action=ui.slice(ui.indexOf("async function confirmPos118FoodOrder("),ui.indexOf("function renderCartContent()"));
+ assert.match(action,/if\(!pending\)\{[\s\S]*?idempotencyKey:newIdempotencyKey\(\)/);
+ assert.match(action,/retainPos118FoodSave\(pending\);[\s\S]*?submitOrder\(pending.payload/);
+ assert.match(action,/setActiveOrder\(saved\);[\s\S]*?localStorage.setItem\(ACTIVE_ORDER_KEY,JSON.stringify\(saved\)\);[\s\S]*?retirePos118FoodSave\(pending.payload.idempotencyKey\);/);
+ assert.doesNotMatch(action.slice(action.indexOf("}catch(error)")),/retirePos118FoodSave/);
+ const checkout=ui.slice(ui.indexOf("async function handleCheckout()"),ui.indexOf("async function retryPendingSubmit()"));
+ assert.match(checkout,/readPos118FoodSave\(\)[\s\S]*?await confirmPos118FoodOrder\(false\);\s*return;/);
+ assert.match(ui,/localStorage.setItem\(pos118FoodSaveStorageKey,JSON.stringify\(value\)\)/);
+ assert.match(ui,/function clearCart\(\)\s*\{\s*if \(pos118FoodConfirmLockRef.current \|\| rejectPos118PendingEdit\(\)\) return/);
 });

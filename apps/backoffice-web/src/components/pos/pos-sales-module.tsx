@@ -2431,7 +2431,54 @@ export function PosSalesModule({
   const [pos118FoodPolicy,setPos118FoodPolicy]=useState<boolean|null>(null);
   const [pos118FoodReady,setPos118FoodReady]=useState(false);
   const pos118FoodConfirmLockRef=useRef(false);
-  const pos118FoodRequestRef=useRef<{key:string;requestId:string}|null>(null);
+  type Pos118FoodSave = {
+    payload: PendingSubmit; signature: string; snapshot: CartItem[];
+    tableSessionId: string | null; mutation: number; member: PosMemberChoice | null;
+  };
+  // Retain only the outstanding save intent; printing and the next bill have
+  // independent lifecycles. A synchronous device-local record survives reload.
+  const [pos118FoodSavePending,setPos118FoodSavePending]=useState(false);
+  const pos118FoodSaveStorageKey="cpi:pos118-food:outstanding-save:v1";
+  function readPos118FoodSave():Pos118FoodSave|null {
+    if(!pos118CustomScope) return null;
+    const stored=localStorage.getItem(pos118FoodSaveStorageKey);
+    if(!stored) return null;
+    const value=JSON.parse(stored) as Pos118FoodSave;
+    if(!value?.payload?.idempotencyKey?.startsWith("pos-sale-") ||
+       !value.payload.payload?.shift_id || !Array.isArray(value.snapshot) ||
+       !["takeaway","dine_in"].includes(value.payload.payload.order_type) ||
+       value.signature!==buildCartSignature(value.snapshot)) throw new Error("ไม่สามารถตรวจสอบบิลที่รอยืนยัน กรุณาให้ผู้จัดการตรวจสอบ");
+    return value;
+  }
+  function retainPos118FoodSave(value:Pos118FoodSave) {
+    if(readPos118FoodSave()) throw new Error("มีบิลเดิมที่รอยืนยัน กรุณาตรวจสอบก่อน");
+    localStorage.setItem(pos118FoodSaveStorageKey,JSON.stringify(value));
+    setPos118FoodSavePending(true);
+  }
+  function retirePos118FoodSave(requestId:string) {
+    if(readPos118FoodSave()?.payload.idempotencyKey!==requestId) throw new Error("สถานะบิลเปลี่ยน กรุณาตรวจสอบก่อน");
+    localStorage.removeItem(pos118FoodSaveStorageKey);
+    setPos118FoodSavePending(false);
+  }
+  function rejectPos118PendingEdit() {
+    if(!pos118CustomScope) return false;
+    try { if(!readPos118FoodSave()) return false; }
+    catch { /* Fail closed when the original saved intent cannot be read. */ }
+    pushSubmitMessage("กรุณาตรวจสอบบิลที่รอยืนยันด้วยปุ่มยืนยันรายการอาหารหรือชำระเงินก่อนแก้ไข");
+    return true;
+  }
+  useEffect(()=>{
+    if(!pos118CustomScope) {setPos118FoodSavePending(false);return;}
+    try {setPos118FoodSavePending(Boolean(readPos118FoodSave()));}
+    catch {setPos118FoodSavePending(true);}
+    const refresh=(event:StorageEvent)=>{
+      if(event.key!==pos118FoodSaveStorageKey) return;
+      try {setPos118FoodSavePending(Boolean(readPos118FoodSave()));}
+      catch {setPos118FoodSavePending(true);}
+    };
+    window.addEventListener("storage",refresh);
+    return ()=>window.removeEventListener("storage",refresh);
+  },[pos118CustomScope]);
   const pos118DirectFoodEnabled=pos118CustomScope && pos118FoodPolicy===true;
   const pos118FoodPolicyUnknown=pos118CustomScope && pos118FoodPolicy===null;
   useEffect(()=>{
@@ -5887,7 +5934,7 @@ export function PosSalesModule({
   }
 
   function addToCart(product: ProductRow, quantity = 1): boolean {
-    if (pos118FoodConfirmLockRef.current) return false;
+    if (pos118FoodConfirmLockRef.current || rejectPos118PendingEdit()) return false;
     if (rejectCommittedWholesaleEdit()) return false;
     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 9999) return false;
     // Scanner requests must enter a single cart line immediately, even when
@@ -6002,14 +6049,14 @@ export function PosSalesModule({
   },[retailWholesale,posScope.tenantId,posScope.branchId]);
 
   function removeFromCart(cartLineId: string) {
-    if (pos118FoodConfirmLockRef.current) return;
+    if (pos118FoodConfirmLockRef.current || rejectPos118PendingEdit()) return;
     if (rejectCommittedWholesaleEdit()) return;
     markDineInCashierCartMutation();
     setCart((current) => current.filter((row) => (row.cart_line_id ?? row.product_id) !== cartLineId));
   }
 
   function adjustQty(cartLineId: string, delta: number) {
-    if (pos118FoodConfirmLockRef.current) return;
+    if (pos118FoodConfirmLockRef.current || rejectPos118PendingEdit()) return;
     if (rejectCommittedWholesaleEdit()) return;
     if (delta > 0) {
       const currentLine = cartRef.current.find((row) => (row.cart_line_id ?? row.product_id) === cartLineId);
@@ -6034,7 +6081,7 @@ export function PosSalesModule({
   }
 
   function setCartLineQuantity(cartLineId: string, nextQuantityInput: number): boolean {
-    if (pos118FoodConfirmLockRef.current) return false;
+    if (pos118FoodConfirmLockRef.current || rejectPos118PendingEdit()) return false;
     if (rejectCommittedWholesaleEdit()) return false;
     const nextQuantity = Math.max(1, Math.trunc(Number(nextQuantityInput || 1)));
     const currentLine = cartRef.current.find((row) => (row.cart_line_id ?? row.product_id) === cartLineId);
@@ -6085,7 +6132,7 @@ export function PosSalesModule({
   }
 
   function clearCart() {
-    if (pos118FoodConfirmLockRef.current) return;
+    if (pos118FoodConfirmLockRef.current || rejectPos118PendingEdit()) return;
     if (rejectCommittedWholesaleEdit()) return;
     if (orderType === "delivery_manual" && !activeOrder) {
       resetDeliveryDraft();
@@ -6103,7 +6150,7 @@ export function PosSalesModule({
     return selected?calculatePos118IngredientSurcharge(selected):null;
   }
   function confirmModifierDraft() {
-    if (pos118FoodConfirmLockRef.current) return;
+    if (pos118FoodConfirmLockRef.current || rejectPos118PendingEdit()) return;
     if (rejectCommittedWholesaleEdit()) return;
     if (!modifierDraft) return;
     if(pos118FoodPolicyUnknown){pushSubmitMessage("กำลังตรวจสอบการตั้งค่า POS-118 กรุณาลองใหม่");return;}
@@ -6186,7 +6233,7 @@ export function PosSalesModule({
   }
 
   function adjustPos118IngredientQuantity(name: string, delta: number) {
-    if (!pos118DirectFoodEnabled || pos118FoodConfirmLockRef.current) return;
+    if (!pos118DirectFoodEnabled || pos118FoodConfirmLockRef.current || rejectPos118PendingEdit()) return;
     setModifierDraft(current => {
       if (!current) return current;
       const selected=getPos118SelectedIngredients(current.notes);
@@ -6237,6 +6284,7 @@ export function PosSalesModule({
   }
 
   function openMemberPicker() {
+    if (rejectPos118PendingEdit()) return;
     setMemberPickerOpen(true);
     setMemberSearch("");
     setMemberSearchError("");
@@ -6247,12 +6295,14 @@ export function PosSalesModule({
   }
 
   function chooseMember(member: PosMemberChoice) {
+    if (rejectPos118PendingEdit()) return;
     setSelectedMember(member);
     setMemberPointsInput(String(member.points ?? 0));
     setMemberStampsInput(String(member.stamps ?? 0));
   }
 
   function saveMemberSelection() {
+    if (rejectPos118PendingEdit()) return;
     if (!selectedMember) return;
     const nextMember = {
       ...selectedMember,
@@ -6324,6 +6374,7 @@ export function PosSalesModule({
   }
 
   function openDiscountPopup() {
+    if (rejectPos118PendingEdit()) return;
     if (rejectCommittedWholesaleEdit()) return;
     const safeSubtotal = Math.max(0, subtotal);
     if (safeSubtotal <= 0) {
@@ -6344,6 +6395,7 @@ export function PosSalesModule({
   }
 
   function clearDiscount() {
+    if (rejectPos118PendingEdit()) return;
     setDiscountPercentInput("");
     setDiscountAmountInput("");
     setDiscountEditMode("percent");
@@ -6351,6 +6403,7 @@ export function PosSalesModule({
   }
 
   function applyDiscountPopup() {
+    if (rejectPos118PendingEdit()) return;
     const safeSubtotal = Math.max(0, subtotal);
     if (safeSubtotal <= 0) {
       clearDiscount();
@@ -6416,6 +6469,7 @@ export function PosSalesModule({
   }
 
   function holdBill() {
+    if (rejectPos118PendingEdit()) return;
     if (pendingWholesale && isSuphalakCounterScope(posScope.tenantId,posScope.branchId)) {
       pushSubmitMessage(localSaleLabel("กรุณาเรียกบิลขายส่งที่รอตรวจสอบก่อนพักบิล","Resolve the pending wholesale bill before holding it."));return;
     }
@@ -6466,6 +6520,7 @@ export function PosSalesModule({
   }
 
   function restoreHeldBill(heldBill: HeldBill) {
+    if (rejectPos118PendingEdit()) return;
     if (isBusy) return;
     const restoredItems = heldBill.items.map((item) => ({ ...item }));
     const restoredSubtotal = Number(heldBill.subtotal ?? restoredItems.reduce((sum, item) => sum + item.quantity * item.price, 0));
@@ -6574,6 +6629,7 @@ export function PosSalesModule({
   }
 
   function openDineInTableBrowser() {
+    if (rejectPos118PendingEdit()) return;
     invalidateTableUiContext();
     const currentSelectedTable = selectedTableRef.current;
     if (currentSelectedTable?.id && orderType === "dine_in") {
@@ -6592,6 +6648,7 @@ export function PosSalesModule({
   }
 
   function returnToDineInTableBrowserKeepingBill() {
+    if (rejectPos118PendingEdit()) return;
     if (isBusy || tableSwitching) return;
     const currentSelectedTable = selectedTableRef.current;
     const nextTableMode: QuickMode = quickMode === "buffet_table" ? "buffet_table" : "dine_in";
@@ -6613,6 +6670,7 @@ export function PosSalesModule({
   }
 
   function applyQuickMode(mode: QuickMode, fromOptical = false) {
+    if (rejectPos118PendingEdit()) return;
     setOpticalRetailActive(fromOptical);
     setStartupRetailKind(fromOptical ? "optical_retail" : null);
     setModeSelectorOpen(false);
@@ -6849,6 +6907,7 @@ export function PosSalesModule({
   }
 
   function requestCancelBill() {
+    if (rejectPos118PendingEdit()) return;
     if (orderType === "dine_in") {
       if (activeOrder?.status === "queued") {
         setCancelBillTargetOrder(activeOrder);
@@ -6916,6 +6975,10 @@ export function PosSalesModule({
   }
 
   async function selectTableFromBrowser(table: DiningTableItem) {
+    if(pos118CustomScope){
+      try {const pending=readPos118FoodSave();if(pending && pending.payload.payload.table_id!==table.id){rejectPos118PendingEdit();return;}}
+      catch {rejectPos118PendingEdit();return;}
+    }
     if (isBusy) return;
     if (!tableBrowserOpen && orderType === "dine_in" && selectedTable?.id === table.id) {
       return;
@@ -7164,7 +7227,7 @@ export function PosSalesModule({
   }
 
   async function runDineInKitchenAutoSend(tableId: string) {
-    if (checkoutRequestLockRef.current || !isOnline || dineInAutoSendInFlightRef.current.has(tableId)) return;
+    if (checkoutRequestLockRef.current || !isOnline || dineInAutoSendInFlightRef.current.has(tableId) || (pos118CustomScope && rejectPos118PendingEdit())) return;
     const job = dineInAutoSendJobsRef.current.get(tableId);
     if (!job) return;
     const committedMutationVersion = dineInCommittedMutationVersionRef.current[tableId] ?? 0;
@@ -7343,6 +7406,15 @@ export function PosSalesModule({
   }
   async function handleCheckout() {
     if (isBusy || checkoutRequestLockRef.current) return;
+    if(pos118CustomScope){
+      try {
+        if(readPos118FoodSave()){
+          // Explicitly recover the original save before any new checkout request.
+          await confirmPos118FoodOrder(false);
+          return;
+        }
+      }catch {pushSubmitMessage("ไม่สามารถตรวจสอบบิลที่รอยืนยัน กรุณาให้ผู้จัดการตรวจสอบ");return;}
+    }
     if(pos118FoodPolicyUnknown){pushSubmitMessage("กำลังตรวจสอบการตั้งค่า POS-118 กรุณาลองใหม่");return;}
     if (opticalRetailActive && !posCurrencyResolved) {
       pushSubmitMessage(localSaleLabel("ยังตรวจสอบสกุลเงินหน้าขายไม่ได้ กรุณาเชื่อมต่อและเปิดหน้าขายใหม่", "Sales currency not verified. Reconnect and reopen checkout."));
@@ -9794,43 +9866,73 @@ export function PosSalesModule({
     }
   }
 
-  async function confirmPos118FoodOrder() {
-    if(!pos118DirectFoodEnabled || pos118FoodConfirmLockRef.current || checkoutRequestLockRef.current ||
-       isBusy || !isOnline || !shift?.id || shift.status!=="open" || !cart.length ||
-       (orderType!=="takeaway" && orderType!=="dine_in") ||
-       (orderType==="dine_in" && (!selectedTable?.id || !selectedTable.active_session_id))) return;
-    if(!pos118FoodReady || !pos118CheckoutPrintEnabled){pushSubmitMessage("เครื่องพิมพ์ 49:AE ยังไม่พร้อม กรุณาตรวจสอบการเชื่อมต่อ");return;}
+  async function confirmPos118FoodOrder(printAfterSave=true) {
+    if(!pos118CustomScope || pos118FoodConfirmLockRef.current || checkoutRequestLockRef.current ||
+       isBusy || !isOnline || !shift?.id || shift.status!=="open") return;
+    let pending:Pos118FoodSave|null;
+    try {pending=readPos118FoodSave();}
+    catch {pushSubmitMessage("ไม่สามารถตรวจสอบบิลที่รอยืนยัน กรุณาให้ผู้จัดการตรวจสอบ");return;}
+    if(!pos118DirectFoodEnabled){pushSubmitMessage("ยังไม่พร้อมตรวจสอบบิล POS-118 กรุณาลองใหม่");return;}
+    if(!pending && (!cart.length || (orderType!=="takeaway" && orderType!=="dine_in") ||
+      (orderType==="dine_in" && (!selectedTable?.id || !selectedTable.active_session_id)))) return;
+    if(!pending && printAfterSave && (!pos118FoodReady || !pos118CheckoutPrintEnabled)){pushSubmitMessage("เครื่องพิมพ์ 49:AE ยังไม่พร้อม กรุณาตรวจสอบการเชื่อมต่อ");return;}
+    const tableId=orderType==="dine_in"?selectedTable?.id:null;
+    if(pending && (pending.payload.payload.shift_id!==shift.id || pending.payload.payload.order_type!==orderType ||
+      (pending.payload.payload.table_id??null)!==(tableId??null) ||
+      pending.tableSessionId!==(selectedTable?.active_session_id??null))){
+      pushSubmitMessage("บิลที่รอยืนยันอยู่คนละกะหรือโต๊ะ กรุณาเปิดกะและโต๊ะเดิมเพื่อตรวจสอบก่อนสร้างบิลใหม่");return;
+    }
     pos118FoodConfirmLockRef.current=true;
     checkoutRequestLockRef.current=true;
     setSubmitting(true);
-    const snapshot=cloneCartItems(cart);
-    const signature=buildCartSignature(snapshot);
-    const tableId=orderType==="dine_in"?selectedTable?.id:null;
-    const mutation=tableId?(dineInCashierMutationVersionRef.current[tableId]??0):0;
+    const snapshot=pending?.snapshot??cloneCartItems(cart);
+    const signature=pending?.signature??buildCartSignature(snapshot);
+    const mutation=pending?.mutation??(tableId?(dineInCashierMutationVersionRef.current[tableId]??0):0);
     let saved=activeOrder?.status==="queued"?activeOrder:null;
     try {
-      if(!saved || lastCommittedCartSignature!==signature){
-        const key=JSON.stringify([shift.id,selectedTable?.active_session_id??null,orderType,saved?.id??null,signature]);
-        if(pos118FoodRequestRef.current?.key!==key)pos118FoodRequestRef.current={key,requestId:newIdempotencyKey()};
-        const payload=buildCheckoutSubmitPayload({
-          idempotencyKey:pos118FoodRequestRef.current.requestId,
-          activeOrder:saved,shiftId:shift.id,orderType,selectedTableId:tableId??undefined,subtotal,summaryDiscount,cart:snapshot,
-          member:selectedMember?{name:selectedMember.name,phone:selectedMember.phone,code:selectedMember.member_token??selectedMember.id,points:selectedMember.points,stamps:selectedMember.stamps}:null
-        });
-        payload.payload.tax_total=taxBreakdown.tax_total;
-        payload.payload.grand_total=taxBreakdown.grand_total;
-        payload.payload.tax_lines=taxBreakdown.lines;
-        saved=await submitOrder(payload,{applyUiResult:false});
-        if(!saved || saved.status!=="queued")throw new Error("บันทึกรายการอาหารไม่สำเร็จ");
+      if(pending || !saved || lastCommittedCartSignature!==signature){
+        if(!pending){
+          const payload=buildCheckoutSubmitPayload({
+            idempotencyKey:newIdempotencyKey(),
+            activeOrder:saved,shiftId:shift.id,orderType,selectedTableId:tableId??undefined,subtotal,summaryDiscount,cart:snapshot,
+            member:selectedMember?{name:selectedMember.name,phone:selectedMember.phone,code:selectedMember.member_token??selectedMember.id,points:selectedMember.points,stamps:selectedMember.stamps}:null
+          });
+          payload.payload.tax_total=taxBreakdown.tax_total;
+          payload.payload.grand_total=taxBreakdown.grand_total;
+          payload.payload.tax_lines=taxBreakdown.lines;
+          pending={payload,signature,snapshot,tableSessionId:selectedTable?.active_session_id??null,mutation,member:selectedMember};
+          // If durable retention fails, do not send a possibly unrecoverable POST.
+          retainPos118FoodSave(pending);
+        }
+        const recovered=await submitOrder(pending.payload,{applyUiResult:false});
+        if(!recovered || recovered.status!=="queued" ||
+           (pending.payload.payload.order_id && recovered.id!==pending.payload.payload.order_id) ||
+           (saved && recovered.id!==saved.id)) throw new Error("ยังไม่ทราบผลบันทึก กรุณาตรวจสอบบิลเดิมก่อน");
+        saved=recovered;
+        if(pending.member) saved={...saved,member_name:pending.member.name,member_phone:pending.member.phone,
+          member_code:pending.member.member_token??pending.member.id,member_points:pending.member.points,member_stamps:pending.member.stamps};
         setActiveOrder(saved);
+        setCart(snapshot);
+        setDiscountEditMode("amount");
+        setDiscountAmountInput(pending.payload.payload.discount_amount?String(pending.payload.payload.discount_amount):"");
+        setSelectedMember(pending.member);
         setLastCommittedCartSignature(signature);
         if(tableId){
           committedDineInCartByTableIdRef.current={...committedDineInCartByTableIdRef.current,[tableId]:snapshot};
           rememberDineInDraft(tableId,snapshot);
           commitDineInCashierMutation(tableId,mutation);
           void fetchPosTables().catch(()=>undefined);
+        } else {
+          persistTakeawayCartDraft(snapshot);
         }
+        // Persist the acknowledged bill before retiring its request. A new
+        // identical sale must receive a new ID, while a lost response must not.
+        localStorage.setItem(ACTIVE_ORDER_KEY,JSON.stringify(saved));
+        retirePos118FoodSave(pending.payload.idempotencyKey);
       }
+      if(!saved) throw new Error("กรุณาตรวจสอบบิลเดิมก่อน");
+      if(!printAfterSave){pushSubmitMessage("กู้คืนบิลเดิมแล้ว กรุณาตรวจรายการแล้วกดชำระเงินอีกครั้ง");return;}
+      if(!pos118FoodReady || !pos118CheckoutPrintEnabled){pushSubmitMessage("บันทึกบิลแล้ว เครื่องพิมพ์ยังไม่พร้อม กรุณาตรวจสอบการเชื่อมต่อ");return;}
       const {response,body}=await fetchJsonWithTimeout<ApiErrorBody & {data?: {queued?: boolean; status?: string}}>(
         "/api/pos/pos118-food-confirm",
         {method:"POST",headers:{"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({order_id:saved.id})},
@@ -9931,7 +10033,7 @@ export function PosSalesModule({
             isBusy ||
             !shift?.id ||
             (opticalRetailActive && !posCurrencyResolved) ||
-            (cart.length === 0 && !activeOrder && !isEmptyOpenDineInBill && !(pendingWholesale && isSuphalakCounterScope(posScope.tenantId,posScope.branchId))) ||
+            (cart.length === 0 && !activeOrder && !isEmptyOpenDineInBill && !pos118FoodSavePending && !(pendingWholesale && isSuphalakCounterScope(posScope.tenantId,posScope.branchId))) ||
             (orderType === "dine_in" && (!selectedTable || !selectedTable.active_session_id)) ||
             (orderType === "delivery_manual" && (!selectedDeliveryApp || !deliveryExternalCode.trim()))
           }

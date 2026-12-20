@@ -179,3 +179,10 @@ $$;
 -- Current production wholesale permit consumed by the preserved price guard.
 create table app.suphalak_wholesale_permit_v1(tx_id bigint,request_id text,line_no integer,product_id uuid,quantity numeric,unit_price numeric,
  primary key(tx_id,request_id,line_no));
+
+-- Required columns for the byte-exact live cancellation function in the isolated fixture.
+alter table public.ingredients add column updated_at timestamptz default now();
+alter table public.orders add column cancelled_by uuid,add column cancelled_reason text,
+ add column payment_completed_at timestamptz,add column payment_completed_by uuid,add column cash_received numeric,
+ add column change_amount numeric,add column paid_total numeric default 0;
+create table public.payments(tenant_id uuid,branch_id uuid,order_id uuid);
