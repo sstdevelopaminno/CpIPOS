@@ -43,6 +43,10 @@ jobs:
           original=sql.split('$expected$')[1]
           assert original.startswith('CREATE OR REPLACE FUNCTION app.enqueue_kitchen_order(')
           print(original+';')
+          price=sql.split('$price_expected$')[1]
+          assert price.startswith('CREATE OR REPLACE FUNCTION app.enforce_non_delivery_catalog_unit_price()')
+          print(price+';')
+          print("create trigger trg_order_items_enforce_catalog_price before insert or update of order_id,product_id,quantity,unit_price,line_total on public.order_items for each row execute function app.enforce_non_delivery_catalog_unit_price();")
           PY
           psql -X -v ON_ERROR_STOP=1 -f /tmp/pos118-original-function.sql
           psql -X -v ON_ERROR_STOP=1 -f docs/ops/pos118-custom-food-schema-review.sql
