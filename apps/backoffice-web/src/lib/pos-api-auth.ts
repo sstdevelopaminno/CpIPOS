@@ -105,10 +105,10 @@ export async function getPosApiAuthContext(input: PosApiAuthInput = {}): Promise
 }
 
 /**
- * Only the open-bill and cancel-empty-bill routes use this restricted cashier
- * operation guard. All other table mutations retain tables:manage.
+ * Only the open-bill route uses this restricted cashier operation guard.
+ * Empty cancellation and all other table mutations retain tables:manage.
  */
-export async function getPosTableCashierMutationAuthContext(): Promise<{ auth: AuthContext; staffShiftId: string | null }> {
+export async function getPosTableCashierOpenAuthContext(): Promise<{ auth: AuthContext; staffShiftId: string | null }> {
   const scope = await requirePosSessionSingleFlight();
   if (!isHuaPos118TableCashier(scope)) {
     if (scope.session.role === "kitchen") {

@@ -1,5 +1,5 @@
 import { fail, ok } from "@/lib/http";
-import { getPosTableCashierMutationAuthContext } from "@/lib/pos-api-auth";
+import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
 import { cancelEmptyTableBillSession } from "@/lib/services/table-service";
@@ -12,7 +12,7 @@ export async function POST(_req: Request, context: { params: Promise<{ tableId: 
   };
 
   try {
-    const { auth } = await getPosTableCashierMutationAuthContext();
+    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "tables:manage" });
     await requirePosApiFeature(auth, "table_management");
     const { tableId } = await context.params;
     if (!tableId) return withTiming(fail("invalid_table_id", "tableId is required.", 422));

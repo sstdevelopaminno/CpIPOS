@@ -1,4 +1,4 @@
-import { getPosTableCashierMutationAuthContext } from "@/lib/pos-api-auth";
+import { getPosTableCashierOpenAuthContext } from "@/lib/pos-api-auth";
 import { fail, ok } from "@/lib/http";
 import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
@@ -32,7 +32,7 @@ export async function POST(req: Request, context: { params: Promise<{ tableId: s
     return response;
   };
   try {
-    const { auth, staffShiftId } = await getPosTableCashierMutationAuthContext();
+    const { auth, staffShiftId } = await getPosTableCashierOpenAuthContext();
     await requirePosApiFeature(auth, "table_management");
     const { tableId } = await context.params;
     if (!tableId) {

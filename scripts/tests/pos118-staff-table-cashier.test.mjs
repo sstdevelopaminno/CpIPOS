@@ -44,35 +44,36 @@ test("exact HUA staff sees branch tables without admin identity or general table
 test("staff elsewhere, foreign device, kitchen, accountant, inactive roles and missing sale capability are denied",async()=>{
   for(const s of [{tenant_id:"other"},{branch_id:"other"},{device_id:"other"},{device_code:"POS-119"},{device_id:null},{user_id:null},{status:"revoked"},{role:"accountant"}]){
     await assert.rejects(tableView(moduleFor(changed(s))));
-    await assert.rejects(moduleFor(changed(s)).getPosTableCashierMutationAuthContext());
+    await assert.rejects(moduleFor(changed(s)).getPosTableCashierOpenAuthContext());
   }
   await assert.rejects(tableView(moduleFor(changed({role:"kitchen"}))),{code:"forbidden_kitchen_role"});
   await assert.rejects(tableView(moduleFor({...base,permissions:[]})));
 });
-test("open and cancel empty require current exact bound open shift and cashier sale permission",async()=>{
-  const result=await moduleFor().getPosTableCashierMutationAuthContext();
+test("opening requires current exact bound open shift and cashier sale permission",async()=>{
+  const result=await moduleFor().getPosTableCashierOpenAuthContext();
   assert.equal(result.staffShiftId,shift.id);assert.equal(result.auth.branchRole,"staff");
   for(const field of [{id:"other"},{tenant_id:"other"},{branch_id:"other"},{device_code:"POS-119"},{status:"closed"}])
-    await assert.rejects(moduleFor(base,{...shift,...field}).getPosTableCashierMutationAuthContext(),{code:"shift_scope_mismatch"});
-  await assert.rejects(moduleFor(changed({shift_id:null})).getPosTableCashierMutationAuthContext(),{code:"missing_active_shift"});
-  await assert.rejects(moduleFor({...base,permissions:["sales:enter"]}).getPosTableCashierMutationAuthContext(),{code:"permission_denied"});
+    await assert.rejects(moduleFor(base,{...shift,...field}).getPosTableCashierOpenAuthContext(),{code:"shift_scope_mismatch"});
+  await assert.rejects(moduleFor(changed({shift_id:null})).getPosTableCashierOpenAuthContext(),{code:"missing_active_shift"});
+  await assert.rejects(moduleFor({...base,permissions:["sales:enter"]}).getPosTableCashierOpenAuthContext(),{code:"permission_denied"});
 });
 test("owner and manager keep original table permissions (no operation bypass for non-pilot staff)",async()=>{
   for(const role of ["owner","manager"]){
     const scope={...changed({role,tenant_id:"other",branch_id:"other"}),permissions:["tables:view","tables:manage"]};
     assert.equal((await tableView(moduleFor(scope))).branchRole,role);
-    assert.equal((await moduleFor(scope).getPosTableCashierMutationAuthContext()).staffShiftId,null);
+    assert.equal((await moduleFor(scope).getPosTableCashierOpenAuthContext()).staffShiftId,null);
   }
 });
-test("real routes have table permission and feature scope preserved; only open and empty cancel opt into cashier mutation",()=>{
+test("real routes have table permission and feature scope preserved; only opening a bill opts into cashier mutation",()=>{
   for(const path of ["tables/route.ts","tables/[tableId]/bill/route.ts","tables/[tableId]/qr-orders/route.ts"])
     assert.match(read(root+"app/api/pos/"+path),/requiredPermission: "tables:view"/);
   const open=read(root+"app/api/pos/tables/[tableId]/open-bill/route.ts");
   const cancel=read(root+"app/api/pos/tables/[tableId]/cancel-empty-bill/route.ts");
-  assert.match(open,/getPosTableCashierMutationAuthContext\(\)/);
+  assert.match(open,/getPosTableCashierOpenAuthContext\(\)/);
   assert.match(open,/let openShiftId: string \| null = staffShiftId/);
   assert.match(open,/if \(staffShiftId\)/);
-  assert.match(cancel,/getPosTableCashierMutationAuthContext\(\)/);
+  assert.match(cancel,/requiredPermission: "tables:manage"/);
+  assert.doesNotMatch(cancel,/getPosTableCashierOpenAuthContext/);
   assert.match(cancel,/cancelEmptyTableBillSession\(\{ auth, tableId \}\)/);
   for(const path of ["tables/[tableId]/move-bill/route.ts","tables/[tableId]/qr-order/route.ts","tables/[tableId]/qr-orders/route.ts"])
     assert.match(read(root+"app/api/pos/"+path),/requiredPermission: "tables:manage"/);
