@@ -1,3 +1,5 @@
+import { getSuphalakWholesalePrice, getSuphalakWholesaleQuote } from "@/lib/retail-wholesale/suphalak-wholesale";
+import { requireSuphalakWholesaleScope } from "@/lib/server/suphalak-wholesale-access";
 import { FeatureGateError, requireTenantFeature } from "@/lib/feature-gate";
 import { fail, ok } from "@/lib/http";
 import { normalizeGeneralSaleScanCode } from "@/lib/pos-general-sale-mode";
@@ -12,6 +14,7 @@ type ProductRow = {
   price: number | null;
   is_active: boolean | null;
   stock_deduction_mode: "unit_only" | "recipe_deduction" | null;
+  metadata?: unknown;
 };
 
 type RecipeStockRow = {
@@ -36,13 +39,15 @@ function selectProductQuery(input: {
   tenantId: string;
   branchId: string;
   supabase: ReturnType<typeof getSupabaseServiceClient>;
+  wholesale?: boolean;
 }) {
-  return input.supabase
+  const query = input.supabase
     .from("products")
-    .select("id,sku,name,category,price,is_active,stock_deduction_mode")
+    .select<string,ProductRow>(input.wholesale ? "id,sku,name,category,price,is_active,stock_deduction_mode,metadata" : "id,sku,name,category,price,is_active,stock_deduction_mode")
     .eq("tenant_id", input.tenantId)
     .eq("branch_id", input.branchId)
     .eq("is_active", true);
+  return input.wholesale ? query.is("deleted_at",null) : query;
 }
 
 export async function GET(request: Request) {
@@ -58,6 +63,13 @@ export async function GET(request: Request) {
     ]);
 
     const { searchParams } = new URL(request.url);
+    const wholesale = searchParams.get("rw_price_mode") === "wholesale";
+    const wholesaleQty = Number(searchParams.get("quantity") ?? "1");
+    const wholesaleScanQuote = wholesale && searchParams.get("rw_scan_quote") === "1";
+    if (wholesale) requirePermission(scope,"sale:create");
+    if (wholesale && !await requireSuphalakWholesaleScope(scope.session.tenant_id, scope.session.branch_id)) {
+      return fail("rw_wholesale_scope_denied", "Wholesale sale is unavailable for this branch.", 403);
+    }
     const rawCode = (searchParams.get("sku") ?? "").normalize("NFKC").trim();
     const scanCode = normalizeGeneralSaleScanCode(rawCode);
     if (!scanCode || scanCode.length > 40 || rawCode.length > 128) {
@@ -82,7 +94,7 @@ export async function GET(request: Request) {
       .eq("branch_id", branchId)
       .maybeSingle<{ allow_negative_stock: boolean }>();
     const [exactResult, inventoryResult] = await Promise.all([
-      selectProductQuery({ tenantId, branchId, supabase }).eq("sku", exactCode).limit(2),
+      selectProductQuery({ tenantId, branchId, supabase, wholesale }).eq("sku", exactCode).limit(2),
       inventorySettingsPromise
     ]);
     if (exactResult.error) {
@@ -90,8 +102,8 @@ export async function GET(request: Request) {
     }
 
     let candidates = (exactResult.data ?? []) as ProductRow[];
-    if (candidates.length === 0 && exactCode !== scanCode) {
-      const normalizedResult = await selectProductQuery({ tenantId, branchId, supabase }).eq("sku", scanCode).limit(2);
+    if (!wholesale && candidates.length === 0 && exactCode !== scanCode) {
+      const normalizedResult = await selectProductQuery({ tenantId, branchId, supabase, wholesale }).eq("sku", scanCode).limit(2);
       if (normalizedResult.error) return fail("product_lookup_query_failed", normalizedResult.error.message, 500);
       candidates = (normalizedResult.data ?? []) as ProductRow[];
     }
@@ -99,8 +111,8 @@ export async function GET(request: Request) {
     // Legacy products may still carry a display-style SKU such as PRD-...-097339.
     // Product Management now persists the digit-normalized form, so for numeric scans
     // query a bounded legacy candidate set and then require exact normalized equality.
-    if (candidates.length === 0 && /^\d+$/.test(scanCode)) {
-      const legacyResult = await selectProductQuery({ tenantId, branchId, supabase })
+    if (!wholesale && candidates.length === 0 && /^\d+$/.test(scanCode)) {
+      const legacyResult = await selectProductQuery({ tenantId, branchId, supabase, wholesale })
         .ilike("sku", `%${scanCode}%`)
         .limit(25);
       if (legacyResult.error) {
@@ -123,6 +135,13 @@ export async function GET(request: Request) {
     }
 
     const product = candidates[0];
+    // Read-only scanner quote: return the configured minimum even before
+    // enough individual scans have arrived. The cart and checkout still
+    // enforce the minimum on the actual wholesale line quantity.
+    const wholesalePrice = wholesale ? (wholesaleScanQuote
+      ? getSuphalakWholesaleQuote(product.price, product.metadata)
+      : getSuphalakWholesalePrice(product.price, product.metadata, wholesaleQty)) : null;
+    if (wholesalePrice && !wholesalePrice.ok) return fail(wholesalePrice.code, wholesalePrice.code, 409);
     const { data: recipeRows, error: recipeError } = await supabase
       .from("recipes")
       .select("quantity_per_item,ingredients(name,quantity_on_hand)")
@@ -160,6 +179,7 @@ export async function GET(request: Request) {
         name: String(product.name ?? ""),
         category: String(product.category ?? ""),
         price: Number(product.price ?? 0),
+        ...(wholesalePrice?.ok ? { wholesale_unit_price: wholesalePrice.unitPrice, wholesale_minimum: wholesalePrice.minimum } : {}),
         is_active: product.is_active !== false,
         stock_deduction_mode: product.stock_deduction_mode === "recipe_deduction" ? "recipe_deduction" : "unit_only",
         has_recipe_deduction: product.stock_deduction_mode === "recipe_deduction" && hasRecipeDeduction,

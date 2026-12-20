@@ -47,7 +47,7 @@ type PendingSubmit = {
     tax_total?: number;
     grand_total?: number;
     tax_lines?: Array<{ id: string; label: string; rate_pct: number; mode: string; amount: number }>;
-    items: Array<{ product_id: string; quantity: number; unit_price?: number; notes?: string | null }>;
+    items: Array<{ product_id: string; quantity: number; unit_price?: number; notes?: string | null; rw_price_mode?: "wholesale" }>;
   };
 };
 
@@ -86,6 +86,7 @@ type ActiveOrder = {
   table_id?: string | null;
   created_at?: string;
   updated_existing?: boolean;
+  rw_wholesale?: boolean;
 };
 
 type HeldBill = {
@@ -198,7 +199,8 @@ export function buildSanitizedOrderSubmitPayload(payload: PendingSubmit["payload
       product_id: String(item.product_id ?? "").trim(),
       quantity: Number(item.quantity),
       unit_price: item.unit_price === undefined ? undefined : toSafeNumber(item.unit_price, 0),
-      notes: String(item.notes ?? "").trim() || null
+      notes: String(item.notes ?? "").trim() || null,
+      ...(item.rw_price_mode ? {rw_price_mode:item.rw_price_mode} : {})
     }))
   };
 }
@@ -290,7 +292,8 @@ export async function submitOrderWithEffects(args: {
       : sanitizedPayload.tax_lines ?? [],
     table_id: nextOrder.table_id ?? sanitizedPayload.table_id ?? null,
     created_at: nextOrder.created_at,
-    updated_existing: Boolean(nextOrder.updated_existing)
+    updated_existing: Boolean(nextOrder.updated_existing),
+    ...(sanitizedPayload.items.some(item=>item.rw_price_mode==="wholesale") ? {rw_wholesale:true} : {})
   };
 
   setIsOnline(true);

@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "fdce392ea9d5cf7b6d174267ea11c127e0d826b3"
+      "blob": "25bbb3fad77c5a951e4b41e73f75653f506384e5"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -471,7 +471,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
-      "blob": "c52aeb0e8d2a12b70d7dc02c25b7b7223a53c0e0"
+      "blob": "707a1a20649e8119f438fabd085e064e17db5aee"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/rw-checkout-print-progress.ts",
@@ -643,7 +643,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/hua-pos118-shift-open-scope.ts",
-      "blob": "20e1dc7a278a3e6322306f88657a8baa8551e7d0"
+      "blob": "22f932f19dd335634808145b927115c0181dbebb"
     }
   ]
 }

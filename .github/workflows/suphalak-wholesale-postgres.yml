@@ -1,0 +1,59 @@
+name: Suphalak wholesale PostgreSQL 17 rehearsal
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'docs/sql/suphalak-wholesale-counter-candidate.sql'
+      - 'docs/sql/tests/suphalak-wholesale-counter-*.sql'
+      - 'docs/sql/tests/rw-canonical-rpc-fixture.sql'
+      - 'docs/sql/tests/rw-warehouse-fixture.sql'
+      - '.github/workflows/suphalak-wholesale-postgres.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/sql/suphalak-wholesale-counter-candidate.sql'
+      - 'docs/sql/tests/suphalak-wholesale-counter-*.sql'
+      - 'docs/sql/tests/rw-canonical-rpc-fixture.sql'
+      - 'docs/sql/tests/rw-warehouse-fixture.sql'
+      - '.github/workflows/suphalak-wholesale-postgres.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-wholesale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: rw_warehouse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_warehouse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: rw_warehouse_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify disposable target and rehearse exact guarded SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = rw_warehouse_test
+          test "$(psql -X -Atc "select current_setting('server_version_num')::int/10000")" = 17
+          test "$(psql -X -Atc "select count(*) from pg_tables where schemaname='public'")" = 0
+          for file in docs/sql/tests/rw-warehouse-fixture.sql docs/sql/tests/rw-canonical-rpc-fixture.sql docs/sql/tests/suphalak-wholesale-counter-fixture.sql docs/sql/suphalak-wholesale-counter-candidate.sql docs/sql/tests/suphalak-wholesale-counter-assertions.sql; do
+            psql -X -v ON_ERROR_STOP=1 -f "$file"
+          done

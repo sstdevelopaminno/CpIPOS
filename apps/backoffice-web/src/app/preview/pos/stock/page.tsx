@@ -1,6 +1,8 @@
 import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
+import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
+import { normalizeVerifiedRwStockQuantity } from "@/lib/retail-wholesale/stock-advanced-filters";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { RwBulkCatalogEntry } from "@/components/pos-preview/rw-bulk-catalog-entry";
 import { MobileStock } from "@/components/pos-preview/mobile-stock";
@@ -50,6 +52,7 @@ type ProductRow = {
   price: number;
   is_active: boolean;
   updated_at: string;
+  created_at?: string;
   stock_deduction_mode?: "unit_only" | "recipe_deduction" | null;
   metadata?: Record<string, unknown> | null;
   is_recommended?: boolean;
@@ -322,7 +325,9 @@ export default async function PosStockPage({
     const queryActiveProducts = () =>
       supabase
         .from("products")
-        .select("id,sku,name,category,price,is_active,updated_at,stock_deduction_mode,metadata,sell_unit", { count: "exact" })
+        .select<string,ProductRow>(retailWholesale && isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id) && selectedBranchId === scope.session.branch_id
+          ? "id,sku,name,category,price,is_active,created_at,updated_at,stock_deduction_mode,metadata,sell_unit"
+          : "id,sku,name,category,price,is_active,updated_at,stock_deduction_mode,metadata,sell_unit", { count: "exact" })
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", selectedBranchId)
         .eq("is_active", true)
@@ -338,7 +343,7 @@ export default async function PosStockPage({
       special_price: getProductSpecialPrice(row.metadata),
       stock_deduction_mode: row.stock_deduction_mode ?? "unit_only"
     }));
-    let productsCount = "count" in productResponseWithStockMode ? productResponseWithStockMode.count ?? 0 : productResponseWithStockMode.data?.length ?? 0;
+    let productsCount = "count" in productResponseWithStockMode ? Number(productResponseWithStockMode.count ?? 0) : productResponseWithStockMode.data?.length ?? 0;
     let productsError: PostgrestErrorLike | null = productResponseWithStockMode.error as PostgrestErrorLike | null;
 
     if (!retailWholesale && productsError && isMissingColumnError(productsError, "stock_deduction_mode")) {
@@ -498,11 +503,13 @@ export default async function PosStockPage({
         const i=Array.isArray(r.ingredients)?r.ingredients[0]:r.ingredients;
         if(i?.id)uses.set(i.id,(uses.get(i.id)??0)+1);
       }
+      const allowSignedStock = isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id) && selectedBranchId === scope.session.branch_id;
       for(const p of productsData){
         const group=groups.get(p.id)??[],r=group[0],i=Array.isArray(r?.ingredients)?r.ingredients[0]:r?.ingredients;
-        if(p.stock_deduction_mode==="recipe_deduction"&&group.length===1&&i?.id&&uses.get(i.id)===1&&i.name?.startsWith(FALLBACK_INGREDIENT_PREFIX)&&i.base_unit==="piece"&&Number(r.quantity_per_item)===1&&r.applies_when_takeaway_only===false&&i.quantity_on_hand!==null&&i.quantity_on_hand!==undefined&&Number.isSafeInteger(Number(i.quantity_on_hand))&&Number(i.quantity_on_hand)>=0){
+        const quantity = normalizeVerifiedRwStockQuantity(i?.quantity_on_hand, allowSignedStock);
+        if(p.stock_deduction_mode==="recipe_deduction"&&group.length===1&&i?.id&&uses.get(i.id)===1&&i.name?.startsWith(FALLBACK_INGREDIENT_PREFIX)&&i.base_unit==="piece"&&Number(r.quantity_per_item)===1&&r.applies_when_takeaway_only===false&&quantity!==null){
           verifiedRwProducts.add(p.id);
-          recipeStockByProduct.set(p.id,Number(i.quantity_on_hand));
+          recipeStockByProduct.set(p.id,quantity);
         }else recipeStockByProduct.set(p.id,null);
       }
     }
@@ -746,6 +753,7 @@ export default async function PosStockPage({
             branchOptions={branchOptions}
             canManageCatalog={canManageCatalog}
             retailWholesale={retailWholesale}
+            rwAdvancedFiltersEnabled={retailWholesale && isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id) && selectedBranchId === scope.session.branch_id}
             rwAtomicUat={rwAtomicUat}
             rwCatalogEnabled={rwCatalogEnabled}
             rwUnitOptions={rwUnitOptions}

@@ -8,7 +8,7 @@ test "$mode" = smoke || test "$mode" = protected
 candidate_profile="${2:-restaurant}"
 case "$candidate_profile" in
   restaurant) candidate_sha256='831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754' ;;
-  pos118) candidate_sha256='3b6883f2a0f9a7cda08c443425cd1c62eda5d600588a37b95503cb8f707346e5' ;;
+  pos118) candidate_sha256='3d9ecc96902362dd5a35bcd0ec611ef446778ca6dea73f90f47e505aff76e20d' ;;
   *) echo 'UNKNOWN_REVIEWED_CANDIDATE'; exit 1 ;;
 esac
 # The helper accepts synthetic URLs in the disconnected smoke job, or reads
@@ -298,6 +298,28 @@ do $check$ begin
      or not exists(select 1 from pg_trigger where tgrelid='public.pos118_custom_ingredient_prices'::regclass and tgname='pos118_custom_ingredient_price_scope' and not tgisinternal and tgenabled='O')
      or strpos(pg_get_functiondef('app.enqueue_kitchen_order(uuid,uuid,uuid,text,text,uuid[])'::regprocedure),'POS-118 only, independent of printer readiness')=0 then
     raise exception 'POS118_SCOPE_OR_PRIVILEGE_MISSING';
+  end if;
+  if to_regclass('public.pos118_food_order_origin') is null or to_regclass('app.pos118_food_tx_context') is null
+     or to_regprocedure('public.create_pos118_food_order_tx(uuid,jsonb)') is null
+     or to_regprocedure('public.replace_pos118_food_order_tx(uuid,jsonb)') is null then
+    raise exception 'POS118_ORIGIN_OR_EDIT_MISSING';
+  end if;
+  if exists(select 1 from public.pos118_food_order_origin) or exists(select 1 from app.pos118_food_tx_context)
+     or has_table_privilege('authenticated','public.pos118_food_order_origin','SELECT,INSERT,UPDATE,DELETE')
+     or has_table_privilege('anon','public.pos118_food_order_origin','SELECT,INSERT,UPDATE,DELETE')
+     or has_table_privilege('service_role','public.pos118_food_order_origin','INSERT,UPDATE,DELETE')
+     or has_table_privilege('service_role','app.pos118_food_tx_context','SELECT,INSERT,UPDATE,DELETE')
+     or has_table_privilege('authenticated','app.pos118_food_tx_context','SELECT,INSERT,UPDATE,DELETE')
+     or has_function_privilege('anon','public.create_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or has_function_privilege('authenticated','public.create_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or has_function_privilege('anon','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or has_function_privilege('authenticated','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or not has_function_privilege('service_role','public.create_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or not has_function_privilege('service_role','public.replace_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+     or not has_table_privilege('service_role','public.pos118_food_order_origin','SELECT')
+     or not exists(select 1 from pg_trigger where tgrelid='public.orders'::regclass and tgname='pos118_food_order_origin' and not tgisinternal and tgenabled='O')
+     or strpos(pg_get_functiondef('app.enforce_non_delivery_catalog_unit_price()'::regprocedure),'app.suphalak_wholesale_permit_v1')=0 then
+    raise exception 'POS118_ORIGIN_SECURITY_OR_WHOLESALE_REGRESSION';
   end if;
   if to_regprocedure('app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)') is null
      or to_regprocedure('app.validate_pos118_catalog_notes_update()') is null then

@@ -1,3 +1,6 @@
+import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
+import { validateSuphalakCounterLine, SUPHALAK_WHOLESALE_NOTE } from "@/lib/retail-wholesale/suphalak-wholesale";
+import { requireSuphalakWholesaleScope, suphalakWholesaleRollout } from "@/lib/server/suphalak-wholesale-access";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { OrderType } from "@pos/shared-types";
@@ -62,6 +65,7 @@ type PosCreateOrderPayload = {
     unit_price?: number | null;
     notes?: string | null;
     native_selection?: NativeSelectionInput;
+    rw_price_mode?: "wholesale";
   }>;
 };
 
@@ -365,6 +369,7 @@ function sanitizeUnitPrice(value: number | null | undefined, fallback: number): 
 async function resolveOrderPricing(args: {
   auth: Awaited<ReturnType<typeof getPosApiAuthContext>>;
   body: PosCreateOrderPayload;
+  scopedWholesalePricing?: boolean;
 }): Promise<ResolvedOrderPricingResult> {
   const { auth, body } = args;
   const supabase = getSupabaseServiceClient();
@@ -375,26 +380,28 @@ async function resolveOrderPricing(args: {
     quantity: Number(item.quantity),
     requested_unit_price: item.unit_price,
     notes: item.notes ?? null,
-    native_selection: item.native_selection
+    native_selection: item.native_selection,
+    rw_price_mode: item.rw_price_mode
   }));
   if (normalizedItems.some((item) => !item.product_id || !Number.isFinite(item.quantity) || item.quantity <= 0)) {
     return { ok: false, code: "invalid_quantity", status: 422, message: "Order item quantity must be greater than zero." };
   }
 
   const productIds = [...new Set(normalizedItems.map((item) => item.product_id))];
-  const { data: productRows, error: productError } = await supabase
+  const productsQuery = supabase
     .from("products")
-    .select("id,price,is_active")
+    .select<string,{id:string;price:number;is_active:boolean;metadata?:unknown}>(args.scopedWholesalePricing ? "id,price,is_active,metadata" : "id,price,is_active")
     .eq("tenant_id", auth.tenantId!)
     .eq("branch_id", auth.branchId!)
     .in("id", productIds);
+  const { data: productRows, error: productError } = await (args.scopedWholesalePricing ? productsQuery.is("deleted_at",null) : productsQuery);
   if (productError) {
     return { ok: false, code: "product_query_failed", status: 500, message: productError.message };
   }
 
-  const productMap = new Map<string, { price: number; is_active: boolean }>();
+  const productMap = new Map<string, { price: number; is_active: boolean; metadata?: unknown }>();
   for (const row of productRows ?? []) {
-    productMap.set(String(row.id), { price: Number(row.price), is_active: Boolean(row.is_active) });
+    productMap.set(String(row.id), { price: Number(row.price), is_active: Boolean(row.is_active), metadata: (row as { metadata?: unknown }).metadata });
   }
   for (const productId of productIds) {
     const product = productMap.get(productId);
@@ -406,14 +413,25 @@ async function resolveOrderPricing(args: {
   const discountAmount = roundMoney(Math.max(0, Number(body.discount_amount ?? 0)));
 
   if (body.order_type !== "delivery_manual") {
-    const pricedItems = normalizedItems.map((item) => {
+    const validatedPrices = new Map<number, number>();
+    if (args.scopedWholesalePricing) {
+      for (const [index, item] of normalizedItems.entries()) {
+        const product = productMap.get(item.product_id)!;
+        const checked = validateSuphalakCounterLine({mode:item.rw_price_mode, requestedPrice:item.requested_unit_price,
+          quantity:item.quantity,retail:product.price,metadata:product.metadata,special:getProductSpecialPrice(product.metadata)});
+        if (!checked.ok) return {ok:false, code:checked.code, status:409, message:checked.code};
+        validatedPrices.set(index,checked.unitPrice);
+      }
+    }
+    const pricedItems = normalizedItems.map((item, index) => {
       const basePrice = productMap.get(item.product_id)?.price ?? 0;
       return {
         product_id: item.product_id,
         quantity: item.quantity,
-        notes: item.notes,
-        unit_price: sanitizeUnitPrice(item.requested_unit_price, basePrice),
-        ...(item.native_selection ? { native_selection: item.native_selection } : {})
+        notes: item.rw_price_mode === "wholesale" ? SUPHALAK_WHOLESALE_NOTE : item.notes,
+        unit_price: validatedPrices.get(index) ?? sanitizeUnitPrice(item.requested_unit_price, basePrice),
+        ...(item.native_selection ? { native_selection: item.native_selection } : {}),
+        ...(item.rw_price_mode === "wholesale" ? { rw_price_mode: "wholesale" as const } : {})
       };
     });
     const subtotal = roundMoney(pricedItems.reduce((sum, item) => sum + item.unit_price * item.quantity, 0));
@@ -579,6 +597,15 @@ async function updateQueuedPosOrder(args: {
   const targetOrderId = body.order_id?.trim();
   if (!targetOrderId) {
     return { ok: false as const, code: "invalid_order_id", status: 422, message: "order_id is required for update." };
+  }
+
+  // Committed wholesale bills can be paid/cancelled but never replaced by
+  // a regular item update with the marker removed, even after rollout is off.
+  if (isSuphalakCounterScope(auth.tenantId,auth.branchId)) {
+    const existing=await supabase.from("orders").select("request_id")
+      .eq("id",targetOrderId).eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).maybeSingle();
+    if (existing.error) return {ok:false as const,code:"order_query_failed",status:500,message:existing.error.message};
+    if (String(existing.data?.request_id??"").startsWith("pos-sale-rw-")) return {ok:false as const,code:"rw_wholesale_bill_committed",status:409,message:"Pay or cancel the committed wholesale bill instead of replacing its items."};
   }
 
   if (body.order_type === "dine_in") {
@@ -1139,6 +1166,18 @@ export async function POST(req: Request) {
     if (!["dine_in", "takeaway", "delivery_manual"].includes(body.order_type)) {
       return fail("invalid_order_type", "Unsupported order_type.", 422);
     }
+    const hasWholesaleSelection = body.items.some(item => item && Object.hasOwn(item,"rw_price_mode"));
+    const scopedWholesalePricing = hasWholesaleSelection && body.order_type === "takeaway" && body.native_mobile !== true &&
+      suphalakWholesaleRollout(scope.session.tenant_id, scope.session.branch_id) &&
+      await requireSuphalakWholesaleScope(scope.session.tenant_id, scope.session.branch_id);
+    if (hasWholesaleSelection && (!scopedWholesalePricing || body.order_id || body.channel !== "walk_home")) {
+      return fail("rw_wholesale_scope_denied", "Wholesale checkout requires an authorized new counter bill.", 403);
+    }
+    if (hasWholesaleSelection) {
+      requirePermission(scope,"sale:create");
+      // Wholesale requires the current authenticated shift, never a fallback.
+      if (!scope.session.shift_id || scope.session.shift_id !== body.shift_id) return fail("shift_not_open","Current open shift required.",409);
+    }
     // A Native selection must never enter the Web pricing path without validation.
     // This also rejects unvalidated mobile payloads with a missing/false flag.
     if (body.native_mobile !== true && body.items.some((item) =>
@@ -1209,7 +1248,7 @@ export async function POST(req: Request) {
       if (latestOpenShiftError) {
         return fail("shift_query_failed", latestOpenShiftError.message, 500);
       }
-      if (!latestOpenShift?.id) {
+      if (hasWholesaleSelection || !latestOpenShift?.id) {
         return fail("shift_not_open", "Open shift is required before creating POS sale.", 409);
       }
       effectiveShiftId = latestOpenShift.id;
@@ -1232,7 +1271,7 @@ export async function POST(req: Request) {
       body.items = checked.items;
     }
 
-    const pricing = await resolveOrderPricing({ auth, body });
+    const pricing = await resolveOrderPricing({ auth, body, scopedWholesalePricing });
     if (!pricing.ok) {
       return fail(pricing.code, pricing.message, pricing.status);
     }
@@ -1302,10 +1341,18 @@ export async function POST(req: Request) {
     }
 
     const idempotencyKey = req.headers.get("x-idempotency-key")?.trim() || undefined;
+    if (hasWholesaleSelection && (!idempotencyKey || !/^pos-sale-rw-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(idempotencyKey))) {
+      return fail("rw_wholesale_request_required", "Wholesale checkout requires a persistent request ID.", 422);
+    }
+    if (!hasWholesaleSelection && idempotencyKey?.startsWith("pos-sale-rw-")) {
+      return fail("rw_wholesale_request_conflict", "Wholesale request cannot be reused for a regular sale.", 409);
+    }
     const result = await executeCreatePosOrderTransaction({
       auth,
       input: normalizedBody,
-      idempotencyKey
+      idempotencyKey,
+      requireAtomicOrder: hasWholesaleSelection,
+      wholesaleSessionId: hasWholesaleSelection ? scope.session.id : undefined
     });
 
     if (!result.ok) {
