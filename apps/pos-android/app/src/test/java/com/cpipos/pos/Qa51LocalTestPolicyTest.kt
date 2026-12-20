@@ -76,14 +76,14 @@ class Qa51LocalTestPolicyTest {
             source="cash_drawer_controller", drawerTrigger="cash_payment", drawerEventId="12345678-1234-1234-1234-123456789abc",
             drawerPin=0, drawerOnMs=50, drawerOffMs=250, routingPurpose=null, routedDevice=null, routedCode=null)
         assertTrue(policy.allowsQa57Drawer(drawer))
-        assertTrue(policy.allowsQa57Drawer(drawer.copy(source="cash_drawer", drawerTrigger="manual", orderPresent=false)))
+        assertTrue(policy.allowsQa57Drawer(drawer.copy(source="cash_drawer_controller", drawerTrigger="manual", orderPresent=false)))
         assertFalse(policy.allowsLiveReceipt(drawer))
         listOf(drawer.copy(drawerEnabled=false), drawer.copy(exactDrawerCommand=false), drawer.copy(drawerEventId=null),
             drawer.copy(drawerEventId="bad"), drawer.copy(drawerTrigger="transfer"), drawer.copy(orderPresent=false),
             drawer.copy(htmlPresent=true), drawer.copy(testPrint=true), drawer.copy(drawerPin=1),
             drawer.copy(drawerOnMs=100), drawer.copy(drawerOffMs=500), drawer.copy(branch="other"),
             drawer.copy(agent="other"), drawer.copy(sessionCurrent=false), drawer.copy(printerProfile=policy.MAIN_PROFILE),
-            drawer.copy(address=policy.MAIN_MAC), drawer.copy(source="pos_payment")).forEach { assertFalse(policy.allowsQa57Drawer(it)) }
+            drawer.copy(address=policy.MAIN_MAC), drawer.copy(source="pos_payment"), drawer.copy(source="cash_drawer", drawerTrigger="manual", orderPresent=false)).forEach { assertFalse(policy.allowsQa57Drawer(it)) }
         val invalid = listOf(
             valid.copy(agent="other"),valid.copy(claimedBy="other"),valid.copy(deviceCode="POS-119"),
             valid.copy(tenant="other"),valid.copy(branch="other"),valid.copy(jobProfile=policy.MAIN_PROFILE),
