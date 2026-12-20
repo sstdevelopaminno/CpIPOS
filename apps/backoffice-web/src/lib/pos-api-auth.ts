@@ -3,6 +3,7 @@ import type { AuthContext } from "@/lib/auth-context";
 import { getAuthContext } from "@/lib/auth-context";
 import { PosGuardError, requireActiveShift, requirePermission, requirePosSession, type PosPermission, type PosSessionScope } from "@/lib/pos-session-guard";
 import { resolveSessionCookieConfig } from "@/lib/server/pos-session";
+import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 
 type PosApiAuthInput = {
   requireBranchScope?: boolean;
@@ -46,10 +47,35 @@ function isHuaPos118TableCashier(scope: PosSessionScope): boolean {
     scope.permissions.includes("sales:enter");
 }
 
-function hasImplicitPosApiPermission(scope: PosSessionScope, permission: PosPermission): boolean {
+// A retained staff session must not outlive a device disable/maintenance change.
+// Read only the exact registered device, fail closed, and avoid the existing
+// legacy runtime-policy fallback/cache for this newly scoped cashier exception.
+async function requireHuaPos118ActiveDevice(scope: PosSessionScope): Promise<void> {
+  const session = scope.session;
+  const { data, error } = await getSupabaseServiceClient()
+    .from("branch_devices")
+    .select("id,device_code,status")
+    .eq("tenant_id", session.tenant_id)
+    .eq("branch_id", session.branch_id)
+    .eq("id", session.device_id)
+    .eq("device_code", session.device_code)
+    .maybeSingle<{ id: string; device_code: string; status: string }>();
+  if (error) {
+    throw new PosGuardError("pos_device_policy_unavailable", "Cashier device policy is unavailable.", 503);
+  }
+  if (!data || data.id !== session.device_id || data.device_code !== session.device_code || data.status !== "active") {
+    throw new PosGuardError("pos_device_unavailable", "Cashier device is not available.", 423);
+  }
+}
+
+async function hasImplicitPosApiPermission(scope: PosSessionScope, permission: PosPermission): Promise<boolean> {
   const role = String(scope.session.role ?? "").trim().toLowerCase();
-  return (permission === "monitor:view" && role === "manager") ||
-    (permission === "tables:view" && isHuaPos118TableCashier(scope));
+  if (permission === "monitor:view" && role === "manager") return true;
+  if (permission === "tables:view" && isHuaPos118TableCashier(scope)) {
+    await requireHuaPos118ActiveDevice(scope);
+    return true;
+  }
+  return false;
 }
 
 async function requirePosSessionSingleFlight(): Promise<PosSessionScope> {
@@ -87,7 +113,7 @@ export async function getPosApiAuthContext(input: PosApiAuthInput = {}): Promise
       throw new PosGuardError("forbidden_kitchen_role", "Kitchen role cannot access this POS endpoint.", 403);
     }
     for (const permission of permissions) {
-      if (hasImplicitPosApiPermission(scope, permission)) {
+      if (await hasImplicitPosApiPermission(scope, permission)) {
         continue;
       }
       requirePermission(scope, permission);
@@ -119,6 +145,7 @@ export async function getPosTableCashierOpenAuthContext(): Promise<{ auth: AuthC
   }
 
   requirePermission(scope, "sale:create");
+  await requireHuaPos118ActiveDevice(scope);
   // Do not let an authenticated cashier open bills against someone else's shift.
   if (!scope.session.shift_id) {
     throw new PosGuardError("missing_active_shift", "Open shift is required before sales access.", 409);

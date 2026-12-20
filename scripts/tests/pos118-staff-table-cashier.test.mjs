@@ -14,13 +14,19 @@ const base = { session: { id: "staff-session", tenant_id: tenant, branch_id: bra
   permissions: ["sales:enter", "sale:create", "sales:list:view", "receipts:view"] };
 const shift = { id: "shift-118", tenant_id: tenant, branch_id: branch, device_code: "POS-118", status: "open" };
 class PosGuardError extends Error { constructor(code, message, status) { super(message); Object.assign(this,{code,status}); } }
-function moduleFor(scope=base, activeShift=shift) {
+const activeDevice = { id: device, device_code: "POS-118", status: "active" };
+function moduleFor(scope=base, activeShift=shift, deviceResult={data:activeDevice,error:null}) {
   const module = { exports: {} };
   const transpiled = ts.transpileModule(read(root+"lib/pos-api-auth.ts"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }, reportDiagnostics: true
   });
   assert.equal(transpiled.diagnostics?.length,0);
+  const filters = [];
+  const deviceQuery = { select: columns=>{ assert.equal(columns,"id,device_code,status"); return deviceQuery; },
+    eq: (column,value)=>{ filters.push([column,value]); return deviceQuery; },
+    maybeSingle: async()=>{ assert.deepEqual(filters.splice(0),[["tenant_id",tenant],["branch_id",branch],["id",device],["device_code","POS-118"]]); return deviceResult; } };
   const stubs = {
+    "@/lib/supabase-admin": { getSupabaseServiceClient:()=>({from:table=>{ assert.equal(table,"branch_devices"); return deviceQuery; }}) },
     "next/headers": { cookies: async()=>({get:()=>undefined}) },
     "@/lib/auth-context": { getAuthContext:()=>{throw Error("fallback forbidden")} },
     "@/lib/server/pos-session": { resolveSessionCookieConfig:()=>({sessionIdName:"test"}) },
@@ -56,6 +62,16 @@ test("opening requires current exact bound open shift and cashier sale permissio
     await assert.rejects(moduleFor(base,{...shift,...field}).getPosTableCashierOpenAuthContext(),{code:"shift_scope_mismatch"});
   await assert.rejects(moduleFor(changed({shift_id:null})).getPosTableCashierOpenAuthContext(),{code:"missing_active_shift"});
   await assert.rejects(moduleFor({...base,permissions:["sales:enter"]}).getPosTableCashierOpenAuthContext(),{code:"permission_denied"});
+});
+test("cashier table exception fails closed for disabled, maintenance, missing, foreign or unavailable device",async()=>{
+  for(const row of [{...activeDevice,status:"inactive"},{...activeDevice,status:"maintenance"},{...activeDevice,status:"unknown"},{...activeDevice,id:"other"},{...activeDevice,device_code:"POS-119"},null]){
+    const m=moduleFor(base,shift,{data:row,error:null});
+    await assert.rejects(tableView(m),{code:"pos_device_unavailable",status:423});
+    await assert.rejects(m.getPosTableCashierOpenAuthContext(),{code:"pos_device_unavailable",status:423});
+  }
+  const m=moduleFor(base,shift,{data:null,error:{message:"fixture lookup error"}});
+  await assert.rejects(tableView(m),{code:"pos_device_policy_unavailable",status:503});
+  await assert.rejects(m.getPosTableCashierOpenAuthContext(),{code:"pos_device_policy_unavailable",status:503});
 });
 test("owner and manager keep original table permissions (no operation bypass for non-pilot staff)",async()=>{
   for(const role of ["owner","manager"]){
