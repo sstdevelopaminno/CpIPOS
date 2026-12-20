@@ -287,7 +287,7 @@ export function PosShellSidebar({ lang, settingsLabel, placement }: Props) {
         </div>
       ) : null}
 
-      <div className={`${isHorizontal ? "min-w-0 flex-1 overflow-hidden" : "pos-shell-sidebar__menu-scroll mt-2 min-h-0 flex-1 overflow-y-auto overscroll-contain"}`} suppressHydrationWarning>
+      <div data-pos-shell-menu-scroll="true" className={`${isHorizontal ? "min-w-0 flex-1 overflow-hidden" : "pos-shell-sidebar__menu-scroll mt-2 min-h-0 flex-1 overflow-y-auto overscroll-contain"}`} suppressHydrationWarning>
         <div className={`${isHorizontal ? "flex min-w-0 items-center gap-1" : "flex min-h-full flex-col justify-start"}`} style={policyReady ? undefined : { visibility: "hidden" }}>
           <PosStaffMenu
             lang={lang}
