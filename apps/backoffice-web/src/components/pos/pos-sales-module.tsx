@@ -4,7 +4,7 @@ import { rwThermalLayout } from "@/lib/printing/rw-thermal-layout";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
-import { SUPHALAK_WHOLESALE_EVENT, SUPHALAK_WHOLESALE_OPEN_EVENT, SUPHALAK_WHOLESALE_NOTE } from "@/lib/retail-wholesale/suphalak-wholesale";
+import { SUPHALAK_WHOLESALE_EVENT, SUPHALAK_WHOLESALE_OPEN_EVENT, SUPHALAK_WHOLESALE_NOTE, type SuphalakWholesaleScanResult } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { RW_WINDOWS_SCAN_EVENT } from "@/lib/retail-wholesale/windows-scan-bridge";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT, buildCoreDisplaySaleState } from "@/lib/customer-display-v2";
@@ -4051,8 +4051,13 @@ export function PosSalesModule({
     if (orderType !== "takeaway") return;
     cartPersistTimerRef.current = window.setTimeout(() => {
       localStorage.setItem(CART_KEY, JSON.stringify(cart));
+      // Same-document storage writes do not fire the storage event. Refresh
+      // the scoped RW table after this committed cart (including edits/removal).
+      if (isSuphalakCounterScope(posScope.tenantId, posScope.branchId) && enabledFeatures?.suphalak_wholesale_checkout === true) {
+        window.dispatchEvent(new Event("cpipos:pos-cart-mutated"));
+      }
     }, 120);
-  }, [cart, isHydrated, orderType]);
+  }, [cart, isHydrated, orderType, posScope.tenantId, posScope.branchId, enabledFeatures?.suphalak_wholesale_checkout]);
 
   useEffect(() => {
     if (!isHydrated || typeof window === "undefined") return;
@@ -5904,7 +5909,7 @@ export function PosSalesModule({
     return () => { window.removeEventListener(RW_WINDOWS_SCAN_EVENT,receive); rwScanAddRef.current=null; };
   },[retailWholesale]);
 
-  const wholesaleScanAddRef = useRef<((product: ProductRow, quantity: number) => boolean) | null>(null);
+  const wholesaleScanAddRef = useRef<((product: ProductRow, quantity: number) => Omit<SuphalakWholesaleScanResult, "requestId">) | null>(null);
   useLayoutEffect(() => {
     wholesaleScanAddRef.current = null;
     if (!retailWholesale || !isSuphalakCounterScope(posScope.tenantId, posScope.branchId) ||
@@ -5918,21 +5923,24 @@ export function PosSalesModule({
           !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 9999 ||
           typeof product.wholesale_unit_price !== "number" || !Number.isFinite(product.wholesale_unit_price) ||
           product.wholesale_unit_price <= 0 || product.wholesale_unit_price > product.price ||
-          !Number.isSafeInteger(product.wholesale_minimum) || quantity < Number(product.wholesale_minimum)) return false;
+          !Number.isSafeInteger(product.wholesale_minimum) || Number(product.wholesale_minimum) < 1 ||
+          Number(product.wholesale_minimum) > 9999) return {status:"unavailable"};
       const stock = product.stock_on_hand_units;
       const existingQty = cartRef.current.filter(row => row.product_id === product.id).reduce((sum,row) => sum + row.quantity,0);
       if (!allowNegativeStock && stock != null && existingQty + quantity > stock) {
         showOutOfStockNotice(product.name);
-        return false;
+        return {status:"unavailable"};
       }
       const lineId = product.id + ":rw-wholesale";
       const oldLine = cartRef.current.find(row => row.cart_line_id === lineId);
-      if (oldLine && (oldLine.price !== product.wholesale_unit_price || oldLine.quantity + quantity > 9999)) return false;
+      if (oldLine && (oldLine.price !== product.wholesale_unit_price || oldLine.quantity + quantity > 9999)) return {status:"unavailable"};
+      const lineQuantity = (oldLine?.quantity ?? 0) + quantity;
+      if (lineQuantity < Number(product.wholesale_minimum)) return {status:"minimum",lineQuantity};
       const unitPrice = product.wholesale_unit_price;
       setCart(current => oldLine
         ? current.map(row => row.cart_line_id === lineId ? {...row,quantity:row.quantity+quantity} : row)
         : [...current,{cart_line_id:lineId,product_id:product.id,name:product.name,quantity,price:unitPrice,notes:SUPHALAK_WHOLESALE_NOTE,rw_price_mode:"wholesale"}]);
-      return true;
+      return {status:"added",lineQuantity};
     };
   });
   useLayoutEffect(() => {
@@ -5940,10 +5948,12 @@ export function PosSalesModule({
     const receive = (event: Event) => {
       const detail = (event as CustomEvent<{requestId:string;product:ProductRow;quantity:number}>).detail;
       if (!detail?.requestId) return;
-      let status: GeneralSaleAddProductResult["status"] = "unavailable";
-      try { flushSync(() => { if (detail.product?.id && wholesaleScanAddRef.current?.(detail.product, detail.quantity)) status="added"; }); }
-      catch { status="invalid"; }
-      window.dispatchEvent(new CustomEvent<GeneralSaleAddProductResult>(GENERAL_SALE_ADD_PRODUCT_RESULT_EVENT,{detail:{requestId:detail.requestId,status}}));
+      let result: Omit<SuphalakWholesaleScanResult, "requestId"> = {status:"unavailable"};
+      try { flushSync(() => {
+        if (detail.product?.id && wholesaleScanAddRef.current) result=wholesaleScanAddRef.current(detail.product, detail.quantity);
+      }); }
+      catch { result={status:"invalid"}; }
+      window.dispatchEvent(new CustomEvent<SuphalakWholesaleScanResult>(GENERAL_SALE_ADD_PRODUCT_RESULT_EVENT,{detail:{requestId:detail.requestId,...result}}));
     };
     window.addEventListener(SUPHALAK_WHOLESALE_EVENT, receive);
     return () => { window.removeEventListener(SUPHALAK_WHOLESALE_EVENT, receive); wholesaleScanAddRef.current=null; };
