@@ -1,0 +1,4 @@
+# POS-118 custom food workflow — staged work
+Approved scope: Hua noodle store branch 002, device POS-118. First selected ingredient portion included, additional portions priced per ingredient. Existing receipt path to AB:0A:01:6C:49:AE; primary AB:0A:8B:7E:2E:6D unchanged. No public APK or other tenant changes.
+This first increment fixes horizontal scrolling and cart sizing, adds a tested integer-satang pricing primitive. It does not activate surcharge, alter sales data, disable kitchen, or add a direct print trigger yet. Do not release as completion.
+Remaining gates: authoritative branch-specific ingredient price storage and edit permission, persisted selections and server price calculation, canonical order save (not payment), exact receipt route direct food-order job with idempotency and native allowlist, kitchen bypass only for scoped store with audit, controlled migration and hardware UAT. Retain old review until replacement is ready.

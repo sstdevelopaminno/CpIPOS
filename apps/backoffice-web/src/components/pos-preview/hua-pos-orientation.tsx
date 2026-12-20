@@ -62,7 +62,7 @@ export function HuaOrientationRoot({ scopeKey, children }: { scopeKey: string | 
   const portraitActive = enabled && mode === "portrait" && supportsPortrait(viewport.width, viewport.height, physicalPortrait);
   return (
     <OrientationContext.Provider value={{ enabled, mode, portraitActive, legacyLocked, error, setMode: select }}>
-      <main className="pos-app-root flex h-screen w-screen overflow-hidden bg-slate-50" data-hua-portrait-active={portraitActive ? "true" : undefined}>
+      <main className="pos-app-root flex h-screen w-screen overflow-hidden bg-slate-50" data-hua-portrait-active={portraitActive ? "true" : undefined} data-hua-pos118={scopeKey === "cpipos:hua-orientation:v1:81c69db0-930a-4312-9319-80fcf61b4449:98845064-c288-42ad-bf7c-80185e40c90b:03af6b52-18e3-4a55-a480-8d10ba51d354" ? "true" : undefined}>
         {children}
       </main>
     </OrientationContext.Provider>
