@@ -3,6 +3,9 @@
 -- No activation or price defaults. Existing kitchen function is preserved except for
 -- an early return on a positively identified Custom POS-118 cashier order.
 begin;
+-- Fail instead of waiting behind live checkout transactions.
+set local lock_timeout = '2s';
+set local statement_timeout = '15s';
 create table public.pos118_custom_food_policy (
   tenant_id uuid not null,
   branch_id uuid not null,

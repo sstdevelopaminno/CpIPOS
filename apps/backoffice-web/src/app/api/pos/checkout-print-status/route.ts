@@ -21,11 +21,11 @@ export async function GET(req: Request) {
     }
     const client = getSupabaseServiceClient();
     let query = client.from("print_jobs")
-      .select("id,status,copy_count:metadata->>copy_count")
+      .select("id,status,printer_id,copy_count:metadata->>copy_count")
       .eq("tenant_id", session.tenant_id)
       .eq("branch_id", session.branch_id)
       .eq("order_id", orderId)
-      .eq("printer_id", POS118_PRINT_SCOPE.printer_id)
+      .in("printer_id", [POS118_PRINT_SCOPE.printer_id,"02ee72c8-083f-4c6c-a101-2acddd6b5a5a"])
       .eq("printer_role", "receipt")
       .eq("connection_type", "BLUETOOTH_BRIDGE")
       .eq("metadata->>routing_runtime_device_code", session.device_code!)
@@ -34,7 +34,7 @@ export async function GET(req: Request) {
     const { data, error } = await query.limit(POS118_MAX_JOBS + 1);
     if (error) return fail("checkout_print_status_unavailable", "Unable to check print queue.", 503);
     const jobs = data ?? [];
-    const status = jobs.length > POS118_MAX_JOBS ? "unknown" : getPos118PrintStatus(jobs, document === "notice" ? ids : null);
+    const status = jobs.length > POS118_MAX_JOBS || new Set(jobs.map(job=>job.printer_id)).size>1 ? "unknown" : getPos118PrintStatus(jobs, document === "notice" ? ids : null);
     const response = ok({ status });
     response.headers.set("Cache-Control", "private, no-store");
     return response;

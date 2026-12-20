@@ -30,3 +30,14 @@ test("independent policy source and database gate are not coupled to printer ass
  assert.match(sql,/NOT EXISTS \(SELECT 1 FROM public.kitchen_tickets/);
  assert.doesNotMatch(sql,/insert into public.pos118_custom_food_policy/i);
 });
+
+test("receipt history cannot retry POS118 food-order spool as a paid receipt",()=>{
+ const service=readFileSync("apps/backoffice-web/src/lib/printing/print-service.ts","utf8");
+ const reprint=service.slice(service.indexOf("export async function reprintOrderReceipt"),service.indexOf("export async function enqueuePrintJobsForOrderSnapshot"));
+ assert.match(reprint,/pos118Branch/);
+ assert.match(reprint,/paid\.data\.status!=="completed"/);
+ assert.match(reprint,/metadata->>request_source\.is\.null,metadata->>request_source\.neq\.pos_food_order_confirm/);
+ assert.match(reprint,/failed\.metadata\?\.request_source==="pos_food_order_confirm"/);
+ const pos=readFileSync("apps/backoffice-web/src/app/api/pos/receipts/[orderId]/reprint/route.ts","utf8");
+ assert.match(pos,/paid\.data\.status!=="completed"/);
+});

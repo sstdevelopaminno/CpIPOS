@@ -1330,7 +1330,15 @@ export async function reprintOrderReceipt(auth: AuthContext, orderId: string, de
   const supabase = getSupabaseServiceClient();
   const storeProfile = await loadReceiptStoreProfile(auth.tenantId!);
   const visibility=await resolveCustomReceiptVisibility(auth.tenantId!,auth.branchId!,storeProfile?.metadata,"shared");
-  const { data: failedRows, error: failedError } = await supabase
+  // The private food slip uses the same receipt-role printer, but is not a paid receipt.
+  const pos118Branch=auth.tenantId==="81c69db0-930a-4312-9319-80fcf61b4449" && auth.branchId==="98845064-c288-42ad-bf7c-80185e40c90b";
+  if(pos118Branch){
+    const paid=await supabase.from("orders").select("status,payment_completed_at")
+      .eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).eq("id",orderId).maybeSingle();
+    if(paid.error)throw new Error(paid.error.message);
+    if(!paid.data||paid.data.status!=="completed"||!paid.data.payment_completed_at)throw new Error("receipt_not_completed");
+  }
+  let failedQuery = supabase
     .from("print_jobs")
     .select(
       "id,tenant_id,branch_id,order_id,kitchen_ticket_id,idempotency_key,printer_id,printer_role,connection_type,status,payload_text,payload_json,retry_count,max_retry_count,last_error,printed_at,failed_at,created_at,updated_at,metadata"
@@ -1339,9 +1347,9 @@ export async function reprintOrderReceipt(auth: AuthContext, orderId: string, de
     .eq("branch_id", auth.branchId!)
     .eq("order_id", orderId)
     .eq("printer_role", "receipt")
-    .eq("status", "failed")
-    .order("created_at", { ascending: false })
-    .limit(1);
+    .eq("status", "failed");
+  if(pos118Branch)failedQuery=failedQuery.or("metadata->>request_source.is.null,metadata->>request_source.neq.pos_food_order_confirm");
+  const { data: failedRows, error: failedError } = await failedQuery.order("created_at", { ascending: false }).limit(1);
 
   if (failedError) {
     throw new Error(failedError.message);
@@ -1349,6 +1357,7 @@ export async function reprintOrderReceipt(auth: AuthContext, orderId: string, de
 
   if (failedRows && failedRows.length > 0) {
     const failed = failedRows[0] as PrintJobRow;
+    if(pos118Branch && failed.metadata?.request_source==="pos_food_order_confirm")throw new Error("food_order_is_not_receipt");
     await updatePrintJobStatus(failed.id, {
       status: "pending",
       retry_count: 0,

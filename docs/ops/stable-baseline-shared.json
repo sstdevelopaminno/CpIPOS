@@ -41,7 +41,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-service.ts",
-      "blob": "d2992f61df153baea49e45be4effb198867a38e4"
+      "blob": "e7b09a69290cd2068463b796e3c8b3888d295da0"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/receipt-html-template.ts",

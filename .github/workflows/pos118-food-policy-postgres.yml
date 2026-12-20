@@ -47,3 +47,33 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f /tmp/pos118-original-function.sql
           psql -X -v ON_ERROR_STOP=1 -f docs/ops/pos118-custom-food-schema-review.sql
           psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/pos118-food-policy-assertions.sql
+      - name: Generate dormant migration filename with checksummed Supabase CLI (no database link)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never link, push, apply, reset or connect to production.
+          if compgen -G 'supabase/migrations/*_pos118_custom_food_dormant.sql' >/dev/null; then
+            files=(supabase/migrations/*_pos118_custom_food_dormant.sql)
+            test "${#files[@]}" = 1
+            cmp docs/ops/pos118-custom-food-schema-review.sql "${files[0]}"
+            echo "VERIFIED_GENERATED_MIGRATION=${files[0]}"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/pos118-cli"
+          curl -fsSL --max-time 90 https://github.com/supabase/cli/releases/download/v3.7.0/supabase_3.7.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/pos118-cli/supabase.tar.gz"
+          echo "d2e87eaf79f96dce47c3fbfb116e0e83afdd8d4bc8c5ef83261d4eb074e6b3c1  $RUNNER_TEMP/pos118-cli/supabase.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/pos118-cli/supabase.tar.gz" -C "$RUNNER_TEMP/pos118-cli" supabase
+          "$RUNNER_TEMP/pos118-cli/supabase" --version
+          "$RUNNER_TEMP/pos118-cli/supabase" migration new --help
+          "$RUNNER_TEMP/pos118-cli/supabase" migration new pos118_custom_food_dormant
+          mapfile -t files < <(git ls-files --others --exclude-standard supabase/migrations/)
+          test "${#files[@]}" = 1
+          file="${files[0]}"
+          [[ "$file" =~ ^supabase/migrations/([0-9]{14})_pos118_custom_food_dormant\.sql$ ]]
+          version="${BASH_REMATCH[1]}"
+          latest="$(git ls-files supabase/migrations/ | sed -nE 's@^supabase/migrations/([0-9]{12,17})_.*\.sql$@\1@p' | LC_ALL=C sort | tail -1)"
+          [[ -n "$latest" && "$version" > "$latest" && "$version" > "20261217051519" ]]
+          cp docs/ops/pos118-custom-food-schema-review.sql "$file"
+          cmp docs/ops/pos118-custom-food-schema-review.sql "$file"
+          echo "VERIFIED_GENERATED_MIGRATION=$file"
+          sha256sum "$file"
