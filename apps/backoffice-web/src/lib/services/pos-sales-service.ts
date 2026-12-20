@@ -1157,8 +1157,15 @@ export async function executeCreatePosOrderTransaction(args: {
   invokeRpc?: RpcInvoker;
   requireAtomicOrder?: boolean;
   wholesaleSessionId?: string;
+  pos118SessionId?: string;
 }) {
-  const { auth, input, idempotencyKey, invokeRpc = defaultRpcInvoker } = args;
+  const { auth, input, idempotencyKey, invokeRpc: baseInvoker = defaultRpcInvoker } = args;
+  const invokeRpc: RpcInvoker = args.pos118SessionId
+    ? <T>(fn: string, params: Record<string, unknown>) => {
+        if(fn!=="create_pos_order_tx")throw new Error("POS118_RPC_MODE_INVALID");
+        return baseInvoker<T>("create_pos118_food_order_tx",{p_session_id:args.pos118SessionId,p_args:params});
+      }
+    : baseInvoker;
   if (!auth.tenantId || !auth.branchId) {
     return { ok: false as const, code: "missing_scope", status: 401, message: "Missing tenant/branch scope." };
   }
@@ -1178,6 +1185,9 @@ export async function executeCreatePosOrderTransaction(args: {
       input.order_type !== "takeaway" || input.channel !== "walk_home" ||
       input.table_id || input.external_order_code || Number(input.gp_amount ?? 0) !== 0)) {
     return {ok:false as const, code:"rw_atomic_rpc_required",status:422,message:"Wholesale checkout requires the authenticated counter request."};
+  }
+  if (args.pos118SessionId && (args.requireAtomicOrder || nativeAtomicRequired || !idempotencyKey || shouldPreferDirectCreatePath(input.order_type))) {
+    return {ok:false as const,code:"pos118_atomic_rpc_required",status:503,message:"POS118 food sales require the authenticated atomic transaction."};
   }
   if (shouldPreferDirectCreatePath(input.order_type)) {
     return executeCreatePosOrderDirectFallback({
@@ -1302,6 +1312,7 @@ export async function executeCreatePosOrderTransaction(args: {
         request_id: idempotencyKey ?? null
       }
     });
+    if (args.pos118SessionId) return {ok:false as const,...parsed};
     if (parsed.code === "rpc_not_available" || parsed.code === "rpc_compatibility_error" || parsed.code === "missing_delivery_snapshot_columns") {
       if (nativeAtomicRequired) {
         return { ok: false as const, code: "native_atomic_rpc_required", status: 503,

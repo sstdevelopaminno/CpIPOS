@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "dd3738e5b1472d692a3e30548f4fb31d9b8dd4bd"
+      "blob": "c8e6e1aacdd8de397af5aba29f6d733f89631a80"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -659,7 +659,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/pos118/direct-food-print.ts",
-      "blob": "763b923e88750dc27f5f10f5662456e84d9aa13d"
+      "blob": "6e7e8f5f7a4d81c042851a9985abfefee4d0d6ee"
     },
     {
       "path": "apps/backoffice-web/src/lib/pos118/direct-food-template.ts",
@@ -675,7 +675,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/sales/route.ts",
-      "blob": "eeb1dbefb25a1fb5e42eb2cb5021df7b782b1c91"
+      "blob": "65d628a2d6c7dba6fbfdb55115a2743d300467c9"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/recipe-products/route.ts",

@@ -30,6 +30,11 @@ export async function queuePos118DirectFoodOrder(args: { auth: AuthContext; sess
     .select("id,order_no,order_type,table_id,shift_id,status,updated_at,channel")
     .eq("id",args.orderId).eq("tenant_id",tenant_id).eq("branch_id",branch_id).maybeSingle();
   if (orderError || !order || order.status !== "queued" || !["dine_in","takeaway"].includes(order.order_type) || order.channel === "table_qr") throw new Error("pos118_food_order_not_queued");
+  if(!args.session.shift_id || order.shift_id!==args.session.shift_id)throw new Error("pos118_food_order_shift_invalid");
+  const origin=await db.from("pos118_food_order_origin").select("order_id")
+    .eq("order_id",order.id).eq("tenant_id",tenant_id).eq("branch_id",branch_id)
+    .eq("shift_id",args.session.shift_id).eq("device_id",args.session.device_id!).maybeSingle();
+  if(origin.error || !origin.data)throw new Error("pos118_food_order_origin_invalid");
   const [shift,lines,profile,branch,table]=await Promise.all([
     db.from("shifts").select("id").eq("id",order.shift_id).eq("tenant_id",tenant_id).eq("branch_id",branch_id).eq("device_code","POS-118").eq("status","open").maybeSingle(),
     db.from("order_items").select("id,name,product_id,quantity,notes,metadata").eq("order_id",order.id).eq("tenant_id",tenant_id).eq("branch_id",branch_id).gt("quantity",0).order("id"),

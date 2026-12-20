@@ -20,6 +20,104 @@ create table public.pos118_custom_food_policy (
 alter table public.pos118_custom_food_policy enable row level security;
 revoke all on public.pos118_custom_food_policy from public, anon, authenticated, service_role;
 grant select on public.pos118_custom_food_policy to service_role;
+-- Trusted, immutable proof of order origin; a borrowed shift is not device authentication.
+create table public.pos118_food_order_origin (
+  order_id uuid primary key references public.orders(id) on delete cascade,
+  tenant_id uuid not null check (tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid),
+  branch_id uuid not null check (branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid),
+  shift_id uuid not null,
+  session_id uuid not null,
+  device_id uuid not null check (device_id='03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid)
+);
+alter table public.pos118_food_order_origin enable row level security;
+revoke all on public.pos118_food_order_origin from public,anon,authenticated,service_role;
+grant select on public.pos118_food_order_origin to service_role;
+-- Only the service-only wrapper can create transaction-local authority. Neither
+-- a browser-writable order column nor a custom GUC can manufacture it.
+create table app.pos118_food_tx_context (
+  transaction_id bigint primary key,
+  session_id uuid not null,
+  shift_id uuid not null,
+  user_id uuid not null,
+  request_id text not null
+);
+alter table app.pos118_food_tx_context enable row level security;
+revoke all on app.pos118_food_tx_context from public,anon,authenticated,service_role;
+create function app.capture_pos118_food_order_origin() returns trigger
+language plpgsql security definer set search_path to 'pg_catalog','public','app' as $origin$
+declare c app.pos118_food_tx_context%rowtype;
+begin
+  select * into c from app.pos118_food_tx_context where transaction_id=txid_current();
+  if not found then return new; end if;
+  if new.tenant_id<>'81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+     or new.branch_id<>'98845064-c288-42ad-bf7c-80185e40c90b'::uuid
+     or new.shift_id is distinct from c.shift_id or new.created_by is distinct from c.user_id
+     or new.request_id is distinct from c.request_id
+     or not coalesce((new.order_type::text='dine_in' and new.channel='storefront')
+                    or (new.order_type::text='takeaway' and new.channel='walk_home'),false)
+  then raise exception 'POS118_ORIGIN_MISMATCH'; end if;
+  insert into public.pos118_food_order_origin values(new.id,new.tenant_id,new.branch_id,new.shift_id,c.session_id,
+      '03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid);
+  return new;
+end;
+$origin$;
+revoke all on function app.capture_pos118_food_order_origin() from public,anon,authenticated,service_role;
+create trigger pos118_food_order_origin after insert on public.orders for each row
+when (new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid)
+execute function app.capture_pos118_food_order_origin();
+
+-- Calls the existing canonical stock/order transaction, with provenance recorded
+-- before the first order item is inserted. No new direct-insert fallback.
+create function public.create_pos118_food_order_tx(p_session_id uuid,p_args jsonb)
+returns table(order_id uuid,order_no text,order_status text,created_at timestamptz,duplicate_request boolean)
+language plpgsql security definer set search_path to 'pg_catalog','public','app' as $create$
+declare s public.pos_sessions%rowtype; r record; req text:=p_args->>'p_request_id';
+begin
+  if jsonb_typeof(p_args) is distinct from 'object' or nullif(btrim(req),'') is null or length(req)>256 then
+    raise exception 'POS118_REQUEST_REQUIRED';
+  end if;
+  select * into s from public.pos_sessions ps
+  where ps.id=p_session_id and ps.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+    and ps.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid
+    and ps.device_id='03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid and ps.device_code='POS-118'
+    and ps.status='active' and ps.expires_at>now() for share;
+  if not found or s.shift_id is null or s.tenant_id is distinct from (p_args->>'p_tenant_id')::uuid
+     or s.branch_id is distinct from (p_args->>'p_branch_id')::uuid
+     or s.user_id is distinct from (p_args->>'p_created_by')::uuid
+     or s.shift_id is distinct from (p_args->>'p_shift_id')::uuid then
+    raise exception 'POS118_SESSION_SCOPE_INVALID' using errcode='42501';
+  end if;
+  perform 1 from public.shifts sh where sh.id=s.shift_id and sh.tenant_id=s.tenant_id and sh.branch_id=s.branch_id
+    and sh.device_code='POS-118' and sh.status='open' for share;
+  if not found then raise exception 'POS118_SHIFT_NOT_OPEN'; end if;
+  perform 1 from public.pos118_custom_food_policy p where p.tenant_id=s.tenant_id and p.branch_id=s.branch_id
+    and p.device_id=s.device_id and p.enabled for share;
+  if not found then raise exception 'POS118_POLICY_DISABLED'; end if;
+  if not coalesce((p_args->>'p_order_type'='dine_in' and p_args->>'p_channel'='storefront' and p_args->>'p_table_id' is not null)
+      or (p_args->>'p_order_type'='takeaway' and p_args->>'p_channel'='walk_home' and p_args->>'p_table_id' is null),false)
+     or p_args->>'p_external_order_code' is not null or coalesce((p_args->>'p_gp_amount')::numeric,0)<>0
+  then raise exception 'POS118_ORDER_MODE_INVALID'; end if;
+  insert into app.pos118_food_tx_context values(txid_current(),s.id,s.shift_id,s.user_id,req);
+  for r in select * from app.create_pos_order_tx(
+    p_tenant_id=>s.tenant_id,p_branch_id=>s.branch_id,p_shift_id=>s.shift_id,p_created_by=>s.user_id,
+    p_order_type=>(p_args->>'p_order_type')::public.order_type,p_channel=>p_args->>'p_channel',
+    p_table_id=>(p_args->>'p_table_id')::uuid,p_external_order_code=>null,
+    p_customer_name=>p_args->>'p_customer_name',p_notes=>p_args->>'p_notes',
+    p_app_total_amount=>(p_args->>'p_app_total_amount')::numeric,
+    p_discount_amount=>coalesce((p_args->>'p_discount_amount')::numeric,0),p_gp_amount=>0,
+    p_items=>p_args->'p_items',p_request_id=>req,p_order_no=>p_args->>'p_order_no'
+  ) loop
+    if not exists(select 1 from public.pos118_food_order_origin x where x.order_id=r.order_id
+        and x.tenant_id=s.tenant_id and x.branch_id=s.branch_id and x.shift_id=s.shift_id and x.device_id=s.device_id)
+    then raise exception 'POS118_REQUEST_ORIGIN_CONFLICT'; end if;
+    return query select r.order_id,r.order_no,r.order_status,r.created_at,r.duplicate_request;
+  end loop;
+  delete from app.pos118_food_tx_context where transaction_id=txid_current();
+end;
+$create$;
+revoke all on function public.create_pos118_food_order_tx(uuid,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.create_pos118_food_order_tx(uuid,jsonb) to service_role;
+
 -- Store manager-controlled option prices outside the broadly writable ingredients table.
 create table public.pos118_custom_ingredient_prices (
   tenant_id uuid not null,
@@ -235,6 +333,8 @@ begin
       AND EXISTS (SELECT 1 FROM public.pos118_custom_food_policy p
                   WHERE p.tenant_id=p_tenant_id AND p.branch_id=p_branch_id
                     AND p.device_id='03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid AND p.enabled)
+      AND EXISTS (SELECT 1 FROM public.pos118_food_order_origin x WHERE x.order_id=v_order.id
+                  AND x.tenant_id=p_tenant_id AND x.branch_id=p_branch_id AND x.shift_id=v_order.shift_id)
       AND EXISTS (SELECT 1 FROM public.shifts s WHERE s.id=v_order.shift_id
                   AND s.tenant_id=p_tenant_id AND s.branch_id=p_branch_id AND s.device_code='POS-118')
       AND NOT EXISTS (SELECT 1 FROM public.kitchen_tickets k WHERE k.tenant_id=p_tenant_id
@@ -393,6 +493,7 @@ begin
   if not exists(
     select 1 from public.orders o join public.shifts s
       on s.id=o.shift_id and s.tenant_id=o.tenant_id and s.branch_id=o.branch_id
+    join public.pos118_food_order_origin x on x.order_id=o.id and x.tenant_id=o.tenant_id and x.branch_id=o.branch_id and x.shift_id=o.shift_id
     join public.pos118_custom_food_policy p
       on p.tenant_id=o.tenant_id and p.branch_id=o.branch_id
         and p.device_id='03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid and p.enabled

@@ -23,6 +23,7 @@ import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-li
 import { parsePosItemNotes } from "@/lib/pos-item-notes";
 import { calculatePos118IngredientSurcharge, parsePos118IngredientSelection, type Pos118PricedIngredient } from "@/lib/pos118-ingredient-surcharge";
 import { loadPos118DirectFoodPolicy } from "@/lib/pos118/direct-food-policy";
+import { POS118_DIRECT_SCOPE } from "@/lib/pos118/direct-food-scope";
 import { dispatchOrderToKitchen, queueMissingKitchenPrintJobsForOrder } from "@/lib/services/kitchen-routing-service";
 import { loadTableQrAutomationPolicyForScope } from "@/lib/services/table-qr-automation-policy-service";
 import { executeCreatePosOrderTransaction } from "@/lib/services/pos-sales-service";
@@ -1260,6 +1261,31 @@ export async function POST(req: Request) {
       }
     }
 
+    const pos118PolicyEnabled=await loadPos118DirectFoodPolicy(scope.session);
+    const pos118CustomPricingEnabled=pos118PolicyEnabled && ["dine_in","takeaway"].includes(body.order_type);
+    if(pos118CustomPricingEnabled){
+      requirePermission(scope,"sale:create");
+      if(body.native_mobile===true || (body.order_type==="dine_in"?body.channel!=="storefront":body.channel!=="walk_home"))
+        return fail("pos118_order_mode_invalid","รูปแบบรายการอาหารไม่รองรับ",422);
+      if(!scope.session.shift_id || scope.session.shift_id!==body.shift_id)
+        return fail("shift_not_open","ต้องใช้กะของเครื่อง POS-118 เท่านั้น",409);
+    }
+    // Orders already committed under the pilot cannot be adopted by another
+    // terminal or silently converted into a legacy non-atomic replacement.
+    if(body.order_id && scope.session.tenant_id===POS118_DIRECT_SCOPE.tenant_id &&
+      scope.session.branch_id===POS118_DIRECT_SCOPE.branch_id){
+      const origin=await supabase.from("pos118_food_order_origin").select("shift_id")
+        .eq("order_id",body.order_id).eq("tenant_id",scope.session.tenant_id)
+        .eq("branch_id",scope.session.branch_id).maybeSingle();
+      if(origin.error)return fail("pos118_order_origin_unavailable","ตรวจสอบที่มาของบิลไม่สำเร็จ",503);
+      if(origin.data && (!pos118CustomPricingEnabled || origin.data.shift_id!==scope.session.shift_id))
+        return fail("pos118_order_origin_conflict","บิลนี้ต้องจัดการจากเครื่อง POS-118 ในกะเดิม",409);
+      if(pos118CustomPricingEnabled && !origin.data)
+        return fail("pos118_legacy_order","กรุณาปิดบิลเดิมก่อนใช้รายการอาหารรูปแบบใหม่",409);
+      if(origin.data && body.order_type!=="dine_in")
+        return fail("pos118_atomic_takeaway_update_required","ไม่สามารถแก้บิลกลับบ้านที่บันทึกแล้ว กรุณาชำระเงินรายการเดิมหรือยกเลิกบิลก่อนสร้างใหม่",409);
+    }
+
     let effectiveShiftId = String(body.shift_id ?? "").trim();
     const { data: requestedShift, error: requestedShiftError } = await supabase
       .from("shifts")
@@ -1288,7 +1314,7 @@ export async function POST(req: Request) {
       if (latestOpenShiftError) {
         return fail("shift_query_failed", latestOpenShiftError.message, 500);
       }
-      if (hasWholesaleSelection || !latestOpenShift?.id) {
+      if (hasWholesaleSelection || pos118CustomPricingEnabled || !latestOpenShift?.id) {
         return fail("shift_not_open", "Open shift is required before creating POS sale.", 409);
       }
       effectiveShiftId = latestOpenShift.id;
@@ -1311,7 +1337,6 @@ export async function POST(req: Request) {
       body.items = checked.items;
     }
 
-    const pos118CustomPricingEnabled=await loadPos118DirectFoodPolicy(scope.session);
     const pricing = await resolveOrderPricing({ auth, body, pos118CustomPricingEnabled, scopedWholesalePricing });
     if (!pricing.ok) {
       return fail(pricing.code, pricing.message, pricing.status);
@@ -1388,12 +1413,14 @@ export async function POST(req: Request) {
     if (!hasWholesaleSelection && idempotencyKey?.startsWith("pos-sale-rw-")) {
       return fail("rw_wholesale_request_conflict", "Wholesale request cannot be reused for a regular sale.", 409);
     }
+    if(pos118CustomPricingEnabled && !idempotencyKey)return fail("pos118_request_required","ต้องมีรหัสรายการเพื่อป้องกันการบันทึกซ้ำ",422);
     const result = await executeCreatePosOrderTransaction({
       auth,
       input: normalizedBody,
       idempotencyKey,
       requireAtomicOrder: hasWholesaleSelection,
-      wholesaleSessionId: hasWholesaleSelection ? scope.session.id : undefined
+      wholesaleSessionId: hasWholesaleSelection ? scope.session.id : undefined,
+      pos118SessionId: pos118CustomPricingEnabled ? scope.session.id : undefined
     });
 
     if (!result.ok) {

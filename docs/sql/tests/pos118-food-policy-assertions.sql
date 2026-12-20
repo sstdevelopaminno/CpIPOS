@@ -1,9 +1,26 @@
 -- Runs only in disposable fixture after the guarded proposal.
-CREATE OR REPLACE FUNCTION app.test_food_order(t uuid,b uuid,dev text,chan text,kind text) RETURNS uuid LANGUAGE plpgsql AS $$
-declare o uuid:=gen_random_uuid(); s uuid:=gen_random_uuid(); p uuid:=gen_random_uuid(); z uuid:=gen_random_uuid();
+CREATE OR REPLACE FUNCTION app.test_food_order(t uuid,b uuid,dev text,chan text,kind text,trusted boolean default false) RETURNS uuid LANGUAGE plpgsql AS $$
+declare o uuid:=gen_random_uuid(); s uuid:=gen_random_uuid(); p uuid:=gen_random_uuid(); z uuid:=gen_random_uuid(); sid uuid:=gen_random_uuid(); actor uuid:=gen_random_uuid(); req text:=gen_random_uuid()::text; args jsonb;
 begin
  insert into public.shifts values(s,t,b,dev);
- insert into public.orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,status) values(o,t,b,s,'fixture',kind,chan,'queued');
+ if trusted then
+   insert into public.pos_sessions values(sid,t,b,actor,'03af6b52-18e3-4a55-a480-8d10ba51d354',dev,s,'active',now()+interval '1 hour');
+   args:=jsonb_build_object('p_tenant_id',t,'p_branch_id',b,'p_shift_id',s,'p_created_by',actor,
+     'p_order_type',kind,'p_channel',chan,'p_table_id',case when kind='dine_in' then gen_random_uuid() else null end,
+     'p_app_total_amount',50,'p_items','[]'::jsonb,'p_request_id',req);
+   select r.order_id into o from public.create_pos118_food_order_tx(sid,args) r;
+   if not exists(select 1 from public.pos118_food_order_origin x where x.order_id=o and x.session_id=sid) then raise exception 'trusted origin not captured'; end if;
+   if not exists(select 1 from public.create_pos118_food_order_tx(sid,args) r where r.order_id=o and r.duplicate_request) then raise exception 'trusted idempotency not preserved'; end if;
+   update public.pos_sessions set device_code='POS-119' where id=sid;
+   begin
+     perform * from public.create_pos118_food_order_tx(sid,args);
+     raise exception 'foreign device session accepted';
+   exception when insufficient_privilege then null; end;
+   update public.pos_sessions set device_code=dev where id=sid;
+   if exists(select 1 from app.pos118_food_tx_context) then raise exception 'transaction authority leaked'; end if;
+ else
+   insert into public.orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,status) values(o,t,b,s,'fixture',kind,chan,'queued');
+ end if;
  insert into public.products values(p,t,b,'noodles','fixture');
  insert into public.kitchen_zones values(z,t,b,true);
  insert into public.kitchen_routing_rules(id,tenant_id,branch_id,zone_id,product_id,is_active,priority) values(gen_random_uuid(),t,b,z,p,true,1);
@@ -29,14 +46,25 @@ begin
  if (select count(*) from public.kitchen_tickets where order_id=other_order)<>1 then raise exception 'disabled policy legacy route'; end if;
  update public.pos118_custom_food_policy set enabled=true where tenant_id=t and branch_id=b and device_id=d;
  -- Exact POS-118 insert trigger, direct function, add item and cancellation trigger.
- direct_order:=app.test_food_order(t,b,'POS-118','storefront','dine_in');
+ direct_order:=app.test_food_order(t,b,'POS-118','storefront','dine_in',true);
  select product_id into p from public.order_items where order_id=direct_order limit 1;
  insert into public.order_items values(gen_random_uuid(),t,b,direct_order,p,2,'extra','{}','fixture');
  perform * from app.enqueue_kitchen_order(t,b,direct_order,'manual-add','add',null);
  update public.orders set status='cancelled' where id=direct_order;
  if exists(select 1 from public.kitchen_tickets where order_id=direct_order) then raise exception 'direct store kitchen leaked'; end if;
- take_order:=app.test_food_order(t,b,'POS-118','walk_home','takeaway');
+ take_order:=app.test_food_order(t,b,'POS-118','walk_home','takeaway',true);
  if exists(select 1 from public.kitchen_tickets where order_id=take_order) then raise exception 'takeaway kitchen leaked'; end if;
+ -- A client borrowing POS-118's shift must retain legacy kitchen routing.
+ other_order:=app.test_food_order(t,b,'POS-118','storefront','dine_in');
+ if not exists(select 1 from public.kitchen_tickets where order_id=other_order) then raise exception 'borrowed shift suppressed kitchen'; end if;
+ if exists(select 1 from public.pos118_food_order_origin where order_id=other_order) then raise exception 'borrowed shift gained proof'; end if;
+ if has_function_privilege('authenticated','public.create_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+    or has_function_privilege('anon','public.create_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+    or has_table_privilege('authenticated','public.pos118_food_order_origin','INSERT')
+    or has_table_privilege('service_role','app.pos118_food_tx_context','INSERT')
+    or has_table_privilege('authenticated','app.pos118_food_tx_context','INSERT')
+    or not has_function_privilege('service_role','public.create_pos118_food_order_tx(uuid,jsonb)','EXECUTE')
+ then raise exception 'origin privilege leak'; end if;
  -- Legacy tickets (already routed before activation) still cancel.
  update public.orders set status='cancelled' where id=old_order;
  if not exists(select 1 from public.kitchen_tickets where order_id=old_order and event_type='cancel') then raise exception 'legacy cancel lost'; end if;
@@ -102,7 +130,7 @@ declare
  qr uuid; other uuid; legacy uuid; bad uuid:=gen_random_uuid();
 begin
  update public.pos118_custom_food_policy set enabled=true where tenant_id=t and branch_id=b and device_id=d;
- o:=app.test_food_order(t,b,'POS-118','storefront','dine_in');
+ o:=app.test_food_order(t,b,'POS-118','storefront','dine_in',true);
  select product_id into p from public.order_items where order_id=o limit 1;
  insert into public.ingredients(id,tenant_id,branch_id,name) values(i,t,b,'เส้นเล็ก'),(j,t,b,'เส้นใหญ่'),(missing,t,b,'บะหมี่');
  insert into public.recipes values(t,b,p,i),(t,b,p,j),(t,b,p,missing);
@@ -145,7 +173,7 @@ begin
  if (select line_total from public.order_items where id=line)<>0 then raise exception 'cancellation total mismatch'; end if;
  qr:=app.test_food_order(t,b,'POS-118','table_qr','dine_in');
  other:=app.test_food_order(t,b,'POS-119','storefront','dine_in');
- for o in select unnest(array[qr,other]) loop
+ for o in select unnest(array[qr,other,app.test_food_order(t,b,'POS-118','storefront','dine_in')]) loop
    select product_id into p from public.order_items where order_id=o limit 1;
    insert into public.recipes values(t,b,p,i);
    begin

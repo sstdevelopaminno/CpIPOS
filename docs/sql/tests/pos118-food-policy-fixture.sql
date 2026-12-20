@@ -14,8 +14,8 @@ create table public.ingredients(id uuid primary key, tenant_id uuid not null, br
 create table public.recipes(tenant_id uuid not null,branch_id uuid not null,product_id uuid not null,ingredient_id uuid not null);
 grant select on public.ingredients to service_role;
 grant usage on schema app to service_role;
-create table public.shifts(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,device_code text);
-create table public.orders(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,shift_id uuid,order_no text,order_type text,table_id uuid,customer_name text,notes text,channel text,status text);
+create table public.shifts(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,device_code text,status text not null default 'open');
+create table public.orders(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,shift_id uuid,order_no text,order_type text,table_id uuid,customer_name text,notes text,channel text,status text,created_by uuid,request_id text,created_at timestamptz default now());
 create table public.products(id uuid primary key,tenant_id uuid,branch_id uuid,category text,name text,price numeric not null default 50,metadata jsonb not null default '{"special_price":60}',is_active boolean not null default true);
 create table public.order_items(id uuid primary key,tenant_id uuid,branch_id uuid,order_id uuid,product_id uuid,quantity numeric,notes text,metadata jsonb,name text,unit_price numeric not null default 50,line_total numeric not null default 50);
 create table public.kitchen_zones(id uuid primary key, tenant_id uuid, branch_id uuid,is_active boolean);
@@ -137,3 +137,21 @@ create trigger routing_after_cancel after update of status on public.orders for 
 grant usage on schema app to authenticated;
 grant select on public.products,public.orders,public.shifts,public.recipes,public.ingredients to authenticated,service_role;
 grant select,insert,update on public.order_items to authenticated,service_role;
+
+-- Canonical RPC contract stub only; preserves insert-before-items and replay
+-- sequencing. Real canonical body/role/schema still require separate rehearsal.
+create table public.pos_sessions(id uuid primary key,tenant_id uuid,branch_id uuid,user_id uuid,
+ device_id uuid,device_code text,shift_id uuid,status text,expires_at timestamptz);
+CREATE OR REPLACE FUNCTION app.create_pos_order_tx(p_tenant_id uuid, p_branch_id uuid, p_shift_id uuid, p_created_by uuid, p_order_type order_type, p_channel text, p_table_id uuid, p_external_order_code text, p_customer_name text, p_notes text, p_app_total_amount numeric, p_discount_amount numeric, p_gp_amount numeric, p_delivery_pricing_channel text DEFAULT NULL::text, p_delivery_app_subtotal numeric DEFAULT NULL::numeric, p_delivery_commission_rate_pct numeric DEFAULT NULL::numeric, p_delivery_commission_amount numeric DEFAULT NULL::numeric, p_delivery_commission_vat_rate_pct numeric DEFAULT NULL::numeric, p_delivery_commission_vat_amount numeric DEFAULT NULL::numeric, p_delivery_platform_fee_amount numeric DEFAULT NULL::numeric, p_delivery_net_payout_amount numeric DEFAULT NULL::numeric, p_delivery_pricing_source_url text DEFAULT NULL::text, p_delivery_pricing_note text DEFAULT NULL::text, p_items jsonb DEFAULT '[]'::jsonb, p_request_id text DEFAULT NULL::text, p_order_no text DEFAULT NULL::text)
+ RETURNS TABLE(order_id uuid, order_no text, order_status text, created_at timestamp with time zone, duplicate_request boolean)
+ language plpgsql security definer set search_path to 'pg_catalog','public','app' as $stub$
+ declare oid uuid:=gen_random_uuid(); existing record;
+ begin
+  select o.id,o.order_no,o.status,o.created_at into existing from public.orders o
+    where o.tenant_id=p_tenant_id and o.branch_id=p_branch_id and o.request_id=p_request_id;
+  if found then return query select existing.id,existing.order_no,existing.status,existing.created_at,true;return;end if;
+  insert into public.orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,status,created_by,request_id,table_id)
+    values(oid,p_tenant_id,p_branch_id,p_shift_id,coalesce(p_order_no,'fixture'),p_order_type::text,p_channel,'queued',p_created_by,p_request_id,p_table_id);
+  return query select o.id,o.order_no,o.status,o.created_at,false from public.orders o where o.id=oid;
+ end;
+$stub$;

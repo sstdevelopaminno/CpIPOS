@@ -7464,7 +7464,12 @@ export function PosSalesModule({
       total: effectiveTotal
     });
 
-    if (canSkipDineInSubmit && currentQueuedOrder) {
+    const canSkipPos118TakeawaySubmit=pos118DirectFoodEnabled && orderType==="takeaway" &&
+      currentQueuedOrder?.order_type==="takeaway" && Boolean(lastCommittedCartSignature) &&
+      lastCommittedCartSignature===cartSnapshotSignature &&
+      Math.abs(Number(currentQueuedOrder.total_amount)-effectiveTotal)<0.005 &&
+      String(currentQueuedOrder.member_code??"")===String(selectedMember?.member_token??selectedMember?.id??"");
+    if ((canSkipDineInSubmit || canSkipPos118TakeawaySubmit) && currentQueuedOrder) {
       setReviewOrder(
         buildReviewOrder({
           order: currentQueuedOrder,

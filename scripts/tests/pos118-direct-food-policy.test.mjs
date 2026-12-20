@@ -70,3 +70,21 @@ test("food confirm has bounded request including body and does not auto retry, w
  assert.doesNotMatch(action,/await fetch\("\/api\/pos\/pos118-food-confirm"/);
  assert.match(action,/finally\s*\{\s*pos118FoodConfirmLockRef\.current=false;\s*checkoutRequestLockRef\.current=false;\s*setSubmitting\(false\)/);
 });
+
+test("order proof requires server-authorized session and prevents legacy fallback",()=>{
+ const sql=readFileSync("docs/ops/pos118-custom-food-schema-review.sql","utf8");
+ const sales=readFileSync("apps/backoffice-web/src/app/api/pos/sales/route.ts","utf8");
+ const service=readFileSync("apps/backoffice-web/src/lib/services/pos-sales-service.ts","utf8");
+ const print=readFileSync("apps/backoffice-web/src/lib/pos118/direct-food-print.ts","utf8");
+ assert.match(sql,/revoke all on app\.pos118_food_tx_context from public,anon,authenticated,service_role/);
+ assert.match(sql,/grant execute on function public\.create_pos118_food_order_tx\(uuid,jsonb\) to service_role/);
+ assert.match(sql,/ps\.device_id='03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid/);
+ assert.match(sql,/ps\.status='active' and ps\.expires_at>now\(\)/);
+ assert.match(sql,/FROM public\.pos118_food_order_origin x WHERE x\.order_id=v_order\.id/);
+ assert.match(sql,/join public\.pos118_food_order_origin x on x\.order_id=o\.id/);
+ assert.match(sales,/pos118SessionId: pos118CustomPricingEnabled \? scope\.session\.id/);
+ assert.match(service,/baseInvoker<T>\("create_pos118_food_order_tx"/);
+ assert.match(service,/if \(args\.pos118SessionId\) return \{ok:false as const,\.\.\.parsed\}/);
+ assert.match(print,/order\.shift_id!==args\.session\.shift_id/);
+ assert.match(print,/from\("pos118_food_order_origin"\)/);
+});
