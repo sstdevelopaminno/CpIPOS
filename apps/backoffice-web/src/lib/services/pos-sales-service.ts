@@ -1163,7 +1163,14 @@ export async function executeCreatePosOrderTransaction(args: {
   const invokeRpc: RpcInvoker = args.pos118SessionId
     ? <T>(fn: string, params: Record<string, unknown>) => {
         if(fn!=="create_pos_order_tx")throw new Error("POS118_RPC_MODE_INVALID");
-        return baseInvoker<T>("create_pos118_food_order_tx",{p_session_id:args.pos118SessionId,p_args:params});
+        return baseInvoker<T>("create_pos118_food_order_tx",{p_session_id:args.pos118SessionId,p_args:{
+          ...params,p_financial_snapshot:{
+            tax_total:input.tax_total??0,
+            grand_total:input.grand_total??Number((input.app_total_amount-(input.discount_amount??0)+(input.tax_total??0)).toFixed(2)),
+            tax_lines:input.tax_lines??[],member_name:input.member_name??null,member_phone:input.member_phone??null,
+            member_code:input.member_code??null,member_points:input.member_points??null,member_stamps:input.member_stamps??null
+          }
+        }});
       }
     : baseInvoker;
   if (!auth.tenantId || !auth.branchId) {
@@ -1336,7 +1343,7 @@ export async function executeCreatePosOrderTransaction(args: {
   const resolvedTotalAmount = Number(
     (input.grand_total ?? (Number(input.app_total_amount ?? 0) - Number(input.discount_amount ?? 0) - Number(input.gp_amount ?? 0) + taxTotal)).toFixed(2)
   );
-  if (!args.requireAtomicOrder && (taxTotal !== 0 || input.tax_lines?.length || input.member_name || input.member_phone || input.member_code)) {
+  if (!args.requireAtomicOrder && !args.pos118SessionId && (taxTotal !== 0 || input.tax_lines?.length || input.member_name || input.member_phone || input.member_code)) {
     const { error: snapshotSyncError } = await getSupabaseServiceClient()
       .from("orders")
       .update({
@@ -1393,13 +1400,35 @@ export async function executeCreatePosOrderTransaction(args: {
     }
   });
 
-  if (input.order_type === "dine_in" && input.table_id) {
+  if (!args.pos118SessionId && input.order_type === "dine_in" && input.table_id) {
     await attachOrderToTableSession({
       auth,
       tableId: input.table_id,
       orderId: row.order_id,
       orderNo: row.order_no
     });
+  }
+
+  if(args.pos118SessionId){
+    const result=await getSupabaseServiceClient().from("orders")
+      .select("id,order_no,status,order_type,channel,table_id,created_at,total_amount,tax_total,metadata")
+      .eq("tenant_id",auth.tenantId).eq("branch_id",auth.branchId).eq("id",row.order_id).maybeSingle();
+    const saved=result.data;
+    const metadata=saved?.metadata && typeof saved.metadata==="object" && !Array.isArray(saved.metadata)
+      ? saved.metadata as Record<string,unknown> : {};
+    if(result.error || !saved || metadata.pos118_financial_snapshot_v1!==true)
+      return {ok:false as const,code:"pos118_financial_snapshot_unavailable",status:503,message:"ตรวจสอบยอดบิลเดิมไม่สำเร็จ กรุณาลองใหม่"};
+    return {ok:true as const,data:{
+      id:saved.id,order_no:saved.order_no,status:saved.status,order_type:input.order_type,channel:saved.channel,
+      external_order_code:null,member_name:typeof metadata.member_name==="string"?metadata.member_name:null,
+      member_phone:typeof metadata.member_phone==="string"?metadata.member_phone:null,
+      member_code:typeof metadata.member_code==="string"?metadata.member_code:null,
+      member_points:typeof metadata.member_points==="number"?metadata.member_points:null,
+      member_stamps:typeof metadata.member_stamps==="number"?metadata.member_stamps:null,
+      total_amount:Number(saved.total_amount),tax_total:Number(saved.tax_total??0),
+      tax_lines:Array.isArray(metadata.tax_lines)?metadata.tax_lines:[],
+      table_id:saved.table_id,created_at:saved.created_at,duplicate_request:row.duplicate_request
+    }};
   }
 
   return {

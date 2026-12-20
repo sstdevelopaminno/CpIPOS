@@ -130,3 +130,16 @@ test("committed food request is recovered before repricing; alternate legacy cle
  const clear=readFileSync("apps/backoffice-web/src/app/api/pos/sales/clear-dine-in/route.ts","utf8");
  assert.match(clear,/POS118_REQUIRES_SCOPED_REPLACEMENT.*status: 409/);
 });
+
+test("scoped new order commits financial snapshot and dine-in attachment with stock; duplicate cannot rewrite",()=>{
+ const sql=readFileSync("docs/ops/pos118-custom-food-schema-review.sql","utf8");
+ const create=sql.slice(sql.indexOf("create function public.create_pos118_food_order_tx"),sql.indexOf("create function public.replace_pos118_food_order_tx"));
+ assert.match(create,/if not r.duplicate_request then[\s\S]*?tax_total=v_tax,grand_total=v_total,total_amount=v_total/);
+ assert.match(create,/update public.table_bill_sessions bs set status='ordering',order_id=r.order_id/);
+ assert.match(create,/POS118_FINANCIAL_SNAPSHOT_REQUIRED/);
+ const service=readFileSync("apps/backoffice-web/src/lib/services/pos-sales-service.ts","utf8");
+ assert.match(service,/p_financial_snapshot:\{/);
+ assert.match(service,/!args.requireAtomicOrder && !args.pos118SessionId/);
+ assert.match(service,/!args.pos118SessionId && input.order_type === "dine_in"/);
+ assert.match(service,/metadata.pos118_financial_snapshot_v1!==true/);
+});

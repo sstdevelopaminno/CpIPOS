@@ -186,3 +186,5 @@ alter table public.orders add column cancelled_by uuid,add column cancelled_reas
  add column payment_completed_at timestamptz,add column payment_completed_by uuid,add column cash_received numeric,
  add column change_amount numeric,add column paid_total numeric default 0;
 create table public.payments(tenant_id uuid,branch_id uuid,order_id uuid);
+
+create table public.dining_tables(id uuid primary key,tenant_id uuid,branch_id uuid,status text);

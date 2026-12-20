@@ -72,6 +72,8 @@ create function public.create_pos118_food_order_tx(p_session_id uuid,p_args json
 returns table(order_id uuid,order_no text,order_status text,created_at timestamptz,duplicate_request boolean)
 language plpgsql security definer set search_path to 'pg_catalog','public','app' as $create$
 declare s public.pos_sessions%rowtype; r record; req text:=p_args->>'p_request_id';
+  tbl public.table_bill_sessions%rowtype; snap jsonb:=p_args->'p_financial_snapshot';
+  v_tax numeric; v_total numeric; v_table uuid:=(p_args->>'p_table_id')::uuid;
 begin
   if jsonb_typeof(p_args) is distinct from 'object' or nullif(btrim(req),'') is null or length(req)>256 then
     raise exception 'POS118_REQUEST_REQUIRED';
@@ -97,6 +99,25 @@ begin
       or (p_args->>'p_order_type'='takeaway' and p_args->>'p_channel'='walk_home' and p_args->>'p_table_id' is null),false)
      or p_args->>'p_external_order_code' is not null or coalesce((p_args->>'p_gp_amount')::numeric,0)<>0
   then raise exception 'POS118_ORDER_MODE_INVALID'; end if;
+  -- Server-derived financial snapshot and table attachment must commit with
+  -- the order and stock ledger, not in a later network-dependent step.
+  if jsonb_typeof(snap) is distinct from 'object' or jsonb_typeof(snap->'tax_lines') is distinct from 'array' then
+    raise exception 'POS118_FINANCIAL_SNAPSHOT_REQUIRED';
+  end if;
+  v_tax:=round((snap->>'tax_total')::numeric,2);
+  v_total:=round((snap->>'grand_total')::numeric,2);
+  if v_tax is null or v_total is null or v_tax<0 or v_total<0 then raise exception 'POS118_FINANCIAL_SNAPSHOT_INVALID'; end if;
+  if v_table is not null then
+    select * into tbl from public.table_bill_sessions bs
+      where bs.tenant_id=s.tenant_id and bs.branch_id=s.branch_id and bs.table_id=v_table
+        and bs.status in ('open','ordering') and bs.closed_at is null
+      order by bs.opened_at desc limit 1 for update;
+    if not found then raise exception 'TABLE_BILL_NOT_OPEN'; end if;
+    if tbl.order_id is not null and not exists(
+      select 1 from public.orders ord where ord.id=tbl.order_id and ord.tenant_id=s.tenant_id and ord.branch_id=s.branch_id
+        and ord.request_id=req and ord.shift_id=s.shift_id
+    ) then raise exception 'TABLE_BILL_ORDER_CONFLICT'; end if;
+  end if;
   insert into app.pos118_food_tx_context values(txid_current(),s.id,s.shift_id,s.user_id,req);
   for r in select * from app.create_pos_order_tx(
     p_tenant_id=>s.tenant_id,p_branch_id=>s.branch_id,p_shift_id=>s.shift_id,p_created_by=>s.user_id,
@@ -110,6 +131,26 @@ begin
     if not exists(select 1 from public.pos118_food_order_origin x where x.order_id=r.order_id
         and x.tenant_id=s.tenant_id and x.branch_id=s.branch_id and x.shift_id=s.shift_id and x.device_id=s.device_id)
     then raise exception 'POS118_REQUEST_ORIGIN_CONFLICT'; end if;
+    if not r.duplicate_request then
+      update public.orders ord set tax_total=v_tax,grand_total=v_total,total_amount=v_total,
+        metadata=coalesce(ord.metadata,'{}'::jsonb)||jsonb_build_object(
+          'tax_lines',snap->'tax_lines','member_name',snap->'member_name','member_phone',snap->'member_phone',
+          'member_code',snap->'member_code','member_points',snap->'member_points','member_stamps',snap->'member_stamps',
+          'pos118_financial_snapshot_v1',true),updated_at=now()
+      where ord.id=r.order_id and ord.tenant_id=s.tenant_id and ord.branch_id=s.branch_id;
+      if not found then raise exception 'POS118_FINANCIAL_SNAPSHOT_FAILED'; end if;
+      if v_table is not null then
+        update public.table_bill_sessions bs set status='ordering',order_id=r.order_id,
+          metadata=coalesce(bs.metadata,'{}'::jsonb)||jsonb_build_object('last_order_id',r.order_id,'last_order_no',r.order_no),
+          updated_at=now()
+          where bs.id=tbl.id and bs.tenant_id=s.tenant_id and bs.branch_id=s.branch_id
+            and (bs.order_id is null or bs.order_id=r.order_id);
+        if not found then raise exception 'TABLE_BILL_ORDER_CONFLICT'; end if;
+        update public.dining_tables dt set status='ordering'
+          where dt.id=v_table and dt.tenant_id=s.tenant_id and dt.branch_id=s.branch_id;
+        if not found then raise exception 'TABLE_NOT_AVAILABLE'; end if;
+      end if;
+    end if;
     return query select r.order_id,r.order_no,r.order_status,r.created_at,r.duplicate_request;
   end loop;
   delete from app.pos118_food_tx_context where transaction_id=txid_current();

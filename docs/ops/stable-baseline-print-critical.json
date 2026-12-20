@@ -675,7 +675,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/sales/route.ts",
-      "blob": "6a4789e10ccadeae7cb13eee129b0d0bf134d322"
+      "blob": "af8d4af814ea536db4ecddc519d82602229ce41d"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/recipe-products/route.ts",

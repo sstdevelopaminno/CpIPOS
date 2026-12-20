@@ -7,10 +7,25 @@ begin
    insert into public.pos_sessions values(sid,t,b,actor,'03af6b52-18e3-4a55-a480-8d10ba51d354',dev,s,'active',now()+interval '1 hour');
    args:=jsonb_build_object('p_tenant_id',t,'p_branch_id',b,'p_shift_id',s,'p_created_by',actor,
      'p_order_type',kind,'p_channel',chan,'p_table_id',case when kind='dine_in' then gen_random_uuid() else null end,
-     'p_app_total_amount',50,'p_items','[]'::jsonb,'p_request_id',req);
+     'p_app_total_amount',50,'p_items','[]'::jsonb,'p_request_id',req,
+     'p_financial_snapshot',jsonb_build_object('tax_total',3.50,'grand_total',53.50,'tax_lines','[]'::jsonb,'member_code','fixture'));
+   if kind='dine_in' then
+     insert into public.dining_tables values((args->>'p_table_id')::uuid,t,b,'occupied');
+     insert into public.table_bill_sessions(id,tenant_id,branch_id,table_id,status)
+       values(gen_random_uuid(),t,b,(args->>'p_table_id')::uuid,'open');
+   end if;
    select r.order_id into o from public.create_pos118_food_order_tx(sid,args) r;
+   if (select total_amount from public.orders where id=o)<>53.50 or
+      (select tax_total from public.orders where id=o)<>3.50 or
+      (select metadata->>'member_code' from public.orders where id=o)<>'fixture' then
+     raise exception 'POS118_CREATE_FINANCIAL_SNAPSHOT_DRIFT'; end if;
+   if kind='dine_in' and not exists(select 1 from public.table_bill_sessions bs join public.dining_tables dt on dt.id=bs.table_id
+      where bs.order_id=o and bs.status='ordering' and dt.status='ordering') then
+     raise exception 'POS118_CREATE_TABLE_ATTACHMENT_DRIFT'; end if;
    if not exists(select 1 from public.pos118_food_order_origin x where x.order_id=o and x.session_id=sid) then raise exception 'trusted origin not captured'; end if;
    if not exists(select 1 from public.create_pos118_food_order_tx(sid,args) r where r.order_id=o and r.duplicate_request) then raise exception 'trusted idempotency not preserved'; end if;
+   if not exists(select 1 from public.create_pos118_food_order_tx(sid,jsonb_set(args,'{p_financial_snapshot,grand_total}','99')) r where r.order_id=o and r.duplicate_request)
+      or (select total_amount from public.orders where id=o)<>53.50 then raise exception 'POS118_DUPLICATE_SNAPSHOT_REWRITE'; end if;
    update public.pos_sessions set device_code='POS-119' where id=sid;
    begin
      perform * from public.create_pos118_food_order_tx(sid,args);
@@ -218,8 +233,7 @@ begin
    select x.session_id,x.shift_id into sid,sh from public.pos118_food_order_origin x where x.order_id=o;
    select ps.user_id into actor from public.pos_sessions ps where ps.id=sid;
    select ord.table_id into tid from public.orders ord where ord.id=o;
-   if mode='dine_in' then insert into public.table_bill_sessions(id,tenant_id,branch_id,table_id,order_id,status)
-     values(gen_random_uuid(),t,b,tid,o,'ordering'); end if;
+
    select product_id into p from public.order_items oi where oi.order_id=o limit 1;
    i:=gen_random_uuid();
    insert into public.ingredients(id,tenant_id,branch_id,name,quantity_on_hand) values(i,t,b,'เส้นเล็ก',99);

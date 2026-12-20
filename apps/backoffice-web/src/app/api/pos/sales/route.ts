@@ -1309,6 +1309,8 @@ export async function POST(req: Request) {
             return fail("pos118_request_origin_conflict","รหัสรายการนี้ไม่ตรงกับบิลของเครื่องและกะปัจจุบัน",409);
           const metadata=order.metadata && typeof order.metadata==="object" && !Array.isArray(order.metadata)
             ? order.metadata as Record<string,unknown> : {};
+          if(metadata.pos118_financial_snapshot_v1!==true)
+            return fail("pos118_financial_snapshot_unavailable","ตรวจสอบยอดบิลเดิมไม่สำเร็จ กรุณาลองใหม่",503);
           // Return authoritative stored financial fields, not a fresh quote.
           return ok({id:order.id,order_no:order.order_no,status:order.status,order_type:order.order_type,
             channel:order.channel,table_id:order.table_id,created_at:order.created_at,total_amount:order.total_amount,
