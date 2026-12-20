@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -74,7 +75,16 @@ class ExportTests(unittest.TestCase):
     def test_actual_windows_dacl(self):
         with tempfile.TemporaryDirectory(prefix="CPI-synthetic-", dir=os.environ["LOCALAPPDATA"]) as directory:
             work = Path(directory)
-            M.restrict_windows_directory(work)
+            # Diagnostic output only for synthetic ACL commands; no database login,
+            # archive, production credential or GitHub handoff exists in this test.
+            def acl_fixture_run(args, *, env, work, timeout, code):
+                result = subprocess.run([str(a) for a in args], env=env, cwd=str(work),
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, timeout=timeout)
+                self.assertEqual(result.returncode, 0, f"synthetic ACL command {code}; exit={result.returncode}; stderr={result.stderr[:2000]!r}")
+                return result.stdout
+            with patch.object(M, "run", side_effect=acl_fixture_run):
+                M.restrict_windows_directory(work)
             (work / "synthetic.txt").write_text("synthetic only", encoding="utf-8")
 
 
