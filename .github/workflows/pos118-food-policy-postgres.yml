@@ -1,0 +1,91 @@
+name: POS118 isolated food policy rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/ops/pos118-custom-food-schema-review.sql'
+      - 'docs/sql/tests/pos118-food-policy-*'
+      - '.github/workflows/pos118-food-policy-postgres.yml'
+permissions:
+  contents: read
+jobs:
+  postgres-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: pos118_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pos118_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: pos118_fixture
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Rehearse reviewed proposal against isolated function and trigger fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/pos118-food-policy-fixture.sql
+          python3 - <<'PY' > /tmp/pos118-original-function.sql
+          from pathlib import Path
+          sql=Path('docs/ops/pos118-custom-food-schema-review.sql').read_text()
+          original=sql.split('$expected$')[1]
+          assert original.startswith('CREATE OR REPLACE FUNCTION app.enqueue_kitchen_order(')
+          print(original+';')
+          price=sql.split('$price_expected$')[1]
+          assert price.startswith('CREATE OR REPLACE FUNCTION app.enforce_non_delivery_catalog_unit_price()')
+          print(price+';')
+          cancellation=sql.split('$void_expected$')[1]
+          assert cancellation.startswith('CREATE OR REPLACE FUNCTION app.void_order_and_restore_stock_tx(')
+          print(cancellation+';')
+          legacy_dine=sql.split('$dine_expected$')[1]
+          assert legacy_dine.startswith('CREATE OR REPLACE FUNCTION app.replace_queued_dine_in_order_tx(')
+          print(legacy_dine+';')
+          print("create trigger trg_order_items_enforce_catalog_price before insert or update of order_id,product_id,quantity,unit_price,line_total on public.order_items for each row execute function app.enforce_non_delivery_catalog_unit_price();")
+          PY
+          psql -X -v ON_ERROR_STOP=1 -f /tmp/pos118-original-function.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/ops/pos118-custom-food-schema-review.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/pos118-food-policy-assertions.sql
+      - name: Generate dormant migration filename with checksummed Supabase CLI (no database link)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never link, push, apply, reset or connect to production.
+          if compgen -G 'supabase/migrations/*_pos118_custom_food_dormant.sql' >/dev/null; then
+            files=(supabase/migrations/*_pos118_custom_food_dormant.sql)
+            test "${#files[@]}" = 1
+            cmp docs/ops/pos118-custom-food-schema-review.sql "${files[0]}"
+            version="$(basename "${files[0]}" | cut -d_ -f1)"
+            [[ "$version" > "20261220050109" ]]
+            echo "VERIFIED_GENERATED_MIGRATION=${files[0]}"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/pos118-cli"
+          curl -fsSL --max-time 90 https://github.com/supabase/cli/releases/download/v3.7.0/supabase_3.7.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/pos118-cli/supabase.tar.gz"
+          echo "d2e87eaf79f96dce47c3fbfb116e0e83afdd8d4bc8c5ef83261d4eb074e6b3c1  $RUNNER_TEMP/pos118-cli/supabase.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/pos118-cli/supabase.tar.gz" -C "$RUNNER_TEMP/pos118-cli" supabase
+          "$RUNNER_TEMP/pos118-cli/supabase" --version
+          "$RUNNER_TEMP/pos118-cli/supabase" migration new --help
+          "$RUNNER_TEMP/pos118-cli/supabase" migration new pos118_custom_food_dormant
+          mapfile -t files < <(git ls-files --others --exclude-standard supabase/migrations/)
+          test "${#files[@]}" = 1
+          file="${files[0]}"
+          [[ "$file" =~ ^supabase/migrations/([0-9]{14})_pos118_custom_food_dormant\.sql$ ]]
+          version="${BASH_REMATCH[1]}"
+          latest="$(git ls-files supabase/migrations/ | sed -nE 's@^supabase/migrations/([0-9]{12,17})_.*\.sql$@\1@p' | LC_ALL=C sort | tail -1)"
+          [[ -n "$latest" && "$version" > "$latest" && "$version" > "20261220050109" ]]
+          cp docs/ops/pos118-custom-food-schema-review.sql "$file"
+          cmp docs/ops/pos118-custom-food-schema-review.sql "$file"
+          echo "VERIFIED_GENERATED_MIGRATION=$file"
+          sha256sum "$file"

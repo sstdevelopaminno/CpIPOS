@@ -67,7 +67,10 @@ test("existing checkout still waits for tax, queues only existing payload, uses 
   assert.ok(at("buildCheckoutSubmitPayload(") < at("await submitOrder(payload)"));
   assert.match(handler, /if \(orderType === "takeaway" && !provisionalPreview\)/);
   assert.match(handler, /if \(!isOnline\) \{\s*setTakeawayCreatingPreview\(null\);\s*enqueuePendingSubmit\(payload\)/);
-  assert.match(handler, /if \(canSkipDineInSubmit && currentQueuedOrder\)[\s\S]*?setReviewOrder\([\s\S]*?setTakeawayCreatingPreview\(null\)/);
+  assert.match(handler, /const canSkipDineInSubmit = shouldSkipDineInSubmit\(/);
+  assert.match(handler, /const pos118FinancialsMatch = !pos118DirectFoodEnabled \|\| matchesPos118SavedFinancials\(currentQueuedOrder, \{[\s\S]*?total: effectiveTotal, tax: effectiveTaxBreakdown.tax_total,[\s\S]*?selectedMember\?\.member_token/);
+  assert.match(handler, /const canSkipPos118TakeawaySubmit=pos118DirectFoodEnabled && orderType==="takeaway" &&[\s\S]*?currentQueuedOrder\?\.order_type==="takeaway"[\s\S]*?lastCommittedCartSignature===cartSnapshotSignature &&\s*pos118FinancialsMatch/);
+  assert.match(handler, /if \(\(canSkipDineInSubmit \|\| canSkipPos118TakeawaySubmit\) && currentQueuedOrder\)[\s\S]*?setReviewOrder\([\s\S]*?setTakeawayCreatingPreview\(null\)/);
   assert.match(handler, /await submitOrder\(payload\)[\s\S]*?setTakeawayCreatingPreview\(null\);\s*setReviewOrder\(/);
   assert.match(handler, /catch \(submitError\) \{\s*setTakeawayCreatingPreview\(null\)/);
   assert.match(handler, /finally \{\s*if \(provisionalPreview\) setTakeawayCreatingPreview\(null\);\s*setSubmitting\(false\);\s*checkoutRequestLockRef\.current = false/);

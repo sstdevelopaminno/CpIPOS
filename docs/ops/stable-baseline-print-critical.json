@@ -51,7 +51,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/receipts/[orderId]/reprint/route.ts",
-      "blob": "3f96fb5aeeedfac1c55b5987c842ccfa58a8ba95"
+      "blob": "eaa02a1186cb33c6f51195747294e7d308796c4c"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/receipts/bluetooth/route.ts",
@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "3a1a1130fb3d3aec9076757b7c8651b5110d60ed"
+      "blob": "641ee76a1f65ed3194b550f30d0a45ef513c48c2"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -407,7 +407,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-service.ts",
-      "blob": "d2992f61df153baea49e45be4effb198867a38e4"
+      "blob": "e7b09a69290cd2068463b796e3c8b3888d295da0"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/printer-device-registry.ts",
@@ -644,6 +644,46 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/hua-pos118-shift-open-scope.ts",
       "blob": "22f932f19dd335634808145b927115c0181dbebb"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/pos118-food-confirm/route.ts",
+      "blob": "a17568c606401e6d1dc851abfafe78515ab6bff7"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118/direct-food-policy.ts",
+      "blob": "3e1d0cfdaba4ac76f42818e5e80c53bb7f113eac"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118/direct-food-scope.ts",
+      "blob": "5b9707ed34db7a3827b91ec6937def6420fa4091"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118/direct-food-print.ts",
+      "blob": "6e7e8f5f7a4d81c042851a9985abfefee4d0d6ee"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118/direct-food-template.ts",
+      "blob": "b253cb70b9c142a790ef682edad8f7ec0f02ce5a"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos-ui/pos-payment-panel.tsx",
+      "blob": "cc04dd5102b2f61024ea9fdc0d64fa3b77235422"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118-ingredient-surcharge.ts",
+      "blob": "79cd3a25bc90372ec2997bc6b94287b7cbff6b61"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/sales/route.ts",
+      "blob": "af8d4af814ea536db4ecddc519d82602229ce41d"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/recipe-products/route.ts",
+      "blob": "7a5a7f46b44fdb8684c3581c13f562f6563639f9"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/pos118-ingredient-prices/route.ts",
+      "blob": "370c327592e93ae439d84a72864a5c437f40488d"
     }
   ]
 }

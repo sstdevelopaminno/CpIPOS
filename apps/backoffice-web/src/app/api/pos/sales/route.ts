@@ -20,6 +20,10 @@ import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
 import { getProductSpecialPrice, isProductRecommended } from "@/lib/pos/product-metadata";
 import { POS_GUARDS } from "@/lib/pos-resilience";
 import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-list-service";
+import { parsePosItemNotes } from "@/lib/pos-item-notes";
+import { calculatePos118IngredientSurcharge, parsePos118IngredientSelection, type Pos118PricedIngredient } from "@/lib/pos118-ingredient-surcharge";
+import { loadPos118DirectFoodPolicy } from "@/lib/pos118/direct-food-policy";
+import { POS118_DIRECT_SCOPE } from "@/lib/pos118/direct-food-scope";
 import { dispatchOrderToKitchen, queueMissingKitchenPrintJobsForOrder } from "@/lib/services/kitchen-routing-service";
 import { loadTableQrAutomationPolicyForScope } from "@/lib/services/table-qr-automation-policy-service";
 import { executeCreatePosOrderTransaction } from "@/lib/services/pos-sales-service";
@@ -127,6 +131,7 @@ function authFromPosScope(scope: PosSessionScope): PosSalesAuthContext {
 async function queueKitchenPrintRecoveryForPosOrder(args: { auth: PosSalesAuthContext; orderId: string; runtimeDeviceCode?: string | null;session?:PosSessionScope["session"] }) {
   if (!args.orderId) return;
   try {
+    // Existing kitchen tickets still need recovery. Direct food orders have none.
     await queueMissingKitchenPrintJobsForOrder({
       auth: args.auth,
       orderId: args.orderId,
@@ -369,6 +374,7 @@ function sanitizeUnitPrice(value: number | null | undefined, fallback: number): 
 async function resolveOrderPricing(args: {
   auth: Awaited<ReturnType<typeof getPosApiAuthContext>>;
   body: PosCreateOrderPayload;
+  pos118CustomPricingEnabled?: boolean;
   scopedWholesalePricing?: boolean;
 }): Promise<ResolvedOrderPricingResult> {
   const { auth, body } = args;
@@ -413,6 +419,41 @@ async function resolveOrderPricing(args: {
   const discountAmount = roundMoney(Math.max(0, Number(body.discount_amount ?? 0)));
 
   if (body.order_type !== "delivery_manual") {
+    // Authoritative check for the exact supervised POS-118 food flow; the
+    // cashier is not allowed to author the surcharge. Existing modes unchanged.
+    if(args.pos118CustomPricingEnabled && ["dine_in","takeaway"].includes(body.order_type)){
+      const [recipes,meta]=await Promise.all([
+        supabase.from("recipes").select("product_id,ingredient_id,ingredients(name,tenant_id,branch_id)").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).in("product_id",productIds),
+        supabase.from("products").select("id,metadata").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).in("id",productIds)
+      ]);
+      if(recipes.error||meta.error)return {ok:false,code:"pos118_ingredient_pricing_unavailable",status:503,message:"ยังไม่สามารถตรวจสอบราคาวัตถุดิบ กรุณาลองใหม่"};
+      const ingredientIds=[...new Set((recipes.data??[]).map(row=>String(row.ingredient_id)))];
+      const priceRows=ingredientIds.length ? await supabase.from("pos118_custom_ingredient_prices")
+        .select("ingredient_id,price_satang").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).in("ingredient_id",ingredientIds) : {data:[],error:null};
+      if(priceRows.error)return {ok:false,code:"pos118_ingredient_pricing_unavailable",status:503,message:"ยังไม่สามารถตรวจสอบราคาวัตถุดิบ กรุณาลองใหม่"};
+      const priceByIngredient=new Map((priceRows.data??[]).map(row=>[String(row.ingredient_id),Number(row.price_satang)]));
+      const byProduct=new Map<string,Pos118PricedIngredient[]>();
+      for(const row of recipes.data??[]){
+        const ing=Array.isArray(row.ingredients)?row.ingredients[0]:row.ingredients;
+        if(!ing?.name || ing.tenant_id!==auth.tenantId || ing.branch_id!==auth.branchId)return {ok:false,code:"pos118_ingredient_scope_invalid",status:409,message:"ตรวจสอบวัตถุดิบของเมนูไม่สำเร็จ"};
+        if(String(ing.name).startsWith("STOCK:"))continue;
+        const key=String(row.product_id);
+        const list=byProduct.get(key)??[];
+        list.push({name:String(ing.name),priceSatang:priceByIngredient.get(String(row.ingredient_id))??null});
+        byProduct.set(key,list);
+      }
+      for(const item of normalizedItems){
+        const ingredients=byProduct.get(item.product_id)??[];
+        const selection=ingredients.length?parsePos118IngredientSelection(parsePosItemNotes(item.notes).optionNotes,ingredients):[];
+        const extra=selection?calculatePos118IngredientSurcharge(selection):null;
+        const base=productMap.get(item.product_id)?.price??0;
+        const special=getProductSpecialPrice(meta.data?.find(row=>String(row.id)===item.product_id)?.metadata);
+        const requested=Number(item.requested_unit_price);
+        const expected=extra===null?[]:[roundMoney(base+extra/100),...(special==null?[]:[roundMoney(special+extra/100)])];
+        if(extra===null||item.requested_unit_price==null||!Number.isFinite(requested)||!expected.some(price=>Math.abs(price-requested)<0.001))
+          return {ok:false,code:"pos118_ingredient_price_changed",status:409,message:"ราคาวัตถุดิบหรือราคาอาหารเปลี่ยน กรุณาเปิดแก้ไขตัวเลือกและตรวจยอดใหม่"};
+      }
+    }
     const validatedPrices = new Map<number, number>();
     if (args.scopedWholesalePricing) {
       for (const [index, item] of normalizedItems.entries()) {
@@ -591,12 +632,32 @@ async function resolveOrderPricing(args: {
 async function updateQueuedPosOrder(args: {
   auth: Awaited<ReturnType<typeof getPosApiAuthContext>>;
   body: PosCreateOrderPayload;
+  pos118SessionId?: string;
 }) {
   const { auth, body } = args;
   const supabase = getSupabaseServiceClient();
   const targetOrderId = body.order_id?.trim();
   if (!targetOrderId) {
     return { ok: false as const, code: "invalid_order_id", status: 422, message: "order_id is required for update." };
+  }
+
+  if(args.pos118SessionId){
+    // Server-normalized price and total only. SQL validates session, immutable
+    // origin, table/shift and reconciles stock and financial totals atomically.
+    const {data,error}=await supabase.rpc("replace_pos118_food_order_tx",{
+      p_session_id:args.pos118SessionId,p_args:{
+        order_id:targetOrderId,actor_user_id:auth.userId,shift_id:body.shift_id,
+        order_type:body.order_type,table_id:body.table_id??null,items:body.items,
+        app_total_amount:body.app_total_amount,discount_amount:body.discount_amount??0,
+        gp_amount:body.gp_amount??0,tax_total:body.tax_total??0,grand_total:body.grand_total,
+        tax_lines:body.tax_lines??[],member_name:body.member_name??null,member_phone:body.member_phone??null,
+        member_code:body.member_code??null,member_points:body.member_points??null,member_stamps:body.member_stamps??null
+      }
+    });
+    const row=(Array.isArray(data)?data[0]:data) as {order_id:string;order_no:string;order_status:string;created_at:string;total_amount:number}|null;
+    if(error||!row)return {ok:false as const,code:"pos118_atomic_order_update_failed",status:409,message:"แก้ไขรายการอาหารไม่สำเร็จ ระบบยังเก็บบิลเดิมไว้ กรุณาตรวจสอบราคา สต๊อก และกะของเครื่อง"};
+    return {ok:true as const,data:{id:row.order_id,order_no:row.order_no,status:row.order_status,
+      total_amount:row.total_amount,created_at:row.created_at,duplicate_request:false,updated_existing:true}};
   }
 
   // Committed wholesale bills can be paid/cancelled but never replaced by
@@ -1220,6 +1281,57 @@ export async function POST(req: Request) {
       }
     }
 
+    const pos118PolicyEnabled=await loadPos118DirectFoodPolicy(scope.session);
+    const pos118CustomPricingEnabled=pos118PolicyEnabled && ["dine_in","takeaway"].includes(body.order_type);
+    if(pos118CustomPricingEnabled){
+      requirePermission(scope,"sale:create");
+      if(body.native_mobile===true || (body.order_type==="dine_in"?body.channel!=="storefront":body.channel!=="walk_home"))
+        return fail("pos118_order_mode_invalid","รูปแบบรายการอาหารไม่รองรับ",422);
+      if(!scope.session.shift_id || scope.session.shift_id!==body.shift_id)
+        return fail("shift_not_open","ต้องใช้กะของเครื่อง POS-118 เท่านั้น",409);
+      // Recover the committed create before performing mutable catalog pricing
+      // or queue checks. Only exact authenticated POS118-origin requests can
+      // return an existing order; an unrelated request ID is a conflict.
+      const requestId=req.headers.get("x-idempotency-key")?.trim();
+      if(!body.order_id && requestId && /^pos-sale-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId)){
+        const prior=await supabase.from("orders")
+          .select("id,order_no,status,order_type,channel,table_id,shift_id,created_by,created_at,total_amount,tax_total,metadata")
+          .eq("tenant_id",scope.session.tenant_id).eq("branch_id",scope.session.branch_id).eq("request_id",requestId).maybeSingle();
+        if(prior.error)return fail("pos118_request_lookup_unavailable","ตรวจสอบบิลเดิมไม่สำเร็จ กรุณาลองใหม่",503);
+        if(prior.data){
+          const order=prior.data;
+          const origin=await supabase.from("pos118_food_order_origin").select("shift_id,device_id")
+            .eq("tenant_id",scope.session.tenant_id).eq("branch_id",scope.session.branch_id).eq("order_id",order.id).maybeSingle();
+          if(origin.error)return fail("pos118_order_origin_unavailable","ตรวจสอบที่มาของบิลไม่สำเร็จ",503);
+          if(!origin.data || origin.data.shift_id!==scope.session.shift_id || origin.data.device_id!==scope.session.device_id ||
+             order.shift_id!==scope.session.shift_id || order.created_by!==scope.session.user_id || order.order_type!==body.order_type ||
+             order.channel!==body.channel || (order.table_id??null)!==(body.table_id??null))
+            return fail("pos118_request_origin_conflict","รหัสรายการนี้ไม่ตรงกับบิลของเครื่องและกะปัจจุบัน",409);
+          const metadata=order.metadata && typeof order.metadata==="object" && !Array.isArray(order.metadata)
+            ? order.metadata as Record<string,unknown> : {};
+          if(metadata.pos118_financial_snapshot_v1!==true)
+            return fail("pos118_financial_snapshot_unavailable","ตรวจสอบยอดบิลเดิมไม่สำเร็จ กรุณาลองใหม่",503);
+          // Return authoritative stored financial fields, not a fresh quote.
+          return ok({id:order.id,order_no:order.order_no,status:order.status,order_type:order.order_type,
+            channel:order.channel,table_id:order.table_id,created_at:order.created_at,total_amount:order.total_amount,
+            tax_total:order.tax_total,tax_lines:Array.isArray(metadata.tax_lines)?metadata.tax_lines:[],duplicate_request:true},200);
+        }
+      }
+    }
+    // Orders already committed under the pilot cannot be adopted by another
+    // terminal or silently converted into a legacy non-atomic replacement.
+    if(body.order_id && scope.session.tenant_id===POS118_DIRECT_SCOPE.tenant_id &&
+      scope.session.branch_id===POS118_DIRECT_SCOPE.branch_id){
+      const origin=await supabase.from("pos118_food_order_origin").select("shift_id")
+        .eq("order_id",body.order_id).eq("tenant_id",scope.session.tenant_id)
+        .eq("branch_id",scope.session.branch_id).maybeSingle();
+      if(origin.error)return fail("pos118_order_origin_unavailable","ตรวจสอบที่มาของบิลไม่สำเร็จ",503);
+      if(origin.data && (!pos118CustomPricingEnabled || origin.data.shift_id!==scope.session.shift_id))
+        return fail("pos118_order_origin_conflict","บิลนี้ต้องจัดการจากเครื่อง POS-118 ในกะเดิม",409);
+      if(pos118CustomPricingEnabled && !origin.data)
+        return fail("pos118_legacy_order","กรุณาปิดบิลเดิมก่อนใช้รายการอาหารรูปแบบใหม่",409);
+    }
+
     let effectiveShiftId = String(body.shift_id ?? "").trim();
     const { data: requestedShift, error: requestedShiftError } = await supabase
       .from("shifts")
@@ -1248,7 +1360,7 @@ export async function POST(req: Request) {
       if (latestOpenShiftError) {
         return fail("shift_query_failed", latestOpenShiftError.message, 500);
       }
-      if (hasWholesaleSelection || !latestOpenShift?.id) {
+      if (hasWholesaleSelection || !latestOpenShift?.id || pos118CustomPricingEnabled) {
         return fail("shift_not_open", "Open shift is required before creating POS sale.", 409);
       }
       effectiveShiftId = latestOpenShift.id;
@@ -1271,7 +1383,7 @@ export async function POST(req: Request) {
       body.items = checked.items;
     }
 
-    const pricing = await resolveOrderPricing({ auth, body, scopedWholesalePricing });
+    const pricing = await resolveOrderPricing({ auth, body, pos118CustomPricingEnabled, scopedWholesalePricing });
     if (!pricing.ok) {
       return fail(pricing.code, pricing.message, pricing.status);
     }
@@ -1299,9 +1411,9 @@ export async function POST(req: Request) {
     };
 
     if (normalizedBody.order_id) {
-      const updated = await updateQueuedPosOrder({ auth, body: normalizedBody });
+      const updated = await updateQueuedPosOrder({ auth, body: normalizedBody, pos118SessionId:pos118CustomPricingEnabled?scope.session.id:undefined });
       if (!updated.ok) {
-        if (normalizedBody.native_mobile !== true && normalizedBody.order_type !== "dine_in" && (updated.code === "order_not_updatable" || updated.code === "order_not_found")) {
+        if (!pos118CustomPricingEnabled && normalizedBody.native_mobile !== true && normalizedBody.order_type !== "dine_in" && (updated.code === "order_not_updatable" || updated.code === "order_not_found")) {
           normalizedBody.order_id = undefined;
         } else {
           const response = fail(updated.code, updated.message, updated.status);
@@ -1347,12 +1459,14 @@ export async function POST(req: Request) {
     if (!hasWholesaleSelection && idempotencyKey?.startsWith("pos-sale-rw-")) {
       return fail("rw_wholesale_request_conflict", "Wholesale request cannot be reused for a regular sale.", 409);
     }
+    if(pos118CustomPricingEnabled && !idempotencyKey)return fail("pos118_request_required","ต้องมีรหัสรายการเพื่อป้องกันการบันทึกซ้ำ",422);
     const result = await executeCreatePosOrderTransaction({
       auth,
       input: normalizedBody,
       idempotencyKey,
       requireAtomicOrder: hasWholesaleSelection,
-      wholesaleSessionId: hasWholesaleSelection ? scope.session.id : undefined
+      wholesaleSessionId: hasWholesaleSelection ? scope.session.id : undefined,
+      pos118SessionId: pos118CustomPricingEnabled ? scope.session.id : undefined
     });
 
     if (!result.ok) {
@@ -1367,7 +1481,7 @@ export async function POST(req: Request) {
     // needs equivalent server-owned routing or the cashier sees the order but
     // the kitchen receives nothing. Never undo/retry the committed POS sale
     // solely because downstream kitchen routing is offline.
-    if (normalizedBody.native_mobile === true && normalizedBody.order_type === "takeaway" && createdOrderId) {
+    if (normalizedBody.native_mobile === true && normalizedBody.order_type === "takeaway" && createdOrderId && !pos118CustomPricingEnabled) {
       try {
         const kitchenPolicy = await loadTableQrAutomationPolicyForScope({
           tenantId: auth.tenantId!,
