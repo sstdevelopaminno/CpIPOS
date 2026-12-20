@@ -17,7 +17,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/sales/route.ts",
-      "blob": "c78ff5e8e077bf85f1aa5e7da3636d801d89c61f"
+      "blob": "1ae968b8297536273d20e76c5aff9b8075504c8b"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",

@@ -1,3 +1,4 @@
+import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { validateSuphalakCounterLine, SUPHALAK_WHOLESALE_NOTE } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { requireSuphalakWholesaleScope, suphalakWholesaleRollout } from "@/lib/server/suphalak-wholesale-access";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
@@ -596,6 +597,15 @@ async function updateQueuedPosOrder(args: {
   const targetOrderId = body.order_id?.trim();
   if (!targetOrderId) {
     return { ok: false as const, code: "invalid_order_id", status: 422, message: "order_id is required for update." };
+  }
+
+  // Committed wholesale bills can be paid/cancelled but never replaced by
+  // a regular item update with the marker removed, even after rollout is off.
+  if (isSuphalakCounterScope(auth.tenantId,auth.branchId)) {
+    const existing=await supabase.from("orders").select("request_id")
+      .eq("id",targetOrderId).eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).maybeSingle();
+    if (existing.error) return {ok:false as const,code:"order_query_failed",status:500,message:existing.error.message};
+    if (String(existing.data?.request_id??"").startsWith("pos-sale-rw-")) return {ok:false as const,code:"rw_wholesale_bill_committed",status:409,message:"Pay or cancel the committed wholesale bill instead of replacing its items."};
   }
 
   if (body.order_type === "dine_in") {

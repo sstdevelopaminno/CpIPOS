@@ -387,6 +387,7 @@ type ActiveOrder = {
   table_id?: string | null;
   created_at?: string;
   updated_existing?: boolean;
+  rw_wholesale?: boolean;
 };
 
 type CheckoutReviewOrder = {
@@ -2508,6 +2509,7 @@ export function PosSalesModule({
     shopeefood: false
   });
   const pending = pendingQueue[0] ?? null;
+  const pendingWholesale = pendingQueue.find(entry=>entry.idempotencyKey.startsWith("pos-sale-rw-")) ?? null;
   const pendingPayment = pendingPaymentQueue[0] ?? null;
   const deviceSalesBlocked = devicePolicy?.block_sales === true;
   const hasRenderableDataRef = useRef(false);
@@ -4560,7 +4562,9 @@ export function PosSalesModule({
     if (!isHydrated || !isOnline || pendingQueue.length === 0 || replayingPendingRef.current) return;
     if (submitting || cancelBillSubmitting || cashSubmitting || receiptSaving || stockAdjusting) return;
     const nextPending = pendingQueue[0];
-    if (!nextPending) return;
+    // A wholesale order may already have committed; retain its request until
+    // the cashier explicitly reopens the authoritative bill for payment.
+    if (!nextPending || nextPending.idempotencyKey.startsWith("pos-sale-rw-")) return;
     const queuedAtMs = new Date(nextPending.queued_at).getTime();
     const retryDelayMs = Math.min(30000, Math.max(1000, 1000 * 2 ** Math.min(6, nextPending.retry_count)));
     if (nextPending.retry_count > 0 && Number.isFinite(queuedAtMs) && nowMs() - queuedAtMs < retryDelayMs) {
@@ -5789,10 +5793,20 @@ export function PosSalesModule({
     setOutOfStockNotice({ productName });
   }
 
+  function committedWholesaleBill() {
+    return isSuphalakCounterScope(posScope.tenantId,posScope.branchId) &&
+      activeOrder?.status==="queued" && (activeOrder.rw_wholesale===true || cartRef.current.some(item=>item.rw_price_mode==="wholesale"));
+  }
+  function rejectCommittedWholesaleEdit() {
+    if (!committedWholesaleBill() && !(isSuphalakCounterScope(posScope.tenantId,posScope.branchId) && pendingWholesale)) return false;
+    pushSubmitMessage(localSaleLabel("บิลขายส่งบันทึกแล้ว กรุณาชำระบิลเดิมหรือยกเลิกบิลก่อนแก้รายการ","Wholesale bill is committed. Pay or cancel the existing bill before editing."));
+    return true;
+  }
   function addCartLine(
     product: ProductRow,
     input?: { quantity?: number; notes?: string | null; extraPrice?: number; useSpecialPrice?: boolean }
   ) {
+    if (rejectCommittedWholesaleEdit()) return false;
     const stockUnits = product.stock_on_hand_units;
     const quantity = Math.max(1, Math.trunc(Number(input?.quantity ?? 1)));
     const notes = String(input?.notes ?? "").trim();
@@ -5827,6 +5841,7 @@ export function PosSalesModule({
   }
 
   function addToCart(product: ProductRow, quantity = 1): boolean {
+    if (rejectCommittedWholesaleEdit()) return false;
     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 9999) return false;
     // Scanner requests must enter a single cart line immediately, even when
     // grocery stock uses the recipe-backed per-piece stock bridge.
@@ -5897,7 +5912,7 @@ export function PosSalesModule({
         startupRetailKind !== "general_sale" || quickMode !== "home" || orderType !== "takeaway") return;
     cartRef.current = cart;
     wholesaleScanAddRef.current = (product, quantity) => {
-      if (isBusy || !isOnline || checkoutRequestLockRef.current || activeOrder || shift?.status !== "open" ||
+      if (isBusy || !isOnline || checkoutRequestLockRef.current || activeOrder || pendingWholesale || shift?.status !== "open" ||
           reviewOrder || cashReviewOrder || transferReviewOrder || receiptSession ||
           product.is_active === false || product.is_out_of_stock === true ||
           !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 9999 ||
@@ -5935,11 +5950,13 @@ export function PosSalesModule({
   },[retailWholesale,posScope.tenantId,posScope.branchId]);
 
   function removeFromCart(cartLineId: string) {
+    if (rejectCommittedWholesaleEdit()) return;
     markDineInCashierCartMutation();
     setCart((current) => current.filter((row) => (row.cart_line_id ?? row.product_id) !== cartLineId));
   }
 
   function adjustQty(cartLineId: string, delta: number) {
+    if (rejectCommittedWholesaleEdit()) return;
     if (delta > 0) {
       const currentLine = cartRef.current.find((row) => (row.cart_line_id ?? row.product_id) === cartLineId);
       const product = productById.get(currentLine?.product_id ?? cartLineId);
@@ -5963,6 +5980,7 @@ export function PosSalesModule({
   }
 
   function setCartLineQuantity(cartLineId: string, nextQuantityInput: number): boolean {
+    if (rejectCommittedWholesaleEdit()) return false;
     const nextQuantity = Math.max(1, Math.trunc(Number(nextQuantityInput || 1)));
     const currentLine = cartRef.current.find((row) => (row.cart_line_id ?? row.product_id) === cartLineId);
     if (!currentLine) return false;
@@ -6012,6 +6030,7 @@ export function PosSalesModule({
   }
 
   function clearCart() {
+    if (rejectCommittedWholesaleEdit()) return;
     if (orderType === "delivery_manual" && !activeOrder) {
       resetDeliveryDraft();
     }
@@ -6021,6 +6040,7 @@ export function PosSalesModule({
   }
 
   function confirmModifierDraft() {
+    if (rejectCommittedWholesaleEdit()) return;
     if (!modifierDraft) return;
     const canAddPrice = quickMode !== "delivery";
     const specialSelected = modifierDraft.useSpecialPrice && getSelectableSpecialPrice(modifierDraft.product) !== null;
@@ -6208,6 +6228,7 @@ export function PosSalesModule({
   }
 
   function openDiscountPopup() {
+    if (rejectCommittedWholesaleEdit()) return;
     const safeSubtotal = Math.max(0, subtotal);
     if (safeSubtotal <= 0) {
       setDiscountPercentInput("");
@@ -6299,6 +6320,9 @@ export function PosSalesModule({
   }
 
   function holdBill() {
+    if (pendingWholesale && isSuphalakCounterScope(posScope.tenantId,posScope.branchId)) {
+      pushSubmitMessage(localSaleLabel("กรุณาเรียกบิลขายส่งที่รอตรวจสอบก่อนพักบิล","Resolve the pending wholesale bill before holding it."));return;
+    }
     if (cart.length === 0 && !activeOrder) {
       pushSubmitMessage(text.heldBillsNeedItems);
       return;
@@ -6393,6 +6417,7 @@ export function PosSalesModule({
         id: heldBill.source_order_id,
         order_no: heldBill.label,
         status: "queued",
+        ...(restoredItems.some(item=>item.rw_price_mode==="wholesale") ? {rw_wholesale:true} : {}),
         table_id: heldBill.table_id ?? null
       });
     } else {
@@ -7227,6 +7252,46 @@ export function PosSalesModule({
       return;
     }
     checkoutRequestLockRef.current = true;
+    if (committedWholesaleBill() && activeOrder || pendingWholesale && !activeOrder &&
+        isSuphalakCounterScope(posScope.tenantId,posScope.branchId)) {
+      setSubmitting(true);
+      try {
+        if (!isOnline || !shift?.id || shift.status!=="open") throw new Error(localSaleLabel("ต้องออนไลน์และมีกะเปิดเพื่อเรียกบิลขายส่งเดิม","An online connection and open shift are required."));
+        const target=activeOrder?.id;
+        const pendingRequest=!target ? pendingWholesale : null;
+        const readSaved=(query:string)=>fetchJsonWithTimeout<ApiErrorBody & {data?:CheckoutReviewOrder}>(
+          "/api/pos/sales/wholesale-bill?"+query,
+          {method:"GET",cache:"no-store",credentials:"include"},10000,0
+        );
+        let result=await readSaved(target?"order_id="+encodeURIComponent(target):"request_id="+encodeURIComponent(pendingRequest!.idempotencyKey));
+        // If the first POST demonstrably did not commit, retry ONLY its saved
+        // idempotency key and original payload; never create a fresh request.
+        if (pendingRequest && result.response.status===404 && result.body.error?.code==="rw_wholesale_bill_not_found") {
+          const created=await submitOrder(pendingRequest);
+          if (!created?.id) throw new Error("Wholesale order response missing.");
+          result=await readSaved("order_id="+encodeURIComponent(created.id));
+        }
+        if (!result.response.ok || !result.body.data || target && result.body.data.order_id!==target) throw new Error(result.body.error?.message??"Unable to reopen wholesale bill.");
+        const saved=result.body.data;
+        if (pendingRequest) dequeuePendingSubmit(pendingRequest.idempotencyKey);
+        setActiveOrder({id:saved.order_id,order_no:saved.order_no,status:"queued",order_type:"takeaway",channel:"walk_home",
+          rw_wholesale:true,total_amount:saved.total_amount,tax_total:saved.tax_total,tax_lines:saved.tax_lines,created_at:saved.created_at});
+        setCart(saved.items);
+        setDiscountEditMode("amount");
+        setDiscountAmountInput(saved.discount_amount?String(saved.discount_amount):"");
+        setReviewOrder(saved);
+        setTakeawayCreatingPreview(null);setCashReviewOrder(null);setTransferReviewOrder(null);
+        setCashReceivedInput("");setCashError(null);setReceiptSession(null);setReceiptError(null);
+        setReceiptSaved(false);setReceiptSaving(false);
+        pushSubmitMessage(localSaleLabel("เปิดบิลขายส่งเดิมจากฐานข้อมูลแล้ว","Reopened saved wholesale bill."));
+      } catch(error) {
+        pushSubmitMessage(localizeApiMessage(error instanceof Error?error.message:"Unable to reopen wholesale bill."));
+      } finally {
+        setSubmitting(false);
+        checkoutRequestLockRef.current=false;
+      }
+      return;
+    }
     if (isEmptyOpenDineInBill) {
       try {
         await cancelEmptyOpenBill();
@@ -7465,7 +7530,7 @@ export function PosSalesModule({
       markConnectivityFromError(submitError);
       if (isConnectivityIssueMessage(rawMessage) && payload) {
         enqueuePendingSubmit(payload, rawMessage);
-        setCart([]);
+        if (!payload.idempotencyKey.startsWith("pos-sale-rw-")) setCart([]);
         setCartDrawerOpen(false);
         pushSubmitMessage(`${text.submitFailed}: ${message}. ${text.retrySafe}`);
       } else {
@@ -7479,6 +7544,7 @@ export function PosSalesModule({
   }
 
   async function retryPendingSubmit() {
+    if (pending?.idempotencyKey.startsWith("pos-sale-rw-")) {await handleCheckout();return;}
     await runPendingSubmitRetry({
       hasPending: Boolean(pending),
       isBusy,
@@ -9694,7 +9760,7 @@ export function PosSalesModule({
             enabledFeatures?.suphalak_wholesale_checkout === true &&
             isSuphalakCounterScope(posScope.tenantId, posScope.branchId)
             ? () => window.dispatchEvent(new Event(SUPHALAK_WHOLESALE_OPEN_EVENT)) : undefined}
-          wholesaleScanDisabled={isBusy || !isOnline || Boolean(activeOrder) || shift?.status !== "open" ||
+          wholesaleScanDisabled={isBusy || !isOnline || Boolean(activeOrder || pendingWholesale) || shift?.status !== "open" ||
             Boolean(reviewOrder || cashReviewOrder || transferReviewOrder || receiptSession)}
           showHoldBill={quickMode === "home"}
           showTableQrOrder={
@@ -9708,7 +9774,7 @@ export function PosSalesModule({
             isBusy ||
             !shift?.id ||
             (opticalRetailActive && !posCurrencyResolved) ||
-            (cart.length === 0 && !activeOrder && !isEmptyOpenDineInBill) ||
+            (cart.length === 0 && !activeOrder && !isEmptyOpenDineInBill && !(pendingWholesale && isSuphalakCounterScope(posScope.tenantId,posScope.branchId))) ||
             (orderType === "dine_in" && (!selectedTable || !selectedTable.active_session_id)) ||
             (orderType === "delivery_manual" && (!selectedDeliveryApp || !deliveryExternalCode.trim()))
           }

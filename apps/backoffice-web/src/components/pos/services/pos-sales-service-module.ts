@@ -86,6 +86,7 @@ type ActiveOrder = {
   table_id?: string | null;
   created_at?: string;
   updated_existing?: boolean;
+  rw_wholesale?: boolean;
 };
 
 type HeldBill = {
@@ -291,7 +292,8 @@ export async function submitOrderWithEffects(args: {
       : sanitizedPayload.tax_lines ?? [],
     table_id: nextOrder.table_id ?? sanitizedPayload.table_id ?? null,
     created_at: nextOrder.created_at,
-    updated_existing: Boolean(nextOrder.updated_existing)
+    updated_existing: Boolean(nextOrder.updated_existing),
+    ...(sanitizedPayload.items.some(item=>item.rw_price_mode==="wholesale") ? {rw_wholesale:true} : {})
   };
 
   setIsOnline(true);

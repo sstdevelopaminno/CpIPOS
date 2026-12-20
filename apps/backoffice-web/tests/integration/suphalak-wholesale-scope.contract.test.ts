@@ -39,3 +39,16 @@ it("rollout is dormant and uses one new scanner event, original checkout and dis
   expect(panel).toContain('data-testid="pos-suphalak-wholesale-scan"');
   expect(sales).toContain('isSuphalakCounterScope(posScope.tenantId, posScope.branchId)');
 });
+it("reopens committed wholesale bills via a read-only scoped endpoint before ordinary checkout",()=>{
+  const sales=source("components/pos/pos-sales-module.tsx");
+  const route=source("app/api/pos/sales/route.ts");
+  const recovery=source("app/api/pos/sales/wholesale-bill/route.ts");
+  expect(sales.indexOf('if (committedWholesaleBill() && activeOrder || pendingWholesale')).toBeLessThan(sales.indexOf('const blockingReason = getCheckoutBlockingReason'));
+  expect(sales).toContain('method:"GET",cache:"no-store",credentials:"include"');
+  expect(sales).toContain("setReviewOrder(saved)");
+  expect(sales).toContain('nextPending.idempotencyKey.startsWith("pos-sale-rw-")');
+  expect(sales).toContain("submitOrder(pendingRequest)");
+  expect(recovery).toContain('orderQuery.eq("request_id",requestId)');
+  expect(recovery).not.toMatch(/\.insert\(|\.update\(|\.delete\(|\.rpc\(/);
+  expect(route).toContain('code:"rw_wholesale_bill_committed"');
+});
