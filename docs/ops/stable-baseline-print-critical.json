@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "2ada2eca876a498abef5b046c2ee8097d442df8a"
+      "blob": "f98c99e7c2266acf2d910fa6db5c70dbee10f51f"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -659,7 +659,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/pos118/direct-food-print.ts",
-      "blob": "69dd24c27d67c7dd97015f2c3bab1a7fa2bcbdc8"
+      "blob": "eace8efbc3b420b24ec504a3ceaecf55d943a8d5"
     },
     {
       "path": "apps/backoffice-web/src/lib/pos118/direct-food-template.ts",
