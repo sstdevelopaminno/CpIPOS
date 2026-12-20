@@ -8,7 +8,7 @@ test "$mode" = smoke || test "$mode" = protected
 candidate_profile="${2:-restaurant}"
 case "$candidate_profile" in
   restaurant) candidate_sha256='831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754' ;;
-  pos118) candidate_sha256='bd04f9d24b63935f59972deeeceb4fd642c92d9ac642d4008979c9e2096700a9' ;;
+  pos118) candidate_sha256='3b6883f2a0f9a7cda08c443425cd1c62eda5d600588a37b95503cb8f707346e5' ;;
   *) echo 'UNKNOWN_REVIEWED_CANDIDATE'; exit 1 ;;
 esac
 # The helper accepts synthetic URLs in the disconnected smoke job, or reads
@@ -298,6 +298,22 @@ do $check$ begin
      or not exists(select 1 from pg_trigger where tgrelid='public.pos118_custom_ingredient_prices'::regclass and tgname='pos118_custom_ingredient_price_scope' and not tgisinternal and tgenabled='O')
      or strpos(pg_get_functiondef('app.enqueue_kitchen_order(uuid,uuid,uuid,text,text,uuid[])'::regprocedure),'POS-118 only, independent of printer readiness')=0 then
     raise exception 'POS118_SCOPE_OR_PRIVILEGE_MISSING';
+  end if;
+  if to_regprocedure('app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)') is null
+     or to_regprocedure('app.validate_pos118_catalog_notes_update()') is null then
+    raise exception 'POS118_CATALOG_GUARD_MISSING';
+  end if;
+  if not exists(select 1 from pg_proc where oid='app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)'::regprocedure and prosecdef)
+     or has_function_privilege('anon','app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)','EXECUTE')
+     or not has_function_privilege('authenticated','app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)','EXECUTE')
+     or not has_function_privilege('service_role','app.pos118_catalog_surcharge_for_order(uuid,uuid,uuid,uuid,text)','EXECUTE')
+     or has_function_privilege('anon','app.validate_pos118_catalog_notes_update()','EXECUTE')
+     or has_function_privilege('authenticated','app.validate_pos118_catalog_notes_update()','EXECUTE')
+     or has_function_privilege('service_role','app.validate_pos118_catalog_notes_update()','EXECUTE')
+     or not exists(select 1 from pg_trigger where tgrelid='public.order_items'::regclass and tgname='pos118_catalog_notes_price_guard' and not tgisinternal and tgenabled='O')
+     or not exists(select 1 from pg_trigger where tgrelid='public.order_items'::regclass and tgfoid='app.enforce_non_delivery_catalog_unit_price()'::regprocedure and not tgisinternal and tgenabled='O')
+     or strpos(pg_get_functiondef('app.enforce_non_delivery_catalog_unit_price()'::regprocedure),'pos118_catalog_surcharge_for_order')=0 then
+    raise exception 'POS118_CATALOG_GUARD_SCOPE_OR_PRIVILEGE_MISSING';
   end if;
 end $check$;
 SQL
