@@ -12,7 +12,7 @@ internal object Qa51LocalTestPolicy {
     const val AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"
     const val DEVICE_CODE = "POS-118"
 
-    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56)
+    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57)
     fun showLocalTestControl(version: String, code: Int) = version == "1.0.36" && code == 55
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
@@ -35,27 +35,48 @@ internal object Qa51LocalTestPolicy {
         val sessionCurrent: Boolean, val role: String?, val htmlPresent: Boolean,
         val routingPurpose: String?, val routedDevice: String?, val routedCode: String?,
         val source: String?, val testPrint: Boolean, val orderPresent: Boolean, val drawer: Boolean,
-        val foodOrderEnabled: Boolean = false, val documentType: String? = null
+        val foodOrderEnabled: Boolean = false, val documentType: String? = null,
+        val shiftReportEnabled: Boolean = false, val routingSource: String? = null,
+        val drawerEnabled: Boolean = false, val exactDrawerCommand: Boolean = false,
+        val drawerEventId: String? = null, val drawerTrigger: String? = null,
+        val drawerPin: Int = -1, val drawerOnMs: Int = -1, val drawerOffMs: Int = -1
     )
 
-    // Server-authenticated claim + exact assigned profile and terminal. Only canonical receipt
-    // and receipt-history reprint; never kitchen, reports, drawer, arbitrary profile or aliases.
+    // Server-authenticated claim + exact private printer and terminal; never accept aliases or arbitrary profiles.
+    private fun exactProfile(s: LiveReceiptScope): Boolean =
+        s.agent == AGENT && s.claimedBy == AGENT && s.deviceCode == DEVICE_CODE &&
+        s.tenant == TENANT && s.branch == BRANCH && s.jobProfile == TEST_PROFILE &&
+        s.printerProfile == TEST_PROFILE && isTestMac(s.address) &&
+        (s.alias.isNullOrBlank() || isTestMac(s.alias)) &&
+        s.mode == "bluetooth" && s.connection == "BLUETOOTH_BRIDGE" &&
+        s.width == 80 && s.enabled && s.qaOnly && s.profileDevice == DEVICE_CODE &&
+        s.sessionCurrent && s.role == "receipt"
+
     fun allowsLiveReceipt(s: LiveReceiptScope): Boolean {
-        val explicitTest = s.testPrint && !s.orderPresent
+        val explicitTest = s.testPrint && !s.orderPresent && s.documentType != "shift_report"
         val routedReceipt = !s.testPrint && s.orderPresent &&
             s.routedDevice == TEST_DEVICE && s.routedCode == DEVICE_CODE &&
             ((s.routingPurpose == "receipt" && s.source == "pos_payment") ||
                 (s.routingPurpose == "reprint" && s.source == "receipt_history_reprint") ||
                 (s.routingPurpose == "receipt" && s.source == "pos_food_order_confirm" &&
                     s.foodOrderEnabled && s.documentType == "food_order"))
-        return s.agent == AGENT && s.claimedBy == AGENT && s.deviceCode == DEVICE_CODE &&
-            s.tenant == TENANT && s.branch == BRANCH && s.jobProfile == TEST_PROFILE &&
-            s.printerProfile == TEST_PROFILE && isTestMac(s.address) &&
-            (s.alias.isNullOrBlank() || isTestMac(s.alias)) &&
-            s.mode == "bluetooth" && s.connection == "BLUETOOTH_BRIDGE" &&
-            s.width == 80 && s.documentWidth == 80 && s.enabled && s.qaOnly &&
-            s.liveEnabled && s.autoCut && s.profileDevice == DEVICE_CODE && s.sessionCurrent &&
-            s.role == "receipt" && s.htmlPresent && !s.drawer && (explicitTest || routedReceipt)
+        val shiftReport = s.shiftReportEnabled && !s.testPrint && !s.orderPresent &&
+            s.documentType == "shift_report" && s.routingSource == "assignment" &&
+            s.routingPurpose == "shift_report" && s.routedDevice == TEST_DEVICE &&
+            s.routedCode == DEVICE_CODE && s.source in setOf("shift_open", "shift_close")
+        return exactProfile(s) && s.documentWidth == 80 && s.liveEnabled && s.autoCut &&
+            s.htmlPresent && !s.drawer && (explicitTest || routedReceipt || shiftReport)
+    }
+
+    // QA57 only. Restrict cash drawer to an authenticated controller event, never an arbitrary receipt
+    // or a user-provided pulse. The physical drawer must be attached to the nominated printer.
+    fun allowsQa57Drawer(s: LiveReceiptScope): Boolean {
+        val event = s.drawerEventId?.let { runCatching { java.util.UUID.fromString(it).toString() == it.lowercase() }.getOrDefault(false) } == true
+        val cashPayment = s.source == "cash_drawer_controller" && s.drawerTrigger == "cash_payment" && s.orderPresent
+        val manual = s.source == "cash_drawer_controller" && s.drawerTrigger == "manual"
+        return exactProfile(s) && s.drawerEnabled && s.drawer && s.exactDrawerCommand &&
+            !s.htmlPresent && !s.testPrint && event && (cashPayment || manual) &&
+            s.drawerPin == 0 && s.drawerOnMs == 50 && s.drawerOffMs == 250
     }
 
     fun allowsQueuedBluetoothTarget(profile: String, address: String, liveReceiptAuthorized: Boolean = false) =
