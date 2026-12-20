@@ -17,6 +17,8 @@ import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
 import { getProductSpecialPrice, isProductRecommended } from "@/lib/pos/product-metadata";
 import { POS_GUARDS } from "@/lib/pos-resilience";
 import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-list-service";
+import { parsePosItemNotes } from "@/lib/pos-item-notes";
+import { calculatePos118IngredientSurcharge, parsePos118IngredientSelection, type Pos118PricedIngredient } from "@/lib/pos118-ingredient-surcharge";
 import { resolvePos118DirectFoodRoute } from "@/lib/printing/routed-print-service";
 import { dispatchOrderToKitchen, queueMissingKitchenPrintJobsForOrder } from "@/lib/services/kitchen-routing-service";
 import { loadTableQrAutomationPolicyForScope } from "@/lib/services/table-qr-automation-policy-service";
@@ -122,9 +124,9 @@ function authFromPosScope(scope: PosSessionScope): PosSalesAuthContext {
 
 
 async function queueKitchenPrintRecoveryForPosOrder(args: { auth: PosSalesAuthContext; orderId: string; runtimeDeviceCode?: string | null;session?:PosSessionScope["session"] }) {
-  if (args.session && await resolvePos118DirectFoodRoute(args.auth,args.session)) return;
   if (!args.orderId) return;
   try {
+    if (args.session && await resolvePos118DirectFoodRoute(args.auth,args.session)) return;
     await queueMissingKitchenPrintJobsForOrder({
       auth: args.auth,
       orderId: args.orderId,
@@ -367,6 +369,7 @@ function sanitizeUnitPrice(value: number | null | undefined, fallback: number): 
 async function resolveOrderPricing(args: {
   auth: Awaited<ReturnType<typeof getPosApiAuthContext>>;
   body: PosCreateOrderPayload;
+  pos118CustomPricingEnabled?: boolean;
 }): Promise<ResolvedOrderPricingResult> {
   const { auth, body } = args;
   const supabase = getSupabaseServiceClient();
@@ -408,6 +411,35 @@ async function resolveOrderPricing(args: {
   const discountAmount = roundMoney(Math.max(0, Number(body.discount_amount ?? 0)));
 
   if (body.order_type !== "delivery_manual") {
+    // Authoritative check for the exact supervised POS-118 food flow; the
+    // cashier is not allowed to author the surcharge. Existing modes unchanged.
+    if(args.pos118CustomPricingEnabled && ["dine_in","takeaway"].includes(body.order_type)){
+      const [recipes,meta]=await Promise.all([
+        supabase.from("recipes").select("product_id,ingredients(name,pos118_extra_price_satang)").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).in("product_id",productIds),
+        supabase.from("products").select("id,metadata").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).in("id",productIds)
+      ]);
+      if(recipes.error||meta.error)return {ok:false,code:"pos118_ingredient_pricing_unavailable",status:503,message:"ยังไม่สามารถตรวจสอบราคาวัตถุดิบ กรุณาลองใหม่"};
+      const byProduct=new Map<string,Pos118PricedIngredient[]>();
+      for(const row of recipes.data??[]){
+        const ing=Array.isArray(row.ingredients)?row.ingredients[0]:row.ingredients;
+        if(!ing?.name || String(ing.name).startsWith("STOCK:"))continue;
+        const key=String(row.product_id);
+        const list=byProduct.get(key)??[];
+        list.push({name:String(ing.name),priceSatang:ing.pos118_extra_price_satang==null?null:Number(ing.pos118_extra_price_satang)});
+        byProduct.set(key,list);
+      }
+      for(const item of normalizedItems){
+        const ingredients=byProduct.get(item.product_id)??[];
+        const selection=ingredients.length?parsePos118IngredientSelection(parsePosItemNotes(item.notes).optionNotes,ingredients):[];
+        const extra=selection?calculatePos118IngredientSurcharge(selection):null;
+        const base=productMap.get(item.product_id)?.price??0;
+        const special=getProductSpecialPrice(meta.data?.find(row=>String(row.id)===item.product_id)?.metadata);
+        const requested=Number(item.requested_unit_price);
+        const expected=extra===null?[]:[roundMoney(base+extra/100),...(special==null?[]:[roundMoney(special+extra/100)])];
+        if(extra===null||item.requested_unit_price==null||!Number.isFinite(requested)||!expected.some(price=>Math.abs(price-requested)<0.001))
+          return {ok:false,code:"pos118_ingredient_price_changed",status:409,message:"ราคาวัตถุดิบหรือราคาอาหารเปลี่ยน กรุณาเปิดแก้ไขตัวเลือกและตรวจยอดใหม่"};
+      }
+    }
     const pricedItems = normalizedItems.map((item) => {
       const basePrice = productMap.get(item.product_id)?.price ?? 0;
       return {
@@ -1234,7 +1266,8 @@ export async function POST(req: Request) {
       body.items = checked.items;
     }
 
-    const pricing = await resolveOrderPricing({ auth, body });
+    const pos118CustomPricingEnabled=Boolean(await resolvePos118DirectFoodRoute(auth,scope.session));
+    const pricing = await resolveOrderPricing({ auth, body, pos118CustomPricingEnabled });
     if (!pricing.ok) {
       return fail(pricing.code, pricing.message, pricing.status);
     }
@@ -1322,7 +1355,7 @@ export async function POST(req: Request) {
     // needs equivalent server-owned routing or the cashier sees the order but
     // the kitchen receives nothing. Never undo/retry the committed POS sale
     // solely because downstream kitchen routing is offline.
-    if (normalizedBody.native_mobile === true && normalizedBody.order_type === "takeaway" && createdOrderId && !(await resolvePos118DirectFoodRoute(auth,scope.session))) {
+    if (normalizedBody.native_mobile === true && normalizedBody.order_type === "takeaway" && createdOrderId && !pos118CustomPricingEnabled) {
       try {
         const kitchenPolicy = await loadTableQrAutomationPolicyForScope({
           tenantId: auth.tenantId!,

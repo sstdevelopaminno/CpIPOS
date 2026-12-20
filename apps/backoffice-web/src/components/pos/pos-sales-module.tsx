@@ -63,6 +63,7 @@ import { beginPosActionTrace, clearPosTraceEvents, endPosActionTrace, readPosTra
 import { naturalCompareTableCode } from "@/lib/table-management";
 import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-snapshot";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
+import { calculatePos118IngredientSurcharge, parsePos118IngredientSelection, formatPos118IngredientSelection } from "@/lib/pos118-ingredient-surcharge";
 import { isPos118PrintScope } from "@/lib/printing/pos118-checkout-print-status";
 import { hasPos118NativePrintBridge, Pos118CheckoutPrintProgress, usePos118CheckoutPrint } from "./pos118-checkout-print-progress";
 import type { RwReceiptAttempt, RwNoticeAttempt } from "@/lib/printing/rw-checkout-print-progress";
@@ -287,6 +288,7 @@ type RecipeIngredientChoice = {
   base_unit: string;
   quantity_per_item: number;
   quantity_on_hand: number;
+  pos118_extra_price_satang?: number | null;
 };
 
 type PosMemberChoice = {
@@ -5994,15 +5996,26 @@ export function PosSalesModule({
     setSelectedMember(null);
   }
 
+  function getPos118SelectedIngredients(notes:string){
+    return parsePos118IngredientSelection(notes,modifierIngredients.map(x=>({name:x.name,priceSatang:x.pos118_extra_price_satang??null})));
+  }
+  function getPos118ExtraPrice(notes:string){
+    const selected=getPos118SelectedIngredients(notes);
+    return selected?calculatePos118IngredientSurcharge(selected):null;
+  }
   function confirmModifierDraft() {
     if (pos118FoodConfirmLockRef.current) return;
     if (!modifierDraft) return;
     const canAddPrice = quickMode !== "delivery";
+    const customPrice = pos118DirectFoodEnabled && canAddPrice && modifierDraft.product.has_recipe_deduction;
+    const configuredExtra = customPrice ? (modifierIngredientsLoading || modifierIngredientsLoadedFor!==modifierDraft.product.id ? null : getPos118ExtraPrice(modifierDraft.notes)) : 0;
+    if(customPrice && configuredExtra===null){pushSubmitMessage("ยังไม่ได้ตั้งราคาวัตถุดิบเพิ่ม หรือข้อมูลตัวเลือกไม่พร้อม กรุณาตรวจสอบการจัดการวัตถุดิบ");return;}
+    const effectiveExtraPrice=customPrice?Number(configuredExtra)/100:modifierDraft.extraPrice;
     const specialSelected = modifierDraft.useSpecialPrice && getSelectableSpecialPrice(modifierDraft.product) !== null;
     const persistedNotes = composePosItemNotes(modifierDraft.notes, modifierDraft.detailNote);
     if (modifierDraft.editingCartLineId) {
       const notes = persistedNotes ?? "";
-      const extraPrice = canAddPrice ? Math.max(0, modifierDraft.extraPrice) : 0;
+      const extraPrice = canAddPrice ? Math.max(0, effectiveExtraPrice) : 0;
       const unitPrice = Number((getProductBasePrice(modifierDraft.product, specialSelected) + extraPrice).toFixed(2));
       const nextLineId = specialSelected
         ? `${modifierDraft.product.id}:special:${notes}:${extraPrice.toFixed(2)}`
@@ -6027,7 +6040,7 @@ export function PosSalesModule({
       addCartLine(modifierDraft.product, {
         quantity: modifierDraft.quantity,
         notes: persistedNotes,
-        extraPrice: canAddPrice ? modifierDraft.extraPrice : 0,
+        extraPrice: canAddPrice ? effectiveExtraPrice : 0,
         useSpecialPrice: specialSelected
       });
     }
@@ -6060,6 +6073,13 @@ export function PosSalesModule({
     if (!value) return;
     setModifierDraft((current) => {
       if (!current) return current;
+      if(pos118DirectFoodEnabled && quickMode!=="delivery"){
+        const selected=getPos118SelectedIngredients(current.notes);
+        const ingredient=modifierIngredients.find(x=>x.name===value);
+        if(!selected||!ingredient)return current;
+        const next=selected.some(x=>x.name===value)?selected.filter(x=>x.name!==value):[...selected,{name:value,quantity:1,priceSatang:ingredient.pos118_extra_price_satang??null}];
+        return {...current,notes:formatPos118IngredientSelection(next),linkedIngredientQuantity:next.reduce((sum,x)=>sum+x.quantity,0)};
+      }
       return { ...current, notes: toggleIngredientInNotes(current.notes, value, current.linkedIngredientQuantity) };
     });
   }
@@ -6067,6 +6087,14 @@ export function PosSalesModule({
   function adjustLinkedIngredientQuantity(delta: number) {
     setModifierDraft((current) => {
       if (!current) return current;
+      if(pos118DirectFoodEnabled && quickMode!=="delivery"){
+        const selected=getPos118SelectedIngredients(current.notes);
+        if(!selected?.length)return current;
+        const last=selected[selected.length-1];
+        const nextQuantity=Math.max(1,Math.min(99,last.quantity+delta));
+        const next=selected.map((x,i)=>i===selected.length-1?{...x,quantity:nextQuantity}:x);
+        return {...current,notes:formatPos118IngredientSelection(next),linkedIngredientQuantity:next.reduce((sum,x)=>sum+x.quantity,0)};
+      }
       if (!hasSelectedIngredientInNotes(current.notes, modifierIngredients)) return current;
       const linkedIngredientQuantity = Math.max(1, current.linkedIngredientQuantity + delta);
       return {
@@ -9791,6 +9819,9 @@ export function PosSalesModule({
     );
   }
 
+  const modifierPos118Pricing = Boolean(pos118DirectFoodEnabled && quickMode!=="delivery" && modifierDraft?.product.has_recipe_deduction);
+  const modifierPos118Selection=modifierDraft && modifierPos118Pricing ? getPos118SelectedIngredients(modifierDraft.notes):null;
+  const modifierPos118Extra=modifierDraft && modifierPos118Pricing && modifierIngredientsLoadedFor===modifierDraft.product.id && !modifierIngredientsLoading ? getPos118ExtraPrice(modifierDraft.notes):null;
   const modifierHasSelectedIngredient = modifierDraft ? hasSelectedIngredientInNotes(modifierDraft.notes, modifierIngredients) : false;
   const modifierSpecialPrice = modifierDraft ? getSelectableSpecialPrice(modifierDraft.product) : null;
   const modifierBasePrice = modifierDraft ? getProductBasePrice(modifierDraft.product, modifierDraft.useSpecialPrice) : 0;
@@ -11177,7 +11208,7 @@ export function PosSalesModule({
                         <span className="min-w-0">
                           <span className="block truncate text-slate-900">{ingredient.name}</span>
                           <span className={`mt-0.5 block text-[11px] font-semibold ${selected ? "text-orange-700" : "text-slate-500"}`}>
-                            {formatIngredientAmount(Number(ingredient.quantity_per_item), lang)} {formatIngredientUnit(ingredient.base_unit, lang)}
+                            {modifierPos118Pricing ? (ingredient.pos118_extra_price_satang==null?"ยังไม่ตั้งราคาเพิ่ม":`เพิ่ม ${formatMoney(ingredient.pos118_extra_price_satang/100)}`) : <>{formatIngredientAmount(Number(ingredient.quantity_per_item), lang)} {formatIngredientUnit(ingredient.base_unit, lang)}</>}
                           </span>
                         </span>
                       </button>
@@ -11193,7 +11224,7 @@ export function PosSalesModule({
                     <button type="button" className="posui-btn" disabled={!modifierHasSelectedIngredient} onClick={() => adjustLinkedIngredientQuantity(-1)}>
                       -
                     </button>
-                    <strong className="text-xl text-slate-900">{modifierDraft.linkedIngredientQuantity}</strong>
+                    <strong className="text-xl text-slate-900">{modifierPos118Pricing ? (modifierPos118Selection?.reduce((sum,x)=>sum+x.quantity,0)??0) : modifierDraft.linkedIngredientQuantity}</strong>
                     <button type="button" className="posui-btn" disabled={!modifierHasSelectedIngredient} onClick={() => adjustLinkedIngredientQuantity(1)}>
                       +
                     </button>
@@ -11201,7 +11232,7 @@ export function PosSalesModule({
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <span className="text-xs font-bold text-slate-600">{localSaleLabel("ราคาเพิ่มวัตถุดิบ", "Extra Ingredient Price")}</span>
-                  <div className="mt-2 flex items-center gap-2">
+                  {modifierPos118Pricing ? <div className="mt-2"><strong className="text-xl text-slate-900">{modifierPos118Extra===null?"ยังไม่ตั้งราคา":formatMoney(modifierPos118Extra/100)}</strong><p className="text-xs text-slate-600">หน่วยแรกอยู่ในราคาอาหาร · เพิ่มตามราคาที่ตั้งไว้</p></div> : <div className="mt-2 flex items-center gap-2">
                     <button type="button" className="posui-btn" disabled={quickMode === "delivery"} onClick={() => setModifierDraft((current) => (current ? { ...current, extraPrice: Math.max(0, Number((current.extraPrice - 5).toFixed(2))) } : current))}>
                       -5
                     </button>
@@ -11217,7 +11248,7 @@ export function PosSalesModule({
                     <button type="button" className="posui-btn" disabled={quickMode === "delivery"} onClick={() => setModifierDraft((current) => (current ? { ...current, extraPrice: Number((current.extraPrice + 5).toFixed(2)) } : current))}>
                       +5
                     </button>
-                  </div>
+                  </div>}
                 </div>
               </div>
 
@@ -11247,14 +11278,14 @@ export function PosSalesModule({
               </label>
               <div className="mt-3 rounded-xl border border-orange-100 bg-orange-50 px-3 py-2 text-sm font-bold text-orange-700">
                 {localSaleLabel("ราคาต่อหน่วยหลังรวมตัวเลือก", "Unit price with options")}:{" "}
-                {formatMoney(modifierBasePrice + (quickMode === "delivery" ? 0 : Math.max(0, modifierDraft.extraPrice)))}
+                {modifierPos118Pricing && modifierPos118Extra===null ? "ตรวจสอบราคาวัตถุดิบ" : formatMoney(modifierBasePrice + (modifierPos118Pricing ? Number(modifierPos118Extra)/100 : quickMode === "delivery" ? 0 : Math.max(0, modifierDraft.extraPrice)))}
               </div>
             </div>
             <div className="posui-payment-modal__actions">
               <button type="button" className="posui-btn" onClick={() => setModifierDraft(null)}>
                 {localSaleLabel("ยกเลิก", "Cancel")}
               </button>
-              <button type="button" className="posui-btn posui-btn--primary" onClick={confirmModifierDraft}>
+              <button type="button" className="posui-btn posui-btn--primary" disabled={modifierPos118Pricing && modifierPos118Extra===null} onClick={confirmModifierDraft}>
                 {modifierDraft.editingCartLineId ? (localSaleLabel("บันทึกการแก้ไข", "Save Changes")) : localSaleLabel("เพิ่มลงตะกร้า", "Add to Cart")}
               </button>
             </div>

@@ -17,3 +17,23 @@ export function calculatePos118IngredientSurcharge(items: readonly Pos118Ingredi
   }
   return total;
 }
+
+export type Pos118PricedIngredient = { name: string; priceSatang: number | null };
+export type Pos118NamedSelection = Pos118IngredientSelection & { name: string };
+export function parsePos118IngredientSelection(notes: string, ingredients: readonly Pos118PricedIngredient[]): Pos118NamedSelection[] | null {
+  if (!notes.trim()) return [];
+  const result: Pos118NamedSelection[] = [];
+  const seen = new Set<string>();
+  for(const part of notes.split(",").map(x=>x.trim()).filter(Boolean)){
+    const match=part.match(/^(.*?)\s+(?:x|X|×)\s*(\d+)$/u);
+    const name=(match?.[1]??part).trim(), quantity=Number(match?.[2]??1);
+    const matches=ingredients.filter(x=>x.name.trim().toLowerCase()===name.toLowerCase());
+    if(matches.length!==1 || seen.has(name.toLowerCase()) || !Number.isSafeInteger(quantity) || quantity<1 || quantity>99) return null;
+    seen.add(name.toLowerCase());
+    result.push({name:matches[0].name,quantity,priceSatang:matches[0].priceSatang});
+  }
+  return result;
+}
+export function formatPos118IngredientSelection(items: readonly Pos118NamedSelection[]): string {
+  return items.map(item=>item.quantity>1?`${item.name} x${item.quantity}`:item.name).join(", ");
+}
