@@ -5,7 +5,7 @@
   "files": [
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "7db89a2a95e47e315434319a1ee92918d14b492e"
+      "blob": "dd3738e5b1472d692a3e30548f4fb31d9b8dd4bd"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
@@ -53,11 +53,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/features/checkout-flow.ts",
-      "blob": "1281506ee789663fa087eca019ab4b8fedab172e"
+      "blob": "6d5e22ab0ae20e9111d55f7c883fe12b753774a9"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/services/pos-sales-service-module.ts",
-      "blob": "9faed535e16a09a37874dca936c91f6d7feeed48"
+      "blob": "c56bb0b65f26cd55fd48423413100c7d751b1b4f"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-product-catalog.tsx",

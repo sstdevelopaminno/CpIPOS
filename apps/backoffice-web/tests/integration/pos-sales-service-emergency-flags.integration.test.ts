@@ -368,6 +368,42 @@ describe("POS sales emergency transaction flags", () => {
     expect(hasInsert(supabase, "orders")).toBe(true);
   });
 
+  it("routes verified mixed RW pricing through the same atomic order and cash/transfer payment contract", async () => {
+    const { service, supabase } = await loadService();
+    const scopedAuth={...auth,tenantId:"5abc8248-7218-43fa-8e93-a3c64b74b81e",branchId:"deb0edfd-28eb-4e4f-ac2b-b31521818f71"};
+    const productId=baseOrderInput.items[0].product_id;
+    const items=[{product_id:productId,quantity:1,unit_price:6,notes:null},{product_id:productId,quantity:1,unit_price:4,notes:"ขายส่ง",rw_price_mode:"wholesale" as const}];
+    const createRpc=vi.fn(async()=>({data:[{order_id:"order-1",order_no:"TKO-TEST-001",order_status:"queued",created_at:"2026-12-20T00:00:00Z",duplicate_request:false}],error:null}));
+    const created=await service.executeCreatePosOrderTransaction({auth:scopedAuth,input:{...baseOrderInput,channel:"walk_home",items,app_total_amount:10,grand_total:10},idempotencyKey:"rw-request-1",requireAtomicOrder:true,wholesaleSessionId:"session-1",invokeRpc:createRpc});
+    expect(created.ok).toBe(true);
+    expect(createRpc).toHaveBeenCalledWith("create_suphalak_wholesale_order_tx_v1",expect.objectContaining({p_tenant_id:scopedAuth.tenantId,p_branch_id:scopedAuth.branchId,p_items:items,p_session_id:"session-1",p_app_total_amount:10,p_request_id:"rw-request-1"}));
+    for(const method of ["cash","bank_transfer"] as const){
+      const pay=vi.fn(async()=>({data:[{payment_group_id:"payment-group-1",total_paid:10,order_status:"completed",duplicate_request:false}],error:null}));
+      const result=await service.executeCompletePosPaymentTransaction({auth:scopedAuth,input:{order_id:"order-1",payment_lines:[{method,amount:10}]},invokeRpc:pay});
+      expect(result.ok).toBe(true);
+      expect(pay).toHaveBeenCalledWith("complete_pos_payment_tx",expect.objectContaining({p_payment_lines:[{method,amount:10}]}));
+    }
+    expect(hasInsert(supabase,"orders")).toBe(false);
+    expect(hasInsert(supabase,"payments")).toBe(false);
+  });
+  it("never falls back to direct writes or bypasses insufficient stock for wholesale", async () => {
+    const {service,supabase}=await loadService({POS_SOFT_BYPASS_INSUFFICIENT_STOCK:"true"});
+    const rpc=vi.fn(async()=>({data:null,error:{message:"INSUFFICIENT_STOCK:ingredient-1"}}));
+    const result=await service.executeCreatePosOrderTransaction({auth,input:{...baseOrderInput,channel:"walk_home"},requireAtomicOrder:true,wholesaleSessionId:"session-1",idempotencyKey:"rw-request-1",invokeRpc:rpc});
+    expect(result.ok).toBe(false);
+    if(!result.ok)expect(result.code).toBe("insufficient_stock");
+    expect(hasInsert(supabase,"orders")).toBe(false);
+  });
+  it("rejects wholesale checkout when direct-create emergency mode is configured", async () => {
+    const {service,supabase}=await loadService({POS_FORCE_DIRECT_CREATE_NON_DELIVERY:"true"});
+    const rpc=vi.fn(async()=>({data:null,error:null}));
+    const result=await service.executeCreatePosOrderTransaction({auth,input:{...baseOrderInput,channel:"walk_home"},requireAtomicOrder:true,wholesaleSessionId:"session-1",idempotencyKey:"rw-request-1",invokeRpc:rpc});
+    expect(result.ok).toBe(false);
+    if(!result.ok)expect(result.code).toBe("rw_atomic_rpc_required");
+    expect(rpc).not.toHaveBeenCalled();
+    expect(hasInsert(supabase,"orders")).toBe(false);
+  });
+
   it("does not use the non-delivery direct-create flag for delivery_manual orders", async () => {
     const { service, supabase } = await loadService({
       POS_FORCE_DIRECT_CREATE_NON_DELIVERY: "true",

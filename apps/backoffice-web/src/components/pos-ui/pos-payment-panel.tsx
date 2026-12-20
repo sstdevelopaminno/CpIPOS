@@ -48,6 +48,8 @@ type Props = {
   onOpenCashDrawer?: () => void;
   onConfirmFoodOrder?: () => void;
   confirmFoodOrderDisabled?: boolean;
+  onOpenWholesaleScan?: () => void;
+  wholesaleScanDisabled?: boolean;
   showHoldBill?: boolean;
   showTableQrOrder?: boolean;
   tableQrOrderLabel?: string;
@@ -283,6 +285,8 @@ export function PosPaymentPanel({
   onOpenCashDrawer,
   onConfirmFoodOrder,
   confirmFoodOrderDisabled = false,
+  onOpenWholesaleScan,
+  wholesaleScanDisabled = false,
   showHoldBill = true,
   showTableQrOrder = false,
   tableQrOrderLabel = "QR สั่งอาหาร",
@@ -605,11 +609,19 @@ export function PosPaymentPanel({
             ["▤", "เปิดลิ้นชัก", "Open drawer", handleOpenCashDrawerClick, !onOpenCashDrawer || openCashDrawerDisabled || cashDrawerBusy || submitting]
           ] as const).map(([icon, th, en, action, disabled], index) => (
             <button key={th} type="button" onClick={action} disabled={disabled}
-              className={`flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-center text-xs font-bold text-slate-800 shadow-sm enabled:hover:border-blue-300 enabled:hover:bg-blue-50 disabled:opacity-50 ${index === 4 ? "col-span-2" : ""}`}>
+              className={`flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-center text-xs font-bold text-slate-800 shadow-sm enabled:hover:border-blue-300 enabled:hover:bg-blue-50 disabled:opacity-50 ${index === 4 && !onOpenWholesaleScan ? "col-span-2" : ""}`}>
               <span aria-hidden="true" className="text-lg leading-none">{icon}</span>
               <span>{opticalLanguage === "en" ? en : th}</span>
             </button>
           ))}
+          {onOpenWholesaleScan ? (
+            <button type="button" onClick={onOpenWholesaleScan} disabled={wholesaleScanDisabled || submitting}
+              data-testid="pos-suphalak-wholesale-scan" aria-keyshortcuts="G"
+              className="flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-emerald-400 bg-emerald-50 px-2 py-1.5 text-center text-xs font-bold text-emerald-900 shadow-sm enabled:hover:bg-emerald-100 disabled:opacity-50">
+              <span aria-hidden="true" className="text-lg leading-none">▥</span>
+              <span>{opticalLanguage === "en" ? "Wholesale scan (G)" : "ยิงขายส่ง (G)"}</span>
+            </button>
+          ) : null}
         </div>
       ) : (
       <div
