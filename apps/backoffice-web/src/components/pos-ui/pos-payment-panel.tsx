@@ -46,6 +46,8 @@ type Props = {
   onTableQrOrder?: () => void;
   onPromotion?: () => void;
   onOpenCashDrawer?: () => void;
+  onConfirmFoodOrder?: () => void;
+  confirmFoodOrderDisabled?: boolean;
   showHoldBill?: boolean;
   showTableQrOrder?: boolean;
   tableQrOrderLabel?: string;
@@ -279,6 +281,8 @@ export function PosPaymentPanel({
   onTableQrOrder,
   onPromotion,
   onOpenCashDrawer,
+  onConfirmFoodOrder,
+  confirmFoodOrderDisabled = false,
   showHoldBill = true,
   showTableQrOrder = false,
   tableQrOrderLabel = "QR สั่งอาหาร",
@@ -613,15 +617,18 @@ export function PosPaymentPanel({
       )}
 
       <div className="posui-payment-actions posui-payment-actions--single" style={{ display: "grid", gridTemplateColumns: "1fr", gap: 8 }}>
-        {onOpenCashDrawer && !groceryRetail ? (
-          <button
+        {(onOpenCashDrawer || onConfirmFoodOrder) && !groceryRetail ? (
+          <div className={onConfirmFoodOrder ? "grid grid-cols-2 gap-2" : "grid grid-cols-1"}>
+          {onOpenCashDrawer ? <button
             type="button"
             onClick={handleOpenCashDrawerClick}
             disabled={openCashDrawerDisabled || cashDrawerBusy || submitting}
             className="posui-btn posui-btn--cash-drawer"
           >
             {cashDrawerBusy ? openingCashDrawerLabel : openCashDrawerLabel}
-          </button>
+          </button> : onConfirmFoodOrder ? <button type="button" className="posui-btn posui-btn--cash-drawer" disabled>{openCashDrawerLabel}</button> : null}
+          {onConfirmFoodOrder ? <button type="button" className="posui-btn posui-btn--primary" disabled={confirmFoodOrderDisabled || submitting} onClick={onConfirmFoodOrder}>ยืนยันรายการอาหาร</button> : null}
+          </div>
         ) : null}
         <button
           type="button"

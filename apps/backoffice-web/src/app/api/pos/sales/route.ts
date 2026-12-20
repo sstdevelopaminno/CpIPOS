@@ -17,6 +17,7 @@ import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
 import { getProductSpecialPrice, isProductRecommended } from "@/lib/pos/product-metadata";
 import { POS_GUARDS } from "@/lib/pos-resilience";
 import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-list-service";
+import { resolvePos118DirectFoodRoute } from "@/lib/printing/routed-print-service";
 import { dispatchOrderToKitchen, queueMissingKitchenPrintJobsForOrder } from "@/lib/services/kitchen-routing-service";
 import { loadTableQrAutomationPolicyForScope } from "@/lib/services/table-qr-automation-policy-service";
 import { executeCreatePosOrderTransaction } from "@/lib/services/pos-sales-service";
@@ -121,6 +122,7 @@ function authFromPosScope(scope: PosSessionScope): PosSalesAuthContext {
 
 
 async function queueKitchenPrintRecoveryForPosOrder(args: { auth: PosSalesAuthContext; orderId: string; runtimeDeviceCode?: string | null;session?:PosSessionScope["session"] }) {
+  if (args.session && await resolvePos118DirectFoodRoute(args.auth,args.session)) return;
   if (!args.orderId) return;
   try {
     await queueMissingKitchenPrintJobsForOrder({
@@ -1320,7 +1322,7 @@ export async function POST(req: Request) {
     // needs equivalent server-owned routing or the cashier sees the order but
     // the kitchen receives nothing. Never undo/retry the committed POS sale
     // solely because downstream kitchen routing is offline.
-    if (normalizedBody.native_mobile === true && normalizedBody.order_type === "takeaway" && createdOrderId) {
+    if (normalizedBody.native_mobile === true && normalizedBody.order_type === "takeaway" && createdOrderId && !(await resolvePos118DirectFoodRoute(auth,scope.session))) {
       try {
         const kitchenPolicy = await loadTableQrAutomationPolicyForScope({
           tenantId: auth.tenantId!,

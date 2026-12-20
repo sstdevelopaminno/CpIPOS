@@ -2410,6 +2410,25 @@ export function PosSalesModule({
   const [seenTableQrActivity, setSeenTableQrActivity] = useState<Record<string, string>>(() => readStoredJson<Record<string, string>>(TABLE_QR_ACTIVITY_SEEN_KEY) ?? {});
   const [devicePolicy, setDevicePolicy] = useState<PosSalesDevicePolicy | null>(null);
   const pos118CheckoutPrintEnabled = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code }) && hasPos118NativePrintBridge();
+  const [pos118FoodReady,setPos118FoodReady]=useState(false);
+  const pos118FoodConfirmLockRef=useRef(false);
+  const pos118FoodRequestRef=useRef<{key:string;requestId:string}|null>(null);
+  const pos118DirectFoodEnabled=pos118CheckoutPrintEnabled && pos118FoodReady;
+  useEffect(()=>{
+    setPos118FoodReady(false);
+    if(!pos118CheckoutPrintEnabled) return;
+    let live=true;
+    const refresh=async()=>{
+      try {
+        const response=await fetch("/api/pos/pos118-food-confirm",{cache:"no-store",credentials:"include"});
+        const body=await response.json();
+        if(live)setPos118FoodReady(response.ok && body?.data?.enabled===true);
+      }catch{if(live)setPos118FoodReady(false);}
+    };
+    void refresh();
+    const timer=window.setInterval(()=>void refresh(),15000);
+    return ()=>{live=false;window.clearInterval(timer);};
+  },[pos118CheckoutPrintEnabled, posScope.tenantId,posScope.branchId,devicePolicy?.code]);
   const pos118ReceiptPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "receipt");
   const pos118NoticePrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "notice");
   const [transferSlipFile, setTransferSlipFile] = useState<File | null>(null);
@@ -5822,6 +5841,7 @@ export function PosSalesModule({
   }
 
   function addToCart(product: ProductRow, quantity = 1): boolean {
+    if (pos118FoodConfirmLockRef.current) return false;
     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 9999) return false;
     // Scanner requests must enter a single cart line immediately, even when
     // grocery stock uses the recipe-backed per-piece stock bridge.
@@ -5885,11 +5905,13 @@ export function PosSalesModule({
   },[retailWholesale]);
 
   function removeFromCart(cartLineId: string) {
+    if (pos118FoodConfirmLockRef.current) return;
     markDineInCashierCartMutation();
     setCart((current) => current.filter((row) => (row.cart_line_id ?? row.product_id) !== cartLineId));
   }
 
   function adjustQty(cartLineId: string, delta: number) {
+    if (pos118FoodConfirmLockRef.current) return;
     if (delta > 0) {
       const currentLine = cartRef.current.find((row) => (row.cart_line_id ?? row.product_id) === cartLineId);
       const product = productById.get(currentLine?.product_id ?? cartLineId);
@@ -5913,6 +5935,7 @@ export function PosSalesModule({
   }
 
   function setCartLineQuantity(cartLineId: string, nextQuantityInput: number): boolean {
+    if (pos118FoodConfirmLockRef.current) return false;
     const nextQuantity = Math.max(1, Math.trunc(Number(nextQuantityInput || 1)));
     const currentLine = cartRef.current.find((row) => (row.cart_line_id ?? row.product_id) === cartLineId);
     if (!currentLine) return false;
@@ -5962,6 +5985,7 @@ export function PosSalesModule({
   }
 
   function clearCart() {
+    if (pos118FoodConfirmLockRef.current) return;
     if (orderType === "delivery_manual" && !activeOrder) {
       resetDeliveryDraft();
     }
@@ -5971,6 +5995,7 @@ export function PosSalesModule({
   }
 
   function confirmModifierDraft() {
+    if (pos118FoodConfirmLockRef.current) return;
     if (!modifierDraft) return;
     const canAddPrice = quickMode !== "delivery";
     const specialSelected = modifierDraft.useSpecialPrice && getSelectableSpecialPrice(modifierDraft.product) !== null;
@@ -6865,7 +6890,7 @@ export function PosSalesModule({
   const restaurantQrPolicyScope = `${posScope.tenantId ?? ""}:${posScope.branchId ?? ""}`;
   // Fail closed while loading an unfamiliar branch: never dispatch a Dine-in
   // ticket automatically before the effective cashier-review policy is known.
-  const restaurantQrKitchenHardeningActive = !restaurantQrReviewPolicy
+  const restaurantQrKitchenHardeningActive = pos118DirectFoodEnabled || !restaurantQrReviewPolicy
     || restaurantQrReviewPolicy.scope !== restaurantQrPolicyScope
     || restaurantQrReviewPolicy.required;
   useEffect(() => {
@@ -9571,6 +9596,55 @@ export function PosSalesModule({
     }
   }
 
+  async function confirmPos118FoodOrder() {
+    if(!pos118DirectFoodEnabled || pos118FoodConfirmLockRef.current || checkoutRequestLockRef.current ||
+       isBusy || !isOnline || !shift?.id || shift.status!=="open" || !cart.length ||
+       (orderType!=="takeaway" && orderType!=="dine_in") ||
+       (orderType==="dine_in" && (!selectedTable?.id || !selectedTable.active_session_id))) return;
+    pos118FoodConfirmLockRef.current=true;
+    checkoutRequestLockRef.current=true;
+    setSubmitting(true);
+    const snapshot=cloneCartItems(cart);
+    const signature=buildCartSignature(snapshot);
+    const tableId=orderType==="dine_in"?selectedTable?.id:null;
+    const mutation=tableId?(dineInCashierMutationVersionRef.current[tableId]??0):0;
+    let saved=activeOrder?.status==="queued"?activeOrder:null;
+    try {
+      if(!saved || lastCommittedCartSignature!==signature){
+        const key=JSON.stringify([shift.id,selectedTable?.active_session_id??null,orderType,saved?.id??null,signature]);
+        if(pos118FoodRequestRef.current?.key!==key)pos118FoodRequestRef.current={key,requestId:newIdempotencyKey()};
+        const payload=buildCheckoutSubmitPayload({
+          idempotencyKey:pos118FoodRequestRef.current.requestId,
+          activeOrder:saved,shiftId:shift.id,orderType,selectedTableId:tableId??undefined,subtotal,summaryDiscount,cart:snapshot,
+          member:selectedMember?{name:selectedMember.name,phone:selectedMember.phone,code:selectedMember.member_token??selectedMember.id,points:selectedMember.points,stamps:selectedMember.stamps}:null
+        });
+        payload.payload.tax_total=taxBreakdown.tax_total;
+        payload.payload.grand_total=taxBreakdown.grand_total;
+        payload.payload.tax_lines=taxBreakdown.lines;
+        saved=await submitOrder(payload,{applyUiResult:false});
+        if(!saved || saved.status!=="queued")throw new Error("บันทึกรายการอาหารไม่สำเร็จ");
+        setActiveOrder(saved);
+        setLastCommittedCartSignature(signature);
+        if(tableId){
+          committedDineInCartByTableIdRef.current={...committedDineInCartByTableIdRef.current,[tableId]:snapshot};
+          rememberDineInDraft(tableId,snapshot);
+          commitDineInCashierMutation(tableId,mutation);
+          void fetchPosTables().catch(()=>undefined);
+        }
+      }
+      const response=await fetch("/api/pos/pos118-food-confirm",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({order_id:saved.id})});
+      const body=await response.json().catch(()=>null);
+      if(!response.ok || body?.data?.queued!==true)throw new Error(body?.error?.message??"ไม่สามารถส่งใบรายการอาหารเข้าคิวพิมพ์");
+      wakeNativePrintAgent();
+      pushSubmitMessage(`ส่งใบรายการอาหารเข้าคิว 49:AE แล้ว: ${saved.order_no}`);
+    }catch(error){pushSubmitMessage(error instanceof Error?error.message:"ไม่สามารถยืนยันรายการอาหาร");}
+    finally{
+      pos118FoodConfirmLockRef.current=false;
+      checkoutRequestLockRef.current=false;
+      setSubmitting(false);
+    }
+  }
+
   function renderCartContent() {
     const groceryRetail = !opticalRetailActive && startupRetailKind === "general_sale" && quickMode === "home";
     // Migration-free, read-only food review. Reuse the existing exact HUA pilot gate.
@@ -9594,7 +9668,7 @@ export function PosSalesModule({
             <div className="hidden" aria-hidden="true">{renderCartList()}</div>
             <PosGroceryLastScannedPreview product={cart.length > 0 ? lastGroceryScannedProduct : null} language={lang} />
           </div>
-        ) : showPos118FoodReview ? (
+        ) : showPos118FoodReview && !pos118DirectFoodEnabled ? (
           <Pos118FoodReview key={`${shift?.id}:${orderType}:${selectedTable?.id ?? "takeaway"}:${selectedTable?.active_session_id ?? ""}`}
             items={cart} lang={lang} tableCode={orderType === "dine_in" ? selectedTable?.table_code ?? null : null}>
             {renderCartList()}
@@ -9635,6 +9709,8 @@ export function PosSalesModule({
           onTableQrOrder={() => setTableQrModalOpen(true)}
           onPromotion={openDiscountPopup}
           onOpenCashDrawer={cashDrawerReady ? openCashDrawerManually : undefined}
+          onConfirmFoodOrder={pos118DirectFoodEnabled && (orderType==="dine_in" || orderType==="takeaway") ? () => void confirmPos118FoodOrder() : undefined}
+          confirmFoodOrderDisabled={!showPos118FoodReview || isBusy}
           showHoldBill={quickMode === "home"}
           showTableQrOrder={
             orderType === "dine_in" &&
