@@ -19,7 +19,7 @@ import {
   normalizePaymentMethod,
   round2
 } from "@/lib/services/pos-sales-mvp-service";
-import { deductIngredientStockForPaidOrderFallback } from "@/lib/services/pos-sales-service";
+import { deductIngredientStockForPaidOrderFallback, rejectLegacyPos118OrderReplay } from "@/lib/services/pos-sales-service";
 import { loadReceiptStoreProfile } from "@/lib/services/store-profile-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { requireOpticalRetailEntitlement } from "@/lib/server/optical-entitlement";
@@ -76,6 +76,12 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
     if (!orderRow) {
       return NextResponse.json({ data: null, error: { code: "order_not_found", message: "Order not found in current scope." } }, { status: 404 });
     }
+    // The compact legacy payment endpoint cannot recover or settle a POS118
+    // origin bill; use the canonical POS payments flow instead.
+    const originConflict = await rejectLegacyPos118OrderReplay({
+      tenantId: scope.session.tenant_id, branchId: scope.session.branch_id
+    }, orderRow.id);
+    if (originConflict) return NextResponse.json({ data: null, error: { code: originConflict.code, message: originConflict.message } }, { status: originConflict.status });
     if (orderRow.shift_id !== shift.id) {
       return NextResponse.json(
         { data: null, error: { code: "order_shift_mismatch", message: "Order does not belong to current active shift." } },

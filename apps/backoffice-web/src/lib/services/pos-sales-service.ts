@@ -27,7 +27,7 @@ async function defaultRpcInvoker<T>(fn: string, params: Record<string, unknown>)
 
 // The canonical transaction deduplicates by branch/request, not device. Never
 // let a nonpilot terminal adopt a POS118-origin order or overwrite its snapshot.
-async function rejectLegacyPos118OrderReplay(auth:AuthContext,orderId:string){
+export async function rejectLegacyPos118OrderReplay(auth:Pick<AuthContext,"tenantId"|"branchId">,orderId:string){
   if(auth.tenantId!==POS118_DIRECT_SCOPE.tenant_id || auth.branchId!==POS118_DIRECT_SCOPE.branch_id) return null;
   const result=await getSupabaseServiceClient().from("pos118_food_order_origin").select("order_id")
     .eq("tenant_id",auth.tenantId).eq("branch_id",auth.branchId).eq("order_id",orderId).maybeSingle();

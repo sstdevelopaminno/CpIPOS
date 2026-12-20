@@ -11,6 +11,7 @@ import { queueRoutedKitchenFallback } from "@/lib/printing/routed-print-service"
 import { buildPaginationMeta, parsePagination } from "@/lib/query-params";
 import { dispatchOrderToKitchen } from "@/lib/services/kitchen-routing-service";
 import { resolveOrderPricing } from "@/lib/services/pos-sales-mvp-service";
+import { rejectLegacyPos118OrderReplay } from "@/lib/services/pos-sales-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
 
@@ -210,6 +211,13 @@ export async function POST(request: Request) {
       await writeOrderFailedAudit("order_id_missing_after_rpc");
       return fail("order_create_failed", "Order creation returned no order ID.", 500);
     }
+
+    // This legacy RPC may return an existing branch/request-id match. Never
+    // overwrite a POS118-origin order or its items through the compact API.
+    const originConflict = await rejectLegacyPos118OrderReplay({
+      tenantId: scope.session.tenant_id, branchId: scope.session.branch_id
+    }, orderId);
+    if (originConflict) return fail(originConflict.code, originConflict.message, originConflict.status);
 
     const currencyCode = await getTenantPosCurrencyCode(scope.session.tenant_id);
     await supabase
