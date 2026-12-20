@@ -9674,8 +9674,11 @@ export function PosSalesModule({
           void fetchPosTables().catch(()=>undefined);
         }
       }
-      const response=await fetch("/api/pos/pos118-food-confirm",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({order_id:saved.id})});
-      const body=await response.json().catch(()=>null);
+      const {response,body}=await fetchJsonWithTimeout<ApiErrorBody & {data?: {queued?: boolean; status?: string}}>(
+        "/api/pos/pos118-food-confirm",
+        {method:"POST",headers:{"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({order_id:saved.id})},
+        15000,0
+      ).catch(() => { throw new Error("ยังไม่ทราบผลคิวพิมพ์ กรุณาตรวจสอบกระดาษหรือสถานะเดิมก่อนยืนยันอีกครั้ง ระบบไม่ส่งซ้ำอัตโนมัติ"); });
       if(!response.ok || body?.data?.queued!==true)throw new Error(body?.error?.message??"ไม่สามารถส่งใบรายการอาหารเข้าคิวพิมพ์");
       if(body.data.status==="pending")wakeNativePrintAgent();
       pushSubmitMessage(body.data.status==="printed"?"มีการตอบรับงานพิมพ์เดิมแล้ว กรุณาตรวจสอบกระดาษ ไม่ส่งซ้ำ":body.data.status==="printing"?"งานเดิมกำลังพิมพ์ กรุณารอ":"ส่งใบรายการอาหารเข้าคิว 49:AE แล้ว: "+saved.order_no);
