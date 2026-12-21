@@ -1,0 +1,113 @@
+import {after} from "next/server";
+import {PosGuardError,requirePosSession,requirePermission} from "@/lib/pos-session-guard";
+import {getPosApiAuthContext} from "@/lib/pos-api-auth";
+import {getSupabaseServiceClient} from "@/lib/supabase-admin";
+import {requireTenantFeature} from "@/lib/feature-gate";
+import {loadPosRuntimeDevicePolicyForSession} from "@/lib/pos-device-status";
+import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
+import {getCurrentLanguage} from "@/lib/i18n";
+import {prepareRoutedSalesReceiptContext,queueRoutedSalesReceipt} from "@/lib/printing/routed-print-service";
+import {appendPosDeadLetter,POS_GUARDS} from "@/lib/pos-resilience";
+import {invalidatePosScopeRuntimeCaches} from "@/lib/pos-cache-invalidation";
+import {invalidatePosSalesListCacheForScope} from "@/lib/services/pos-sales-list-service";
+import {POS118_INGREDIENT_PRICE_SCOPE as target} from "@/lib/pos118/ingredient-price-scope";
+import {parseCheckoutRequest,parseCreated,parsePaid} from "@/lib/pos118/checkout-contract";
+import {ok,fail} from "@/lib/http";
+
+function enabled() {
+  // Deliberately dormant: not an authorization to install SQL or activate.
+  return process.env.POS118_ORDER_TX_ENABLED==="true" &&
+    process.env.POS118_CASHIER_QUOTE_ENABLED==="true" &&
+    process.env.POS118_INGREDIENT_CHOICES_ENABLED==="true";
+}
+function privateResponse(response:Response) {response.headers.set("Cache-Control","private, no-store");return response;}
+async function readBody(req:Request):Promise<unknown> {
+  if(!req.body)throw new Error("missing_body");
+  const reader=req.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});
+  let size=0,body="";
+  try {
+    for(;;) {
+      const part=await reader.read();if(part.done)break;
+      size+=part.value.byteLength;
+      if(size>131072){void reader.cancel().catch(()=>{});throw new Error("body_size");}
+      body+=decoder.decode(part.value,{stream:true});
+    }
+    return JSON.parse(body+decoder.decode());
+  } finally {reader.releaseLock();}
+}
+export async function POST(req:Request) {
+  if(!enabled()) return privateResponse(fail("not_found","Not found",404));
+  if(req.headers.get("origin")!==new URL(req.url).origin ||
+     req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")
+    return privateResponse(fail("pos118_checkout_scope","คำขอไม่ถูกต้อง",403));
+  let request:ReturnType<typeof parseCheckoutRequest>;
+  try {request=parseCheckoutRequest(await readBody(req));}
+  catch {return privateResponse(fail("pos118_checkout_invalid","ข้อมูลบิลไม่ถูกต้อง",422));}
+  try {
+    const scope=await requirePosSession(),s=scope.session;
+    if(s.tenant_id!==target.tenant_id||s.branch_id!==target.branch_id||s.device_id!==target.device_id||
+       s.device_code!==target.device_code||!["owner","manager","staff"].includes(s.role)||
+       !scope.user.is_active||!s.shift_id)
+      return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
+    requirePermission(scope,"sales:enter");requirePermission(scope,"sale:create");
+    if(request.action==="cash")requirePermission(scope,"receipts:view");
+    await requireTenantFeature(s.tenant_id,"core_pos_sales",s.branch_id);
+    const fence=await checkRwLegacyWriteFence(s.tenant_id,s.branch_id);
+    if(fence)return privateResponse(fail(fence.code,fence.message,fence.status));
+    const devicePolicy=await loadPosRuntimeDevicePolicyForSession(s);
+    if(devicePolicy.block_sales)return privateResponse(fail("pos118_device_blocked","เครื่องไม่พร้อมขาย",423));
+    const auth=await getPosApiAuthContext({requireBranchScope:true,requiredPermission:request.action==="cash"?"receipts:view":"sale:create"});
+    if(auth.tenantId!==s.tenant_id||auth.branchId!==s.branch_id||auth.userId!==s.user_id)
+      return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
+    const db=getSupabaseServiceClient();
+    if(request.action==="cash") {
+      // Candidate API exposes takeaway only. The immutable order scope is also
+      // rechecked inside the SQL payment RPC before any mutation.
+      const order=await db.from("orders").select("id,order_type,metadata").eq("id",request.order_id)
+        .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("pos_session_id",s.id).eq("device_code",target.device_code).maybeSingle();
+      if(order.error)return privateResponse(fail("pos118_checkout_unconfirmed","ตรวจสอบบิลไม่ได้",503));
+      if(!order.data||order.data.order_type!=="takeaway"||!order.data.metadata||!Object.hasOwn(order.data.metadata,"pos118_order_v1"))
+        return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
+    }
+    const language=await getCurrentLanguage().catch(()=>"th" as const);
+    const result=request.action==="create"?await db.rpc("pos118_create_order_v1",{
+      p_session:s.id,p_request:request.request_id,p_type:request.order_type,p_table:null,p_lines:request.lines,
+      p_discount_satang:request.discount_satang,p_expected_total_satang:request.expected_total_satang
+    }):await db.rpc("pos118_cash_pay_v1",{
+      p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_paid_satang:request.paid_satang,
+      p_cash_received_satang:request.cash_received_satang
+    });
+    if(result.error) {
+      // Never auto-repeat an uncertain mutation. The caller must reuse exactly
+      // the same request ID/payload after checking the order/payment state.
+      const known=["POS118_ORDER_TOTAL_CHANGED","POS118_PRICE_CHANGED","POS118_MENU_POLICY_STALE","POS118_INSUFFICIENT_STOCK","POS118_PAYMENT_TOTAL_MISMATCH","POS118_PAYMENT_RETRY_CONFLICT","POS118_ORDER_RETRY_CONFLICT","POS118_ZERO_TOTAL_UNSUPPORTED"];
+      if(known.includes(result.error.message))return privateResponse(fail("pos118_checkout_conflict","ยอด ราคา หรือสต๊อกเปลี่ยน กรุณาตรวจสอบบิล",409));
+      if(result.error.code==="42501")return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
+      return privateResponse(fail("pos118_checkout_unconfirmed","ยังยืนยันผลไม่ได้ กรุณาตรวจสอบรายการเดิมก่อนลองอีกครั้ง",503));
+    }
+    invalidatePosScopeRuntimeCaches({tenantId:s.tenant_id,branchId:s.branch_id});
+    invalidatePosSalesListCacheForScope({tenantId:s.tenant_id,branchId:s.branch_id});
+    if(request.action==="create")return privateResponse(ok(parseCreated(result.data,request)));
+    const paid=parsePaid(result.data,request);
+    // Existing canonical routed receipt renderer/queue. It deduplicates by
+    // sales-receipt:<order ID> per route/copy; never resend unknown physical jobs.
+    // New payments only. Duplicate payment replies do not enqueue automatically.
+    if(!paid.duplicate_request)after(async()=>{
+      try {
+        const [prepared,depth]=await Promise.all([
+          prepareRoutedSalesReceiptContext({auth,session:s,runtimeDeviceCode:s.device_code,sellerName:scope.user.full_name??null,languageCode:language}),
+          db.from("print_jobs").select("id",{count:"exact",head:true}).eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).in("status",["pending","printing","retrying"])
+        ]);
+        if(depth.error||(depth.count??0)>=POS_GUARDS.printQueueHardLimit)throw new Error("print_queue_unavailable");
+        const jobs=await queueRoutedSalesReceipt({auth,runtimeDeviceCode:s.device_code,order:paid.order,items:paid.items,paymentMethod:"cash",sellerName:scope.user.full_name??null,languageCode:language,preparedContext:prepared});
+        if(!jobs.length)throw new Error("receipt_route_unavailable");
+      } catch {
+        appendPosDeadLetter({auth,channel:"print",targetTable:"print_jobs",targetId:paid.order.id,reason:"pos118_receipt_queue_failed",metadata:{deferred:true,runtime_device_code:s.device_code}});
+      }
+    });
+    return privateResponse(ok({order_id:paid.order.id,paid_satang:request.paid_satang,duplicate_request:paid.duplicate_request,receipt:{...paid.order,items:paid.items},print_status:paid.duplicate_request?"check_existing":"deferred"}));
+  }catch (error) {
+    if(error instanceof PosGuardError)return privateResponse(fail(error.code,"ไม่มีสิทธิ์",error.status));
+    return privateResponse(fail("pos118_checkout_unconfirmed","ยังยืนยันผลไม่ได้ กรุณาตรวจสอบรายการเดิม",503));
+  }
+}

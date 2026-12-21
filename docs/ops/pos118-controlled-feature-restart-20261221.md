@@ -241,3 +241,45 @@ zero new staff sessions/orders/print jobs since #814 READY).
   receipt-data snapshot; deliberately no print enqueue or physical receipt evidence.
   Fixture tests 188 baht less 3 discount = 185 due, 200 cash, 15 change, replay and
   inconsistent receipt rejection. Real receipt layout/queue/hardware remain gates.
+
+## Increment 10 — mixed cart, unpaid takeaway replacement, routed receipt adapter (default-off)
+- Previous exact head c1879c44f0055da63e41df56175830b1a38b7376: CI, isolated Auth and
+  PG17 PASS; first Code Review no findings. Subsequent review summary marks an old
+  zero-total finding unresolved; this increment explicitly rejects both a zero
+  displayed due and a computed zero due before any order/stock writes, with
+  independent positive-client-total bypass coverage. Separate security review
+  receipt still not established.
+- Read-only PRIMARY: 21 active non-combo recipe-deduction products, all have
+  recipes; zero active native modifier groups in exact HUA 002. No data changed.
+- Revision 0 is only truly unconfigured recipe products (no policy row), with
+  zero selectable choices; re-read the catalog and deduct the existing fixed
+  recipe rows and applicable takeaway variants exactly as the canonical recipe
+  requirement (per-row rounding). Configured policy revision remains mandatory;
+  a configured line cannot downgrade to revision 0. Mixed lines share one
+  authoritative transaction, immutable snapshot, stock ledger, discount and cash.
+  Unit-only/non-recipe/combo/native modifier products fail closed; not present
+  in the observed target catalog. No new automatic classifications.
+- Synthetic unpaid takeaway replacement adapter retains original order and
+  ledger, uses canonical unpaid void then authoritative create atomically,
+  records unique private replacement link, detects changed replay and rolls back
+  restore if new quote/stock fails. Only same active owner/manager session and
+  same shift; paid bills and dine-in edits remain blocked. This is NOT an in-place
+  production edit, not wired to customer API: real PIN approval, table session
+  references, kitchen dispatch/cancel and audit must be integrated before release.
+  Existing paid refunds require a separate canonical fiscal/financial reversal
+  that preserves payment evidence; never call the void RPC on a paid bill.
+- Added default-off server-only POST /api/pos/pos118-checkout, gated by unique
+  POS118_ORDER_TX_ENABLED plus existing quote/choices flags. It uses verified
+  cookie session, exact tenant/branch/device, feature, permissions, device policy,
+  matching API auth, bounded same-origin JSON, and canonical candidate create/cash.
+  Only takeaway + single cash tender with disabled tax; no frontend cart mount,
+  no refund/void/revision endpoint, no public direct RPC, no live enable.
+  Validates committed receipt snapshot (including paid timestamp and exact line,
+  cash/change totals) then delegates new payment only to existing
+  queueRoutedSalesReceipt with canonical route-specific deduplication and
+  dead-letter/queue-depth handling. No unknown-spool auto replay. Deferred queue
+  does not claim paper was printed; physical UAT and lost-enqueue recovery remain
+  required. Kitchen/table, cash drawer, transfer, promotion/discount authorization,
+  refund and full stable-package regression remain activation blockers.
+- No protected existing UI/API/renderer or fingerprint touched; no migration,
+  live flag or database changes, merge, Vercel Preview, production or APK deployment.

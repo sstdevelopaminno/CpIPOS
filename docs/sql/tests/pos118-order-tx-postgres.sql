@@ -37,6 +37,9 @@ create trigger trg_sync_orders_financial_pair before insert or update of subtota
 \ir ../../ops/pos118-order-tx-schema-candidate.sql
 do $$ begin
  if has_function_privilege('authenticated','public.pos118_create_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_function_privilege('authenticated','public.pos118_replace_unpaid_takeaway_v1(uuid,uuid,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_function_privilege('anon','app.pos118_unconfigured_line_plan_v1(uuid,uuid,text,text,integer,jsonb,bigint)','EXECUTE')
+ or has_table_privilege('authenticated','app.pos118_takeaway_replacements_v1','SELECT,INSERT')
  or has_function_privilege('authenticated','app.pos118_lock_order_scope_v1(uuid,boolean)','EXECUTE')
  or has_function_privilege('authenticated','app.pos118_paid_receipt_v1(uuid)','EXECUTE')
  or has_function_privilege('anon','app.pos118_order_session_scope_v1(uuid,boolean)','EXECUTE')
@@ -63,6 +66,11 @@ begin
  begin
    perform public.pos118_create_order_v1(s,rid,'takeaway',null,free_request,0,0);
    raise exception 'Zero price sale accepted';
+ exception when others then if sqlerrm<>'POS118_ZERO_TOTAL_UNSUPPORTED' then raise; end if; end;
+ -- Even a dishonest positive expected due cannot bypass a computed zero-total rejection.
+ begin
+   perform public.pos118_create_order_v1(s,rid,'takeaway',null,free_request,0,1);
+   raise exception 'Computed zero sale accepted with positive client total';
  exception when others then if sqlerrm<>'POS118_ZERO_TOTAL_UNSUPPORTED' then raise; end if; end;
  update products set price=50 where id=p;
  begin
@@ -179,6 +187,80 @@ begin
  if exists(select 1 from orders where request_id='pos118-v1:00000000-0000-0000-0000-000000000073')
    or exists(select 1 from app.pos118_order_line_permits_v1)
    or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>n then raise exception 'Atomic rollback failed'; end if;
+end $$;
+reset role;
+-- Synthetic mixed cart: unconfigured menu has a shared ordinary ingredient
+-- and a separate takeaway-only row. Preserve existing recipe multiplicity.
+update public.ingredients set quantity_on_hand=100 where tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' and branch_id='98845064-c288-42ad-bf7c-80185e40c90b';
+update public.products set name='Legacy menu' where id='00000000-0000-0000-0000-000000000033';
+insert into public.recipes(id,tenant_id,branch_id,product_id,ingredient_id,applies_when_takeaway_only,quantity_per_item) values
+ (gen_random_uuid(),'81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','00000000-0000-0000-0000-000000000033','00000000-0000-0000-0000-000000000007',false,2),
+ (gen_random_uuid(),'81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','00000000-0000-0000-0000-000000000033','00000000-0000-0000-0000-000000000014',true,1);
+set role service_role;
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004';
+ mixed jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000032","price_kind":"regular","quantity":2,"policy_revision":5,"selection":{"choices":[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1},{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":2}],"expected_unit_satang":9400}},{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":3,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
+ a jsonb; orig uuid; revised uuid; receipt jsonb; replacement jsonb; before_qty numeric;
+ rid uuid:='00000000-0000-0000-0000-000000000074'; rev uuid:='00000000-0000-0000-0000-000000000075';
+begin
+ -- An explicit configured menu cannot masquerade as a revision-zero legacy line.
+ begin
+   perform public.pos118_create_order_v1(s,rid,'takeaway',null,jsonb_set(jsonb_set(mixed,'{0,policy_revision}','0'),'{0,selection,choices}','[]'),300,26000);
+   raise exception 'Configured menu bypass accepted';
+ exception when others then if sqlerrm<>'POS118_MENU_POLICY_STALE' then raise; end if; end;
+ begin
+   perform public.pos118_create_order_v1(s,rid,'takeaway',null,jsonb_set(mixed,'{1,selection,choices}','[{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":1}]'),300,26000);
+   raise exception 'Unconfigured choices accepted';
+ exception when others then if sqlerrm<>'POS118_UNCONFIGURED_LINE_INVALID' then raise; end if; end;
+ begin
+   perform public.pos118_create_order_v1(s,rid,'takeaway',null,jsonb_set(mixed,'{1,selection,expected_unit_satang}','2499'),300,26000);
+   raise exception 'Stale legacy price accepted';
+ exception when others then if sqlerrm<>'POS118_PRICE_CHANGED' then raise; end if; end;
+ a:=public.pos118_create_order_v1(s,rid,'takeaway',null,mixed,300,26000);
+ orig:=(a->>'order_id')::uuid;
+ if (select count(*) from order_items where order_id=orig)<>2
+   or (select grand_total from orders where id=orig)<>260
+   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>82
+   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000014')<>97
+   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000012')<>94
+   then raise exception 'Mixed cart stock/total mismatch'; end if;
+ -- Failed replacement must not cancel the original or restore its stock.
+ replacement:=jsonb_set(mixed,'{1,quantity}','4');
+ begin
+   perform public.pos118_replace_unpaid_takeaway_v1(s,orig,rev,replacement,300,99999);
+   raise exception 'Bad revision total accepted';
+ exception when others then if sqlerrm<>'POS118_ORDER_TOTAL_CHANGED' then raise; end if; end;
+ if (select status from orders where id=orig)<>'queued'
+  or exists(select 1 from stock_movements where ref_id=orig and movement_type='sale_void_restore')
+  or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>82
+  then raise exception 'Failed replacement mutated original'; end if;
+ a:=public.pos118_replace_unpaid_takeaway_v1(s,orig,rev,replacement,300,28500);
+ revised:=(a->>'order_id')::uuid;
+ if revised=orig or (select status from orders where id=orig)<>'cancelled'
+  or (select status from orders where id=revised)<>'queued'
+  or (select grand_total from orders where id=revised)<>285
+  or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>80
+  or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000014')<>96
+  or (select count(*) from app.pos118_takeaway_replacements_v1 where original_order_id=orig and replacement_order_id=revised)<>1
+  then raise exception 'Atomic mixed replacement mismatch'; end if;
+ a:=public.pos118_replace_unpaid_takeaway_v1(s,orig,rev,replacement,300,28500);
+ if (a->>'order_id')::uuid<>revised or not (a->>'duplicate_request')::boolean
+  or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>80
+  then raise exception 'Replacement retry double deducted'; end if;
+ begin
+   perform public.pos118_replace_unpaid_takeaway_v1(s,orig,rev,mixed,300,26000);
+   raise exception 'Different replacement payload accepted';
+ exception when others then if sqlerrm<>'POS118_REVISION_RETRY_CONFLICT' then raise; end if; end;
+ a:=public.pos118_cash_pay_v1(s,revised,'00000000-0000-0000-0000-000000000084',28500,30000);
+ receipt:=a->'receipt';
+ if jsonb_array_length(receipt->'lines')<>2 or (receipt->>'total_satang')::numeric<>28500
+  or (receipt->>'change_satang')::numeric<>1500
+  or not exists(select 1 from jsonb_array_elements(receipt->'lines') l where l->>'name'='Legacy menu' and (l->>'line_total_satang')::numeric=10000 and l->'choices'='[]'::jsonb)
+  then raise exception 'Mixed receipt mismatch'; end if;
+ begin
+   perform public.pos118_replace_unpaid_takeaway_v1(s,revised,'00000000-0000-0000-0000-000000000076',mixed,300,26000);
+   raise exception 'Paid bill revision accepted';
+ exception when others then if sqlerrm<>'POS118_REVISION_UNPAID_REQUIRED' then raise; end if; end;
 end $$;
 reset role;
 set role service_role;

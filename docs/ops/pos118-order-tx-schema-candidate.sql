@@ -1,5 +1,5 @@
 -- REVIEW/REHEARSAL ONLY. Do not install on PRIMARY.
--- Candidate narrower than full cashier integration: configured recipe lines,
+-- Candidate narrower than full cashier integration: configured and unconfigured recipe lines,
 -- dine-in/takeaway only, tax-disabled branch, unpaid cancellation only.
 -- No shared order RPC replacement; exact, scoped one-use catalog trigger extension.
 begin;
@@ -171,6 +171,61 @@ $fn$;
 revoke all on function app.pos118_lock_order_scope_v1(uuid,boolean) from public,anon,authenticated,service_role;
 grant execute on function app.pos118_lock_order_scope_v1(uuid,boolean) to service_role;
 
+-- Revision zero is a distinct compatibility contract, not "none": use the
+-- whole existing recipe, never infer designated choices or change the manager's
+-- configuration. Re-read this policy only after locking the product parent.
+-- Same per-row rounding/order-type predicate as canonical recipe_requirements.
+create function app.pos118_unconfigured_line_plan_v1(p_session uuid,p_product uuid,p_type text,p_kind text,
+ p_quantity integer,p_choices jsonb,p_expected bigint)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app as $fn$
+declare e record; pd record; v_base numeric; v_unit bigint; v_stock jsonb;
+begin
+ if current_user<>'service_role' or p_type is null or p_type not in ('dine_in','takeaway')
+   or p_kind is null or p_kind not in ('regular','special') or p_quantity is null or p_quantity not between 1 and 999
+   or p_expected is null or p_expected not between 0 and 999999999999
+   or p_choices is distinct from '[]'::jsonb then raise exception 'POS118_UNCONFIGURED_LINE_INVALID'; end if;
+ select * into e from app.pos118_menu_scope_v1(p_session,p_product,false);
+ if not found or not exists(select 1 from app.pos118_order_session_scope_v1(p_session,false))
+   then raise exception 'POS118_LINE_SCOPE_DENIED' using errcode='42501'; end if;
+ if exists(select 1 from public.pos118_menu_choice_policies q
+   where q.tenant_id=e.tenant_id and q.branch_id=e.branch_id and q.product_id=p_product)
+   then raise exception 'POS118_MENU_POLICY_STALE'; end if;
+ select p.price,p.metadata into pd from public.products p where p.id=p_product and p.tenant_id=e.tenant_id and p.branch_id=e.branch_id;
+ if p_kind='special' then
+   if jsonb_typeof(pd.metadata->'special_price') is distinct from 'number' then raise exception 'POS118_SPECIAL_PRICE_MISSING'; end if;
+   v_base:=(pd.metadata->>'special_price')::numeric;
+ else v_base:=pd.price; end if;
+ if v_base is null or v_base not between 0 and 9999999999.99 then raise exception 'POS118_BASE_PRICE_INVALID'; end if;
+ v_unit:=(round(v_base,2)*100)::bigint;
+ if v_unit<>p_expected then raise exception 'POS118_PRICE_CHANGED'; end if;
+ if v_unit*p_quantity>999999999999 then raise exception 'POS118_LINE_TOTAL_RANGE'; end if;
+ -- A missing/archived ingredient or a recipe product without any recipe is not
+ -- silently treated as a stock-free item. Pseudo unit stock recipe rows remain
+ -- fixed requirements just as in the existing canonical transaction.
+ if not exists(select 1 from public.recipes r where r.tenant_id=e.tenant_id and r.branch_id=e.branch_id
+    and r.product_id=p_product)
+   or exists(select 1 from public.recipes r left join public.ingredients i on i.id=r.ingredient_id
+       and i.tenant_id=r.tenant_id and i.branch_id=r.branch_id
+     where r.tenant_id=e.tenant_id and r.branch_id=e.branch_id and r.product_id=p_product
+       and (not coalesce(r.applies_when_takeaway_only,false) or p_type='takeaway')
+       and (i.id is null or i.name is null or starts_with(lower(btrim(i.name)),'__archived__:')
+         or r.quantity_per_item is null or not (r.quantity_per_item>0 and r.quantity_per_item<=1000000000)))
+ then raise exception 'POS118_RECIPE_INVALID'; end if;
+ select coalesce(jsonb_agg(jsonb_build_object('ingredient_id',a.ingredient_id,'required_quantity',a.qty)
+   order by a.ingredient_id),'[]'::jsonb) into v_stock from (
+   select r.ingredient_id,sum(round(p_quantity*r.quantity_per_item,0)) qty
+   from public.recipes r where r.tenant_id=e.tenant_id and r.branch_id=e.branch_id and r.product_id=p_product
+     and (not coalesce(r.applies_when_takeaway_only,false) or p_type='takeaway')
+   group by r.ingredient_id having sum(round(p_quantity*r.quantity_per_item,0))>0
+ ) a;
+ return jsonb_build_object('product_id',p_product,'order_type',p_type,'policy_revision',0,
+  'quantity',p_quantity,'price_kind',p_kind,'base_satang',v_unit,'extra_satang',0,
+  'unit_satang',v_unit,'line_total_satang',v_unit*p_quantity,'choices','[]'::jsonb,'stock_requirements',v_stock);
+end;
+$fn$;
+revoke all on function app.pos118_unconfigured_line_plan_v1(uuid,uuid,text,text,integer,jsonb,bigint) from public,anon,authenticated,service_role;
+grant execute on function app.pos118_unconfigured_line_plan_v1(uuid,uuid,text,text,integer,jsonb,bigint) to service_role;
+
 -- Dedicated transaction, not exposed to browser. All inputs are choices or
 -- expected amounts; authoritative price/stock from current locked recipe data.
 create function public.pos118_create_order_v1(p_session uuid,p_request uuid,p_type text,p_table uuid,
@@ -203,12 +258,13 @@ begin
       jsonb_typeof(line->'selection'->'expected_unit_satang') is distinct from 'number' then raise exception 'POS118_ORDER_LINE_INVALID'; end if;
    v_qty:=(line->>'quantity')::numeric; v_rev:=(line->>'policy_revision')::numeric;
    v_expected:=(line->'selection'->>'expected_unit_satang')::numeric;
-   if v_qty not between 1 and 999 or trunc(v_qty)<>v_qty or v_rev not between 1 and 9007199254740991
+   if v_qty not between 1 and 999 or trunc(v_qty)<>v_qty or v_rev not between 0 and 9007199254740991
      or trunc(v_rev)<>v_rev or v_expected not between 0 and 999999999999 or trunc(v_expected)<>v_expected then raise exception 'POS118_ORDER_LINE_INVALID'; end if;
  end loop;
  -- Pin the exact current session and branch before any table or catalog locks.
  select * into e from app.pos118_lock_order_scope_v1(p_session,false);
  if not found then raise exception 'POS118_ORDER_SCOPE_DENIED' using errcode='42501'; end if;
+ if p_expected_total_satang=0 then raise exception 'POS118_ZERO_TOTAL_UNSUPPORTED'; end if;
  v_request:='pos118-v1:'||p_request::text;
  v_payload:=jsonb_build_object('order_type',p_type,'table_id',p_table,'lines',p_lines,'discount_satang',p_discount_satang,'expected_total_satang',p_expected_total_satang);
  perform pg_advisory_xact_lock(hashtextextended(e.tenant_id::text||e.branch_id::text||v_request,0));
@@ -244,15 +300,20 @@ begin
      and r.product_id in(select (x->>'product_id')::uuid from jsonb_array_elements(p_lines) x)) order by q.ingredient_id for share;
  for line in select value from jsonb_array_elements(p_lines) loop
    p_id:=(line->>'product_id')::uuid;
-   plan:=app.pos118_menu_line_plan_v1(p_session,p_id,p_type,line->>'price_kind',(line->>'quantity')::integer,
-     line->'selection'->'choices',(line->'selection'->>'expected_unit_satang')::bigint,(line->>'policy_revision')::bigint);
+   if (line->>'policy_revision')::bigint=0 then
+     plan:=app.pos118_unconfigured_line_plan_v1(p_session,p_id,p_type,line->>'price_kind',(line->>'quantity')::integer,
+       line->'selection'->'choices',(line->'selection'->>'expected_unit_satang')::bigint);
+   else
+     plan:=app.pos118_menu_line_plan_v1(p_session,p_id,p_type,line->>'price_kind',(line->>'quantity')::integer,
+       line->'selection'->'choices',(line->'selection'->>'expected_unit_satang')::bigint,(line->>'policy_revision')::bigint);
+   end if;
    v_subtotal:=v_subtotal+(plan->>'line_total_satang')::bigint;
    if v_subtotal>999999999999 then raise exception 'POS118_ORDER_TOTAL_RANGE'; end if;
    plans:=plans||jsonb_build_array(plan);
  end loop;
  v_total:=v_subtotal-p_discount_satang;
- if v_total<0 or v_total<>p_expected_total_satang then raise exception 'POS118_ORDER_TOTAL_CHANGED'; end if;
  if v_total=0 then raise exception 'POS118_ZERO_TOTAL_UNSUPPORTED'; end if;
+ if v_total<0 or v_total<>p_expected_total_satang then raise exception 'POS118_ORDER_TOTAL_CHANGED'; end if;
  insert into public.orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,table_id,subtotal,discount_amount,gp_amount,
    tax_total,total_amount,grand_total,status,created_by,request_id,device_code,cashier_user_id,pos_session_id,metadata)
  values(v_order,e.tenant_id,e.branch_id,e.shift_id,'POS118-'||v_order::text,p_type::public.order_type,'walk_home',p_table,
@@ -322,11 +383,11 @@ begin
    or paid is distinct from o.paid_total or paid is distinct from o.grand_total
    or o.total_amount is distinct from o.grand_total or o.grand_total<=0
    or o.grand_total is distinct from o.subtotal-o.discount_amount-o.gp_amount+o.tax_total
-   or o.cash_received is null or o.cash_received<paid
+   or o.payment_completed_at is null or o.cash_received is null or o.cash_received<paid
    or o.change_amount is distinct from o.cash_received-paid
    then raise exception 'POS118_RECEIPT_RECONCILIATION_FAILED'; end if;
  return jsonb_build_object('order_id',o.id,'order_no',o.order_no,'order_type',o.order_type,
-   'lines',lines,'subtotal_satang',o.subtotal*100,'discount_satang',o.discount_amount*100,
+   'paid_at_iso',o.payment_completed_at,'lines',lines,'subtotal_satang',o.subtotal*100,'discount_satang',o.discount_amount*100,
    'tax_satang',o.tax_total*100,'total_satang',o.grand_total*100,'paid_satang',paid*100,
    'method','cash','cash_received_satang',o.cash_received*100,'change_satang',o.change_amount*100);
 end;
@@ -398,4 +459,64 @@ end;
 $fn$;
 revoke all on function public.pos118_unpaid_void_v1(uuid,uuid) from public,anon,authenticated,service_role;
 grant execute on function public.pos118_unpaid_void_v1(uuid,uuid) to service_role;
+-- Rehearsal-only revision of an unpaid takeaway bill. Keep the original
+-- immutable order/ledger for audit, void and recreate atomically. Do not wire
+-- a dine-in/table-session or kitchen-dispatched order to this adapter until
+-- its canonical session, cancellation approval and kitchen delta are integrated.
+create table app.pos118_takeaway_replacements_v1(
+ tenant_id uuid not null check(tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid),
+ branch_id uuid not null check(branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid),
+ original_order_id uuid primary key references public.orders(id),
+ replacement_order_id uuid not null unique references public.orders(id),
+ session_id uuid not null, request_id uuid not null unique,
+ payload jsonb not null, actor_id uuid not null, created_at timestamptz not null default statement_timestamp(),
+ check(original_order_id<>replacement_order_id)
+);
+alter table app.pos118_takeaway_replacements_v1 enable row level security;
+revoke all on app.pos118_takeaway_replacements_v1 from public,anon,authenticated,service_role;
+grant select,insert on app.pos118_takeaway_replacements_v1 to service_role;
+
+create function public.pos118_replace_unpaid_takeaway_v1(p_session uuid,p_order uuid,p_request uuid,
+ p_lines jsonb,p_discount_satang bigint,p_expected_total_satang bigint)
+returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app
+set lock_timeout='5s' as $fn$
+declare e record; o record; prev record; v_payload jsonb; created jsonb; replacement_id uuid;
+begin
+ if current_user<>'service_role' or p_request is null or p_order is null or p_session is null
+   or jsonb_typeof(p_lines) is distinct from 'array' or pg_column_size(p_lines)>131072
+   then raise exception 'POS118_REVISION_INVALID'; end if;
+ select * into e from app.pos118_lock_order_scope_v1(p_session,true);
+ if not found then raise exception 'POS118_REVISION_SCOPE_DENIED'; end if;
+ select x.* into o from public.orders x where x.id=p_order and x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
+   and x.device_code='POS-118' and x.shift_id=e.shift_id and x.pos_session_id=p_session
+   and x.order_type='takeaway' and x.table_id is null and x.metadata ? 'pos118_order_v1' for update;
+ if not found then raise exception 'POS118_REVISION_SCOPE_DENIED'; end if;
+ v_payload:=jsonb_build_object('lines',p_lines,'discount_satang',p_discount_satang,'expected_total_satang',p_expected_total_satang);
+ select * into prev from app.pos118_takeaway_replacements_v1 r
+ where r.tenant_id=e.tenant_id and r.branch_id=e.branch_id and r.original_order_id=o.id;
+ if found then
+   if prev.request_id is distinct from p_request or prev.session_id is distinct from p_session
+     or prev.payload is distinct from v_payload then raise exception 'POS118_REVISION_RETRY_CONFLICT'; end if;
+   return jsonb_build_object('original_order_id',o.id,'order_id',prev.replacement_order_id,'duplicate_request',true);
+ end if;
+ if o.status<>'queued' or coalesce(o.paid_total,0)<>0 or exists(select 1 from public.payments p where p.order_id=o.id
+    and p.tenant_id=e.tenant_id and p.branch_id=e.branch_id)
+ then raise exception 'POS118_REVISION_UNPAID_REQUIRED'; end if;
+ if exists(select 1 from public.orders x where x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
+    and x.request_id='pos118-v1:'||p_request::text)
+   or exists(select 1 from app.pos118_takeaway_replacements_v1 r where r.request_id=p_request)
+ then raise exception 'POS118_REVISION_RETRY_CONFLICT'; end if;
+ -- Both canonical restore and new create are in this same caller transaction.
+ -- Any stale quote, insufficient stock, or insert failure rolls back BOTH.
+ perform public.pos118_unpaid_void_v1(p_session,o.id);
+ created:=public.pos118_create_order_v1(p_session,p_request,'takeaway',null,p_lines,p_discount_satang,p_expected_total_satang);
+ if (created->>'duplicate_request')::boolean is distinct from false then raise exception 'POS118_REVISION_RETRY_CONFLICT'; end if;
+ replacement_id:=(created->>'order_id')::uuid;
+ insert into app.pos118_takeaway_replacements_v1(tenant_id,branch_id,original_order_id,replacement_order_id,session_id,request_id,payload,actor_id)
+ values(e.tenant_id,e.branch_id,o.id,replacement_id,p_session,p_request,v_payload,e.user_id);
+ return jsonb_build_object('original_order_id',o.id,'order_id',replacement_id,'duplicate_request',false);
+end;
+$fn$;
+revoke all on function public.pos118_replace_unpaid_takeaway_v1(uuid,uuid,uuid,jsonb,bigint,bigint) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_replace_unpaid_takeaway_v1(uuid,uuid,uuid,jsonb,bigint,bigint) to service_role;
 commit;
