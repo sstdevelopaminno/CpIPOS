@@ -5,6 +5,8 @@ on:
     paths:
       - 'docs/ops/pos118-ingredient-price-schema-candidate.sql'
       - 'docs/ops/pos118-ingredient-choice-schema-candidate.sql'
+      - 'docs/ops/pos118-menu-line-schema-candidate.sql'
+      - 'docs/sql/tests/pos118-menu-line-postgres.sql'
       - 'apps/backoffice-web/src/lib/pos118/ingredient-choice-model.ts'
       - 'apps/backoffice-web/src/app/api/pos/pos118-ingredient-choices/route.ts'
       - 'apps/backoffice-web/src/components/pos-preview/pos118-ingredient-choice-picker.tsx'
@@ -41,4 +43,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify scoped price SQL with synthetic records only
-        run: psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/pos118-ingredient-price-postgres.sql
+        run: psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/pos118-menu-line-postgres.sql

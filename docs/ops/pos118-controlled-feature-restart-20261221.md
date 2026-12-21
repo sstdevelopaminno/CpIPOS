@@ -110,3 +110,33 @@ zero new staff sessions/orders/print jobs since #814 READY).
   the PG17 fixture now uses the real recipe variant uniqueness shape and verifies
   both variants produce one option. Actual order-type eligibility and quantity
   must still be validated at authoritative sale commit, not by this preview.
+
+## Increment 5 — individually managed menu choice + authoritative line plan (candidate)
+- Exact 19fb5d2608c213b10f2d1a546e9ebd7955c2393f: full CI, isolated Auth,
+  PG17, and Code Review all PASS. Separate Security Review requested, not certified.
+- Owner confirmed 21 Dec ICT: manager chooses the ingredient selection behavior per menu.
+  Read-only PRIMARY found 21 active recipe-deduction products, 20 of them linked to
+  seven regular noodle options, including non-noodle items. No active native modifier
+  groups. Existing create_pos_order_tx/current_order_ingredient_requirements sum all
+  base recipe rows; applying the picker without atomic reconciliation can misstate stock.
+- New private per-menu policy: unconfigured preserves legacy path, explicit none /
+  optional / required; manager explicitly classifies selectable ingredient IDs from
+  the existing recipe. Other recipe rows remain fixed mandatory stock. No defaults or
+  name-based classification. Owner/manager current exact POS-118 context and stock menu
+  required to manage; compare revision with create-only revision 0 and stale-write rejection.
+  A future manager screen must preview which choices are excluded and fixed before saving.
+  Do not reuse or alter customer_ingredient_selection_* (QR) fields.
+- Internal read-only line plan rechecks exact active session, registered device, bound
+  open shift, current CUSTOM/role/lifecycle, product, policy revision, selected IDs and
+  mode. Base or special price + configured integer-satang extras (first selected
+  portion included); strict expected-price conflict, selected quantity x bowl quantity
+  x applicable recipe quantity, fixed ingredients unchanged and takeaway-only variants
+  counted only for takeaway. Reject modified/foreign choices and conflicting native groups.
+  Returns a persisted-snapshot-shaped plan only; no new sale/stock/payment/print writes.
+- SQL candidate and synthetic PG17 fixture only; no migration, no price/setting or
+  shared trigger changes, no API or UI mount. Future manager endpoint/editor and
+  cashier catalog must read this policy; future canonical transaction must invoke
+  the resolver again with consistent row locks/version validation, persist immutable
+  choice/financial/stock snapshots, reconcile revisions/void from ledger, verify tax,
+  discount, payment and receipt, and handle idempotent retries. Never treat a read-only
+  line plan as authorization to submit or deduct stock. Existing PRIMARY remains unchanged.
