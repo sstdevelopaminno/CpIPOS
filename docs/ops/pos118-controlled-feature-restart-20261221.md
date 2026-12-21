@@ -520,3 +520,19 @@ zero new staff sessions/orders/print jobs since #814 READY).
   Recycling workflows passed. New full CI and independent review required.
 - No migration/flags/production activation. Complete net close integration,
   dine-in/kitchen and transfer, and physical printing still block release.
+
+## Increment 21 — manager whole-shift sales/refund reconciliation preflight
+- Latest standalone void head f1d6894 PG17 and Recycling synthetic passed.
+- Manager reconciliation now includes every completed, paid order attached to
+  the exact POS118 shift (legacy and candidate), paid cash and bank transfer
+  separately. Pending payments, other tenant/branch/shift and unpaid/cancelled
+  orders are excluded. A cash refund from a historical sale is attributed to
+  the shift in which cash was returned. Preserve unknown opening cash as null.
+- Integer-satang contract checks gross less refund, opening plus net cash,
+  and candidate subset; no midnight cutoff for a physical shift. Synthetic PG17
+  fixture adds legacy paid and pending tenders, another branch and prior-shift
+  sale refunded in the current shift. Node source suite 49/49.
+- This is a read-only manager preflight, not actual canonical close, drawer
+  cash movements, financial/tax report or printed close receipt. Those still
+  require authoritative lock-time close integration and full-schema rehearsal.
+  No production install, flags, deploy or customer transaction.

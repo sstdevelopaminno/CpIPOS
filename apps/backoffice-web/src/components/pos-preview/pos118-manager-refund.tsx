@@ -110,13 +110,16 @@ export function Pos118ManagerRefund({recoveryKey}:{recoveryKey:string}){
    <button type="button" disabled={busy||blocked||!returned} onClick={finish}>{recovery.stage==="finish"?"ตรวจสอบการบันทึกเดิม (ไม่จ่ายซ้ำ)":"บันทึกการคืนเงินที่ส่งคืนแล้ว"}</button>
   </>}
   <div className="border-t pt-3">
-   <button type="button" disabled={!ready||blocked||busy} onClick={()=>void send({action:"summary"})}>ตรวจสอบยอดเงินสดจากระบบใหม่ของกะนี้</button>
+   <button type="button" disabled={!ready||blocked||busy} onClick={()=>void send({action:"summary"})}>ตรวจสอบยอดขายและคืนเงินของกะนี้</button>
    {summary&&<dl className="space-y-1">
-    <div><dt>ยอดขายเงินสด</dt><dd>{fmt(summary.candidate_gross_cash_satang)} บาท</dd></div>
+    <div><dt>ยอดขายเงินสดรวมบิลเดิมและบิลใหม่</dt><dd>{fmt(summary.gross_cash_satang)} บาท</dd></div>
+    <div><dt>ยอดโอนที่ชำระแล้ว</dt><dd>{fmt(summary.gross_transfer_satang)} บาท</dd></div>
     <div><dt>ยอดคืนเงินสด</dt><dd>{fmt(summary.recorded_cash_refund_satang)} บาท</dd></div>
-    <div><dt>เงินสดสุทธิจากรายการชุดใหม่</dt><dd>{fmt(summary.candidate_net_cash_satang)} บาท</dd></div>
+    <div><dt>เงินสดสุทธิหลังหักคืนเงิน</dt><dd>{fmt(summary.net_cash_satang)} บาท</dd></div>
+    <div><dt>เงินสดตั้งต้น</dt><dd>{summary.opening_cash_satang===null?"ไม่พบข้อมูล":fmt(summary.opening_cash_satang)+" บาท"}</dd></div>
+    <div><dt>เงินสดตั้งต้น + เงินสดสุทธิจากการขาย</dt><dd>{summary.opening_plus_net_sales_cash_satang===null?"ยังคำนวณไม่ได้":fmt(summary.opening_plus_net_sales_cash_satang)+" บาท"}</dd></div>
     <div><dt>คืนเงินยังไม่ยืนยัน</dt><dd>{summary.unreconciled_count} รายการ</dd></div>
-    <p>เฉพาะรายการ POS-118 ระบบใหม่ ไม่ใช่ยอดลิ้นชักหรือรายงานปิดกะรวม</p>
+    <p>เฉพาะยอดขายและยอดคืนเงิน POS-118 ของกะนี้ ไม่รวมรายการเงินสดเข้าออกอื่น ไม่ใช่ยอดลิ้นชักหรือรายงานปิดกะรวม</p>
    </dl>}
   </div>
  </section>;

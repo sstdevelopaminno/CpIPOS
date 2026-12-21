@@ -29,9 +29,14 @@ test("reservation replay never authorizes another payout and PIN is not persiste
  assert.deepEqual(parseRefundReservation({status:"pin_limited",retry_after_seconds:40},terms),{status:"pin_limited",retry_after_seconds:40});
 });
 test("candidate shift total and refund lookup are reconciled, not a complete cash drawer report",()=>{
- const shift={shift_id:id(5),candidate_gross_cash_satang:100,recorded_cash_refund_satang:200,candidate_net_cash_satang:-100,unreconciled_count:1};
+ const shift={shift_id:id(5),candidate_gross_cash_satang:100,recorded_cash_refund_satang:200,candidate_net_cash_satang:-100,unreconciled_count:1,gross_cash_satang:300,gross_transfer_satang:40,net_cash_satang:100,opening_cash_satang:500,opening_plus_net_sales_cash_satang:600};
  assert.deepEqual(parseRefundSummary(shift),shift);
  assert.throws(()=>parseRefundSummary({...shift,candidate_net_cash_satang:0}));
+ assert.throws(()=>parseRefundSummary({...shift,net_cash_satang:0}));
+ assert.throws(()=>parseRefundSummary({...shift,gross_cash_satang:50}));
+ assert.throws(()=>parseRefundSummary({...shift,opening_plus_net_sales_cash_satang:0}));
+ assert.deepEqual(parseRefundSummary({...shift,opening_cash_satang:null,opening_plus_net_sales_cash_satang:null}),{...shift,opening_cash_satang:null,opening_plus_net_sales_cash_satang:null});
+ assert.throws(()=>parseRefundSummary({...shift,opening_cash_satang:null}));
  assert.deepEqual(parseRefundQuote({status:"pending",order_no:"POS118-Synthetic",terms}),{status:"pending",order_no:"POS118-Synthetic",terms});
  assert.deepEqual(parseRefundQuote({status:"eligible",order_id:id(1),order_no:"POS118-Synthetic",refund_satang:28500}),{status:"eligible",order_id:id(1),order_no:"POS118-Synthetic",refund_satang:28500});
 });

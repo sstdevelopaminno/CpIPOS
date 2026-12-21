@@ -256,8 +256,15 @@ export function parseRefundQuote(value:unknown){
 }
 export function parseRefundSummary(value:unknown){
  const x=row(value),gross=int(x.candidate_gross_cash_satang),refund=int(x.recorded_cash_refund_satang);
- if(x.candidate_net_cash_satang!==gross-refund)throw Error("refund_summary_mismatch");
- return {shift_id:id(x.shift_id),candidate_gross_cash_satang:gross,recorded_cash_refund_satang:refund,candidate_net_cash_satang:gross-refund,unreconciled_count:int(x.unreconciled_count)};
+ const all=int(x.gross_cash_satang,gross),transfer=int(x.gross_transfer_satang);
+ const opening=x.opening_cash_satang===null?null:int(x.opening_cash_satang);
+ const net=all-refund,expected=opening===null?null:opening+net;
+ if(x.candidate_net_cash_satang!==gross-refund||x.net_cash_satang!==net||
+    x.opening_plus_net_sales_cash_satang!==expected||(expected!==null&&!Number.isSafeInteger(expected)))
+  throw Error("refund_summary_mismatch");
+ return {shift_id:id(x.shift_id),candidate_gross_cash_satang:gross,recorded_cash_refund_satang:refund,
+  candidate_net_cash_satang:gross-refund,unreconciled_count:int(x.unreconciled_count),gross_cash_satang:all,
+  gross_transfer_satang:transfer,net_cash_satang:net,opening_cash_satang:opening,opening_plus_net_sales_cash_satang:expected};
 }
 export function parseRefundReservation(value:unknown,terms:RefundTerms){
  const x=row(value);

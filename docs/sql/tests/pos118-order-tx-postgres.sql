@@ -4,10 +4,11 @@
 -- below are captured source, not mocks; all data/tables in disposable PG17 only.
 create type public.order_type as enum('dine_in','takeaway','delivery_manual');
 create type public.order_status as enum('draft','queued','completed','cancelled');
-create type public.payment_method as enum('cash','transfer');
+create type public.payment_method as enum('cash','transfer','bank_transfer');
 create type public.stock_movement_type as enum('sale_deduction','sale_void_restore');
 alter table products add column name text not null default 'Synthetic menu';
 alter table ingredients add column updated_at timestamptz;
+alter table shifts add column opening_cash numeric;
 create table public.dining_tables(id uuid primary key,tenant_id uuid,branch_id uuid,is_active boolean,status text);
 create table public.tenant_tax_settings(tenant_id uuid,branch_id uuid,is_enabled boolean,primary key(tenant_id,branch_id));
 create table public.branch_inventory_settings(tenant_id uuid,branch_id uuid,allow_negative_stock boolean,primary key(tenant_id,branch_id));
@@ -23,7 +24,7 @@ create table public.order_items(id uuid primary key default gen_random_uuid(),te
 create table public.stock_movements(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid references public.branches(id),ingredient_id uuid,
  movement_type stock_movement_type,quantity_delta numeric,reason text,ref_table text,ref_id uuid,created_by uuid,request_id text,unique(tenant_id,branch_id,request_id));
 create table public.payments(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid,method payment_method,
- amount numeric,reference_no text,received_by uuid,request_group_id text,unique(tenant_id,branch_id,order_id,request_group_id));
+ amount numeric,status text not null default 'paid',shift_id uuid,reference_no text,received_by uuid,request_group_id text,unique(tenant_id,branch_id,order_id,request_group_id));
 -- Production native tables exist but target does not use active modifier groups.
 alter table product_modifier_groups add column selection_type text,add column is_required boolean,add column min_select int,add column max_select int;
 create table public.product_modifier_options(id uuid primary key,tenant_id uuid,branch_id uuid,group_id uuid,is_active boolean,price_delta numeric);
@@ -629,3 +630,55 @@ begin
 end $$;
 reset role;
 select 'POS118 standalone unpaid cancellation, replay, stale replacement and paid scope PASS' as result;
+
+-- Current-shift reconciliation includes legacy paid cash + transfer, excludes
+-- pending payments and other order shifts/branches, and attributes an old
+-- bill's refund to the current shift. No business data or real cash.
+begin;
+set local role service_role;
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ sh uuid:='00000000-0000-0000-0000-000000000031'; actor uuid:='00000000-0000-0000-0000-000000000003';
+ previous_shift uuid:=gen_random_uuid(); previous_session uuid:=gen_random_uuid();
+ old_bill uuid; refund_req uuid:=gen_random_uuid(); legacy_id uuid:=gen_random_uuid();
+ unpaid_id uuid:=gen_random_uuid(); branch_other uuid:='00000000-0000-0000-0000-000000000002';
+ before_result jsonb; after_result jsonb; r jsonb;
+ line jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":1,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
+begin
+ before_result:=public.pos118_refund_shift_summary_v1(s);
+ if before_result->'opening_cash_satang'<>'null'::jsonb or before_result->'opening_plus_net_sales_cash_satang'<>'null'::jsonb
+ then raise exception 'Unknown opening cash represented as zero'; end if;
+ update shifts set opening_cash=500 where id=sh;
+ insert into shifts(id,tenant_id,branch_id,status,device_code,opening_cash)
+ values(previous_shift,t,b,'open','POS-118',0);
+ insert into pos_sessions(id,tenant_id,branch_id,user_id,role,device_id,device_code,status,expires_at,revoked_at,shift_id)
+ select previous_session,tenant_id,branch_id,user_id,role,device_id,device_code,status,expires_at,revoked_at,previous_shift from pos_sessions where id=s;
+ old_bill:=(public.pos118_create_order_v1(previous_session,gen_random_uuid(),'takeaway',null,line,0,2500)->>'order_id')::uuid;
+ perform public.pos118_cash_pay_v1(previous_session,old_bill,gen_random_uuid(),2500,2500);
+ update shifts set status='closed' where id=previous_shift;
+ insert into orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,subtotal,total_amount,grand_total,created_by,status)
+ values(legacy_id,t,b,sh,'synthetic-legacy-paid','takeaway','walk_home',42,42,42,actor,'completed'),
+       (unpaid_id,t,b,sh,'synthetic-legacy-unpaid','takeaway','walk_home',99,99,99,actor,'queued');
+ insert into payments(tenant_id,branch_id,order_id,method,amount,status,request_group_id)
+ values(t,b,legacy_id,'cash',30,'paid','legacy-cash'),
+       (t,b,legacy_id,'bank_transfer',12,'paid','legacy-transfer'),
+       (t,b,legacy_id,'cash',1000,'pending','legacy-pending'),
+       (t,b,unpaid_id,'cash',99,'paid','legacy-unpaid'),
+       (t,branch_other,'00000000-0000-0000-0000-000000000091','cash',500,'paid','other-branch');
+ update app.pos118_refund_pin_limits_v1 set window_started_at=clock_timestamp()-interval '61 seconds';
+ r:=public.pos118_prepare_full_cash_refund_v1(s,old_bill,refund_req,2500,false,'Synthetic earlier shift refund','529104');
+ if r->>'status'<>'reserved' then raise exception 'Earlier shift refund preparation failed %',r; end if;
+ r:=public.pos118_finish_full_cash_refund_v1(s,old_bill,refund_req,2500,false,'Synthetic earlier shift refund',true);
+ if r->>'status'<>'recorded' then raise exception 'Earlier shift refund failed %',r; end if;
+ after_result:=public.pos118_refund_shift_summary_v1(s);
+ if (after_result->>'gross_cash_satang')::numeric<>(before_result->>'gross_cash_satang')::numeric+3000
+  or (after_result->>'gross_transfer_satang')::numeric<>(before_result->>'gross_transfer_satang')::numeric+1200
+  or (after_result->>'recorded_cash_refund_satang')::numeric<>(before_result->>'recorded_cash_refund_satang')::numeric+2500
+  or (after_result->>'candidate_gross_cash_satang')::numeric<>(before_result->>'candidate_gross_cash_satang')::numeric
+  or (after_result->>'net_cash_satang')::numeric<>(before_result->>'net_cash_satang')::numeric+500
+  or (after_result->>'opening_cash_satang')::numeric<>50000
+  or (after_result->>'opening_plus_net_sales_cash_satang')::numeric<>50000+(after_result->>'net_cash_satang')::numeric
+ then raise exception 'Whole shift cashflow reconciliation mismatch: before %, after %',before_result,after_result; end if;
+end $$;
+rollback;
+select 'POS118 whole-shift gross, legacy cash/transfer, excluded pending, prior-shift refund and opening cash PASS' as result;

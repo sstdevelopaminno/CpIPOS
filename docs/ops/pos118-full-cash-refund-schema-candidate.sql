@@ -419,26 +419,44 @@ revoke all on function app.pos118_guard_unreconciled_refund_shift_v1() from publ
 create trigger trg_pos118_guard_unreconciled_refund_shift_v1 before update or delete on public.shifts
 for each row execute function app.pos118_guard_unreconciled_refund_shift_v1();
 
--- Scoped audit summary for the current manager's open shift only. This is
--- candidate-order cash inflow minus recorded full-cash refund outflow, NOT
--- the complete cash drawer, tax, legacy order or branch accounting report.
+-- Read-only sales/refund reconciliation for the exact manager's open shift.
+-- Include ALL original completed orders belonging to the shift (even legacy
+-- orders and payments whose own shift_id is NULL). Refunds are attributed to
+-- the shift in which cash is actually returned, not the original sale shift.
+-- No Bangkok midnight cutoff: a physical open shift can span midnight.
+-- This is not yet the canonical close report or a cash movement ledger.
 create function public.pos118_refund_shift_summary_v1(p_session uuid)
 returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app as $fn$
-declare e record; gross numeric; refunded numeric; pending numeric;
+declare e record; gross numeric; gross_all numeric; transfer_all numeric;
+ refunded numeric; pending numeric; opening numeric;
 begin
  if current_user<>'service_role' then raise exception 'POS118_REFUND_SCOPE_DENIED'; end if;
  select * into e from app.pos118_order_session_scope_v1(p_session,true);
  if not found then raise exception 'POS118_REFUND_SCOPE_DENIED'; end if;
- select coalesce(sum(p.amount*100),0) into gross from public.payments p
+ select sh.opening_cash*100 into opening from public.shifts sh
+ where sh.id=e.shift_id and sh.tenant_id=e.tenant_id and sh.branch_id=e.branch_id
+   and sh.device_code='POS-118' and sh.status='open';
+ if not found then raise exception 'POS118_REFUND_SCOPE_DENIED'; end if;
+ if opening is not null and (opening<0 or opening<>trunc(opening))
+ then raise exception 'POS118_SHIFT_OPENING_INVALID'; end if;
+ select coalesce(sum(p.amount*100) filter(where p.method::text='cash' and o.metadata ? 'pos118_order_v1' and o.device_code='POS-118'),0),
+        coalesce(sum(p.amount*100) filter(where p.method::text='cash'),0),
+        coalesce(sum(p.amount*100) filter(where p.method::text in ('bank_transfer','transfer')),0)
+ into gross,gross_all,transfer_all from public.payments p
  join public.orders o on o.id=p.order_id and o.tenant_id=p.tenant_id and o.branch_id=p.branch_id
  where o.tenant_id=e.tenant_id and o.branch_id=e.branch_id and o.shift_id=e.shift_id
-   and o.device_code='POS-118' and o.metadata ? 'pos118_order_v1' and o.status='completed' and p.method::text='cash';
+   and o.status='completed' and p.status::text='paid';
  select coalesce(sum(r.refund_satang),0) into refunded from app.pos118_full_cash_refunds_v1 r
  where r.tenant_id=e.tenant_id and r.branch_id=e.branch_id and r.refund_shift_id=e.shift_id;
  select count(*) into pending from app.pos118_refund_reservations_v1 r where r.tenant_id=e.tenant_id and r.branch_id=e.branch_id and r.shift_id=e.shift_id
    and not exists(select 1 from app.pos118_full_cash_refunds_v1 f where f.request_id=r.request_id);
+ if gross<0 or gross_all<gross or transfer_all<0
+   or gross<>trunc(gross) or gross_all<>trunc(gross_all) or transfer_all<>trunc(transfer_all)
+ then raise exception 'POS118_SHIFT_PAYMENT_TOTAL_INVALID'; end if;
  return jsonb_build_object('shift_id',e.shift_id,'unreconciled_count',pending,'candidate_gross_cash_satang',gross,
-   'recorded_cash_refund_satang',refunded,'candidate_net_cash_satang',gross-refunded);
+   'recorded_cash_refund_satang',refunded,'candidate_net_cash_satang',gross-refunded,
+   'gross_cash_satang',gross_all,'gross_transfer_satang',transfer_all,'net_cash_satang',gross_all-refunded,
+   'opening_cash_satang',opening,'opening_plus_net_sales_cash_satang',opening+gross_all-refunded);
 end;
 $fn$;
 revoke all on function public.pos118_refund_shift_summary_v1(uuid) from public,anon,authenticated,service_role;
