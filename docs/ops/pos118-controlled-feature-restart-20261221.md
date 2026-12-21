@@ -35,3 +35,23 @@ This foundation intentionally has no runtime integration. No manifest fingerprin
 updates or migration. Production continues unchanged; no deployment required.
 Physical baseline UAT remains pending (read-only observation showed 18 active tables,
 zero new staff sessions/orders/print jobs since #814 READY).
+
+## Increment 2 — manager price editor (21 Dec ICT)
+- Dedicated, initially closed editor source for one selected ingredient. Explicit
+  open/read, exact integer-satang input (zero allowed, blank never defaults),
+  bounded request/response, single in-flight request, abort on selection change,
+  verify saved value, and read-back after an uncertain write before any retry.
+- Separate scope predicate tests the server-derived active POS session, exact
+  tenant/branch/device ID and code, active/unlocked registered device, owner or
+  manager current branch role, inventory permission, CUSTOM entitlement and
+  stock menu/selected branch. It is not wired into a live API and is not itself
+  an authentication mechanism. The future server must enforce fresh facts and
+  private price-write authorization.
+- No route, adapter implementation, page mount, shared stock/cart component,
+  pricing table, migration, flag, permission or native/print change. Existing
+  Production remains untouched. The UI is source-ready, not available in the
+  shop yet. Existing PRIMARY contains stock cost columns only; private price
+  table is absent. Do not use cost as a selling price or guess any price.
+- Source tests cover scope rejection, integer price validation, cancellation,
+  timeout, no retry and unknown-save readback requirements. Physical baseline
+  UAT remains pending; no actual sale or print since #814 at latest observation.
