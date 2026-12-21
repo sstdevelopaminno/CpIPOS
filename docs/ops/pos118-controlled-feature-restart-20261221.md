@@ -185,3 +185,34 @@ zero new staff sessions/orders/print jobs since #814 READY).
   actual discount/tax/tenders/receipt, exact-head tests/independent review, approved
   install, physical UAT. Never enable this picker or quote flag on the active store until
   those are complete. No shared canonical function, runtime mount, printer, APK or live DB change.
+
+## Increment 8 — dedicated order transaction, canonical payment/void rehearsal (candidate)
+- Exact prior head d185a06b53c393dc13e66bf8c93a34dcbc22e749: CI, isolated Auth, PG17
+  and Code Review PASS. User directed actual sale/stock return/payment/receipt
+  integration only for HUA branch 002 / POS-118. Scope is source-only until all gates.
+- Read-only PRIMARY schema verified existing price trigger rejects price increments
+  outside base/special or native modifiers; existing create RPC deducts every recipe row;
+  existing payment RPC allows one satang tolerance and void restores sale-deduction
+  ledger but can delete payments. Actual scoped branch has no tax-setting row
+  (canonical default disabled), and neither private price nor policy table installed.
+- Candidate dedicated service-role transaction uses actual order, order_item and
+  stock_movement table shape, live scope/shift/product/recipe locks, request-specific
+  advisory lock and replay comparison, authoritative plan recomputation for every line,
+  persisted line and order snapshots and atomic per-choice/fixed stock movements.
+  No use of legacy create then correction. Price guard extension is exact current
+  pg_get_functiondef MD5 checked before any replacement; retains all other bytes,
+  one-use transaction/order/item/product/quantity/price/snapshot permit only for
+  exact scoped service-role insert. Legacy revision/append on stamped orders fails closed.
+- Candidate payment calls the actual canonical payment transaction after exact satang
+  comparison; unpaid void uses canonical ledger restore and rejects paid orders. No
+  transfer/refund override, printer job, native/API mount or production SQL. Test fixture
+  includes actual catalog guard, financial pair trigger, payment and void definitions
+  with disposable representative canonical tables. This is not full schema rehearsal;
+  production table-session/kitchen/permissions/device/native paths are not certified.
+- Limited to configured recipe products, dine-in/takeaway, tax disabled, cash tender
+  and manager unpaid cancellation. Mixed unconfigured/non-recipe carts, full existing
+  tax/tender/discount authorization, table revisions and paid refunds, receipt rendering,
+  hardware, actual session/table/kitchen/reconciliation, cross-package regression and
+  concurrency/load remain gates. No automatic install, activation, merge or deployment.
+  Rollback: leave flags off; review exact shared guard fingerprint and retain previous
+  known-good deployment. Do not rollback financial records or replay print attempts.

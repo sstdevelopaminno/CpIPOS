@@ -7,6 +7,9 @@ on:
       - 'docs/ops/pos118-ingredient-choice-schema-candidate.sql'
       - 'docs/ops/pos118-menu-line-schema-candidate.sql'
       - 'docs/ops/pos118-cashier-quote-schema-candidate.sql'
+      - 'docs/ops/pos118-order-tx-schema-candidate.sql'
+      - 'docs/sql/tests/pos118-order-tx-postgres.sql'
+      - 'docs/sql/tests/pos118-canonical-finance-fixture.sql'
       - 'docs/sql/tests/pos118-cashier-quote-postgres.sql'
       - 'apps/backoffice-web/src/lib/pos118/cashier-quote-model.ts'
       - 'apps/backoffice-web/src/app/api/pos/pos118-cashier-menu/route.ts'
@@ -53,5 +56,5 @@ jobs:
           node-version: '24'
       - name: Test quote contract
         run: node --test scripts/tests/pos118-cashier-quote.test.mjs
-      - name: Verify scoped price, quote and synthetic checkout invariants
-        run: psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/pos118-cashier-quote-postgres.sql
+      - name: Verify scoped quote, actual canonical guard and isolated order/payment/void
+        run: psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/pos118-order-tx-postgres.sql

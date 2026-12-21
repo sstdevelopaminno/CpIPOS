@@ -1,0 +1,128 @@
+\set ON_ERROR_STOP on
+\ir pos118-cashier-quote-postgres.sql
+-- Canonical table shape subset. Actual catalog, totals, payment and void functions
+-- below are captured source, not mocks; all data/tables in disposable PG17 only.
+create type public.order_type as enum('dine_in','takeaway','delivery_manual');
+create type public.order_status as enum('draft','queued','completed','cancelled');
+create type public.payment_method as enum('cash','transfer');
+create type public.stock_movement_type as enum('sale_deduction','sale_void_restore');
+alter table products add column name text not null default 'Synthetic menu';
+alter table ingredients add column updated_at timestamptz;
+create table public.dining_tables(id uuid primary key,tenant_id uuid,branch_id uuid,is_active boolean,status text);
+create table public.tenant_tax_settings(tenant_id uuid,branch_id uuid,is_enabled boolean,primary key(tenant_id,branch_id));
+create table public.branch_inventory_settings(tenant_id uuid,branch_id uuid,allow_negative_stock boolean,primary key(tenant_id,branch_id));
+create table public.orders(
+ id uuid primary key,tenant_id uuid not null,branch_id uuid not null,shift_id uuid not null,order_no text not null,order_type public.order_type not null,
+ channel text not null,table_id uuid,subtotal numeric not null,discount_amount numeric default 0,gp_amount numeric default 0,tax_total numeric default 0,total_amount numeric not null,
+ grand_total numeric default 0,status public.order_status default 'draft',created_by uuid not null,request_id text,device_code text,cashier_user_id uuid,pos_session_id uuid,
+ metadata jsonb not null default '{}',created_at timestamptz default now(),updated_at timestamptz default now(),paid_total numeric default 0,
+ payment_completed_at timestamptz,payment_completed_by uuid,cash_received numeric,change_amount numeric,cancelled_by uuid,cancelled_reason text,
+ unique(tenant_id,branch_id,request_id),unique(tenant_id,branch_id,order_no));
+create table public.order_items(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid references orders(id),
+ product_id uuid references products(id),quantity numeric,unit_price numeric,line_total numeric,notes text,name text,metadata jsonb default '{}');
+create table public.stock_movements(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,ingredient_id uuid,
+ movement_type stock_movement_type,quantity_delta numeric,reason text,ref_table text,ref_id uuid,created_by uuid,request_id text,unique(tenant_id,branch_id,request_id));
+create table public.payments(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid,method payment_method,
+ amount numeric,reference_no text,received_by uuid,request_group_id text,unique(tenant_id,branch_id,order_id,request_group_id));
+-- Production native tables exist but target does not use active modifier groups.
+alter table product_modifier_groups add column selection_type text,add column is_required boolean,add column min_select int,add column max_select int;
+create table public.product_modifier_options(id uuid primary key,tenant_id uuid,branch_id uuid,group_id uuid,is_active boolean,price_delta numeric);
+-- Price guard baseline contains the existing Suphalak permit path. It is never used by POS-118.
+create table app.suphalak_wholesale_permit_v1(tx_id bigint,request_id text,line_no int,product_id uuid,quantity numeric,unit_price numeric);
+grant select,insert,update,delete on all tables in schema public to service_role;
+grant select,delete on app.suphalak_wholesale_permit_v1 to service_role;
+\ir pos118-canonical-finance-fixture.sql
+create trigger trg_order_items_enforce_catalog_price before insert or update of order_id,product_id,quantity,unit_price,line_total on public.order_items for each row execute function app.enforce_non_delivery_catalog_unit_price();
+create trigger trg_sync_orders_financial_pair before insert or update of subtotal,discount_amount,gp_amount,tax_total,total_amount,grand_total on public.orders for each row execute function app.sync_orders_financial_pair();
+\ir ../../ops/pos118-order-tx-schema-candidate.sql
+do $$ begin
+ if has_function_privilege('authenticated','public.pos118_create_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_table_privilege('anon','app.pos118_order_line_permits_v1','SELECT,INSERT,DELETE') then raise exception 'POS118 TX ACL bypass'; end if;
+end $$;
+insert into dining_tables values('00000000-0000-0000-0000-000000000040','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',true,'available');
+update public.products set price=50 where id='00000000-0000-0000-0000-000000000022';
+set role service_role;
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ actor uuid:='00000000-0000-0000-0000-000000000003'; p uuid:='00000000-0000-0000-0000-000000000032';
+ rid uuid:='00000000-0000-0000-0000-000000000071'; rid2 uuid:='00000000-0000-0000-0000-000000000072';
+ request jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000032","price_kind":"regular","quantity":2,"policy_revision":5,"selection":{"choices":[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1},{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":2}],"expected_unit_satang":9400}}]';
+ a jsonb; oid uuid; paid_id uuid; n numeric; v record; out_json jsonb;
+begin
+ a:=public.pos118_create_order_v1(s,rid,'dine_in','00000000-0000-0000-0000-000000000040',request,300,18500);
+ oid:=(a->>'order_id')::uuid;
+ if (a->>'total_satang')::bigint<>18500 or (select unit_price from order_items where order_id=oid)<>94
+  or (select line_total from order_items where order_id=oid)<>188 or (select subtotal from orders where id=oid)<>188
+  or (select grand_total from orders where id=oid)<>185 or (select count(*) from stock_movements where ref_id=oid)<>3
+  or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>96
+  or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000012')<>94
+  or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000013')<>100
+ then raise exception 'Actual table transaction mismatched'; end if;
+ if not (public.pos118_create_order_v1(s,rid,'dine_in','00000000-0000-0000-0000-000000000040',request,300,18500)->>'duplicate_request')::boolean
+  or (select count(*) from stock_movements where ref_id=oid)<>3 then raise exception 'Duplicate deduction'; end if;
+ begin
+   perform public.pos118_create_order_v1(s,rid,'dine_in','00000000-0000-0000-0000-000000000040',request,0,18800);
+   raise exception 'Retry conflict not rejected';
+ exception when others then if sqlerrm<>'POS118_ORDER_RETRY_CONFLICT' then raise; end if; end;
+ begin
+   update order_items set quantity=1 where order_id=oid; raise exception 'Legacy edit accepted';
+ exception when others then if sqlerrm not in ('POS118_ATOMIC_REVISION_REQUIRED','POS118_LINE_PERMIT_REQUIRED') then raise; end if; end;
+ -- Forged snapshot cannot consume a permit and ordinary cross-branch catalog
+ -- behavior still rejects markup without affecting valid base-price orders.
+ begin
+   insert into order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,metadata)
+   values(t,b,oid,p,1,94,94,jsonb_build_object('pos118_line_v1','{}'::jsonb));
+   raise exception 'Forged permit accepted';
+ exception when others then if sqlerrm<>'POS118_LINE_PERMIT_REQUIRED' then raise; end if; end;
+ -- Actual canonical void: unpaid, unchanged snapshot only; replay must not restore twice.
+ out_json:=public.pos118_unpaid_void_v1(s,oid);
+ if (out_json->>'restored_ingredient_count')::integer<>3 then raise exception 'Canonical restore mismatch'; end if;
+ out_json:=public.pos118_unpaid_void_v1(s,oid);
+ if (out_json->>'restored_ingredient_count')::integer<>0 or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>100
+  or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000012')<>100 then raise exception 'Double restore'; end if;
+ a:=public.pos118_create_order_v1(s,rid2,'takeaway',null,request,300,18500);
+ paid_id:=(a->>'order_id')::uuid;
+ -- Exact satang check before canonical payment (canonical tolerance is one satang).
+ begin
+   perform public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18499);
+   raise exception 'Wrong tender accepted';
+ exception when others then if sqlerrm<>'POS118_PAYMENT_TOTAL_MISMATCH' then raise; end if; end;
+ out_json:=public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500);
+ if (out_json->>'paid_satang')::bigint<>18500 or (select grand_total from orders where id=paid_id)<>(select sum(amount) from payments where order_id=paid_id)
+   or (select paid_total from orders where id=paid_id)<>185 then raise exception 'Canonical paid receipt source mismatch'; end if;
+ out_json:=public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500);
+ if not (out_json->>'duplicate_request')::boolean or (select count(*) from payments where order_id=paid_id)<>1 then raise exception 'Duplicate payment'; end if;
+ begin
+   perform public.pos118_unpaid_void_v1(s,paid_id); raise exception 'Paid cancellation accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_INTEGRATION_REQUIRED' then raise; end if; end;
+ -- Stock failure must roll back both order and ordered-price permits.
+ update ingredients set quantity_on_hand=0 where id='00000000-0000-0000-0000-000000000012';
+ select quantity_on_hand into n from ingredients where id='00000000-0000-0000-0000-000000000007';
+ begin
+   perform public.pos118_create_order_v1(s,'00000000-0000-0000-0000-000000000073','takeaway',null,request,300,18500);
+   raise exception 'Insufficient stock accepted';
+ exception when others then if sqlerrm<>'POS118_INSUFFICIENT_STOCK' then raise; end if; end;
+ if exists(select 1 from orders where request_id='pos118-v1:00000000-0000-0000-0000-000000000073')
+   or exists(select 1 from app.pos118_order_line_permits_v1)
+   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>n then raise exception 'Atomic rollback failed'; end if;
+end $$;
+reset role;
+set role service_role;
+do $$
+declare t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='00000000-0000-0000-0000-000000000002';
+ oid uuid:='00000000-0000-0000-0000-000000000091'; p uuid:='00000000-0000-0000-0000-000000000022';
+begin
+ insert into orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,subtotal,total_amount,grand_total,created_by)
+ values(oid,t,b,'00000000-0000-0000-0000-000000000031','legacy-fixture','takeaway','walk_home',50,50,50,'00000000-0000-0000-0000-000000000003');
+ insert into order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total)
+ values(t,b,oid,p,1,50,50);
+ begin
+   insert into order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,metadata)
+   values(t,b,oid,p,1,94,94,jsonb_build_object('pos118_line_v1','{}'::jsonb));
+   raise exception 'Other branch markup accepted';
+ exception when others then if sqlerrm not like 'UNTRUSTED_UNIT_PRICE:%' then raise; end if; end;
+ update order_items set quantity=2 where order_id=oid;
+ if (select line_total from order_items where order_id=oid)<>100 then raise exception 'Other branch guard changed'; end if;
+end $$;
+reset role;
+select 'POS118 canonical table transaction, actual price guard, canonical void/payment PASS' as result;
