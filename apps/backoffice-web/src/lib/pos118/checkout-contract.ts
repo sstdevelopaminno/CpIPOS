@@ -1,5 +1,5 @@
 /** Candidate mixed-cart transport. The database, not this model, is authoritative. */
-import type {Pick} from "./cashier-quote-model";
+import type {Pick, Quote} from "./cashier-quote-model";
 const MAX=999_999_999_999;
 function row(value: unknown): Record<string,unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid_object");
@@ -82,4 +82,87 @@ export function parsePaid(value:unknown,request:CashRequest) {
     order:{id:request.order_id,order_no:r.order_no,paid_at_iso:r.paid_at_iso,total_amount:request.paid_satang/100,discount_amount:discount/100,cash_received:request.cash_received_satang/100,change_amount:(request.cash_received_satang-request.paid_satang)/100},
     items:items.map(({product_name,quantity,unit_price,line_total,note})=>({product_name,quantity,unit_price,line_total,note}))
   };
+}
+
+/** UI recovery model: exact request IDs; never auto-retry writes. */
+
+export type Product={id:string;name:string;regular_satang:number;special_satang:number|null};
+export type CartLine={local_id:string;name:string;choice_labels:string[];line:OrderLine};
+export type Ready={kind:"ready";order_id:string;total_satang:number};
+export type Pending={kind:"create";request:CreateRequest}|{kind:"cash";request:CashRequest};
+export type Recovery=Ready|Pending|{kind:"check_history";order_id:string};
+
+export function quoteLine(p:Product,q:Quote,local_id:string):CartLine{
+ if(q.product_id!==p.id||q.order_type!=="takeaway"||!q.policy_revision)throw Error("quote_context");
+ return {local_id,name:p.name,choice_labels:q.choices.map(c=>c.name+" × "+c.quantity),
+   line:{product_id:p.id,price_kind:q.price_kind,quantity:q.quantity,policy_revision:q.policy_revision,
+    selection:{choices:q.choices.map(c=>({ingredient_id:c.ingredient_id,quantity:c.quantity})),expected_unit_satang:q.unit_satang}}};
+}
+export function fixedLine(p:Product,kind:"regular"|"special",quantity:number,local_id:string):CartLine{
+ const price=kind==="regular"?p.regular_satang:p.special_satang;if(price===null)throw Error("missing_price");
+ return {local_id,name:p.name,choice_labels:[],line:{product_id:p.id,price_kind:kind,quantity,policy_revision:0,selection:{choices:[],expected_unit_satang:int(price)}}};
+}
+export function newCreate(lines:CartLine[],request_id:string):CreateRequest{
+ const subtotal=lines.reduce((a,l)=>int(a+int(l.line.quantity*l.line.selection.expected_unit_satang)),0);
+ const request=parseCheckoutRequest({action:"create",request_id,order_type:"takeaway",lines:lines.map(l=>l.line),discount_satang:0,expected_total_satang:subtotal});
+ if(request.action!=="create")throw Error("invalid_create");return request;
+}
+export function newCash(order:Ready,received:number,request_id:string):CashRequest{
+ const request=parseCheckoutRequest({action:"cash",request_id,order_id:order.order_id,paid_satang:order.total_satang,cash_received_satang:received});
+ if(request.action!=="cash")throw Error("invalid_cash");return request;
+}
+export function onCreated(response:unknown,request:CreateRequest):Recovery{
+ const result=parseCreated(response,request);
+ return result.status==="queued"?{kind:"ready",order_id:result.order_id,total_satang:result.total_satang}:{kind:"check_history",order_id:result.order_id};
+}
+export function parseRecovery(value:unknown):Recovery{
+ const x=row(value);
+ if(x.kind==="ready")return {kind:"ready",order_id:id(x.order_id),total_satang:int(x.total_satang,1)};
+ if(x.kind==="check_history")return {kind:"check_history",order_id:id(x.order_id)};
+ if(x.kind==="create"||x.kind==="cash"){
+  const request=parseCheckoutRequest(x.request);
+  if(request.action!==x.kind)throw Error("invalid_recovery");
+  return request.action==="create"?{kind:"create",request}:{kind:"cash",request};
+ }
+ throw Error("invalid_recovery");
+}
+export function readCashInput(input:string):number{
+ if(!/^\d{1,10}(\.\d{1,2})?$/.test(input.trim()))throw Error("invalid_cash");
+ const [whole,frac=""]=input.trim().split(".");
+ return int(Number(whole)*100+Number(frac.padEnd(2,"0")));
+}
+function bahtToSatang(x:unknown):number{
+ if(typeof x!=="number"||!Number.isFinite(x)||Math.abs(x*100-Math.round(x*100))>0.0001)throw Error("invalid_baht");
+ return int(Math.round(x*100));
+}
+export function cashConfirmation(value:unknown,request:CashRequest){
+ const x=row(value),r=row(x.receipt);
+ if(id(x.order_id)!==request.order_id||id(r.id)!==request.order_id||x.paid_satang!==request.paid_satang||
+    typeof x.duplicate_request!=="boolean"||x.print_status!==(x.duplicate_request?"check_existing":"deferred")||
+    bahtToSatang(r.total_amount)!==request.paid_satang||
+    bahtToSatang(r.cash_received)!==request.cash_received_satang||
+    bahtToSatang(r.change_amount)!==request.cash_received_satang-request.paid_satang||
+    typeof r.order_no!=="string"||!r.order_no||typeof r.paid_at_iso!=="string"||!Number.isFinite(Date.parse(r.paid_at_iso))||
+    !Array.isArray(r.items)||!r.items.length||r.items.length>100)throw Error("receipt_mismatch");
+ const items=r.items.map(v=>{
+  const i=row(v);if(typeof i.product_name!=="string"||!i.product_name||typeof i.quantity!=="number"||!Number.isSafeInteger(i.quantity)||i.quantity<=0||
+   typeof i.unit_price!=="number"||typeof i.line_total!=="number"||(i.note!==null&&typeof i.note!=="string"))throw Error("receipt_line");
+  const unit=bahtToSatang(i.unit_price),line=bahtToSatang(i.line_total);
+  if(unit*i.quantity!==line)throw Error("receipt_line_total");
+  return {name:i.product_name,quantity:i.quantity,total_satang:line,note:i.note as string|null};
+ });
+ const discount=int(bahtToSatang(r.discount_amount));
+ if(items.reduce((sum,i)=>int(sum+i.total_satang),0)-discount!==request.paid_satang)throw Error("receipt_total");
+ return {order_no:r.order_no,items,paid_satang:request.paid_satang,cash_received_satang:request.cash_received_satang,
+   change_satang:request.cash_received_satang-request.paid_satang,print_status:x.print_status};
+}
+export function parseTakeawayProducts(value:unknown):Product[]{
+ if(!Array.isArray(value)||value.length<1||value.length>100)throw Error("invalid_catalog");
+ const products=value.map(raw=>{
+  const p=row(raw);exact(p,["id","name","regular_satang","special_satang"]);
+  if(typeof p.name!=="string"||!p.name.trim()||p.name.length>500)throw Error("invalid_name");
+  return {id:id(p.id),name:p.name,regular_satang:int(p.regular_satang),special_satang:p.special_satang===null?null:int(p.special_satang)};
+ });
+ if(new Set(products.map(p=>p.id)).size!==products.length)throw Error("duplicate_product");
+ return products;
 }

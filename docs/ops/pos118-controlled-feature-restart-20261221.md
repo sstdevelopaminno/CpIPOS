@@ -316,3 +316,43 @@ zero new staff sessions/orders/print jobs since #814 READY).
   terms mismatch, stock ledger corruption rollback, exact replay, repeat refund
   rejection, original payments intact, legacy void/payment deletion guard,
   470 baht gross / 470 refunded / 0 net candidate cash.
+
+## Increment 12 — owner-approved original cashier entry (dormant takeaway cash)
+- Owner approved the narrowly scoped cashier/payment/receipt/shift integration
+  for HUA 002 / POS-118 only, with required Core/CUSTOM/Android regression and
+  physical UAT before Production. Prior exact 60c0e40b97f46e148d273c6a082b72aa669b3397
+  passed full CI, isolated Auth and actual PG17 including refund reconciliation;
+  independent code review for that head is pending at this writing.
+- Use original /preview/pos entry with an exclusive POS118 component mounted
+  only with four explicit default-off flags plus exact verified tenant, branch,
+  device ID and code. Other POS controllers, protected shared manifests,
+  renderer and device agent unchanged. No Vercel Preview or flag activation.
+  Exact target on authorization or catalog failure denies instead of falling
+  back to the legacy cashier. Existing direct legacy API/native fences still
+  need reviewed integration before this mode is released.
+- Bounded SQL catalog rechecks active CUSTOM session/device/open shift and
+  rejects incomplete/unsupported active catalog; fixed/selected menu lines
+  share one server-authoritative create request. Supports special price and
+  mixed recipe menu, explicit cash received and server change. Discounts
+  remain disabled at the new API until canonical discount authorization.
+- Client retains exact pending create/payment request IDs in sessionStorage
+  before network mutation; explicit same-request retry only; lost/invalid
+  state fails closed, existing completed/cancelled order cannot reopen for
+  payment, confirmed receipt is reconciled client-side. Request is also bound
+  to the hash of verified session and shift; no browser-supplied scope trusted.
+  Paper-print state is deferred/check-existing, never claimed as printed.
+  Reload recovery works within same browser tab/session; cross-tab, closed
+  browser/new login, manual pending-state recovery and actual receipt print
+  confirmation remain activation blockers. Current UI supports takeaway cash
+  only, not required dine-in/table/kitchen, bank transfer, bill replacement or
+  manager refund UI. No migrations/production data/secret/native changes.
+- Next gates: scoped manager approval issuer, refund/void API, UI integration,
+  actual net shift totals/receipt, direct legacy write fences, physical UAT,
+  exact full schema rehearsal, independent security, final CI and production.
+- Exact refund head 60c0e40 Code Review completed with P2: an overlapping
+  payment INSERT could see the uncommitted refund marker as absent. Revised
+  scoped payment guard takes the canonical parent order lock before reading
+  marker, including on INSERT; outside candidate HUA orders no lock added.
+  Added disposable dblink two-connection rehearsal (refund uncommitted,
+  second payment INSERT waits, refund commits, INSERT rejected and one
+  original payment/one refund remain). No live extension or install.

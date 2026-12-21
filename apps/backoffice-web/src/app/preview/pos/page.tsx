@@ -16,6 +16,8 @@ import { authorizeLiveRwCheckoutRead,liveRwCheckoutEnabled,rwLiveScopeKey,readRw
 import { RwLiveQuotePanel } from "@/components/pos/rw-live-quote-panel";
 import {chooseRwWorkspace,rwExclusiveRouteReleaseAllowed,rwExclusiveCashAllowed} from "@/lib/retail-wholesale/live-reconciliation";
 import type {PosSessionScope} from "@/lib/pos-session-guard";
+import {isPos118TakeawayTarget,loadPos118TakeawayCashier,pos118ExclusiveTakeawayCandidateEnabled} from "@/lib/pos118/takeaway-cashier-server";
+import {Pos118TakeawayCheckout} from "@/components/pos-preview/pos118-takeaway-checkout";
 
 async function OptionalRwPanel({scope}:{scope:PosSessionScope}){
  try{await authorizeLiveRwCheckoutRead(scope);}catch{return null;}
@@ -39,6 +41,18 @@ export default async function PosPreviewPage() {
   })();
   if (posMenuScope instanceof PosSalesPageDenied) {
     return <PosSalesAccessNotice reason={posMenuScope.reason} lang={await getCurrentLanguage()} />;
+  }
+
+  // Owner-approved HUA 002 / POS-118-only source candidate. Do not enable
+  // until the direct legacy API fence, full table/refund/shift integration and
+  // cross-package/native/physical UAT pass. Other sessions are unchanged.
+  if (pos118ExclusiveTakeawayCandidateEnabled() && isPos118TakeawayTarget(posMenuScope)) {
+    try {
+      const cashier=await loadPos118TakeawayCashier(posMenuScope);
+      return <main className="h-full min-h-0 w-full"><Pos118TakeawayCheckout key={cashier.recoveryKey} {...cashier}/></main>;
+    } catch {
+      return <main role="alert">ไม่สามารถยืนยันสิทธิ์หรือโหลดแคชเชียร์ POS-118 ได้ กรุณาติดต่อผู้จัดการ</main>;
+    }
   }
 
   // Recycling is the selected IT CUSTOM selling workspace, rendered at the

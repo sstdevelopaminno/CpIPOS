@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {readFileSync} from "node:fs";
+import {cashConfirmation,fixedLine,newCash,newCreate,onCreated,parseRecovery,parseTakeawayProducts,quoteLine,readCashInput} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
+const id=n=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
+const p={id:id(1),name:"ก๋วยเตี๋ยว",regular_satang:5000,special_satang:6000};
+const fixed={id:id(2),name:"น้ำ",regular_satang:2500,special_satang:null};
+const q={product_id:p.id,order_type:"takeaway",price_kind:"regular",quantity:2,policy_revision:5,unit_satang:9400,choices:[{ingredient_id:id(3),name:"เส้น",quantity:2}]};
+test("configured and unconfigured lines use one exact request",()=>{
+ const order=newCreate([quoteLine(p,q,id(4)),fixedLine(fixed,"regular",4,id(5))],id(6));
+ assert.equal(order.expected_total_satang,28800);
+ assert.equal(order.discount_satang,0);
+ assert.equal(order.lines[0].policy_revision,5);assert.equal(order.lines[1].policy_revision,0);
+ assert.deepEqual(parseRecovery(JSON.parse(JSON.stringify({kind:"create",request:order}))),{kind:"create",request:order});
+ assert.throws(()=>quoteLine(fixed,q,id(4)));
+ assert.throws(()=>fixedLine(fixed,"special",1,id(5)));
+});
+test("create replay never reopens completed/cancelled order as payable",()=>{
+ const request=newCreate([fixedLine(fixed,"regular",1,id(5))],id(6));
+ for(const status of ["completed","cancelled"])assert.equal(onCreated({order_id:id(7),status,total_satang:2500,duplicate_request:true},request).kind,"check_history");
+ const ready=onCreated({order_id:id(7),status:"queued",total_satang:2500,duplicate_request:false},request);
+ assert.equal(ready.kind,"ready");
+ const pending={kind:"cash",request:newCash(ready,3000,id(8))};
+ assert.deepEqual(parseRecovery(JSON.parse(JSON.stringify(pending))),pending);
+ assert.throws(()=>newCash(ready,2499,id(8)));
+ assert.throws(()=>parseRecovery({kind:"cash",request}));
+});
+test("cash input and confirmed receipt are exact, queue is not physical proof",()=>{
+ assert.equal(readCashInput("300.50"),30050);
+ for(const x of ["NaN","1e3","-1","10.123",""])assert.throws(()=>readCashInput(x));
+ const req=newCash({kind:"ready",order_id:id(7),total_satang:2500},3000,id(8));
+ const response={order_id:id(7),paid_satang:2500,duplicate_request:false,print_status:"deferred",receipt:{
+  id:id(7),order_no:"SYNTH",paid_at_iso:"2026-12-21T12:00:00Z",total_amount:25,discount_amount:0,cash_received:30,change_amount:5,
+  items:[{product_name:"น้ำ",quantity:1,unit_price:25,line_total:25,note:null}]
+ }};
+ assert.equal(cashConfirmation(response,req).change_satang,500);
+ assert.equal(cashConfirmation({...response,duplicate_request:true,print_status:"check_existing"},req).print_status,"check_existing");
+ assert.throws(()=>cashConfirmation({...response,print_status:"printed"},req));
+ assert.throws(()=>cashConfirmation({...response,receipt:{...response.receipt,change_amount:null}},req));
+ assert.throws(()=>cashConfirmation({...response,receipt:{...response.receipt,items:[{...response.receipt.items[0],line_total:1}]}},req));
+});
+test("bounded catalog rejects malformed duplicates, unsupported values",()=>{
+ assert.deepEqual(parseTakeawayProducts([p,fixed]),[p,fixed]);
+ assert.throws(()=>parseTakeawayProducts([p,p]));assert.throws(()=>parseTakeawayProducts([{...p,regular_satang:-1}]));
+});
+test("exclusive original page gate, no automatic resend, scope and dormant flags present",()=>{
+ const read=p=>readFileSync(new URL("../../apps/backoffice-web/src/"+p,import.meta.url),"utf8");
+ const page=read("app/preview/pos/page.tsx"),server=read("lib/pos118/takeaway-cashier-server.ts"),client=read("components/pos-preview/pos118-takeaway-checkout.tsx"),api=read("app/api/pos/pos118-checkout/route.ts");
+ for(const s of ["pos118ExclusiveTakeawayCandidateEnabled() && isPos118TakeawayTarget(posMenuScope)","loadPos118TakeawayCashier(posMenuScope)","Pos118TakeawayCheckout"])assert.ok(page.includes(s),s);
+ for(const s of ["target.tenant_id","target.branch_id","target.device_id","target.device_code","requireTenantFeature","loadPosRuntimeDevicePolicyForSession","pos118_takeaway_catalog_v1","receipts:view","POS118_EXCLUSIVE_TAKEAWAY_ENABLED"])assert.ok(server.includes(s),s);
+ for(const s of ["save(pending);","sessionStorage.setItem","inFlight.current","cashConfirmation","ตรวจสอบด้วยคำขอเดิม"])assert.ok(client.includes(s),s);
+ assert.ok(api.includes("POS118_EXCLUSIVE_TAKEAWAY_ENABLED"));assert.ok(api.includes("discount_not_released"));
+});

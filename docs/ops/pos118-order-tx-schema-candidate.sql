@@ -139,6 +139,40 @@ $fn$;
 revoke all on function app.pos118_order_session_scope_v1(uuid,boolean) from public,anon,authenticated,service_role;
 grant execute on function app.pos118_order_session_scope_v1(uuid,boolean) to service_role;
 
+-- Dedicated bounded catalog for the exact authenticated POS118 cashier.
+-- No partial list/fallback if the store starts using unsupported products.
+create function public.pos118_takeaway_catalog_v1(p_session uuid)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app
+as $fn$
+declare e record; items jsonb; n integer; invalid boolean;
+begin
+ if current_user<>'service_role' then raise exception 'POS118_CATALOG_SCOPE_DENIED' using errcode='42501'; end if;
+ select * into e from app.pos118_order_session_scope_v1(p_session,false);
+ if not found then raise exception 'POS118_CATALOG_SCOPE_DENIED' using errcode='42501'; end if;
+ with selected as (
+ select p.id,p.name,p.price,p.metadata,p.is_combo,p.stock_deduction_mode
+ from public.products p where p.tenant_id=e.tenant_id and p.branch_id=e.branch_id and p.is_active is true and p.deleted_at is null
+ order by p.id limit 101
+ )
+ select count(*),coalesce(bool_or(
+   p.is_combo is distinct from false or p.stock_deduction_mode is distinct from 'recipe_deduction'
+   or p.name is null or length(btrim(p.name)) not between 1 and 500
+   or p.price is null or p.price not between 0 and 9999999999.99
+   or (p.metadata ? 'special_price' and p.metadata->'special_price'<>'null'::jsonb
+     and not case when jsonb_typeof(p.metadata->'special_price')='number' then (p.metadata->>'special_price')::numeric between 0 and 9999999999.99 else false end)
+   or not exists(select 1 from public.recipes r where r.tenant_id=e.tenant_id and r.branch_id=e.branch_id and r.product_id=p.id)
+   or exists(select 1 from public.product_modifier_groups g where g.tenant_id=e.tenant_id and g.branch_id=e.branch_id and g.product_id=p.id and g.is_active is true)
+ ),false),
+ coalesce(jsonb_agg(jsonb_build_object('id',p.id,'name',p.name,'regular_satang',(round(p.price,2)*100)::bigint,
+ 'special_satang',case when jsonb_typeof(p.metadata->'special_price')='number' then (round((p.metadata->>'special_price')::numeric,2)*100)::bigint else null end) order by p.name,p.id),'[]'::jsonb)
+ into n,invalid,items from selected p;
+ if n not between 1 and 100 or invalid then raise exception 'POS118_CATALOG_UNSUPPORTED'; end if;
+ return items;
+end;
+$fn$;
+revoke all on function public.pos118_takeaway_catalog_v1(uuid) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_takeaway_catalog_v1(uuid) to service_role;
+
 -- Lock ordering for every dedicated transaction: scoped session -> device ->
 -- shift -> branch -> table/order -> catalog/ingredient. The branch lock also
 -- prevents FK-backed stock movement inserts from inverting the ingredient lock.

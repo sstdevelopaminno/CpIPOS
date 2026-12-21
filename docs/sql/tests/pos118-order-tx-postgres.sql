@@ -387,3 +387,91 @@ begin
 end $$;
 reset role;
 select 'POS118 full cash refund with optional stock return, original payments and shift reconciliation PASS' as result;
+-- Dedicated cashier catalog: only exact session; reject unsupported active
+-- product instead of presenting an incomplete list. Synthetic catalog only.
+do $$ begin
+ if has_function_privilege('anon','public.pos118_takeaway_catalog_v1(uuid)','EXECUTE')
+ or has_function_privilege('authenticated','public.pos118_takeaway_catalog_v1(uuid)','EXECUTE')
+ then raise exception 'Cashier catalog ACL bypass'; end if;
+end $$;
+begin;
+set local role service_role;
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004'; catalog jsonb;
+begin
+ begin
+  perform public.pos118_takeaway_catalog_v1(s);
+  raise exception 'Incomplete active catalog accepted';
+ exception when others then if sqlerrm<>'POS118_CATALOG_UNSUPPORTED' then raise; end if; end;
+ update products set is_active=false where id='00000000-0000-0000-0000-000000000021';
+ catalog:=public.pos118_takeaway_catalog_v1(s);
+ if jsonb_array_length(catalog)<>2 or not exists(select 1 from jsonb_array_elements(catalog) p
+  where p->>'id'='00000000-0000-0000-0000-000000000032' and (p->>'regular_satang')::int=5000 and (p->>'special_satang')::int=6000)
+ or exists(select 1 from jsonb_array_elements(catalog) p where p->>'id'='00000000-0000-0000-0000-000000000022')
+ then raise exception 'Scoped catalog mismatch %',catalog; end if;
+ begin
+  perform public.pos118_takeaway_catalog_v1(gen_random_uuid());
+  raise exception 'Wrong session catalog accepted';
+ exception when others then if sqlerrm<>'POS118_CATALOG_SCOPE_DENIED' then raise; end if; end;
+ update shifts set status='closed' where id='00000000-0000-0000-0000-000000000031';
+ begin
+  perform public.pos118_takeaway_catalog_v1(s);
+  raise exception 'Closed shift catalog accepted';
+ exception when others then if sqlerrm<>'POS118_CATALOG_SCOPE_DENIED' then raise; end if; end;
+end $$;
+rollback;
+select 'POS118 bounded exact-session takeaway catalog PASS' as result;
+-- Two independent database connections: the payment INSERT must wait on the
+-- refund's order lock; it may not survive the commit of the refund marker.
+-- dblink is installed only in this disposable PostgreSQL service, not in PRIMARY.
+create extension if not exists dblink;
+create temp table refund_race_fixture(order_id uuid,approval_id uuid,request_id uuid);
+grant select,insert on refund_race_fixture to service_role;
+set role service_role;
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004'; oid uuid; aid uuid:=gen_random_uuid(); req uuid:=gen_random_uuid();
+begin
+ oid:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,
+ '[{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":1,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]'::jsonb,0,2500)->>'order_id')::uuid;
+ perform public.pos118_cash_pay_v1(s,oid,gen_random_uuid(),2500,2500);
+ insert into app.pos118_full_cash_refund_approvals_v1(id,tenant_id,branch_id,order_id,session_id,approved_by,refund_satang,return_stock,reason,expires_at)
+ values(aid,'81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',oid,s,
+ '00000000-0000-0000-0000-000000000003',2500,false,'Synthetic race',statement_timestamp()+interval '5 minutes');
+ insert into refund_race_fixture values(oid,aid,req);
+end $$;
+reset role;
+select dblink_connect('refund_writer','dbname='||current_database());
+select dblink_connect('payment_writer','dbname='||current_database());
+do $$
+declare f record; result jsonb; outcome text;
+begin
+ select * into f from refund_race_fixture;
+ perform dblink_exec('refund_writer','BEGIN');
+ perform dblink_exec('refund_writer','SET LOCAL ROLE service_role');
+ select x.data into result from dblink('refund_writer',format(
+  'select public.pos118_record_full_cash_refund_v1(%L,%L,%L,%L,2500,false,%L)',
+  '00000000-0000-0000-0000-000000000004',f.order_id,f.request_id,f.approval_id,'Synthetic race')) as x(data jsonb);
+ if result->>'refund_id' is null then raise exception 'Race setup refund not recorded'; end if;
+ perform dblink_exec('payment_writer','BEGIN');
+ perform dblink_exec('payment_writer','SET LOCAL ROLE service_role');
+ perform dblink_exec('payment_writer','SET LOCAL lock_timeout = ''5s''');
+ if dblink_send_query('payment_writer',format(
+  'insert into public.payments(tenant_id,branch_id,order_id,method,amount,request_group_id) values(%L,%L,%L,''cash'',25,''synthetic-race-second-payment'') returning id',
+  '81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',f.order_id))<>1
+ then raise exception 'Race insert query not sent'; end if;
+ perform pg_sleep(0.3);
+ if dblink_is_busy('payment_writer')<>1 then raise exception 'Payment insert did not serialize on refund order'; end if;
+ perform dblink_exec('refund_writer','COMMIT');
+ -- fail_on_error=false returns zero rows and preserves the remote error.
+ perform * from dblink_get_result('payment_writer',false) as r(id uuid);
+ outcome:=dblink_error_message('payment_writer');
+ if outcome not like '%POS118_REFUNDED_PAYMENT_IMMUTABLE%' then raise exception 'Unexpected payment race outcome: %',outcome; end if;
+ perform * from dblink_get_result('payment_writer',false) as r(id uuid);
+ perform dblink_exec('payment_writer','ROLLBACK');
+ if (select count(*) from payments where order_id=f.order_id)<>1
+ or (select count(*) from app.pos118_full_cash_refunds_v1 where order_id=f.order_id)<>1
+ then raise exception 'Overlapping payment survived refund'; end if;
+end $$;
+select dblink_disconnect('refund_writer');
+select dblink_disconnect('payment_writer');
+select 'POS118 two-connection refund/payment insert race PASS' as result;

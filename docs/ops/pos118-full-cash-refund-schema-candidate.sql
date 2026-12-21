@@ -71,20 +71,29 @@ for each row execute function app.pos118_guard_refunded_order_v1();
 
 create function app.pos118_guard_refunded_payment_v1() returns trigger
 language plpgsql security invoker set search_path=pg_catalog,public as $fn$
+declare refunded boolean;
 begin
+ -- A new payment has no existing payment row to serialize on. Lock the
+ -- scoped parent order before reading its marker, even before it is refunded.
+ -- A concurrent refund owns this same order lock while reconciling the ledger;
+ -- after waiting the statement sees the committed marker and fails closed.
  if tg_op<>'INSERT' then
    if old.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
-     and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid
-     and exists(select 1 from public.orders o where o.id=old.order_id and o.tenant_id=old.tenant_id
-       and o.branch_id=old.branch_id and o.metadata ? 'pos118_refund_v1')
-   then raise exception 'POS118_REFUNDED_PAYMENT_IMMUTABLE'; end if;
+     and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid then
+     select o.metadata ? 'pos118_refund_v1' into refunded from public.orders o
+      where o.id=old.order_id and o.tenant_id=old.tenant_id and o.branch_id=old.branch_id
+        and o.device_code='POS-118' and o.metadata ? 'pos118_order_v1' for update;
+     if refunded is true then raise exception 'POS118_REFUNDED_PAYMENT_IMMUTABLE'; end if;
+   end if;
  end if;
  if tg_op<>'DELETE' then
    if new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
-     and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid
-     and exists(select 1 from public.orders o where o.id=new.order_id and o.tenant_id=new.tenant_id
-       and o.branch_id=new.branch_id and o.metadata ? 'pos118_refund_v1')
-   then raise exception 'POS118_REFUNDED_PAYMENT_IMMUTABLE'; end if;
+     and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid then
+     select o.metadata ? 'pos118_refund_v1' into refunded from public.orders o
+      where o.id=new.order_id and o.tenant_id=new.tenant_id and o.branch_id=new.branch_id
+        and o.device_code='POS-118' and o.metadata ? 'pos118_order_v1' for update;
+     if refunded is true then raise exception 'POS118_REFUNDED_PAYMENT_IMMUTABLE'; end if;
+   end if;
  end if;
  if tg_op='DELETE' then return old; end if; return new;
 end;

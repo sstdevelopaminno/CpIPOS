@@ -1,0 +1,40 @@
+import "server-only";
+import {createHash} from "node:crypto";
+import {requirePermission,type PosSessionScope} from "@/lib/pos-session-guard";
+import {getSupabaseServiceClient} from "@/lib/supabase-admin";
+import {requireTenantFeature} from "@/lib/feature-gate";
+import {loadPosRuntimeDevicePolicyForSession} from "@/lib/pos-device-status";
+import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
+import {POS118_INGREDIENT_PRICE_SCOPE as target} from "./ingredient-price-scope";
+import {parseTakeawayProducts} from "./checkout-contract";
+
+export function isPos118TakeawayTarget(scope:PosSessionScope):boolean{
+ const s=scope.session;
+ return s.tenant_id===target.tenant_id&&s.branch_id===target.branch_id&&
+  s.device_id===target.device_id&&s.device_code===target.device_code;
+}
+/** Source only. Do not enable until full shared/native/table/refund/physical UAT. */
+export function pos118ExclusiveTakeawayCandidateEnabled():boolean{
+ return process.env.POS118_EXCLUSIVE_TAKEAWAY_ENABLED==="true"&&
+  process.env.POS118_ORDER_TX_ENABLED==="true"&&process.env.POS118_CASHIER_QUOTE_ENABLED==="true"&&
+  process.env.POS118_INGREDIENT_CHOICES_ENABLED==="true";
+}
+export function pos118RecoveryKey(scope:PosSessionScope):string{
+ const s=scope.session;
+ return createHash("sha256").update("pos118-recovery-v1:"+s.id+":"+s.shift_id).digest("hex");
+}
+export async function loadPos118TakeawayCashier(scope:PosSessionScope){
+ const s=scope.session;
+ if(!pos118ExclusiveTakeawayCandidateEnabled()||!isPos118TakeawayTarget(scope)||!scope.user.is_active||
+    !s.shift_id||!["owner","manager","staff"].includes(s.role))throw Error("pos118_scope");
+ requirePermission(scope,"sales:enter");requirePermission(scope,"sale:create");requirePermission(scope,"receipts:view");
+ await requireTenantFeature(s.tenant_id,"core_pos_sales",s.branch_id);
+ if(await checkRwLegacyWriteFence(s.tenant_id,s.branch_id))throw Error("pos118_fenced");
+ if((await loadPosRuntimeDevicePolicyForSession(s)).block_sales)throw Error("pos118_device");
+ // The RPC independently revalidates active CUSTOM package, open shift,
+ // membership and exact registered device. No browser-supplied scope.
+ const r=await getSupabaseServiceClient().rpc("pos118_takeaway_catalog_v1",{p_session:s.id});
+ if(r.error)throw Error("pos118_catalog_unavailable");
+ return {products:parseTakeawayProducts(r.data),
+  recoveryKey:pos118RecoveryKey(scope)};
+}

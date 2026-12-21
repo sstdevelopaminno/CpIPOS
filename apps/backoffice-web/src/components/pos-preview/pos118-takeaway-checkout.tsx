@@ -1,0 +1,115 @@
+"use client";
+
+import {useEffect,useRef,useState} from "react";
+import {Pos118CashierMenuPicker} from "./pos118-cashier-menu-picker";
+import {cashConfirmation,fixedLine,newCash,newCreate,onCreated,parseRecovery,quoteLine,readCashInput,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
+
+const fmt=(satang:number)=>(satang/100).toFixed(2);
+type Picker={product:Product;kind:"regular"|"special";quantity:number};
+type Receipt=ReturnType<typeof cashConfirmation>;
+/** Dedicated candidate cashier. No other POS controllers are mounted alongside it.
+ * Only an explicitly enabled, server-authorized POS118 page may mount this component.
+ * It is takeaway cash only; table, kitchen, refund, transfer and shift report are
+ * intentionally not released here. */
+export function Pos118TakeawayCheckout({products,recoveryKey}:{products:Product[];recoveryKey:string}){
+ const [cart,setCart]=useState<CartLine[]>([]);
+ const [picker,setPicker]=useState<Picker|null>(null);
+ const [recovery,setRecovery]=useState<Recovery|null>(null);
+ const [hydrated,setHydrated]=useState(false);
+ const [blocked,setBlocked]=useState(false);
+ const [busy,setBusy]=useState(false);
+ const [received,setReceived]=useState("");
+ const [receipt,setReceipt]=useState<Receipt|null>(null);
+ const [error,setError]=useState("");
+ const inFlight=useRef(false);
+ const storageKey="pos118-checkout-v1:"+recoveryKey;
+ useEffect(()=>{
+  try{const raw=sessionStorage.getItem(storageKey);if(raw)setRecovery(parseRecovery(JSON.parse(raw)));}
+  catch{setBlocked(true);setError("อ่านบิลที่ค้างไม่ได้ กรุณาตรวจสอบประวัติและติดต่อผู้จัดการ");}
+  setHydrated(true);
+ },[storageKey]);
+ function save(state:Recovery){
+  // Persist the same immutable request before any network write, including
+  // before a retry. Failure to persist blocks the operation.
+  sessionStorage.setItem(storageKey,JSON.stringify(state));setRecovery(state);
+ }
+ async function execute(pending:Pending){
+  if(inFlight.current||blocked||!hydrated)return;
+  inFlight.current=true;setBusy(true);setError("");
+  const controller=new AbortController();
+  const timer=window.setTimeout(()=>controller.abort(),15000);
+  try{
+   save(pending);
+   const r=await fetch("/api/pos/pos118-checkout",{method:"POST",credentials:"same-origin",cache:"no-store",
+    headers:{"Content-Type":"application/json","X-POS118-Recovery-Key":recoveryKey},body:JSON.stringify(pending.request),signal:controller.signal});
+   const body=await r.json();if(!r.ok||body?.error!==null)throw Error("unconfirmed");
+   if(pending.kind==="create"){
+    const next=onCreated(body.data,pending.request);save(next);
+    if(next.kind==="ready")setReceived(fmt(next.total_satang));
+   }else{
+    const confirmed=cashConfirmation(body.data,pending.request);
+    save({kind:"check_history",order_id:pending.request.order_id});
+    setReceipt(confirmed);setCart([]);setReceived("");
+   }
+  }catch{
+   setError("ยังยืนยันผลไม่ได้ ห้ามสร้างบิลใหม่หรือรับเงินซ้ำ ตรวจประวัติ หรือส่งคำขอเดิมอีกครั้ง");
+  }finally{window.clearTimeout(timer);inFlight.current=false;setBusy(false);}
+ }
+ function startNew(){
+  if(!receipt||busy||inFlight.current)return;
+  try{sessionStorage.removeItem(storageKey);setRecovery(null);setReceipt(null);setError("");}
+  catch{setBlocked(true);setError("ล้างสถานะไม่ได้ กรุณาตรวจสอบประวัติก่อน");}
+ }
+ function add(line:CartLine){
+  if(recovery||busy||blocked||!hydrated||cart.length>=100)return;
+  setCart(current=>current.length<100?[...current,line]:current);setPicker(null);
+ }
+ const total=cart.reduce((a,l)=>a+l.line.quantity*l.line.selection.expected_unit_satang,0);
+ let cash:number|null=null;
+ try{cash=readCashInput(received);}catch{/* invalid until explicit tender */}
+ return <section className="mx-auto max-w-5xl space-y-4 p-4" aria-label="แคชเชียร์ POS-118">
+  <h1 className="text-xl font-semibold">ฮั้ว สาขา 002 · ขายกลับบ้าน</h1>
+  {error&&<p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
+  {!hydrated&&<p role="status">กำลังตรวจสอบบิลค้าง...</p>}
+  {!blocked&&hydrated&&!recovery&&<>
+   <div className="grid grid-cols-2 gap-2 md:grid-cols-3" aria-label="เมนูอาหาร">
+    {products.map(p=><button type="button" key={p.id} disabled={busy||cart.length>=100} className="rounded border p-3 text-left" onClick={()=>setPicker({product:p,kind:"regular",quantity:1})}>
+     <strong>{p.name}</strong><span className="block">{fmt(p.regular_satang)} บาท</span>
+    </button>)}
+   </div>
+   {picker&&<div role="dialog" aria-label={picker.product.name} className="rounded border p-4">
+    <h2 className="font-semibold">{picker.product.name}</h2>
+    <label>จำนวน <input type="number" min={1} max={999} value={picker.quantity} onChange={e=>{const n=Number(e.target.value);if(Number.isSafeInteger(n)&&n>=1&&n<=999)setPicker({...picker,quantity:n});}}/></label>
+    {picker.product.special_satang!==null&&<label>ราคา <select value={picker.kind} onChange={e=>setPicker({...picker,kind:e.target.value==="special"?"special":"regular"})}><option value="regular">ธรรมดา</option><option value="special">พิเศษ</option></select></label>}
+    <Pos118CashierMenuPicker product_id={picker.product.id} order_type="takeaway" price_kind={picker.kind} quantity={picker.quantity}
+      onCancel={()=>setPicker(null)} onQuote={q=>{try{add(quoteLine(picker.product,q,crypto.randomUUID()));}catch{setError("ตรวจสอบรายการไม่ได้");}}}
+      onUnconfigured={()=>{try{add(fixedLine(picker.product,picker.kind,picker.quantity,crypto.randomUUID()));}catch{setError("ตรวจสอบราคาไม่ได้");}}}/>
+   </div>}
+   <div className="rounded border p-3">
+    <h2 className="font-semibold">ตะกร้า</h2>
+    {cart.map(l=><div className="flex items-center justify-between border-b py-2" key={l.local_id}><div>{l.name} × {l.line.quantity}<p>{l.choice_labels.join(" / ")}</p></div><div>{fmt(l.line.quantity*l.line.selection.expected_unit_satang)} บาท <button type="button" onClick={()=>setCart(c=>c.filter(x=>x.local_id!==l.local_id))}>นำออก</button></div></div>)}
+    <p className="text-lg font-semibold">รวม {fmt(total)} บาท</p>
+    <button type="button" disabled={!cart.length||!!picker||total<=0||busy} className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" onClick={()=>{try{void execute({kind:"create",request:newCreate(cart,crypto.randomUUID())});}catch{setError("ยอดหรือจำนวนรายการไม่ถูกต้อง");}}}>ตรวจสอบและสร้างบิล</button>
+   </div>
+  </>}
+  {!blocked&&recovery?.kind==="ready"&&<div role="dialog" aria-label="ชำระเงินสด" className="space-y-3 rounded border p-4">
+   <p className="text-xl font-semibold">ยอดที่ต้องชำระ {fmt(recovery.total_satang)} บาท</p>
+   <label>เงินสดที่รับ <input inputMode="decimal" value={received} disabled={busy} onChange={e=>setReceived(e.target.value)}/></label>
+   <button type="button" disabled={busy} onClick={()=>setReceived(fmt(recovery.total_satang))}>รับเงินพอดี</button>
+   <p>เงินทอน {cash!==null&&cash>=recovery.total_satang?fmt(cash-recovery.total_satang):"—"} บาท</p>
+   <button type="button" disabled={busy||cash===null||cash<recovery.total_satang} onClick={()=>{try{if(cash!==null)void execute({kind:"cash",request:newCash(recovery,cash,crypto.randomUUID())});}catch{setError("จำนวนเงินไม่ถูกต้อง");}} className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50">ยืนยันรับเงินสด</button>
+  </div>}
+  {!blocked&&(recovery?.kind==="create"||recovery?.kind==="cash")&&<div className="rounded border p-4">
+   <p role="status">{busy?"กำลังตรวจสอบธุรกรรมเดิม...":"ผลธุรกรรมยังไม่ยืนยัน ห้ามรับเงินหรือสร้างบิลซ้ำ"}</p>
+   <button type="button" disabled={busy} onClick={()=>void execute(recovery)}>ตรวจสอบด้วยคำขอเดิม</button>
+  </div>}
+  {recovery?.kind==="check_history"&&<div className="space-y-2 rounded border p-4">
+   {receipt?<><h2 className="font-semibold">ชำระเงินสำเร็จ · {receipt.order_no}</h2>
+    {receipt.items.map((i,n)=><div key={n}>{i.name} × {i.quantity} — {fmt(i.total_satang)} บาท {i.note&&<p>{i.note}</p>}</div>)}
+    <p>รับเงิน {fmt(receipt.cash_received_satang)} · ทอน {fmt(receipt.change_satang)} บาท</p>
+    <p>{receipt.print_status==="deferred"?"รอระบบจัดคิวพิมพ์ โปรดตรวจสอบกระดาษจริง":"โปรดตรวจสอบใบเสร็จเดิม ไม่ส่งพิมพ์ซ้ำอัตโนมัติ"}</p>
+    <button type="button" disabled={blocked||busy} onClick={startNew}>เริ่มบิลใหม่</button>
+   </>:<p role="alert">มีบิลเดิมที่ต้องตรวจสอบในรายการขาย: {recovery.order_id} กรุณาให้ผู้จัดการตรวจสอบก่อนดำเนินการต่อ</p>}
+  </div>}
+ </section>;
+}

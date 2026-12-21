@@ -13,10 +13,12 @@ import {invalidatePosSalesListCacheForScope} from "@/lib/services/pos-sales-list
 import {POS118_INGREDIENT_PRICE_SCOPE as target} from "@/lib/pos118/ingredient-price-scope";
 import {parseCheckoutRequest,parseCreated,parsePaid} from "@/lib/pos118/checkout-contract";
 import {ok,fail} from "@/lib/http";
+import {pos118RecoveryKey} from "@/lib/pos118/takeaway-cashier-server";
 
 function enabled() {
   // Deliberately dormant: not an authorization to install SQL or activate.
-  return process.env.POS118_ORDER_TX_ENABLED==="true" &&
+  return process.env.POS118_EXCLUSIVE_TAKEAWAY_ENABLED==="true" &&
+    process.env.POS118_ORDER_TX_ENABLED==="true" &&
     process.env.POS118_CASHIER_QUOTE_ENABLED==="true" &&
     process.env.POS118_INGREDIENT_CHOICES_ENABLED==="true";
 }
@@ -41,7 +43,9 @@ export async function POST(req:Request) {
      req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")
     return privateResponse(fail("pos118_checkout_scope","คำขอไม่ถูกต้อง",403));
   let request:ReturnType<typeof parseCheckoutRequest>;
-  try {request=parseCheckoutRequest(await readBody(req));}
+  try {request=parseCheckoutRequest(await readBody(req));
+    // No new discount authority until canonical permission/promotion integration.
+    if(request.action==="create"&&request.discount_satang!==0)throw new Error("discount_not_released");}
   catch {return privateResponse(fail("pos118_checkout_invalid","ข้อมูลบิลไม่ถูกต้อง",422));}
   try {
     const scope=await requirePosSession(),s=scope.session;
@@ -49,6 +53,7 @@ export async function POST(req:Request) {
        s.device_code!==target.device_code||!["owner","manager","staff"].includes(s.role)||
        !scope.user.is_active||!s.shift_id)
       return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
+    if(req.headers.get("x-pos118-recovery-key")!==pos118RecoveryKey(scope))return privateResponse(fail("pos118_session_changed","เซสชันเปลี่ยน กรุณาตรวจสอบบิลเดิม",403));
     requirePermission(scope,"sales:enter");requirePermission(scope,"sale:create");
     if(request.action==="cash")requirePermission(scope,"receipts:view");
     await requireTenantFeature(s.tenant_id,"core_pos_sales",s.branch_id);
