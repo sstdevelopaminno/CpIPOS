@@ -8,6 +8,8 @@ on:
       - 'docs/ops/pos118-menu-line-schema-candidate.sql'
       - 'docs/ops/pos118-cashier-quote-schema-candidate.sql'
       - 'docs/ops/pos118-order-tx-schema-candidate.sql'
+      - 'docs/ops/pos118-shift-close-schema-candidate.sql'
+      - 'docs/ops/pos118-full-cash-refund-schema-candidate.sql'
       - 'docs/sql/tests/pos118-order-tx-postgres.sql'
       - 'docs/sql/tests/pos118-canonical-finance-fixture.sql'
       - 'docs/sql/tests/pos118-cashier-quote-postgres.sql'

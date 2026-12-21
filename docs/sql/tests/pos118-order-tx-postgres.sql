@@ -682,3 +682,99 @@ begin
 end $$;
 rollback;
 select 'POS118 whole-shift gross, legacy cash/transfer, excluded pending, prior-shift refund and opening cash PASS' as result;
+
+-- Close candidate: extend disposable shift subset with the exact live financial
+-- columns inspected read-only. No schema write on CpiPOS-001.
+alter table public.shifts add column expected_cash numeric,add column actual_cash numeric,
+ add column closing_cash numeric,add column closed_by uuid,add column closed_at timestamptz,
+ add column metadata jsonb default '{}';
+\ir ../../ops/pos118-shift-close-schema-candidate.sql
+do $$ begin
+ if has_function_privilege('authenticated','public.pos118_shift_close_preview_v1(uuid)','EXECUTE')
+ or has_function_privilege('anon','app.pos118_close_snapshot_v1(uuid)','EXECUTE')
+ then raise exception 'POS118 close ACL bypass'; end if;
+end $$;
+begin;
+set local role service_role;
+do $$
+declare orig uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ actor uuid:='00000000-0000-0000-0000-000000000003'; prev_shift uuid:=gen_random_uuid(); prev_s uuid:=gen_random_uuid();
+ sh uuid:=gen_random_uuid(); s uuid:=gen_random_uuid(); previous_order uuid; oid uuid; leg uuid:=gen_random_uuid();
+ other_shift uuid:=gen_random_uuid(); other_order uuid:=gen_random_uuid(); req uuid:=gen_random_uuid(); r jsonb; snap jsonb; stale jsonb;
+ line jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":1,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
+begin
+ insert into shifts(id,tenant_id,branch_id,status,device_code,opening_cash) values
+  (prev_shift,t,b,'open','POS-118',0),(sh,t,b,'open','POS-118',100),(other_shift,t,b,'open','POS-OTHER',100);
+ insert into pos_sessions(id,tenant_id,branch_id,user_id,role,device_id,device_code,status,expires_at,revoked_at,shift_id)
+ select prev_s,tenant_id,branch_id,user_id,role,device_id,device_code,status,expires_at,revoked_at,prev_shift from pos_sessions where id=orig;
+ insert into pos_sessions(id,tenant_id,branch_id,user_id,role,device_id,device_code,status,expires_at,revoked_at,shift_id)
+ select s,tenant_id,branch_id,user_id,role,device_id,device_code,status,expires_at,revoked_at,sh from pos_sessions where id=orig;
+ previous_order:=(public.pos118_create_order_v1(prev_s,gen_random_uuid(),'takeaway',null,line,0,2500)->>'order_id')::uuid;
+ perform public.pos118_cash_pay_v1(prev_s,previous_order,gen_random_uuid(),2500,2500);
+ snap:=public.pos118_shift_close_preview_v1(prev_s);
+ begin
+  update shifts set status='closed' where id=prev_shift;
+  raise exception 'Unintegrated candidate close accepted';
+ exception when others then if sqlerrm<>'POS118_CLOSE_SNAPSHOT_REQUIRED' then raise; end if; end;
+ update shifts set status='closed',closing_cash=25,actual_cash=25,expected_cash=25,closed_by=actor,closed_at=now(),
+ metadata=jsonb_build_object('pos_session_id',prev_s,'pos118_close_snapshot_v1',snap) where id=prev_shift;
+ update app.pos118_refund_pin_limits_v1 set window_started_at=clock_timestamp()-interval '61 seconds';
+ r:=public.pos118_prepare_full_cash_refund_v1(s,previous_order,req,2500,false,'Synthetic later shift refund','529104');
+ if r->>'status'<>'reserved' then raise exception 'Prior sale reservation failed %',r; end if;
+ begin
+  perform public.pos118_shift_close_preview_v1(s);
+  raise exception 'Close preview accepted pending payout';
+ exception when others then if sqlerrm<>'POS118_REFUND_HANDOVER_UNRECONCILED' then raise; end if; end;
+ r:=public.pos118_finish_full_cash_refund_v1(s,previous_order,req,2500,false,'Synthetic later shift refund',true);
+ if r->>'status'<>'recorded' then raise exception 'Prior sale refund failed'; end if;
+ if (select metadata->'pos118_close_snapshot_v1' from shifts where id=prev_shift) is distinct from snap
+ then raise exception 'Prior shift snapshot mutated after later refund'; end if;
+
+ oid:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,line,0,2500)->>'order_id')::uuid;
+ begin
+  perform public.pos118_shift_close_preview_v1(s);
+  raise exception 'Unpaid takeaway close accepted';
+ exception when others then if sqlerrm<>'POS118_CLOSE_UNPAID_ORDERS' then raise; end if; end;
+ perform public.pos118_cash_pay_v1(s,oid,gen_random_uuid(),2500,2500);
+ stale:=public.pos118_shift_close_preview_v1(s);
+ insert into orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,subtotal,total_amount,grand_total,created_by,status)
+ values(leg,t,b,sh,'synthetic-close-legacy','takeaway','walk_home',42,42,42,actor,'completed'),
+       (other_order,t,b,other_shift,'synthetic-other-device','takeaway','walk_home',50,50,50,actor,'completed');
+ insert into payments(tenant_id,branch_id,order_id,method,amount,status,request_group_id)
+ values(t,b,leg,'cash',30,'paid','close-cash'),
+       (t,b,leg,'bank_transfer',12,'paid','close-transfer'),
+       (t,b,other_order,'cash',50,'paid','other-device');
+ begin
+  update shifts set status='closed',closing_cash=100,actual_cash=100,expected_cash=100,closed_by=actor,closed_at=now(),
+   metadata=jsonb_build_object('pos_session_id',s,'pos118_close_snapshot_v1',stale) where id=sh;
+  raise exception 'Stale preflight close accepted';
+ exception when others then if sqlerrm<>'POS118_CLOSE_RECONCILIATION_CHANGED' then raise; end if; end;
+ snap:=public.pos118_shift_close_preview_v1(s);
+ if (snap->>'order_count')::int<>2 or (snap->>'gross_sales_satang')::int<>6700
+ or (snap->>'gross_cash_satang')::int<>5500 or (snap->>'gross_transfer_satang')::int<>1200
+ or (snap->>'refund_cash_satang')::int<>2500 or (snap->>'net_cash_satang')::int<>3000
+ or (snap->>'net_sales_satang')::int<>4200 or (snap->>'expected_cash_satang')::int<>13000
+ then raise exception 'Close snapshot mismatch %',snap; end if;
+ begin
+  update shifts set status='closed',closing_cash=null,actual_cash=null,expected_cash=130,closed_by=actor,closed_at=now(),
+   metadata=jsonb_build_object('pos_session_id',s,'pos118_close_snapshot_v1',snap) where id=sh;
+  raise exception 'Close without physical cash count accepted';
+ exception when others then if sqlerrm<>'POS118_CLOSE_CASH_COUNT_REQUIRED' then raise; end if; end;
+ update shifts set status='closed',closing_cash=130,actual_cash=130,expected_cash=130,closed_by=actor,closed_at=now(),
+ metadata=jsonb_build_object('pos_session_id',s,'pos118_close_snapshot_v1',snap) where id=sh;
+ if (select metadata->'pos118_close_snapshot_v1' from shifts where id=sh) is distinct from snap
+ or (select expected_cash from shifts where id=sh)<>130 then raise exception 'Close persistence mismatch'; end if;
+ begin
+  update shifts set expected_cash=155 where id=sh;
+  raise exception 'Post-close expected overwrote snapshot';
+ exception when others then if sqlerrm<>'POS118_CLOSED_SHIFT_FINANCE_IMMUTABLE' then raise; end if; end;
+ begin
+  update payments set amount=31 where order_id=leg and method='cash';
+  raise exception 'Closed legacy payment rewrite accepted';
+ exception when others then if sqlerrm<>'POS118_CLOSED_SHIFT_FINANCE_IMMUTABLE' then raise; end if; end;
+ update shifts set status='closed',expected_cash=150 where id=other_shift;
+ update payments set amount=49 where order_id=other_order;
+ if (select amount from payments where order_id=other_order)<>49 then raise exception 'Other POS unexpectedly fenced'; end if;
+end $$;
+rollback;
+select 'POS118 authoritative close snapshot, prior refund, stale quote, pending payout, cash count, post-close lock and other device isolation PASS' as result;

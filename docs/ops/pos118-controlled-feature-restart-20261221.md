@@ -536,3 +536,28 @@ zero new staff sessions/orders/print jobs since #814 READY).
   cash movements, financial/tax report or printed close receipt. Those still
   require authoritative lock-time close integration and full-schema rehearsal.
   No production install, flags, deploy or customer transaction.
+
+## Increment 22 — exact-device atomic close candidate (owner approved protected scope)
+- Prior head 1b331004c7672b90d587f642297c75e0d2629528: four GitHub workflows PASS.
+- Read-only live schema verified shifts, orders, payments, existing shift guard and
+  cash drawer event columns (drawer events are command/status audit, not cash amounts).
+  Existing mismatch manager approval is preserved; no live writes.
+- New separate SQL candidate computes integer satang for complete physical shift,
+  reconciles every completed order to paid supported tenders, blocks unpaid or
+  unresolved payments and pending handover, attributes refunds to payout shift,
+  and prevents closure without opening and counted cash. Exact POS118 identity.
+  Share-lock financial writers and re-read under close row lock; reject stale
+  preview. Preserve committed snapshot and reject post-close finance rewrites.
+  Legacy shifts without candidate snapshot and other devices remain unchanged.
+- Approved protected close route obtains session-derived preview before update,
+  passes expected cash + snapshot, refuses auto/quick close and cleanup, requires
+  explicit cash count, verifies persisted snapshot and skips generic second
+  expected-cash update. Return gross original sales, separate refund and net
+  cash/sales; no client authority. Fingerprint only actual approved close route.
+- Synthetic fixture checks prior shift refund, stale close, open-order and pending
+  payout blockers, exact counted cash, immutable closed totals and other device
+  isolation. Independent concurrent and full live schema rehearsal still needed.
+- No migration/production/flags; default off. History, actual receipt renderer,
+  current shift UI, dine-in/table/kitchen, noncash and physical UAT are separate
+  release blockers. Rollback before activation: keep flags false and abandon PR;
+  after candidate data exists, do not remove protection or ledger; reconcile first.
