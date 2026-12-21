@@ -12,6 +12,88 @@ alter table app.pos118_order_line_permits_v1 enable row level security;
 revoke all on app.pos118_order_line_permits_v1 from public,anon,authenticated,service_role;
 grant select,insert,delete on app.pos118_order_line_permits_v1 to service_role;
 
+-- Transaction-local lifecycle permit for immutable POS118 orders. A service
+-- role legacy handler/provider callback cannot alter a candidate's financial
+-- state or payment rows unless the scoped adapter explicitly authorizes it.
+create table app.pos118_lifecycle_permits_v1(
+ tx_id bigint not null, order_id uuid not null,
+ action text not null check(action in ('cash','void')),
+ actor_id uuid not null, request_group text, amount numeric,
+ primary key(tx_id,order_id),
+ check((action='cash' and request_group is not null and amount>0)
+    or (action='void' and request_group is null and amount is null))
+);
+alter table app.pos118_lifecycle_permits_v1 enable row level security;
+revoke all on app.pos118_lifecycle_permits_v1 from public,anon,authenticated,service_role;
+grant select,insert,delete on app.pos118_lifecycle_permits_v1 to service_role;
+
+create function app.pos118_guard_financial_state_v1() returns trigger
+language plpgsql security invoker set search_path=pg_catalog,public,app as $fn$
+declare permit record;
+begin
+ if old.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+   and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid and old.metadata ? 'pos118_order_v1' then
+   -- Canonical RPCs run SECURITY DEFINER; identity is bound by the
+   -- transaction-local permit rather than current_user inside their triggers.
+   select * into permit from app.pos118_lifecycle_permits_v1 q where q.tx_id=txid_current() and q.order_id=old.id;
+   if not found then raise exception 'POS118_LIFECYCLE_PERMIT_REQUIRED'; end if;
+   if permit.action='cash' and (new.status::text is distinct from 'completed'
+      or new.paid_total is distinct from permit.amount or new.payment_completed_at is null
+      or new.payment_completed_by is distinct from permit.actor_id)
+   then raise exception 'POS118_LIFECYCLE_PERMIT_MISMATCH'; end if;
+   if permit.action='void' and (new.status::text is distinct from 'cancelled' or coalesce(new.paid_total,0)<>0
+      or new.payment_completed_at is not null or new.payment_completed_by is not null)
+   then raise exception 'POS118_LIFECYCLE_PERMIT_MISMATCH'; end if;
+ end if;
+ return new;
+end;
+$fn$;
+revoke all on function app.pos118_guard_financial_state_v1() from public,anon,authenticated,service_role;
+grant execute on function app.pos118_guard_financial_state_v1() to service_role;
+-- UPDATE OF also rejects no-op legacy payment retries before they can claim
+-- success and emit a second receipt; unrelated metadata/print updates survive.
+create trigger trg_pos118_guard_financial_state_v1
+before update of status,paid_total,payment_completed_at,payment_completed_by,cash_received,change_amount,cancelled_by,cancelled_reason
+on public.orders for each row execute function app.pos118_guard_financial_state_v1();
+
+create function app.pos118_guard_scoped_payment_v1() returns trigger
+language plpgsql security invoker set search_path=pg_catalog,public,app as $fn$
+declare protected_order boolean; permit record;
+begin
+ if tg_op<>'INSERT' then
+  if old.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+   and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid then
+   select true into protected_order from public.orders o where o.id=old.order_id and o.tenant_id=old.tenant_id
+      and o.branch_id=old.branch_id and o.metadata ? 'pos118_order_v1' for update;
+   if protected_order is true then raise exception 'POS118_PAYMENT_IMMUTABLE'; end if;
+  end if;
+ end if;
+ if tg_op<>'DELETE' then
+  if new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+   and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid then
+   select true into protected_order from public.orders o where o.id=new.order_id and o.tenant_id=new.tenant_id
+      and o.branch_id=new.branch_id and o.metadata ? 'pos118_order_v1' for update;
+   if protected_order is true then
+     if tg_op<>'INSERT' then raise exception 'POS118_PAYMENT_PERMIT_REQUIRED'; end if;
+     select * into permit from app.pos118_lifecycle_permits_v1 q
+       where q.tx_id=txid_current() and q.order_id=new.order_id and q.action='cash';
+     if not found or new.method::text is distinct from 'cash'
+       or new.request_group_id is distinct from permit.request_group or new.amount is distinct from permit.amount
+       or new.received_by is distinct from permit.actor_id then raise exception 'POS118_PAYMENT_PERMIT_REQUIRED'; end if;
+     if exists(select 1 from public.payments p where p.tenant_id=new.tenant_id and p.branch_id=new.branch_id
+       and p.order_id=new.order_id) then raise exception 'POS118_PAYMENT_ALREADY_EXISTS'; end if;
+   end if;
+  end if;
+ end if;
+ if tg_op='DELETE' then return old; end if; return new;
+end;
+$fn$;
+revoke all on function app.pos118_guard_scoped_payment_v1() from public,anon,authenticated,service_role;
+grant execute on function app.pos118_guard_scoped_payment_v1() to service_role;
+-- Alphabetically after the refunded-payment guard; both lock the same order.
+create trigger trg_pos118_guard_scoped_payment_v1 before insert or update or delete on public.payments
+for each row execute function app.pos118_guard_scoped_payment_v1();
+
 -- Preserve every byte of the current shared guard body outside the inserted branch.
 -- Abort on schema drift. No generic price exception, no disabled trigger, no user GUC.
 do $install$
@@ -86,9 +168,9 @@ begin
    and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid and old.metadata ? 'pos118_order_v1' then
    if tg_op='DELETE' then raise exception 'POS118_ATOMIC_REVISION_REQUIRED'; end if;
    if row(new.id,new.tenant_id,new.branch_id,new.shift_id,new.order_type,new.table_id,new.pos_session_id,new.request_id,
-     new.subtotal,new.discount_amount,new.gp_amount,new.tax_total,new.total_amount,new.grand_total,new.metadata->'pos118_order_v1')
+     new.subtotal,new.discount_amount,new.gp_amount,new.tax_total,new.total_amount,new.grand_total,new.device_code,new.channel,new.cashier_user_id,new.created_by,new.metadata->'pos118_order_v1')
     is distinct from row(old.id,old.tenant_id,old.branch_id,old.shift_id,old.order_type,old.table_id,old.pos_session_id,old.request_id,
-     old.subtotal,old.discount_amount,old.gp_amount,old.tax_total,old.total_amount,old.grand_total,old.metadata->'pos118_order_v1') then
+     old.subtotal,old.discount_amount,old.gp_amount,old.tax_total,old.total_amount,old.grand_total,old.device_code,old.channel,old.cashier_user_id,old.created_by,old.metadata->'pos118_order_v1') then
       raise exception 'POS118_ATOMIC_REVISION_REQUIRED'; end if;
  end if;
  if tg_op='DELETE' then return old; end if;
@@ -457,6 +539,8 @@ begin
    or (paid<>0 and (o.cash_received*100 is distinct from p_cash_received_satang::numeric
      or o.change_amount*100 is distinct from (p_cash_received_satang-expected)::numeric))
    then raise exception 'POS118_PAYMENT_RETRY_CONFLICT'; end if;
+ insert into app.pos118_lifecycle_permits_v1(tx_id,order_id,action,actor_id,request_group,amount)
+ values(txid_current(),o.id,'cash',e.user_id,'pos118-cash:'||p_request::text,p_paid_satang/100.0);
  select * into v from app.complete_pos_payment_tx(o.tenant_id,o.branch_id,o.id,e.user_id,
    jsonb_build_array(jsonb_build_object('method','cash','amount',p_paid_satang/100.0)), 'pos118-cash:'||p_request::text);
  if v.total_paid*100<>expected or v.order_status<>'completed' then raise exception 'POS118_PAYMENT_TOTAL_MISMATCH'; end if;
@@ -465,6 +549,7 @@ begin
      change_amount=(p_cash_received_satang-expected)/100.0
    where x.id=o.id and x.tenant_id=o.tenant_id and x.branch_id=o.branch_id;
  end if;
+ delete from app.pos118_lifecycle_permits_v1 q where q.tx_id=txid_current() and q.order_id=o.id;
  receipt:=app.pos118_paid_receipt_v1(o.id);
  return jsonb_build_object('order_id',o.id,'total_satang',expected,'paid_satang',round(v.total_paid*100)::bigint,
    'status',v.order_status,'duplicate_request',v.duplicate_request,'receipt',receipt);
@@ -488,7 +573,10 @@ begin
  if e.shift_id<>o.shift_id then raise exception 'POS118_VOID_SCOPE_DENIED'; end if;
  if o.status not in ('queued','cancelled') or coalesce(o.paid_total,0)<>0 or exists(select 1 from public.payments p
    where p.order_id=o.id and p.tenant_id=o.tenant_id and p.branch_id=o.branch_id) then raise exception 'POS118_REFUND_INTEGRATION_REQUIRED'; end if;
+ insert into app.pos118_lifecycle_permits_v1(tx_id,order_id,action,actor_id)
+ values(txid_current(),o.id,'void',e.user_id);
  select * into v from app.void_order_and_restore_stock_tx(o.tenant_id,o.branch_id,o.id,e.user_id,'POS118 unpaid bill cancellation',false);
+ delete from app.pos118_lifecycle_permits_v1 q where q.tx_id=txid_current() and q.order_id=o.id;
  return jsonb_build_object('order_id',o.id,'already_cancelled',v.already_cancelled,'restored_ingredient_count',v.restored_ingredient_count,'restored_quantity',v.restored_quantity);
 end;
 $fn$;

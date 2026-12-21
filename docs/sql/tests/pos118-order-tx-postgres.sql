@@ -43,7 +43,9 @@ do $$ begin
  or has_function_privilege('authenticated','app.pos118_lock_order_scope_v1(uuid,boolean)','EXECUTE')
  or has_function_privilege('authenticated','app.pos118_paid_receipt_v1(uuid)','EXECUTE')
  or has_function_privilege('anon','app.pos118_order_session_scope_v1(uuid,boolean)','EXECUTE')
- or has_table_privilege('anon','app.pos118_order_line_permits_v1','SELECT,INSERT,DELETE') then raise exception 'POS118 TX ACL bypass'; end if;
+ or has_table_privilege('anon','app.pos118_order_line_permits_v1','SELECT,INSERT,DELETE')
+ or has_table_privilege('authenticated','app.pos118_lifecycle_permits_v1','SELECT,INSERT,DELETE')
+ or has_table_privilege('anon','app.pos118_lifecycle_permits_v1','SELECT,INSERT,DELETE') then raise exception 'POS118 TX ACL bypass'; end if;
 end $$;
 insert into dining_tables values('00000000-0000-0000-0000-000000000040','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',true,'available');
 update public.products set price=50 where id='00000000-0000-0000-0000-000000000022';
@@ -129,6 +131,20 @@ begin
  update products set is_active=true where id=p;
  a:=public.pos118_create_order_v1(s,rid2,'takeaway',null,request,300,18500);
  paid_id:=(a->>'order_id')::uuid;
+ -- Every legacy payment/void path is denied even with service-role access,
+ -- and its transaction cannot leave any partial stock or payment changes.
+ begin
+   perform app.complete_pos_payment_tx(t,b,paid_id,actor,'[{"method":"cash","amount":185}]'::jsonb,'legacy-payment');
+   raise exception 'Legacy payment accepted';
+ exception when others then if sqlerrm<>'POS118_PAYMENT_PERMIT_REQUIRED' then raise; end if; end;
+ begin
+   perform app.void_order_and_restore_stock_tx(t,b,paid_id,actor,'Legacy void',false);
+   raise exception 'Legacy void accepted';
+ exception when others then if sqlerrm<>'POS118_LIFECYCLE_PERMIT_REQUIRED' then raise; end if; end;
+ if (select status from orders where id=paid_id)<>'queued' or exists(select 1 from payments where order_id=paid_id)
+   or exists(select 1 from stock_movements where ref_id=paid_id and movement_type='sale_void_restore')
+ then raise exception 'Legacy mutation left intermediate data'; end if;
+
  update products set is_active=false where id=p;
  update branch_devices set is_locked=true where id='03af6b52-18e3-4a55-a480-8d10ba51d354';
  begin
@@ -160,6 +176,11 @@ begin
  out_json:=public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500,20000);
  if not (out_json->>'duplicate_request')::boolean or (select count(*) from payments where order_id=paid_id)<>1 then raise exception 'Duplicate payment'; end if;
  begin
+   perform app.complete_pos_payment_tx(t,b,paid_id,actor,'[{"method":"cash","amount":185}]'::jsonb,'legacy-replay');
+   raise exception 'Legacy paid order replay accepted';
+ exception when others then if sqlerrm<>'POS118_LIFECYCLE_PERMIT_REQUIRED' then raise; end if; end;
+
+ begin
    perform public.pos118_unpaid_void_v1(s,paid_id); raise exception 'Paid cancellation accepted';
  exception when others then if sqlerrm<>'POS118_REFUND_INTEGRATION_REQUIRED' then raise; end if; end;
  begin
@@ -171,12 +192,19 @@ begin
    perform public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500,21000);
    raise exception 'Changed cash retry accepted';
  exception when others then if sqlerrm<>'POS118_PAYMENT_RETRY_CONFLICT' then raise; end if; end;
- -- A mismatch cannot become a valid printable receipt (rollback synthetic corruption).
+ -- A direct financial overwrite must fail before corrupting the receipt.
  begin
    update orders set change_amount=16 where id=paid_id;
    perform app.pos118_paid_receipt_v1(paid_id);
    raise exception 'Mismatched receipt accepted';
- exception when others then if sqlerrm<>'POS118_RECEIPT_RECONCILIATION_FAILED' then raise; end if; end;
+ exception when others then if sqlerrm<>'POS118_LIFECYCLE_PERMIT_REQUIRED' then raise; end if; end;
+ begin
+   delete from payments where order_id=paid_id; raise exception 'Payment deletion accepted';
+ exception when others then if sqlerrm<>'POS118_PAYMENT_IMMUTABLE' then raise; end if; end;
+ begin
+   update payments set amount=186 where order_id=paid_id; raise exception 'Payment overwrite accepted';
+ exception when others then if sqlerrm<>'POS118_PAYMENT_IMMUTABLE' then raise; end if; end;
+ if exists(select 1 from app.pos118_lifecycle_permits_v1) then raise exception 'Leaked transaction lifecycle permit'; end if;
  -- Stock failure must roll back both order and ordered-price permits.
  update ingredients set quantity_on_hand=0 where id='00000000-0000-0000-0000-000000000012';
  select quantity_on_hand into n from ingredients where id='00000000-0000-0000-0000-000000000007';

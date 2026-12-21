@@ -411,3 +411,25 @@ zero new staff sessions/orders/print jobs since #814 READY).
   dine-in/table/kitchen, tender integration, net shift close/report/receipt,
   complete schema rehearsal and physical UAT. No feature activation from this
   fence alone.
+
+## Increment 15 — scoped database lifecycle write fence
+- The exact source checkpoint d7ebf768cd8c14e963e637c382c2fb8a30fd6c19 adds
+  the master-flag API fences; its actual PG17 and Recycling workflows passed.
+- The candidate database now guards existing POS118 stamped orders even if a
+  legacy service, another terminal or provider callback uses the general
+  transaction RPC. Transaction-local, private lifecycle permits are issued only
+  inside the exact scoped cash/void adapters; cash insertion matches amount,
+  request group, method and actor. Protected payment rows cannot be updated or
+  deleted. A financial state update (including a no-op legacy replay) requires
+  the permit. The canonical SECURITY DEFINER RPC invocation is intentionally
+  validated by the permit, not its effective database user. Preserve scoped
+  order identity/device/cashier/channel, immutable line snapshot, original
+  receipt and existing refund marker path; no new restriction for ordinary
+  orders. Permit deletion occurs before response; rollback clears incomplete
+  work. Refund/payment guard lock order remains authoritative.
+- Disposable PG17 coverage added for direct legacy payment, void/rollback,
+  replay, payment update/delete, overwritten cash/change, permit ACL and
+  absence of residual permits. Full exact-head CI and independent review
+  required; no live schema install, external provider calls, migration, flags
+  or production action. Full live schema trigger compatibility, shift close,
+  manager UI and physical UAT still block release.
