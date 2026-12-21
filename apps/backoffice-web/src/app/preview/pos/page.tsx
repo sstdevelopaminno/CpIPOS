@@ -47,12 +47,9 @@ export default async function PosPreviewPage() {
   // until the direct legacy API fence, full table/refund/shift integration and
   // cross-package/native/physical UAT pass. Other sessions are unchanged.
   if (pos118ExclusiveTakeawayCandidateEnabled() && isPos118TakeawayTarget(posMenuScope)) {
-    try {
-      const cashier=await loadPos118TakeawayCashier(posMenuScope);
-      return <main className="h-full min-h-0 w-full"><Pos118TakeawayCheckout key={cashier.recoveryKey} {...cashier}/></main>;
-    } catch {
-      return <main role="alert">ไม่สามารถยืนยันสิทธิ์หรือโหลดแคชเชียร์ POS-118 ได้ กรุณาติดต่อผู้จัดการ</main>;
-    }
+    const cashier=await loadPos118TakeawayCashier(posMenuScope).catch(()=>null);
+    if(!cashier) return <main role="alert">ไม่สามารถยืนยันสิทธิ์หรือโหลดแคชเชียร์ POS-118 ได้ กรุณาติดต่อผู้จัดการ</main>;
+    return <main className="h-full min-h-0 w-full"><Pos118TakeawayCheckout key={cashier.recoveryKey} {...cashier}/></main>;
   }
 
   // Recycling is the selected IT CUSTOM selling workspace, rendered at the
