@@ -51,3 +51,11 @@ test("exclusive original page gate, no automatic resend, scope and dormant flags
  for(const s of ["save(pending);","sessionStorage.setItem","inFlight.current","cashConfirmation","ตรวจสอบด้วยคำขอเดิม"])assert.ok(client.includes(s),s);
  assert.ok(api.includes("POS118_EXCLUSIVE_TAKEAWAY_ENABLED"));assert.ok(api.includes("discount_not_released"));
 });
+test("definitively rejected create can be requoted; unknown retry conflict stays locked",()=>{
+ const read=p=>readFileSync(new URL("../../apps/backoffice-web/src/"+p,import.meta.url),"utf8");
+ const api=read("app/api/pos/pos118-checkout/route.ts"),client=read("components/pos-preview/pos118-takeaway-checkout.tsx");
+ const match=api.match(/const requote=\[([^\]]+)\]/);
+ assert.ok(match);assert.ok(match[1].includes("POS118_PRICE_CHANGED"));assert.ok(!match[1].includes("POS118_ORDER_RETRY_CONFLICT"));
+ assert.ok(client.includes('r.status===409&&body?.error?.code==="pos118_create_requote"'));
+ assert.ok(client.includes("setStaleIds(stale.map"));assert.ok(client.includes("staleIds.length>0"));
+});

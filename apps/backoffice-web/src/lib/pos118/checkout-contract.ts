@@ -166,3 +166,26 @@ export function parseTakeawayProducts(value:unknown):Product[]{
  if(new Set(products.map(p=>p.id)).size!==products.length)throw Error("duplicate_product");
  return products;
 }
+/** Manager-only full cash refund transport, never store raw PIN in recovery. */
+export type RefundTerms={order_id:string;request_id:string;refund_satang:number;return_stock:boolean;reason:string;cash_returned:true};
+export function parseRefundRequest(value:unknown):RefundTerms & {manager_pin:string}{
+ const x=row(value);exact(x,["order_id","request_id","refund_satang","return_stock","reason","manager_pin","cash_returned"]);
+ if(typeof x.return_stock!=="boolean"||x.cash_returned!==true||typeof x.reason!=="string"||
+    x.reason.trim().length<1||x.reason.trim().length>500||typeof x.manager_pin!=="string"||
+    x.manager_pin.trim().length<4||x.manager_pin.trim().length>32)throw Error("invalid_refund");
+ return {order_id:id(x.order_id),request_id:id(x.request_id),refund_satang:int(x.refund_satang,1),
+    return_stock:x.return_stock,reason:x.reason.trim(),cash_returned:true,manager_pin:x.manager_pin.trim()};
+}
+export function parseRefundConfirmation(value:unknown,terms:RefundTerms){
+ const x=row(value);
+ if(x.status==="pin_rejected")return {status:"pin_rejected" as const};
+ if(x.status==="pin_limited")return {status:"pin_limited" as const,retry_after_seconds:int(x.retry_after_seconds,1,60)};
+ if(x.status!=="recorded")throw Error("refund_unconfirmed");
+ const r=row(x.refund);
+ if(id(r.order_id)!==terms.order_id||int(r.refund_satang,1)!==terms.refund_satang||
+   r.return_stock!==terms.return_stock||typeof r.duplicate_request!=="boolean"||
+   (terms.return_stock===false&&(r.restored_ingredient_count!==0||r.restored_quantity!==0)))throw Error("refund_mismatch");
+ return {status:"recorded" as const,refund:{refund_id:id(r.refund_id),order_id:terms.order_id,
+   refund_satang:terms.refund_satang,return_stock:terms.return_stock,duplicate_request:r.duplicate_request,
+   restored_ingredient_count:int(r.restored_ingredient_count,0,1000000),restored_quantity:int(r.restored_quantity)}};
+}

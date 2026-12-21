@@ -85,6 +85,11 @@ export async function POST(req:Request) {
     if(result.error) {
       // Never auto-repeat an uncertain mutation. The caller must reuse exactly
       // the same request ID/payload after checking the order/payment state.
+      // Only SQL errors after the immutable existing-request lookup prove
+      // this create did not commit. Retry conflicts/unknown errors do not.
+      const requote=["POS118_ORDER_TOTAL_CHANGED","POS118_PRICE_CHANGED","POS118_MENU_POLICY_STALE","POS118_INSUFFICIENT_STOCK","POS118_MENU_POLICY_NOT_CONFIGURED","POS118_ZERO_TOTAL_UNSUPPORTED"];
+      if(request.action==="create"&&requote.includes(result.error.message))
+        return privateResponse(fail("pos118_create_requote","ราคา สูตร หรือสต๊อกเปลี่ยน กรุณาเลือกใหม่",409));
       const known=["POS118_ORDER_TOTAL_CHANGED","POS118_PRICE_CHANGED","POS118_MENU_POLICY_STALE","POS118_INSUFFICIENT_STOCK","POS118_PAYMENT_TOTAL_MISMATCH","POS118_PAYMENT_RETRY_CONFLICT","POS118_ORDER_RETRY_CONFLICT","POS118_ZERO_TOTAL_UNSUPPORTED"];
       if(known.includes(result.error.message))return privateResponse(fail("pos118_checkout_conflict","ยอด ราคา หรือสต๊อกเปลี่ยน กรุณาตรวจสอบบิล",409));
       if(result.error.code==="42501")return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));

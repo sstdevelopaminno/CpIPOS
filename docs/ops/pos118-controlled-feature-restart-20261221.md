@@ -356,3 +356,28 @@ zero new staff sessions/orders/print jobs since #814 READY).
   Added disposable dblink two-connection rehearsal (refund uncommitted,
   second payment INSERT waits, refund commits, INSERT rejected and one
   original payment/one refund remain). No live extension or install.
+
+## Increment 13 — exact manager PIN refund endpoint + definitive re-quote recovery
+- Prior 0ecd68d062933617a7b3372f81f9b518df3b0564: PostgreSQL17 and Recycling
+  synthetic PASS (including overlapping refund/payment insert race); CI
+  typecheck caught a JSX delimiter, and Code Review found P2 stale-create
+  recovery. Corrected JSX. Dedicated API returns a definitive re-quote signal
+  only for known transaction-roll-back errors after the prior-order lookup;
+  no such signal for retry conflicts or uncertain responses. Client restores
+  cart from exact pending request even on reload, requires fresh choices on
+  every stale line, refreshes catalog; unknown writes stay locked.
+- Candidate manager-only refund endpoint is gated by the four POS118 flags
+  plus separate POS118_FULL_CASH_REFUND_ENABLED (all remain off). Requires
+  verified exact session/branch/device, own owner/manager role, explicit
+  stock choice, reason, full amount, manual cash-returned confirmation,
+  same session recovery binding, and actual bcrypt PIN from the manager's
+  protected profile, no shared PIN action or dev fallback. DB issues and
+  consumes scoped approval atomically with refund, retains original payment.
+  Failed PIN attempts persist in independent private per-manager window
+  counter, max five verifications/60s; exact recorded retries return the
+  same refund without a second cash outflow. No payment gateway automated.
+- Tests use only synthetic PIN/hash and disposable pgcrypto extension. No
+  actual customer PIN logged/read by agent; no production extension/migration.
+  Manager refund UI, manual cash handover/recovery operational workflow,
+  all accounting/shift close reports and physical printer certification
+  remain to be integrated before release. No protected manifests changed.

@@ -197,6 +197,78 @@ end;
 $fn$;
 revoke all on function public.pos118_record_full_cash_refund_v1(uuid,uuid,uuid,uuid,bigint,boolean,text) from public,anon,authenticated,service_role;
 grant execute on function public.pos118_record_full_cash_refund_v1(uuid,uuid,uuid,uuid,bigint,boolean,text) to service_role;
+-- Manager's own PIN, verified inside the database, using the existing bcrypt
+-- compatibility convention. The fixed-window counter survives failed PIN
+-- responses; it is not rolled back by raising on a bad PIN. No raw PIN stored.
+create table app.pos118_refund_pin_limits_v1(
+ tenant_id uuid not null check(tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid),
+ branch_id uuid not null check(branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid),
+ user_id uuid not null, window_started_at timestamptz not null,
+ attempts integer not null check(attempts between 1 and 6),
+ primary key(tenant_id,branch_id,user_id)
+);
+alter table app.pos118_refund_pin_limits_v1 enable row level security;
+revoke all on app.pos118_refund_pin_limits_v1 from public,anon,authenticated,service_role;
+grant select,insert,update on app.pos118_refund_pin_limits_v1 to service_role;
+
+-- One atomic, exact-terms approval and recording after manager confirms cash
+-- actually handed back. No payment gateway/cash drawer actuation. The caller
+-- must persist the request ID before handing cash back; uncertain result may
+-- only be retried with exactly the same terms and active manager session.
+create function public.pos118_confirm_full_cash_refund_v1(p_session uuid,p_order uuid,p_request uuid,
+ p_refund_satang bigint,p_return_stock boolean,p_reason text,p_manager_pin text,p_cash_returned boolean)
+returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app,extensions
+set lock_timeout='5s' as $fn$
+declare e record; o record; prior record; v_now timestamptz:=clock_timestamp(); v_attempts integer; v_started timestamptz;
+ v_hash text; normalized text; approval_id uuid:=gen_random_uuid(); reason_text text:=btrim(p_reason); result jsonb;
+begin
+ if current_user<>'service_role' or p_session is null or p_order is null or p_request is null or
+    p_refund_satang is null or p_refund_satang not between 1 and 999999999999
+    or p_return_stock is null or reason_text is null or length(reason_text) not between 1 and 500 or p_cash_returned is distinct from true
+ then raise exception 'POS118_REFUND_INVALID'; end if;
+ select * into e from app.pos118_lock_order_scope_v1(p_session,true);
+ if not found then raise exception 'POS118_REFUND_SCOPE_DENIED' using errcode='42501'; end if;
+ select x.* into o from public.orders x where x.id=p_order and x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
+   and x.device_code='POS-118' and x.metadata ? 'pos118_order_v1' for update;
+ if not found then raise exception 'POS118_REFUND_SCOPE_DENIED' using errcode='42501'; end if;
+ select * into prior from app.pos118_full_cash_refunds_v1 r where r.order_id=o.id and r.tenant_id=e.tenant_id and r.branch_id=e.branch_id;
+ if found then
+   -- Reuse the original approval, never accept changed terms or dispense cash
+   -- again; this exact already-committed request only returns its receipt.
+   result:=public.pos118_record_full_cash_refund_v1(p_session,p_order,p_request,prior.approval_id,p_refund_satang,p_return_stock,reason_text);
+   return jsonb_build_object('status','recorded','refund',result);
+ end if;
+ if o.status<>'completed' or o.paid_total*100 is distinct from p_refund_satang::numeric
+   or o.grand_total*100 is distinct from p_refund_satang::numeric
+ then raise exception 'POS118_FULL_CASH_REFUND_REQUIRED'; end if;
+ -- Verify financial evidence before PIN attempt; record RPC reconciles again.
+ perform app.pos118_paid_receipt_v1(o.id);
+ insert into app.pos118_refund_pin_limits_v1 as l(tenant_id,branch_id,user_id,window_started_at,attempts)
+ values(e.tenant_id,e.branch_id,e.user_id,v_now,1)
+ on conflict(tenant_id,branch_id,user_id) do update set
+   attempts=case when l.window_started_at+interval '60 seconds'<=v_now then 1 else least(l.attempts+1,6) end,
+   window_started_at=case when l.window_started_at+interval '60 seconds'<=v_now then v_now else l.window_started_at end
+ returning attempts,window_started_at into v_attempts,v_started;
+ if v_attempts>5 then return jsonb_build_object('status','pin_limited','retry_after_seconds',
+   greatest(1,ceil(extract(epoch from v_started+interval '60 seconds'-clock_timestamp()))::int)); end if;
+ select u.pin_hash into v_hash from public.users_profiles u where u.id=e.user_id and u.is_active is true and u.archived_at is null;
+ if p_manager_pin is null or length(btrim(p_manager_pin)) not between 4 and 32
+   or v_hash is null or v_hash !~ '^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$'
+ then return jsonb_build_object('status','pin_rejected'); end if;
+ normalized:=case when left(v_hash,4) in ('$2b$','$2y$') then '$2a$'||substring(v_hash from 5) else v_hash end;
+ -- No dev fallback, staff approval, IT admin PIN, or reuse of cancel_bill.
+ if extensions.crypt(btrim(p_manager_pin),normalized) is distinct from normalized
+ then return jsonb_build_object('status','pin_rejected'); end if;
+ insert into app.pos118_full_cash_refund_approvals_v1(id,tenant_id,branch_id,order_id,session_id,approved_by,
+   refund_satang,return_stock,reason,expires_at)
+ values(approval_id,e.tenant_id,e.branch_id,o.id,p_session,e.user_id,p_refund_satang,p_return_stock,reason_text,statement_timestamp()+interval '5 minutes');
+ result:=public.pos118_record_full_cash_refund_v1(p_session,p_order,p_request,approval_id,p_refund_satang,p_return_stock,reason_text);
+ return jsonb_build_object('status','recorded','refund',result);
+end;
+$fn$;
+revoke all on function public.pos118_confirm_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,text,boolean) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_confirm_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,text,boolean) to service_role;
+
 -- Scoped audit summary for the current manager's open shift only. This is
 -- candidate-order cash inflow minus recorded full-cash refund outflow, NOT
 -- the complete cash drawer, tax, legacy order or branch accounting report.
