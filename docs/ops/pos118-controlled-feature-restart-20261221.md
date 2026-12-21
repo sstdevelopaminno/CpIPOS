@@ -163,3 +163,25 @@ zero new staff sessions/orders/print jobs since #814 READY).
 - Local selected tests cover unset vs none, modes, duplicate/foreign-shaped
   request fields, CAS confirmation, stale/fixed classification, scoped mount
   and API boundary; full remote CI/Auth and independent review remain required.
+
+## Increment 7 — cashier quote and isolated settlement rehearsal (candidate)
+- Default-off POS118_CASHIER_QUOTE_ENABLED also requires POS118_INGREDIENT_CHOICES_ENABLED.
+  Server-only verified session, exact POS-118 scope and sale permissions, feature check;
+  SQL independently rechecks active CUSTOM, device, session, current role, shift and recipe.
+- New catalog honors explicit manager none/optional/required, order type and normal/special
+  price. Unconfigured stays distinct. Only designated applicable recipe IDs are choices.
+  No missing price default; first portion free, later portions use stored satang rates.
+- Unmounted cashier picker requests a fresh server quote after explicit confirmation.
+  Strict selection and response checks, price/policy conflicts require reread, cancellation
+  and bounded request. Quote contains exact line amount and proposed stock quantities;
+  client-supplied money is a stale-price check only. No shared POS cashier mount or cart write.
+- PG17 fixture verifies role/scope, none/optional/required, order type, stale amount,
+  and isolated temporary-table settlement: one exact payment/receipt total, selected and
+  fixed inventory deductions, retry and rollback on insufficient stock or amount mismatch.
+  Temporary fixture is intentionally NOT the real production checkout, tax, discount,
+  stock ledger, payment or receipt path; there is no production data mutation.
+- Remaining hard gate: authoritative canonical order transaction integration, immutable
+  stock/price snapshot and revision/void/refund/retry consistency, multi-line totals and
+  actual discount/tax/tenders/receipt, exact-head tests/independent review, approved
+  install, physical UAT. Never enable this picker or quote flag on the active store until
+  those are complete. No shared canonical function, runtime mount, printer, APK or live DB change.
