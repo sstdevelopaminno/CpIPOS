@@ -104,3 +104,9 @@ zero new staff sessions/orders/print jobs since #814 READY).
   PRIMARY until authoritative sale, payment and receipt integration, protected
   actual schema rehearsal, exact-head review/CI and owner Change Control pass.
   No change to core modes, other stores or native/physical print behavior.
+
+- Independent Review P2 on 3d177781c3: regular and takeaway-only recipes can
+  reference the same ingredient. Deduplicate the scoped catalog before LIMIT;
+  the PG17 fixture now uses the real recipe variant uniqueness shape and verifies
+  both variants produce one option. Actual order-type eligibility and quantity
+  must still be validated at authoritative sale commit, not by this preview.

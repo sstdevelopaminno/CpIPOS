@@ -119,7 +119,7 @@ select 'POS118 ingredient pricing SQL isolation PASS' as result;
 -- Increment 4: separately reviewed read-only cashier choices depend on the price candidate.
 update public.tenant_data_lifecycle set data_home='primary';
 create table public.products(id uuid primary key, tenant_id uuid, branch_id uuid, is_active boolean);
-create table public.recipes(id uuid primary key, tenant_id uuid, branch_id uuid, product_id uuid, ingredient_id uuid);
+create table public.recipes(id uuid primary key, tenant_id uuid, branch_id uuid, product_id uuid, ingredient_id uuid, applies_when_takeaway_only boolean not null default false, unique(product_id,ingredient_id,applies_when_takeaway_only));
 grant select on public.products,public.recipes to service_role;
 insert into public.products values
  ('00000000-0000-0000-0000-000000000021','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',true),
@@ -129,10 +129,14 @@ insert into public.ingredients values
  ('00000000-0000-0000-0000-000000000012','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','synthetic free',12.3,23.4),
  ('00000000-0000-0000-0000-000000000013','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','synthetic unset',12.3,23.4);
 -- Include intentionally malformed cross-scope recipe rows.
-insert into public.recipes select gen_random_uuid(),'81c69db0-930a-4312-9319-80fcf61b4449',
+insert into public.recipes(id,tenant_id,branch_id,product_id,ingredient_id) select gen_random_uuid(),'81c69db0-930a-4312-9319-80fcf61b4449',
  '98845064-c288-42ad-bf7c-80185e40c90b','00000000-0000-0000-0000-000000000021',id from public.ingredients;
+-- Actual unique-key recipe variants: same ingredient, regular and takeaway-only.
 insert into public.recipes values (gen_random_uuid(),'81c69db0-930a-4312-9319-80fcf61b4449',
- '00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000021','00000000-0000-0000-0000-000000000007');
+ '98845064-c288-42ad-bf7c-80185e40c90b','00000000-0000-0000-0000-000000000021','00000000-0000-0000-0000-000000000007',true);
+-- Wrong-branch recipe with a separate foreign ingredient must not become visible.
+insert into public.recipes values (gen_random_uuid(),'81c69db0-930a-4312-9319-80fcf61b4449',
+ '00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000021','00000000-0000-0000-0000-000000000008',true);
 set role service_role;
 select * from public.pos118_ingredient_price_manage_v1('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000012',0);
 reset role;

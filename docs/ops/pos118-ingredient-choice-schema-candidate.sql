@@ -34,7 +34,8 @@ as $fn$
       and exists (select 1 from public.user_branch_roles m
         where m.user_id=s.user_id and m.tenant_id=s.tenant_id and m.branch_id=s.branch_id and m.role::text=s.role)
   )
-  select i.id,i.name,q.price_satang
+  -- A recipe variant can repeat the same ingredient. Deduplicate before the bound.
+  select distinct i.id,i.name,q.price_satang
     from eligible e
     join public.recipes r on r.product_id=e.product_id and r.tenant_id=e.tenant_id and r.branch_id=e.branch_id
     join public.ingredients i on i.id=r.ingredient_id and i.tenant_id=e.tenant_id and i.branch_id=e.branch_id
