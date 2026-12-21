@@ -38,6 +38,7 @@ create trigger trg_sync_orders_financial_pair before insert or update of subtota
 do $$ begin
  if has_function_privilege('authenticated','public.pos118_create_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
  or has_function_privilege('authenticated','public.pos118_replace_unpaid_takeaway_v1(uuid,uuid,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_function_privilege('authenticated','public.pos118_cancel_unpaid_takeaway_v1(uuid,uuid,bigint)','EXECUTE')
  or has_function_privilege('anon','app.pos118_unconfigured_line_plan_v1(uuid,uuid,text,text,integer,jsonb,bigint)','EXECUTE')
  or has_table_privilege('authenticated','app.pos118_takeaway_replacements_v1','SELECT,INSERT')
  or has_function_privilege('authenticated','app.pos118_lock_order_scope_v1(uuid,boolean)','EXECUTE')
@@ -597,3 +598,34 @@ begin
 end $$;
 reset role;
 select 'POS118 actual manager bcrypt PIN reservation, shift guard, cross-session PIN recovery, exact refund confirmation, retry and throttle PASS' as result;
+
+set role service_role;
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004'; oid uuid; replacement_id uuid; result jsonb; before_count numeric;
+ line jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":1,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
+begin
+ oid:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,line,0,2500)->>'order_id')::uuid;
+ begin
+  perform public.pos118_cancel_unpaid_takeaway_v1(s,oid,2499);
+  raise exception 'Incorrect cancellation total accepted';
+ exception when others then if sqlerrm<>'POS118_VOID_CONFLICT' then raise; end if; end;
+ result:=public.pos118_cancel_unpaid_takeaway_v1(s,oid,2500);
+ if result->>'status'<>'cancelled' or (result->>'already_cancelled')::boolean then raise exception 'Standalone void failed'; end if;
+ select count(*) into before_count from stock_movements where ref_id=oid and movement_type='sale_void_restore';
+ result:=public.pos118_cancel_unpaid_takeaway_v1(s,oid,2500);
+ if not (result->>'already_cancelled')::boolean or (select count(*) from stock_movements where ref_id=oid and movement_type='sale_void_restore')<>before_count
+ then raise exception 'Standalone void retry duplicated stock restore'; end if;
+ oid:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,line,0,2500)->>'order_id')::uuid;
+ replacement_id:=(public.pos118_replace_unpaid_takeaway_v1(s,oid,gen_random_uuid(),line,0,2500)->>'order_id')::uuid;
+ begin
+  perform public.pos118_cancel_unpaid_takeaway_v1(s,oid,2500);
+  raise exception 'Stale replaced original cancellation accepted';
+ exception when others then if sqlerrm<>'POS118_VOID_CONFLICT' then raise; end if; end;
+ perform public.pos118_cash_pay_v1(s,replacement_id,gen_random_uuid(),2500,2500);
+ begin
+  perform public.pos118_cancel_unpaid_takeaway_v1(s,replacement_id,2500);
+  raise exception 'Paid cancellation accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_INTEGRATION_REQUIRED' then raise; end if; end;
+end $$;
+reset role;
+select 'POS118 standalone unpaid cancellation, replay, stale replacement and paid scope PASS' as result;

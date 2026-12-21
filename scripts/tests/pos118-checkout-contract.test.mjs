@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
-import {parseCheckoutRequest,parseCreated,parsePaid} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
+import {parseCheckoutRequest,parseCreated,parsePaid,parseVoided,parseRecovery} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
 const id=n=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
 const line=(rev,price,qty,product)=>({product_id:id(product),price_kind:"regular",quantity:qty,policy_revision:rev,selection:{choices:rev?[{ingredient_id:id(8),quantity:1}]:[],expected_unit_satang:price}});
 const order={action:"create",request_id:id(1),order_type:"takeaway",lines:[line(5,9400,2,2),line(0,2500,4,3)],discount_satang:300,expected_total_satang:28500};
@@ -37,5 +37,20 @@ test("replacement transport is scoped to the original order and exact amount",()
  for(const r of [{...result,original_order_id:id(99)},{...result,order_id:id(5)},{...result,total_satang:28499},{...result,status:"completed"}])assert.throws(()=>parseCreated(r,request));
  assert.equal(parseCreated({...result,status:"completed",duplicate_request:true},request).status,"completed");
  const route=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/pos118-checkout/route.ts",import.meta.url),"utf8");
- for(const v of ['if(request.action==="replace")','["owner","manager"].includes(s.role)','requirePermission(scope,"sales:list:view")','pos118_replace_unpaid_takeaway_v1','pos118_replace_requote','request.action!=="cash"&&request.discount_satang!==0'])assert.ok(route.includes(v),v);
+ for(const v of ['if(request.action==="replace"||request.action==="void")','["owner","manager"].includes(s.role)','requirePermission(scope,"sales:list:view")','pos118_replace_unpaid_takeaway_v1','pos118_replace_requote','(request.action==="create"||request.action==="replace")&&request.discount_satang!==0'])assert.ok(route.includes(v),v);
+});
+
+test("standalone unpaid void is exact, recoverable and never a paid refund",()=>{
+ const request={action:"void",order_id:id(5),expected_total_satang:28500};
+ assert.deepEqual(parseCheckoutRequest(request),request);
+ const result={status:"cancelled",order_id:id(5),total_satang:28500,already_cancelled:false,restored_ingredient_count:1,restored_quantity:4};
+ assert.deepEqual(parseVoided(result,request),result);
+ assert.throws(()=>parseVoided({...result,status:"completed"},request));
+ assert.throws(()=>parseVoided({...result,total_satang:28499},request));
+ assert.throws(()=>parseCheckoutRequest({...request,paid_satang:28500}));
+ for(const kind of ["void","voided"])assert.deepEqual(parseRecovery({kind,request}),{kind,request});
+ const route=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/pos118-checkout/route.ts",import.meta.url),"utf8");
+ assert.ok(route.includes("pos118_cancel_unpaid_takeaway_v1"));
+ const ui=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
+ for(const v of ['ยืนยันยกเลิกและคืนสต๊อก','save({kind:"voided",request:pending.request})','!voidConfirmed','ไม่คืนสต๊อกซ้ำ'])assert.ok(ui.includes(v),v);
 });

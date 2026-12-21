@@ -506,3 +506,17 @@ zero new staff sessions/orders/print jobs since #814 READY).
   reconciliation; there is no automatic cancel/release. Complete close totals,
   dine-in/table/kitchen, non-cash, unpaid standalone void and physical UAT are
   not released. Re-run PG17 and full CI/reviews before activation.
+
+## Increment 20 — standalone unpaid takeaway cancellation
+- Manager/owner only, original same POS118 session and open shift, exact
+  committed order/total, explicit confirmation before mutation. Reject
+  replaced originals and paid orders; use canonical void/restore transaction
+  and lifecycle permit. Server returns authoritative cancelled status.
+- Persist immutable cancellation request before submission; replay exact
+  cancelled order after reload, only start a new bill after server-confirmed
+  cancellation; no automatic replay or additional restoration.
+- Source suite 49/49; added PG17 cases for wrong total, initial void, exact
+  retry, replaced original, and paid rejection. Previous 351f8cb PG17 and
+  Recycling workflows passed. New full CI and independent review required.
+- No migration/flags/production activation. Complete net close integration,
+  dine-in/kitchen and transfer, and physical printing still block release.

@@ -650,4 +650,28 @@ end;
 $fn$;
 revoke all on function public.pos118_replace_unpaid_takeaway_v1(uuid,uuid,uuid,jsonb,bigint,bigint) from public,anon,authenticated,service_role;
 grant execute on function public.pos118_replace_unpaid_takeaway_v1(uuid,uuid,uuid,jsonb,bigint,bigint) to service_role;
+-- Manager-only standalone cancellation: exact same-session takeaway bill,
+-- no replacement or paid order, canonical stock restoration and safe replay.
+create function public.pos118_cancel_unpaid_takeaway_v1(p_session uuid,p_order uuid,p_expected_total_satang bigint)
+returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app
+set lock_timeout='5s' as $fn$
+declare e record; o record; v jsonb;
+begin
+ if current_user<>'service_role' or p_expected_total_satang is null or p_expected_total_satang<=0
+ then raise exception 'POS118_VOID_SCOPE_DENIED'; end if;
+ select * into e from app.pos118_lock_order_scope_v1(p_session,true);
+ if not found then raise exception 'POS118_VOID_SCOPE_DENIED' using errcode='42501'; end if;
+ select x.* into o from public.orders x where x.id=p_order and x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
+   and x.device_code='POS-118' and x.shift_id=e.shift_id and x.pos_session_id=p_session
+   and x.order_type='takeaway' and x.table_id is null and x.metadata ? 'pos118_order_v1' for update;
+ if not found then raise exception 'POS118_VOID_SCOPE_DENIED' using errcode='42501'; end if;
+ if o.grand_total*100 is distinct from p_expected_total_satang::numeric
+   or exists(select 1 from app.pos118_takeaway_replacements_v1 r where r.original_order_id=o.id)
+ then raise exception 'POS118_VOID_CONFLICT'; end if;
+ v:=public.pos118_unpaid_void_v1(p_session,o.id);
+ return v||jsonb_build_object('status','cancelled','total_satang',p_expected_total_satang);
+end;
+$fn$;
+revoke all on function public.pos118_cancel_unpaid_takeaway_v1(uuid,uuid,bigint) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_cancel_unpaid_takeaway_v1(uuid,uuid,bigint) to service_role;
 commit;

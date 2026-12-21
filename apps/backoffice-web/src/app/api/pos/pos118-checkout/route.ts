@@ -11,7 +11,7 @@ import {appendPosDeadLetter,POS_GUARDS} from "@/lib/pos-resilience";
 import {invalidatePosScopeRuntimeCaches} from "@/lib/pos-cache-invalidation";
 import {invalidatePosSalesListCacheForScope} from "@/lib/services/pos-sales-list-service";
 import {POS118_INGREDIENT_PRICE_SCOPE as target} from "@/lib/pos118/ingredient-price-scope";
-import {parseCheckoutRequest,parseCreated,parsePaid} from "@/lib/pos118/checkout-contract";
+import {parseCheckoutRequest,parseCreated,parsePaid,parseVoided} from "@/lib/pos118/checkout-contract";
 import {ok,fail} from "@/lib/http";
 import {pos118RecoveryKey} from "@/lib/pos118/takeaway-cashier-server";
 
@@ -45,7 +45,7 @@ export async function POST(req:Request) {
   let request:ReturnType<typeof parseCheckoutRequest>;
   try {request=parseCheckoutRequest(await readBody(req));
     // No new discount authority until canonical permission/promotion integration.
-    if(request.action!=="cash"&&request.discount_satang!==0)throw new Error("discount_not_released");}
+    if((request.action==="create"||request.action==="replace")&&request.discount_satang!==0)throw new Error("discount_not_released");}
   catch {return privateResponse(fail("pos118_checkout_invalid","ข้อมูลบิลไม่ถูกต้อง",422));}
   try {
     const scope=await requirePosSession(),s=scope.session;
@@ -56,7 +56,7 @@ export async function POST(req:Request) {
     if(req.headers.get("x-pos118-recovery-key")!==pos118RecoveryKey(scope))return privateResponse(fail("pos118_session_changed","เซสชันเปลี่ยน กรุณาตรวจสอบบิลเดิม",403));
     requirePermission(scope,"sales:enter");requirePermission(scope,"sale:create");
     if(request.action==="cash")requirePermission(scope,"receipts:view");
-    if(request.action==="replace"){
+    if(request.action==="replace"||request.action==="void"){
       if(!["owner","manager"].includes(s.role))return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
       requirePermission(scope,"sales:list:view");
     }
@@ -85,6 +85,8 @@ export async function POST(req:Request) {
     }):request.action==="replace"?await db.rpc("pos118_replace_unpaid_takeaway_v1",{
       p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_lines:request.lines,
       p_discount_satang:request.discount_satang,p_expected_total_satang:request.expected_total_satang
+    }):request.action==="void"?await db.rpc("pos118_cancel_unpaid_takeaway_v1",{
+      p_session:s.id,p_order:request.order_id,p_expected_total_satang:request.expected_total_satang
     }):await db.rpc("pos118_cash_pay_v1",{
       p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_paid_satang:request.paid_satang,
       p_cash_received_satang:request.cash_received_satang
@@ -106,6 +108,7 @@ export async function POST(req:Request) {
     }
     invalidatePosScopeRuntimeCaches({tenantId:s.tenant_id,branchId:s.branch_id});
     invalidatePosSalesListCacheForScope({tenantId:s.tenant_id,branchId:s.branch_id});
+    if(request.action==="void")return privateResponse(ok(parseVoided(result.data,request)));
     if(request.action!=="cash"){
       const parsed=parseCreated(result.data,request);
       return privateResponse(ok(request.action==="replace"?{...parsed,original_order_id:request.order_id}:parsed));

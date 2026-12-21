@@ -4,7 +4,7 @@ import {useEffect,useRef,useState} from "react";
 import {useRouter} from "next/navigation";
 import {Pos118ManagerRefund} from "./pos118-manager-refund";
 import {Pos118CashierMenuPicker} from "./pos118-cashier-menu-picker";
-import {cashConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,parseRecovery,quoteLine,readCashInput,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
+import {cashConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,parseRecovery,parseVoided,quoteLine,readCashInput,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
 
 const fmt=(satang:number)=>(satang/100).toFixed(2);
 type Picker={product:Product;kind:"regular"|"special";quantity:number;replaceId?:string};
@@ -16,6 +16,8 @@ type Receipt=ReturnType<typeof cashConfirmation>;
 export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund}:{products:Product[];recoveryKey:string;canRevise:boolean;canRefund:boolean}){
  const router=useRouter();
  const [editing,setEditing]=useState(false);
+ const [cancelPrompt,setCancelPrompt]=useState(false);
+ const [voidConfirmed,setVoidConfirmed]=useState(false);
  const [cart,setCart]=useState<CartLine[]>([]);
  const [staleIds,setStaleIds]=useState<string[]>([]);
  const [picker,setPicker]=useState<Picker|null>(null);
@@ -68,6 +70,9 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
    if(pending.kind==="create"||pending.kind==="replace"){
     const next=onCreated(body.data,pending.request);save(next);setEditing(false);setCart([]);setStaleIds([]);
     if(next.kind==="ready")setReceived(fmt(next.total_satang));
+   }else if(pending.kind==="void"){
+    parseVoided(body.data,pending.request);save({kind:"voided",request:pending.request});
+    setVoidConfirmed(true);setCancelPrompt(false);setCart([]);setReceived("");
    }else{
     const confirmed=cashConfirmation(body.data,pending.request);
     save({kind:"confirmed",request:pending.request});
@@ -80,6 +85,11 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
  function startNew(){
   if(recovery?.kind!=="confirmed"||!receipt||busy||inFlight.current||blocked)return;
   try{sessionStorage.removeItem(storageKey);setRecovery(null);setReceipt(null);setError("");}
+  catch{setBlocked(true);setError("ล้างสถานะไม่ได้ กรุณาตรวจสอบประวัติก่อน");}
+ }
+ function startAfterVoid(){
+  if(recovery?.kind!=="voided"||!voidConfirmed||busy||inFlight.current||blocked)return;
+  try{sessionStorage.removeItem(storageKey);setRecovery(null);setVoidConfirmed(false);setError("");}
   catch{setBlocked(true);setError("ล้างสถานะไม่ได้ กรุณาตรวจสอบประวัติก่อน");}
  }
  function add(line:CartLine){
@@ -128,15 +138,25 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
   </>}
   {!blocked&&!editing&&recovery?.kind==="ready"&&<div role="dialog" aria-label="ชำระเงินสด" className="space-y-3 rounded border p-4">
    <p className="text-xl font-semibold">ยอดที่ต้องชำระ {fmt(recovery.total_satang)} บาท</p>
-   {canRevise&&recovery.source&&<button type="button" disabled={busy} onClick={()=>{if(recovery.source){loadEditCart(recovery.source.lines);setEditing(true);}}}>แก้ไขบิลก่อนรับเงิน</button>}
+   {canRevise&&recovery.source&&<button type="button" disabled={busy||cancelPrompt} onClick={()=>{if(recovery.source){loadEditCart(recovery.source.lines);setEditing(true);}}}>แก้ไขบิลก่อนรับเงิน</button>}
+   {canRevise&&!cancelPrompt&&<button type="button" disabled={busy} onClick={()=>setCancelPrompt(true)}>ยกเลิกบิลก่อนรับเงิน</button>}
+   {canRevise&&cancelPrompt&&<div role="alert" className="rounded border p-2">
+    <p>ยืนยันยกเลิกบิลที่ยังไม่ชำระและคืนสต๊อกตามบิลเดิมหรือไม่</p>
+    <button type="button" disabled={busy} onClick={()=>void execute({kind:"void",request:{action:"void",order_id:recovery.order_id,expected_total_satang:recovery.total_satang}})}>ยืนยันยกเลิกและคืนสต๊อก</button>
+    <button type="button" disabled={busy} onClick={()=>setCancelPrompt(false)}>ไม่ยกเลิก</button>
+   </div>}
    <label>เงินสดที่รับ <input inputMode="decimal" value={received} disabled={busy} onChange={e=>setReceived(e.target.value)}/></label>
    <button type="button" disabled={busy} onClick={()=>setReceived(fmt(recovery.total_satang))}>รับเงินพอดี</button>
    <p>เงินทอน {cash!==null&&cash>=recovery.total_satang?fmt(cash-recovery.total_satang):"—"} บาท</p>
-   <button type="button" disabled={busy||cash===null||cash<recovery.total_satang} onClick={()=>{try{if(cash!==null)void execute({kind:"cash",request:newCash(recovery,cash,crypto.randomUUID())});}catch{setError("จำนวนเงินไม่ถูกต้อง");}}} className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50">ยืนยันรับเงินสด</button>
+   <button type="button" disabled={busy||cancelPrompt||cash===null||cash<recovery.total_satang} onClick={()=>{try{if(cash!==null)void execute({kind:"cash",request:newCash(recovery,cash,crypto.randomUUID())});}catch{setError("จำนวนเงินไม่ถูกต้อง");}}} className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50">ยืนยันรับเงินสด</button>
   </div>}
-  {!blocked&&(recovery?.kind==="create"||recovery?.kind==="cash"||recovery?.kind==="replace")&&<div className="rounded border p-4">
+  {!blocked&&(recovery?.kind==="create"||recovery?.kind==="cash"||recovery?.kind==="replace"||recovery?.kind==="void")&&<div className="rounded border p-4">
    <p role="status">{busy?"กำลังตรวจสอบธุรกรรมเดิม...":"ผลธุรกรรมยังไม่ยืนยัน ห้ามรับเงินหรือสร้างบิลซ้ำ"}</p>
    <button type="button" disabled={busy} onClick={()=>void execute(recovery)}>ตรวจสอบด้วยคำขอเดิม</button>
+  </div>}
+  {recovery?.kind==="voided"&&<div className="rounded border p-4">
+   {voidConfirmed?<><p>ยกเลิกบิลและคืนสต๊อกสำเร็จ</p><button type="button" disabled={blocked||busy} onClick={startAfterVoid}>เริ่มบิลใหม่</button></>:
+    <button type="button" disabled={blocked||busy} onClick={()=>void execute({kind:"void",request:recovery.request})}>ตรวจสอบบิลที่ยกเลิกเดิม (ไม่คืนสต๊อกซ้ำ)</button>}
   </div>}
   {recovery?.kind==="confirmed"&&<div className="space-y-2 rounded border p-4">
    {receipt?<><h2 className="font-semibold">ชำระเงินสำเร็จ · {receipt.order_no}</h2>
