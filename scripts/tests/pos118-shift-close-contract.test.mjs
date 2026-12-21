@@ -27,3 +27,23 @@ test("close route passes authentic preview before update, uses committed snapsho
   assert.ok(route.includes(needle),needle);
  assert.ok(route.indexOf('rpc("pos118_shift_close_preview_v1"')<route.indexOf('const { data: closedShift'));
 });
+
+test("thermal receipts show gross, refund and net separately only for scoped snapshot input",async()=>{
+ const {renderRwShiftSlip}=await import("../../apps/backoffice-web/src/lib/printing/rw-thermal-layout.ts");
+ const input={paper:80,kind:"close",branchName:"Synthetic",shiftId:id,openedAt:null,closedAt:null,openingCash:100,expectedCash:130,actualCash:130,orderCount:2,salesTotal:67,cashTotal:30,transferTotal:12,cashCounted:true};
+ const ordinary=renderRwShiftSlip(input);
+ assert.ok(!ordinary.includes("คืนเงินสด")&&!ordinary.includes("เงินสดสุทธิ"));
+ const candidate=renderRwShiftSlip({...input,grossCashTotal:55,refundCashTotal:25,netSalesTotal:42});
+ for(const needle of ["เงินสดรับก่อนคืน","55.00","คืนเงินสด","25.00","ยอดขายหักคืนเงิน","42.00","เงินสดสุทธิ","30.00","130.00"])assert.ok(candidate.includes(needle),needle);
+});
+test("history preview and print derive from authoritative scoped snapshot, not client amounts",()=>{
+ const history=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/shifts/history/route.ts",import.meta.url),"utf8");
+ const print=readFileSync(new URL("../../apps/backoffice-web/src/lib/printing/routed-print-service.ts",import.meta.url),"utf8");
+ assert.ok(history.includes("pos118ExclusiveTakeawayCandidateEnabled()&&isPos118TakeawayTarget(scope)"));
+ assert.ok(history.includes('rpc("pos118_shift_close_preview_v1",{p_session:scope.session.id})'));
+ assert.ok(history.includes("readPos118ClosedSnapshot(shift)"));
+ assert.ok(history.includes("snapshot?pos118CloseMetrics(snapshot)"));
+ assert.ok(print.includes("readPos118ClosedSnapshot(shift)"));
+ assert.ok(print.includes("rwSummary={...pos118CloseMetrics(pos118Snapshot),cutoffAt:shift.closed_at}"));
+ assert.ok(print.includes("refundCashTotal:pos118Snapshot.refund_cash_satang/100"));
+});

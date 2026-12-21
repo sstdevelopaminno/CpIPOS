@@ -135,7 +135,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/history/route.ts",
-      "blob": "ff81dbfb5af113e36302b9825a0726307b12a2ca"
+      "blob": "863e43ab1c034567d7a8a91e39780bd5ad72e0ec"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/join/route.ts",
@@ -199,7 +199,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
-      "blob": "662db7c4f7a96aa7ad0e5343f70cd3c93fe06604"
+      "blob": "d2ba65a070cd6e600be851de2d5243c4ac1efe14"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/recycling-batch-print.tsx",
@@ -479,7 +479,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
-      "blob": "707a1a20649e8119f438fabd085e064e17db5aee"
+      "blob": "513e77e1010fda7cc8f8668daf5cf620fac2afa3"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/rw-checkout-print-progress.ts",
@@ -495,7 +495,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/rw-thermal-layout.ts",
-      "blob": "cf4faa5600b3dccf3a4c0ba80efa05439048dcd5"
+      "blob": "9eb70140dcb97e154fbefc8a66d3102d6c8a4fb5"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/sales-summary-report-html.ts",

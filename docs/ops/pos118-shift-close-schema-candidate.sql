@@ -58,9 +58,9 @@ begin
  if handover>0 then raise exception 'POS118_REFUND_HANDOVER_UNRECONCILED'; end if;
  if opened+cash-refunded<0 then raise exception 'POS118_CLOSE_NEGATIVE_EXPECTED'; end if;
  return jsonb_build_object('version',1,'shift_id',sh.id,'order_count',total_count,
-  'cancelled_order_count',cancelled,'gross_sales_satang',gross,'gross_cash_satang',cash,
-  'gross_transfer_satang',transfer,'refund_cash_satang',refunded,'net_sales_satang',gross-refunded,
-  'net_cash_satang',cash-refunded,'opening_cash_satang',opened,'expected_cash_satang',opened+cash-refunded);
+  'cancelled_order_count',cancelled,'gross_sales_satang',(gross)::bigint,'gross_cash_satang',(cash)::bigint,
+  'gross_transfer_satang',(transfer)::bigint,'refund_cash_satang',(refunded)::bigint,'net_sales_satang',(gross-refunded)::bigint,
+  'net_cash_satang',(cash-refunded)::bigint,'opening_cash_satang',(opened)::bigint,'expected_cash_satang',(opened+cash-refunded)::bigint);
 end;
 $fn$;
 revoke all on function app.pos118_close_snapshot_v1(uuid) from public,anon,authenticated,service_role;
@@ -101,7 +101,7 @@ revoke all on function app.pos118_lock_financial_shift_v1(uuid,uuid,uuid) from p
 grant execute on function app.pos118_lock_financial_shift_v1(uuid,uuid,uuid) to service_role;
 
 create function app.pos118_lock_order_financial_shift_v1() returns trigger
-language plpgsql security invoker set search_path=pg_catalog,public,app as $fn$
+language plpgsql security definer set search_path=pg_catalog,public,app as $fn$
 begin
  if tg_op='UPDATE' then
   if (new.id,new.tenant_id,new.branch_id,new.shift_id,new.status,new.grand_total,new.total_amount,new.device_code)
@@ -120,15 +120,15 @@ create trigger trg_pos118_lock_order_financial_shift_v1 before insert or update 
 for each row execute function app.pos118_lock_order_financial_shift_v1();
 
 create function app.pos118_lock_payment_financial_shift_v1() returns trigger
-language plpgsql security invoker set search_path=pg_catalog,public,app as $fn$
+language plpgsql security definer set search_path=pg_catalog,public,app as $fn$
 declare o record;
 begin
  if tg_op<>'INSERT' and old.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' then
-  select x.tenant_id,x.branch_id,x.shift_id into o from public.orders x where x.id=old.order_id and x.tenant_id=old.tenant_id and x.branch_id=old.branch_id for update;
+  select x.tenant_id,x.branch_id,x.shift_id into o from public.orders x join public.shifts sh on sh.id=x.shift_id and sh.tenant_id=x.tenant_id and sh.branch_id=x.branch_id and sh.device_code='POS-118' where x.id=old.order_id and x.tenant_id=old.tenant_id and x.branch_id=old.branch_id for update of x;
   if found then perform app.pos118_lock_financial_shift_v1(o.tenant_id,o.branch_id,o.shift_id); end if;
  end if;
  if tg_op<>'DELETE' and new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' then
-  select x.tenant_id,x.branch_id,x.shift_id into o from public.orders x where x.id=new.order_id and x.tenant_id=new.tenant_id and x.branch_id=new.branch_id for update;
+  select x.tenant_id,x.branch_id,x.shift_id into o from public.orders x join public.shifts sh on sh.id=x.shift_id and sh.tenant_id=x.tenant_id and sh.branch_id=x.branch_id and sh.device_code='POS-118' where x.id=new.order_id and x.tenant_id=new.tenant_id and x.branch_id=new.branch_id for update of x;
   if found then perform app.pos118_lock_financial_shift_v1(o.tenant_id,o.branch_id,o.shift_id); end if;
  end if;
  if tg_op='DELETE' then return old; end if; return new;

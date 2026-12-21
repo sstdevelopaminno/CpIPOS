@@ -561,3 +561,19 @@ zero new staff sessions/orders/print jobs since #814 READY).
   current shift UI, dine-in/table/kitchen, noncash and physical UAT are separate
   release blockers. Rollback before activation: keep flags false and abandon PR;
   after candidate data exists, do not remove protection or ledger; reconcile first.
+
+### Increment 23 — canonical reconciliation on close/history and routed slips
+- Prior PG17 run 50851832805 failed only when a decimal representation of an
+  integer satang amount was parsed as SQL integer in the new close fixture.
+  Snapshot values now serialize as bigint after exact reconciliation.
+- Private financial-lock triggers are definer-owned (no direct execute grant);
+  payment locking joins only exact target device shift, not other devices.
+  Rehearse ACL, RLS and concurrent writes before any production migration.
+- History and live close preview use exact session and committed snapshot;
+  missing/unverified current preview prevents submitting the close from history.
+  Receipt, report and export show refund outflow separately from gross sales
+  and net cash. Routed reprint ignores browser HTML for the snapshot report.
+- Existing noncandidate report renderer and ordinary shift behavior stay intact;
+  only approved pinned files changed. No production migration, flag, or APK.
+- Remaining: verify full CI and review, live schema rehearsal, other shared close
+  paths, table/kitchen and noncash flow, Android physical payment/receipt UAT.

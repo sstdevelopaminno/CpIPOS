@@ -1,6 +1,8 @@
 import { PosGuardError, requirePermission, requirePosSession } from "@/lib/pos-session-guard";
 import { fail, ok } from "@/lib/http";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { isPos118TakeawayTarget,pos118ExclusiveTakeawayCandidateEnabled } from "@/lib/pos118/takeaway-cashier-server";
+import { parsePos118CloseSnapshot,readPos118ClosedSnapshot,pos118CloseMetrics,type Pos118CloseSnapshot } from "@/lib/pos118/shift-close-contract";
 import { calculateShiftSalesSummary } from "@/lib/pos-shift-sales-summary";
 import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
 import { startOfOpticalLocalDateUtc, resolveOpticalDailyShift, sumVerifiedOpticalDeposits, type OpticalLedgerPayment, type OpticalWorkOrderTotal } from "@/lib/pos-optical-daily-shift";
@@ -10,6 +12,7 @@ type ShiftRow = {
   id: string;
   tenant_id: string;
   branch_id: string;
+  device_code: string | null;
   opened_by: string;
   closed_by: string | null;
   opened_at: string;
@@ -173,7 +176,7 @@ export async function GET(request: Request) {
     const { data: shiftRows, error: shiftError } = await collectPagedShiftRows(async (from, to) => {
       let shiftsQuery = supabase
         .from("shifts")
-        .select("id,tenant_id,branch_id,opened_by,closed_by,opened_at,closed_at,opening_cash,expected_cash,actual_cash,status,metadata")
+        .select("id,tenant_id,branch_id,device_code,opened_by,closed_by,opened_at,closed_at,opening_cash,expected_cash,actual_cash,status,metadata")
         .eq("tenant_id", scope.session.tenant_id)
         .gte("opened_at", startedAfter)
         .order("opened_at", { ascending: false })
@@ -200,6 +203,19 @@ export async function GET(request: Request) {
       actual_cash: row.actual_cash === null ? null : toNumber(row.actual_cash)
     }));
 
+    // Preview is always the authenticated terminal's current shift, regardless
+    // of history date/branch filter. A failed preview is not a zero balance.
+    const pos118CloseRequired=pos118ExclusiveTakeawayCandidateEnabled()&&isPos118TakeawayTarget(scope);
+    let pos118Current:Pos118CloseSnapshot|null=null;
+    if(pos118CloseRequired && scope.session.shift_id){
+      const r=await supabase.rpc("pos118_shift_close_preview_v1",{p_session:scope.session.id});
+      if(!r.error){try{pos118Current=parsePos118CloseSnapshot(r.data,scope.session.shift_id);}catch{/* unavailable */}}
+    }
+    const pos118CurrentPreview=pos118Current?{
+      shift_id:pos118Current.shift_id,opening_cash:pos118Current.opening_cash_satang/100,
+      expected_cash:pos118Current.expected_cash_satang/100,metrics:pos118CloseMetrics(pos118Current)
+    }:null;
+    const pos118CurrentState=pos118CloseRequired?{pos118_close_required:true,pos118_current_preview:pos118CurrentPreview}:{};
     if (shifts.length === 0) {
       return ok({
         filters: {
@@ -221,14 +237,24 @@ export async function GET(request: Request) {
           deposit_transfer: opticalPolicy.financeEnabled ? 0 : null
         },
         optical_policy: opticalPolicy,
+        ...pos118CurrentState,
         shifts: []
       });
     }
 
+    const pos118Closed=new Map<string,Pos118CloseSnapshot>();
+    for(const shift of shifts){
+      const snapshot=readPos118ClosedSnapshot(shift);
+      if(snapshot){
+        if(shift.expected_cash!==snapshot.expected_cash_satang/100)throw Error("pos118_close_snapshot_mismatch");
+        pos118Closed.set(shift.id,snapshot);
+      }
+    }
+    const pos118SnapshotFor=(id:string)=>pos118Closed.get(id)??(pos118Current?.shift_id===id?pos118Current:null);
     const shiftIds = shifts.map((shift) => shift.id);
     const shiftMap = new Map<string, ShiftRow>(shifts.map((shift) => [shift.id, shift]));
     const shiftEndAtMap = new Map<string, Date | undefined>(
-      shifts.map((shift) => [shift.id, resolveShiftSummaryEndAt(shift,opticalPolicy) ?? undefined])
+      shifts.map((shift) => [shift.id, pos118SnapshotFor(shift.id) ? new Date(shift.closed_at??Date.now()) : resolveShiftSummaryEndAt(shift,opticalPolicy) ?? undefined])
     );
     const branchIds = Array.from(new Set(shifts.map((shift) => shift.branch_id).filter((id) => Boolean(id))));
     const userIds = Array.from(new Set(shifts.flatMap((shift) => [shift.opened_by, shift.closed_by]).filter((id): id is string => Boolean(id))));
@@ -365,7 +391,8 @@ export async function GET(request: Request) {
     );
 
     const payloadShifts = shifts.map((shift) => {
-      const totals = totalsByShift.get(shift.id) ?? {
+      const snapshot=pos118SnapshotFor(shift.id);
+      const totals = snapshot?pos118CloseMetrics(snapshot):totalsByShift.get(shift.id) ?? {
         order_count: 0,
         cancelled_order_count: 0,
         sales_total: 0,
@@ -389,10 +416,17 @@ export async function GET(request: Request) {
           .filter((order) => {
             const createdAt = new Date(order.created_at).getTime();
             const cutoff = shiftEndAtMap.get(shift.id)?.getTime() ?? Date.now();
-            return Number.isFinite(createdAt) && createdAt >= new Date(shift.opened_at).getTime() && createdAt <= cutoff;
+            return snapshot!==null || (Number.isFinite(createdAt) && createdAt >= new Date(shift.opened_at).getTime() && createdAt <= cutoff);
           })
           .map((order) => {
-            const metrics = calculateShiftSalesSummary({
+            const paid=(paymentsByOrderId.get(order.id)??[]).filter(p=>p.status==="paid");
+            // Exact attached-shift totals; refund is shown separately, not by
+            // rewriting the original bill or payment. Include transfer alias.
+            const metrics = snapshot?{
+              sales_total:order.status==="completed"?toNumber(order.grand_total??order.total_amount):0,
+              cash_total:order.status==="completed"?paid.filter(p=>p.method==="cash").reduce((a,p)=>a+toNumber(p.amount),0):0,
+              transfer_total:order.status==="completed"?paid.filter(p=>["transfer","bank_transfer"].includes(p.method)).reduce((a,p)=>a+toNumber(p.amount),0):0
+            }:calculateShiftSalesSummary({
               orders: [order],
               payments: paymentsByOrderId.get(order.id) ?? [],
               openedAt: shift.opened_at,
@@ -440,6 +474,11 @@ export async function GET(request: Request) {
       }
     );
 
+    const hasPos118=payloadShifts.some(s=>pos118SnapshotFor(s.id)!==null);
+    const refundSummary=hasPos118?{
+      refund_cash_total:payloadShifts.reduce((sum,s)=>sum+(pos118SnapshotFor(s.id)?.refund_cash_satang??0),0)/100,
+      net_sales_total:summary.sales_total-payloadShifts.reduce((sum,s)=>sum+(pos118SnapshotFor(s.id)?.refund_cash_satang??0),0)/100
+    }:{};
     return ok({
       filters: {
         days,
@@ -448,7 +487,8 @@ export async function GET(request: Request) {
         selected_branch_id: useAllBranches ? "all" : branchFilter,
         branch_options: branchOptions
       },
-      summary,
+      summary:{...summary,...refundSummary},
+      ...pos118CurrentState,
       optical_policy: opticalPolicy,
       shifts: payloadShifts
     });
