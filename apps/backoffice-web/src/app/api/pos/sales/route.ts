@@ -1,3 +1,4 @@
+import { assertPos118LegacySalesWriteAllowed, pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { validateSuphalakCounterLine, SUPHALAK_WHOLESALE_NOTE } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { requireSuphalakWholesaleScope, suphalakWholesaleRollout } from "@/lib/server/suphalak-wholesale-access";
@@ -1144,6 +1145,7 @@ export async function POST(req: Request) {
   const startedAt = Date.now();
   try {
     const { auth, devicePolicy, scope } = await requireSalesSessionContext("sales:enter");
+    assertPos118LegacySalesWriteAllowed(scope.session);
     const rwFence=await checkRwLegacyWriteFence(scope.session.tenant_id,scope.session.branch_id);
     if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
     if (devicePolicy.block_sales) {
@@ -1409,6 +1411,8 @@ export async function POST(req: Request) {
     response.headers.set("x-pos-sales-post-ms", String(Date.now() - startedAt));
     return response;
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const response = failFromSalesError(error, "pos_sales_create_failed", 400);
     response.headers.set("x-pos-sales-post-ms", String(Date.now() - startedAt));
     return response;

@@ -381,3 +381,33 @@ zero new staff sessions/orders/print jobs since #814 READY).
   Manager refund UI, manual cash handover/recovery operational workflow,
   all accounting/shift close reports and physical printer certification
   remain to be integrated before release. No protected manifests changed.
+
+## Increment 14 — security review legacy mutation fence (default off)
+- Previous verified head b7f8578e90911166f0eedc28039fd25938e9f77a:
+  four workflows green, Code Review no findings, independent Security Review
+  finding 5003632124: direct authenticated legacy order and payment APIs bypass
+  the exclusive UI. Owner-approved exact HUA 002/POS-118 scope only.
+- The exclusive master flag now blocks the verified exact device on legacy
+  order/sales creation, payment, INET QR, slip verification, notice, cancellation,
+  manual ingredient adjustment, kitchen dispatch, dine-in clearing, bulk shift
+  bill clearing, table open/move/cancel/payment lock and QR issue/review. No
+  browser-provided device identity, no extra network requests, no unscoped
+  fallback. Master-on with incomplete subordinate flags fails closed. Unrelated
+  sessions and read-only paths preserve existing behavior. POS118 canonical
+  endpoints are not blocked. Explicit 409 directs operator to canonical flow.
+- Exact changed protected paths and new print-adjacent fence dependencies are
+  recorded in the shared/print-critical manifests, original provenance retained;
+  no print renderer/transport/geometry change. Rollback before activation:
+  leave all flags off; after any experimental activation, stop sales and
+  reconcile unsettled immutable orders before reverting (never blindly replay).
+- Local targeted 42 tests PASS (pure scope/mutation-route contracts + existing
+  POS118 tests); existing auth VM suite expanded for both flag states and
+  mismatched identities, requires installed TypeScript in full CI. Exact full
+  CI, independent code/security review and Core/CUSTOM/native/physical UAT are
+  pending on new SHA. No live data, migrations, flags, merge or deploy.
+- Remaining release blockers: protect candidate order lifecycle against
+  cross-terminal/other service paths (including provider callbacks and shift
+  close); completed manager refund UI and cash handover, real unpaid revision,
+  dine-in/table/kitchen, tender integration, net shift close/report/receipt,
+  complete schema rehearsal and physical UAT. No feature activation from this
+  fence alone.

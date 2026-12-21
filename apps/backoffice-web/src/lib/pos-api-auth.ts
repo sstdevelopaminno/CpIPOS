@@ -1,3 +1,4 @@
+import { assertPos118LegacySalesWriteAllowed } from "@/lib/pos118/legacy-sales-fence";
 import { cookies } from "next/headers";
 import type { AuthContext } from "@/lib/auth-context";
 import { getAuthContext } from "@/lib/auth-context";
@@ -6,6 +7,7 @@ import { resolveSessionCookieConfig } from "@/lib/server/pos-session";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 
 type PosApiAuthInput = {
+  legacySalesWrite?: boolean;
   requireBranchScope?: boolean;
   requiredPermission?: PosPermission;
   requiredPermissions?: PosPermission[];
@@ -100,11 +102,12 @@ async function requirePosSessionSingleFlight(): Promise<PosSessionScope> {
 }
 
 export async function getPosApiAuthContext(input: PosApiAuthInput = {}): Promise<AuthContext> {
-  const { requireBranchScope = true, requiredPermission, requiredPermissions } = input;
+  const { requireBranchScope = true, requiredPermission, requiredPermissions, legacySalesWrite = false } = input;
   const permissions = [...(requiredPermission ? [requiredPermission] : []), ...(requiredPermissions ?? [])];
 
   try {
     const scope = await requirePosSessionSingleFlight();
+    if (legacySalesWrite) assertPos118LegacySalesWriteAllowed(scope.session);
     if (String(scope.session.role ?? "").trim().toLowerCase() === "kitchen") {
       throw new PosGuardError("forbidden_kitchen_role", "Kitchen role cannot access this POS endpoint.", 403);
     }
@@ -120,7 +123,7 @@ export async function getPosApiAuthContext(input: PosApiAuthInput = {}): Promise
     if (error instanceof PosGuardError && error.code === "forbidden_kitchen_role") {
       throw error;
     }
-    if (permissions.length > 0) {
+    if (legacySalesWrite || permissions.length > 0) {
       throw error;
     }
     return getAuthContext({ requireBranchScope });
@@ -133,6 +136,7 @@ export async function getPosApiAuthContext(input: PosApiAuthInput = {}): Promise
  */
 export async function getPosTableCashierOpenAuthContext(): Promise<{ auth: AuthContext; staffShiftId: string | null }> {
   const scope = await requirePosSessionSingleFlight();
+  assertPos118LegacySalesWriteAllowed(scope.session);
   if (!isHuaPos118TableCashier(scope)) {
     if (scope.session.role === "kitchen") {
       throw new PosGuardError("forbidden_kitchen_role", "Kitchen role cannot access this POS endpoint.", 403);

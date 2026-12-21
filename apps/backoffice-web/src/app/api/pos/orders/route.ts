@@ -1,3 +1,4 @@
+import { assertPos118LegacySalesWriteAllowed, pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import crypto from "node:crypto";
@@ -135,6 +136,7 @@ export async function POST(request: Request) {
 
   try {
     const scope = await requirePosSession();
+    assertPos118LegacySalesWriteAllowed(scope.session);
     requirePermission(scope, "sale:create");
     const rwFence=await checkRwLegacyWriteFence(scope.session.tenant_id,scope.session.branch_id);
     if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
@@ -333,6 +335,8 @@ export async function POST(request: Request) {
 
     return ok({ order: orderRow, items: pricing.pricedItems, shift: { id: shift.id, status: shift.status } }, 201);
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     if (error instanceof FeatureGateError) {
       await writeOrderFailedAudit("feature_not_enabled", { message: error.message });
       return fail(error.code, error.message, error.status);

@@ -1,3 +1,4 @@
+import { assertPos118LegacySalesWriteAllowed, pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
 import {
@@ -62,6 +63,7 @@ export async function POST(request: Request) {
   const startedAt = Date.now();
   try {
     const scope = await requirePosSession();
+    assertPos118LegacySalesWriteAllowed(scope.session);
     requirePermission(scope, "receipts:view");
     const devicePolicy = await loadPosRuntimeDevicePolicyForSession(scope.session);
     if (devicePolicy.block_sales) {
@@ -280,6 +282,8 @@ export async function POST(request: Request) {
       return response;
     }
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const response = fail("inet_qr_failed", error instanceof Error ? error.message : "Unknown error", 400);
     response.headers.set("x-pos-inet-qr-ms", String(Date.now() - startedAt));
     return response;

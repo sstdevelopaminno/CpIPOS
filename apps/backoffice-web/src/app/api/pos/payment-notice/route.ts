@@ -1,3 +1,4 @@
+import { assertPos118LegacySalesWriteAllowed, pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import type { AuthContext } from "@/lib/auth-context";
 import { filterBillingDocumentItems } from "@/lib/billing-document-policy";
 import { fail, ok } from "@/lib/http";
@@ -42,6 +43,7 @@ function validQrDataUri(value: string) {
 export async function POST(req: Request) {
   try {
     const scope = await requirePosSession();
+    assertPos118LegacySalesWriteAllowed(scope.session);
     const body = (await req.json()) as PaymentNoticePayload;
     const qrDataUri = clean(body.qr_data_uri);
     if (qrDataUri && !validQrDataUri(qrDataUri)) return fail("payment_notice_qr_invalid", "The payment notice QR image is invalid.", 422);
@@ -82,6 +84,8 @@ export async function POST(req: Request) {
     if (jobs.length === 0) return fail("payment_notice_printer_not_configured", "No routed receipt printer is configured for payment notice.", 422);
     return ok({ queued: true, print_jobs_queued: jobs.length, job_ids: jobs.map((job) => job.id) });
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     return fail("payment_notice_print_failed", error instanceof Error ? error.message : "Payment notice print failed.", 500);
   }
 }

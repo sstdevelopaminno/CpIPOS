@@ -6,6 +6,14 @@
   "status": "candidate-source-lock-not-physical-certification",
   "files": [
     {
+      "path": "apps/backoffice-web/src/lib/pos118/ingredient-price-scope.ts",
+      "blob": "a03720539ab3a096e6c19136d44626416c8aa82a"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos118/legacy-sales-fence.ts",
+      "blob": "ae0a2d837cacdd3f3727cb42631b7a6f6b6a7bab"
+    },
+    {
       "path": "apps/backoffice-web/src/app/api/pos/billing/receipts/[receiptId]/route.ts",
       "blob": "c6a789c5dff0f557d3dc10ce8be0e8c8c05c3940"
     },
@@ -19,19 +27,19 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/kitchen-dispatch/route.ts",
-      "blob": "986b4596c0bb11ac43aa0c6770f1f2c968a2de8a"
+      "blob": "aa1e9a8e11645c1daac5c7a4368e20771a065ab9"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/orders/[orderId]/pay/route.ts",
-      "blob": "02c56e51dd41ba9f03f141e81023a87893dbb119"
+      "blob": "ccc728535d95e6e981c01d78ec629acd9380cb2b"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payment-notice/route.ts",
-      "blob": "1d535747b36ced536fd2c70805fd37b20fa1e3f4"
+      "blob": "e3dfbfa8f912aeb3a5779368fc2c7b21c03eb35d"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/inet/qr/route.ts",
-      "blob": "02a658928b2dc2d867813416ac2e48540aaa7df9"
+      "blob": "165a37d5d2f5c31c7ff4cab502e889e2dca559cc"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/inet/status/route.ts",
@@ -43,11 +51,11 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
-      "blob": "2ddd44225212e4f19d17cd9e29af60aadf894f34"
+      "blob": "1f0a346c4c4464103d4ec911247a26cf0e72827f"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/slip-verify/route.ts",
-      "blob": "047900f206e545fce6cf33a7c2d65e8c596fdac4"
+      "blob": "ea6ea89f046a39b60b0561329ba12d6e31eac9ae"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/receipts/[orderId]/reprint/route.ts",
@@ -115,7 +123,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/clear-open-bills/route.ts",
-      "blob": "4c94e061beefa2036b5484f232c1bd9516eadbdb"
+      "blob": "d6f341f5f5a3af2bda3cb8f7b42aa9cb273dc80c"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/close/route.ts",
@@ -139,7 +147,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
-      "blob": "213ae66f772c148811a332a7d88395aef9b76701"
+      "blob": "dfa070a6f741578399a54a5b700e5f26a86254ee"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/tax-invoices/route.ts",

@@ -1,3 +1,4 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { fail, ok } from "@/lib/http";
@@ -44,7 +45,7 @@ export async function POST(req: Request, context: { params: Promise<{ tableId: s
   };
 
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "receipts:view" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "receipts:view" });
     await requirePosApiFeature(auth, "table_management");
     const { tableId } = await context.params;
     if (!tableId) return withTiming(fail("invalid_table_id", "tableId is required.", 422));
@@ -73,6 +74,8 @@ export async function POST(req: Request, context: { params: Promise<{ tableId: s
     invalidatePosScopeRuntimeCaches({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     return withTiming(ok({ table_id: row.table_id, order_id: row.order_id, status: row.status }));
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const featureError = featureGateFail(error);
     if (featureError) return withTiming(featureError);
     return withTiming(

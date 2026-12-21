@@ -1,3 +1,4 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
@@ -32,7 +33,7 @@ function moveBillFailure(message: string) {
 
 export async function POST(req: Request, context: { params: Promise<{ tableId: string }> }) {
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "tables:manage" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "tables:manage" });
     await requirePosApiFeature(auth, "table_management");
     const { tableId } = await context.params;
     if (!tableId) {
@@ -93,6 +94,8 @@ export async function POST(req: Request, context: { params: Promise<{ tableId: s
       moved: row.moved
     });
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
     return fail("table_move_failed", error instanceof Error ? error.message : "Unknown error", 400);

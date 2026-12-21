@@ -38,3 +38,14 @@ export function canManagePos118IngredientPrices(facts: ScopeFacts, nowMs = Date.
     d.id === scope.device_id && d.device_code === scope.device_code &&
     d.status === "active" && d.is_active === true && d.is_locked === false;
 }
+
+/** Exact authenticated device identity; never accept request body/header facts. */
+export function pos118LegacySalesWriteBlocked(
+  session: Pick<ScopeFacts["session"], "tenant_id" | "branch_id" | "device_id" | "device_code">,
+  exclusiveEnabled: boolean
+): boolean {
+  const target = POS118_INGREDIENT_PRICE_SCOPE;
+  return exclusiveEnabled && session.tenant_id === target.tenant_id &&
+    session.branch_id === target.branch_id && session.device_id === target.device_id &&
+    session.device_code === target.device_code;
+}

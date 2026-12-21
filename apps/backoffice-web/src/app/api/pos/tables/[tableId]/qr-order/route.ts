@@ -1,3 +1,4 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
@@ -10,7 +11,7 @@ const TABLE_QR_ISSUE_TIMEOUT_MS = 45000;
 export async function POST(request: Request, context: { params: Promise<{ tableId: string }> }) {
   const startedAt = Date.now();
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "tables:manage" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "tables:manage" });
     await requirePosApiFeature(auth, "qr_table_ordering");
     const { tableId } = await context.params;
     if (!tableId) return fail("invalid_table_id", "tableId is required.", 422);
@@ -48,6 +49,8 @@ export async function POST(request: Request, context: { params: Promise<{ tableI
     response.headers.set("x-pos-table-qr-ms", String(Date.now() - startedAt));
     return response;
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
     const message = error instanceof Error ? error.message : "Unable to create table QR.";

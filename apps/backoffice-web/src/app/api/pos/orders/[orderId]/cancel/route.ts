@@ -1,3 +1,4 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { appendAuditLog } from "@/lib/audit-log";
@@ -9,7 +10,7 @@ import { getRoutedSupabaseServiceClient } from "@/lib/tenant-data-router";
 
 export async function POST(req: Request, context: { params: Promise<{ orderId: string }> }) {
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "sale:create" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "sale:create" });
     const rwFence=await checkRwLegacyWriteFence(auth.tenantId,auth.branchId);
     if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
     const supabase = getSupabaseServiceClient();
@@ -201,6 +202,8 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       kitchen_cancel_warning: kitchenCancelWarning
     });
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     return fail("cancel_order_failed", error instanceof Error ? error.message : "Unknown error", 400);
   }
 }

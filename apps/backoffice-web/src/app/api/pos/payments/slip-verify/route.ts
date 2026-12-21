@@ -1,3 +1,4 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { Buffer } from "node:buffer";
 import { appendAuditLog } from "@/lib/audit-log";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
@@ -226,7 +227,7 @@ function buildChecks(args: {
 
 export async function POST(req: Request) {
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "sale:create" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "sale:create" });
     const supabase = getSupabaseServiceClient();
 
     const formData = await req.formData();
@@ -401,6 +402,8 @@ export async function POST(req: Request) {
       });
     }
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const message = error instanceof Error ? error.message : "Slip verification request failed.";
     const normalized = message.toLowerCase();
     const authRelated = normalized.includes("authenticated") || normalized.includes("tenant/branch claims");

@@ -1,3 +1,4 @@
+import { assertPos118LegacySalesWriteAllowed, pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { NextResponse } from "next/server";
 import { clearShiftOpenBills, ShiftOpenBillsBlockedError, type ShiftOpenBillBlocker } from "@/lib/pos-shift-open-bills";
 import {
@@ -44,6 +45,7 @@ function errorResponse(error: unknown) {
 export async function POST() {
   try {
     const scope = await requirePosSessionForShiftClose();
+    assertPos118LegacySalesWriteAllowed(scope.session);
     requirePermission(scope, "shift:close");
     const { shift } = await requireActiveShift(scope);
     const sessionScope = getTenantBranchScopeFromSession(scope);
@@ -67,6 +69,8 @@ export async function POST() {
 
     return NextResponse.json({ data: result, error: null });
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     return errorResponse(error);
   }
 }

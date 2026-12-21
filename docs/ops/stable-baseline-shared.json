@@ -17,15 +17,15 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/sales/route.ts",
-      "blob": "1ae968b8297536273d20e76c5aff9b8075504c8b"
+      "blob": "e447f761ff1c2249cbbc5aff3090bff31c5bb726"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
-      "blob": "2ddd44225212e4f19d17cd9e29af60aadf894f34"
+      "blob": "1f0a346c4c4464103d4ec911247a26cf0e72827f"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
-      "blob": "213ae66f772c148811a332a7d88395aef9b76701"
+      "blob": "dfa070a6f741578399a54a5b700e5f26a86254ee"
     },
     {
       "path": "apps/backoffice-web/src/lib/table-qr-ordering.ts",
