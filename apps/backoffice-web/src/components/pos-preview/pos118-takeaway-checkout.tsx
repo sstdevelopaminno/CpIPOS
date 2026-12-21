@@ -60,7 +60,7 @@ export function Pos118TakeawayCheckout({products,recoveryKey}:{products:Product[
     if(next.kind==="ready")setReceived(fmt(next.total_satang));
    }else{
     const confirmed=cashConfirmation(body.data,pending.request);
-    save({kind:"check_history",order_id:pending.request.order_id});
+    save({kind:"confirmed",request:pending.request});
     setReceipt(confirmed);setCart([]);setReceived("");
    }
   }catch{
@@ -68,7 +68,7 @@ export function Pos118TakeawayCheckout({products,recoveryKey}:{products:Product[
   }finally{window.clearTimeout(timer);inFlight.current=false;setBusy(false);}
  }
  function startNew(){
-  if(!receipt||busy||inFlight.current)return;
+  if(recovery?.kind!=="confirmed"||!receipt||busy||inFlight.current||blocked)return;
   try{sessionStorage.removeItem(storageKey);setRecovery(null);setReceipt(null);setError("");}
   catch{setBlocked(true);setError("ล้างสถานะไม่ได้ กรุณาตรวจสอบประวัติก่อน");}
  }
@@ -120,13 +120,19 @@ export function Pos118TakeawayCheckout({products,recoveryKey}:{products:Product[
    <p role="status">{busy?"กำลังตรวจสอบธุรกรรมเดิม...":"ผลธุรกรรมยังไม่ยืนยัน ห้ามรับเงินหรือสร้างบิลซ้ำ"}</p>
    <button type="button" disabled={busy} onClick={()=>void execute(recovery)}>ตรวจสอบด้วยคำขอเดิม</button>
   </div>}
-  {recovery?.kind==="check_history"&&<div className="space-y-2 rounded border p-4">
+  {recovery?.kind==="confirmed"&&<div className="space-y-2 rounded border p-4">
    {receipt?<><h2 className="font-semibold">ชำระเงินสำเร็จ · {receipt.order_no}</h2>
     {receipt.items.map((i,n)=><div key={n}>{i.name} × {i.quantity} — {fmt(i.total_satang)} บาท {i.note&&<p>{i.note}</p>}</div>)}
     <p>รับเงิน {fmt(receipt.cash_received_satang)} · ทอน {fmt(receipt.change_satang)} บาท</p>
     <p>{receipt.print_status==="deferred"?"รอระบบจัดคิวพิมพ์ โปรดตรวจสอบกระดาษจริง":"โปรดตรวจสอบใบเสร็จเดิม ไม่ส่งพิมพ์ซ้ำอัตโนมัติ"}</p>
     <button type="button" disabled={blocked||busy} onClick={startNew}>เริ่มบิลใหม่</button>
-   </>:<p role="alert">มีบิลเดิมที่ต้องตรวจสอบในรายการขาย: {recovery.order_id} กรุณาให้ผู้จัดการตรวจสอบก่อนดำเนินการต่อ</p>}
+   </>:<>
+    <p role="status">บิลนี้เคยยืนยันชำระแล้ว กรุณาตรวจสอบใบเสร็จเดิมกับเซิร์ฟเวอร์ก่อนเริ่มบิลใหม่</p>
+    <button type="button" disabled={blocked||busy} onClick={()=>void execute({kind:"cash",request:recovery.request})}>ตรวจสอบใบเสร็จเดิม (ไม่รับเงินซ้ำ)</button>
+   </>}
+  </div>}
+  {recovery?.kind==="check_history"&&<div className="rounded border p-4">
+   <p role="alert">มีบิลเดิมที่ต้องตรวจสอบในรายการขาย: {recovery.order_id} กรุณาให้ผู้จัดการตรวจสอบก่อนดำเนินการต่อ</p>
   </div>}
  </section>;
 }

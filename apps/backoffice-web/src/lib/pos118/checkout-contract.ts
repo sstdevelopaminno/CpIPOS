@@ -90,7 +90,7 @@ export type Product={id:string;name:string;regular_satang:number;special_satang:
 export type CartLine={local_id:string;name:string;choice_labels:string[];line:OrderLine};
 export type Ready={kind:"ready";order_id:string;total_satang:number};
 export type Pending={kind:"create";request:CreateRequest}|{kind:"cash";request:CashRequest};
-export type Recovery=Ready|Pending|{kind:"check_history";order_id:string};
+export type Recovery=Ready|Pending|{kind:"confirmed";request:CashRequest}|{kind:"check_history";order_id:string};
 
 export function quoteLine(p:Product,q:Quote,local_id:string):CartLine{
  if(q.product_id!==p.id||q.order_type!=="takeaway"||!q.policy_revision)throw Error("quote_context");
@@ -119,6 +119,12 @@ export function parseRecovery(value:unknown):Recovery{
  const x=row(value);
  if(x.kind==="ready")return {kind:"ready",order_id:id(x.order_id),total_satang:int(x.total_satang,1)};
  if(x.kind==="check_history")return {kind:"check_history",order_id:id(x.order_id)};
+ if(x.kind==="confirmed"){
+  exact(x,["kind","request"]);
+  const request=parseCheckoutRequest(x.request);
+  if(request.action!=="cash")throw Error("invalid_recovery");
+  return {kind:"confirmed",request};
+ }
  if(x.kind==="create"||x.kind==="cash"){
   const request=parseCheckoutRequest(x.request);
   if(request.action!==x.kind)throw Error("invalid_recovery");

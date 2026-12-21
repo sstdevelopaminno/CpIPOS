@@ -433,3 +433,16 @@ zero new staff sessions/orders/print jobs since #814 READY).
   required; no live schema install, external provider calls, migration, flags
   or production action. Full live schema trigger compatibility, shift close,
   manager UI and physical UAT still block release.
+
+## Increment 16 — review remediation: legacy sales list and confirmed recovery
+- Review findings P1: legacy sales-list PATCH/DELETE now use the exact authenticated
+  exclusive-sales fence and return its scoped 409; GET/read access and non-target
+  behavior unchanged. Candidate order lifecycle also remains guarded in SQL.
+- Confirmed cash recovery now persists the original validated cash request, not a
+  history-only dead end. After reload the cashier explicitly checks the identical
+  request and receives the canonical receipt; it never automatically collects cash
+  or reprints. A new bill requires confirmed receipt evidence and no in-flight write.
+  Unconfirmed or unrelated history remains locked pending reconciliation.
+- Source regression suite 44/44 passes (Node TypeScript stripping; separate VM
+  auth test requires full dependency install in CI). Git diff check clean. Exact
+  new-head CI/reviews still required. No production migration, flag or deploy.

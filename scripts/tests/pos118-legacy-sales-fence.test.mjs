@@ -42,3 +42,14 @@ test("authenticated alternate write entrypoints opt into a no-fallback guard",()
  const checkout=read("app/api/pos/pos118-checkout/route.ts");
  assert.ok(!checkout.includes("assertPos118LegacySalesWriteAllowed")); // new canonical endpoint stays available
 });
+test("sales list edits/deletes cannot use the legacy mutation route on exclusive POS118",()=>{
+ const s=read("app/api/pos/sales-list/route.ts");
+ const patch=s.indexOf("export async function PATCH"),del=s.indexOf("export async function DELETE");
+ assert.ok(patch>0&&del>patch);
+ assert.ok(!s.slice(0,patch).includes("legacySalesWrite: true"));
+ for(const body of [s.slice(patch,del),s.slice(del)]){
+  assert.ok(body.includes("getPosApiAuthContext({ legacySalesWrite: true,"));
+  assert.ok(body.includes("if (pos118Fence) return pos118Fence;"));
+  assert.ok(body.indexOf("getPosApiAuthContext")<body.indexOf("verifyApproval"));
+ }
+});

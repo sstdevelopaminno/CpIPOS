@@ -59,3 +59,18 @@ test("definitively rejected create can be requoted; unknown retry conflict stays
  assert.ok(client.includes('r.status===409&&body?.error?.code==="pos118_create_requote"'));
  assert.ok(client.includes("setStaleIds(stale.map"));assert.ok(client.includes("staleIds.length>0"));
 });
+test("confirmed checkout survives reload with the exact immutable cash request",()=>{
+ const request=newCash({kind:"ready",order_id:id(7),total_satang:2500},3000,id(8));
+ const confirmed={kind:"confirmed",request};
+ assert.deepEqual(parseRecovery(JSON.parse(JSON.stringify(confirmed))),confirmed);
+ assert.throws(()=>parseRecovery({kind:"confirmed",request:newCreate([fixedLine(fixed,"regular",1,id(5))],id(6))}));
+ assert.throws(()=>parseRecovery({kind:"confirmed",request,receipt:{}}));
+ const client=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
+ assert.ok(client.includes('save({kind:"confirmed",request:pending.request})'));
+ assert.ok(client.includes('onClick={()=>void execute({kind:"cash",request:recovery.request})}'));
+ assert.ok(client.includes('ตรวจสอบใบเสร็จเดิม (ไม่รับเงินซ้ำ)'));
+ assert.ok(client.includes('if(recovery?.kind!=="confirmed"||!receipt||busy'));
+ const hydration=client.slice(client.indexOf("useEffect(()=>"),client.indexOf("function save("));
+ assert.ok(!hydration.includes("execute("));
+ assert.ok(!hydration.includes("fetch("));
+});
