@@ -282,3 +282,108 @@ begin
 end $$;
 reset role;
 select 'POS118 canonical table transaction, actual price guard, canonical void/payment PASS' as result;
+-- Refund rehearsal follows independently passing create/cash/mixed/revision
+-- cases. Only synthetic confirmations; no PIN issuer or real cash movement.
+\ir ../../ops/pos118-full-cash-refund-schema-candidate.sql
+do $$ begin
+ if has_function_privilege('authenticated','public.pos118_record_full_cash_refund_v1(uuid,uuid,uuid,uuid,bigint,boolean,text)','EXECUTE')
+ or has_function_privilege('anon','public.pos118_refund_shift_summary_v1(uuid)','EXECUTE')
+ or has_table_privilege('authenticated','app.pos118_full_cash_refund_approvals_v1','INSERT')
+ or has_table_privilege('anon','app.pos118_full_cash_refunds_v1','SELECT')
+ then raise exception 'Refund API ACL bypass'; end if;
+end $$;
+set role service_role;
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ actor uuid:='00000000-0000-0000-0000-000000000003';
+ no_stock_order uuid; stock_order uuid; approval1 uuid:=gen_random_uuid(); approval2 uuid:=gen_random_uuid(); expired uuid:=gen_random_uuid();
+ request1 uuid:=gen_random_uuid(); request2 uuid:=gen_random_uuid(); result jsonb; refund1 uuid; refund2 uuid; before_qty numeric; v_gross numeric;
+begin
+ select id into no_stock_order from orders where request_id='pos118-v1:00000000-0000-0000-0000-000000000072';
+ select id into stock_order from orders where request_id='pos118-v1:00000000-0000-0000-0000-000000000075';
+ if no_stock_order is null or stock_order is null then raise exception 'Refund fixtures missing'; end if;
+ insert into app.pos118_full_cash_refund_approvals_v1(id,tenant_id,branch_id,order_id,session_id,approved_by,refund_satang,return_stock,reason,expires_at) values
+ (approval1,t,b,no_stock_order,s,actor,18500,false,'Food already made',statement_timestamp()+interval '5 min'),
+ (approval2,t,b,stock_order,s,actor,28500,true,'Unprepared order',statement_timestamp()+interval '5 min'),
+ (expired,t,b,no_stock_order,s,actor,18500,false,'Food already made',statement_timestamp()-interval '1 min');
+ select quantity_on_hand into before_qty from ingredients where id='00000000-0000-0000-0000-000000000007';
+ result:=public.pos118_refund_shift_summary_v1(s);
+ v_gross:=(result->>'candidate_gross_cash_satang')::numeric;
+ if v_gross<>47000 or (result->>'recorded_cash_refund_satang')::numeric<>0 then raise exception 'Pre-refund shift mismatch %',result; end if;
+ -- Staff scope, partial amount, expired or mismatched stock choice all deny.
+ update pos_sessions set role='staff' where id=s;
+ update user_branch_roles set role='staff' where user_id=actor and tenant_id=t and branch_id=b;
+ begin
+   perform public.pos118_record_full_cash_refund_v1(s,no_stock_order,request1,approval1,18500,false,'Food already made');
+   raise exception 'Staff refund accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_SCOPE_DENIED' then raise; end if; end;
+ update pos_sessions set role='manager' where id=s;
+ update user_branch_roles set role='manager' where user_id=actor and tenant_id=t and branch_id=b;
+ begin
+   perform public.pos118_record_full_cash_refund_v1(s,no_stock_order,request1,approval1,18499,false,'Food already made');
+   raise exception 'Partial refund accepted';
+ exception when others then if sqlerrm<>'POS118_FULL_CASH_REFUND_REQUIRED' then raise; end if; end;
+ begin
+   perform public.pos118_record_full_cash_refund_v1(s,no_stock_order,request1,expired,18500,false,'Food already made');
+   raise exception 'Expired refund approval accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_APPROVAL_INVALID' then raise; end if; end;
+ begin
+   perform public.pos118_record_full_cash_refund_v1(s,no_stock_order,request1,approval1,18500,true,'Food already made');
+   raise exception 'Unapproved stock return accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_APPROVAL_INVALID' then raise; end if; end;
+ -- Full cash refund without stock return. Original payment remains unchanged.
+ result:=public.pos118_record_full_cash_refund_v1(s,no_stock_order,request1,approval1,18500,false,'Food already made');
+ refund1:=(result->>'refund_id')::uuid;
+ if (result->>'restored_ingredient_count')::int<>0 or (result->>'refund_satang')::int<>18500
+    or exists(select 1 from stock_movements where ref_id=refund1)
+    or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>before_qty
+    or (select status from orders where id=no_stock_order)<>'completed'
+    or (select sum(amount) from payments where order_id=no_stock_order)<>185
+    or (select consumed_at from app.pos118_full_cash_refund_approvals_v1 where id=approval1) is null
+ then raise exception 'No-stock refund altered original payment or inventory'; end if;
+ result:=public.pos118_record_full_cash_refund_v1(s,no_stock_order,request1,approval1,18500,false,'Food already made');
+ if (result->>'refund_id')::uuid<>refund1 or not (result->>'duplicate_request')::boolean then raise exception 'Refund retry mismatch'; end if;
+ begin
+   perform public.pos118_record_full_cash_refund_v1(s,no_stock_order,gen_random_uuid(),approval1,18500,false,'Food already made');
+   raise exception 'Second refund accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_RETRY_CONFLICT' then raise; end if; end;
+ -- Tampered deduction ledger must prevent recording the refund or consuming PIN.
+ begin
+   insert into stock_movements(tenant_id,branch_id,ingredient_id,movement_type,quantity_delta,ref_table,ref_id,request_id)
+   values(t,b,'00000000-0000-0000-0000-000000000007','sale_deduction',-1,'orders',stock_order,'synthetic-corruption');
+   perform public.pos118_record_full_cash_refund_v1(s,stock_order,request2,approval2,28500,true,'Unprepared order');
+   raise exception 'Tampered ledger accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_STOCK_LEDGER_MISMATCH' then raise; end if; end;
+ if (select consumed_at from app.pos118_full_cash_refund_approvals_v1 where id=approval2) is not null then raise exception 'Failed refund consumed approval'; end if;
+ result:=public.pos118_record_full_cash_refund_v1(s,stock_order,request2,approval2,28500,true,'Unprepared order');
+ refund2:=(result->>'refund_id')::uuid;
+ if (result->>'restored_ingredient_count')::int<>4 or (result->>'restored_quantity')::numeric<>38
+   or (select count(*) from stock_movements where ref_id=refund2 and ref_table='pos118_full_cash_refunds_v1')<>4
+   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>before_qty+20
+   or (select sum(amount) from payments where order_id=stock_order)<>285
+ then raise exception 'Cash refund stock return mismatch %',result; end if;
+ result:=public.pos118_record_full_cash_refund_v1(s,stock_order,request2,approval2,28500,true,'Unprepared order');
+ if not (result->>'duplicate_request')::boolean
+   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>before_qty+20
+ then raise exception 'Refund retry restored twice'; end if;
+ begin
+   delete from payments where order_id=stock_order;
+   raise exception 'Refund payment deletion accepted';
+ exception when others then if sqlerrm<>'POS118_REFUNDED_PAYMENT_IMMUTABLE' then raise; end if; end;
+ begin
+   perform app.void_order_and_restore_stock_tx(t,b,stock_order,actor,'Legacy deletion',false);
+   raise exception 'Legacy refund restore accepted';
+ exception when others then if sqlerrm not in ('POS118_REFUNDED_PAYMENT_IMMUTABLE','POS118_REFUNDED_ORDER_IMMUTABLE') then raise; end if; end;
+ begin
+   perform public.pos118_cash_pay_v1(s,stock_order,'00000000-0000-0000-0000-000000000084',28500,30000);
+   raise exception 'Refunded bill payment replay accepted';
+ exception when others then if sqlerrm<>'POS118_ORDER_ALREADY_REFUNDED' then raise; end if; end;
+ result:=public.pos118_refund_shift_summary_v1(s);
+ if (result->>'candidate_gross_cash_satang')::numeric<>47000
+  or (result->>'recorded_cash_refund_satang')::numeric<>47000
+  or (result->>'candidate_net_cash_satang')::numeric<>0
+  or (select count(*) from app.pos118_full_cash_refunds_v1)<>2
+ then raise exception 'Refund shift reconciliation mismatch %',result; end if;
+end $$;
+reset role;
+select 'POS118 full cash refund with optional stock return, original payments and shift reconciliation PASS' as result;

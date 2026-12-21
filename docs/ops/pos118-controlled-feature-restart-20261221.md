@@ -283,3 +283,36 @@ zero new staff sessions/orders/print jobs since #814 READY).
   refund and full stable-package regression remain activation blockers.
 - No protected existing UI/API/renderer or fingerprint touched; no migration,
   live flag or database changes, merge, Vercel Preview, production or APK deployment.
+
+## Increment 11 — full cash refund with explicit optional return stock (candidate)
+- Exact dd2e2269b789a33b3285f0470b48f096c7a48d7b: CI, isolated Auth, PG17 and
+  Code Review passed. Separate security review is not yet certified.
+- Owner decision: full bill first, manager chooses whether to restore stock;
+  retain original payment record. Read-only PRIMARY confirms no generic refund
+  RPC or refund approval_action enum; existing cancel_bill is queued-only and
+  canonical legacy void deletes payments. Never use either to refund paid sales.
+- New isolated refund candidate records one full confirmed cash refund against
+  one original immutable paid POS-118 order/payment, with exact active
+  owner/manager scope, current refund shift, reason, explicit return_stock,
+  terms-bound expiring single-use refund approval, unique request and original
+  payment/order keys. Approval table is private and service-only; real manager
+  PIN issuer/permission and cash-out confirmation workflow are not implemented
+  or exposed by this candidate. Never reuse cancel_bill PIN for a refund.
+- Reconcile original committed receipt and every selected/fixed stock deduction
+  with immutable line snapshots. Optional stock restoration only from actual
+  deduction ledger, with separate refund-specific movement references; original
+  payment, receipt, gross sales and stock history remain. Duplicate same request
+  reads original refund, conflicts reject, consumed approval and stock restore
+  rollback together. Refunded order/payment guards block legacy deletion and
+  payment replay. Scope is cash only; partial/transfer/other-order refunds blocked.
+- Isolated current manager shift summary reconciles candidate gross cash payments
+  and recorded refund cash outflow, including across shift boundaries. It is not
+  a complete cash drawer or tax/accounting report. Integrate refund receipt,
+  accounting/sales list/shift-close net totals and cashier/PIN workflow before
+  enabling; physical cash hand-over is manual and must be confirmed, not
+  automated by this RPC. No production mutation, schema install, flags, native
+  change, merge or deploy.
+- Synthetic tests cover both decisions, staff denial, full-only, expired approval,
+  terms mismatch, stock ledger corruption rollback, exact replay, repeat refund
+  rejection, original payments intact, legacy void/payment deletion guard,
+  470 baht gross / 470 refunded / 0 net candidate cash.

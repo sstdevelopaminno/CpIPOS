@@ -413,6 +413,7 @@ begin
   and pos_session_id=p_session and metadata ? 'pos118_order_v1' for update;
  if not found then raise exception 'POS118_PAYMENT_SCOPE_DENIED'; end if;
  if e.shift_id<>o.shift_id then raise exception 'POS118_PAYMENT_SCOPE_DENIED'; end if;
+ if o.metadata ? 'pos118_refund_v1' then raise exception 'POS118_ORDER_ALREADY_REFUNDED'; end if;
  expected:=round(o.grand_total*100)::bigint;
  if p_paid_satang<>expected or o.total_amount<>o.grand_total then raise exception 'POS118_PAYMENT_TOTAL_MISMATCH'; end if;
  select coalesce(sum(p.amount),0) into paid from public.payments p where p.order_id=o.id and p.tenant_id=o.tenant_id and p.branch_id=o.branch_id;
