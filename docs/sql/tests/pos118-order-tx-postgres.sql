@@ -740,6 +740,10 @@ begin
  insert into orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,subtotal,total_amount,grand_total,created_by,status)
  values(leg,t,b,sh,'synthetic-close-legacy','takeaway','walk_home',42,42,42,actor,'completed'),
        (other_order,t,b,other_shift,'synthetic-other-device','takeaway','walk_home',50,50,50,actor,'completed');
+ update orders set subtotal=50,discount_amount=8,total_amount=42,grand_total=42 where id=leg;
+ insert into order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,name)
+ values(t,b,leg,'00000000-0000-0000-0000-000000000033',2,25,50,'Original legacy line');
+
  insert into payments(tenant_id,branch_id,order_id,method,amount,status,request_group_id)
  values(t,b,leg,'cash',30,'paid','close-cash'),
        (t,b,leg,'bank_transfer',12,'paid','close-transfer'),
@@ -771,6 +775,14 @@ begin
  begin
   update payments set amount=31 where order_id=leg and method='cash';
   raise exception 'Closed legacy payment rewrite accepted';
+ exception when others then if sqlerrm<>'POS118_CLOSED_SHIFT_FINANCE_IMMUTABLE' then raise; end if; end;
+ begin
+  update orders set paid_total=999,cash_received=999,change_amount=999,payment_completed_at=now(),payment_completed_by=actor where id=leg;
+  raise exception 'Closed legacy settlement rewrite accepted';
+ exception when others then if sqlerrm<>'POS118_CLOSED_SHIFT_FINANCE_IMMUTABLE' then raise; end if; end;
+ begin
+  update order_items set name='forged line' where order_id=leg;
+  raise exception 'Closed receipt line rewrite accepted';
  exception when others then if sqlerrm<>'POS118_CLOSED_SHIFT_FINANCE_IMMUTABLE' then raise; end if; end;
  update shifts set status='closed',expected_cash=150 where id=other_shift;
  update payments set amount=49 where order_id=other_order;

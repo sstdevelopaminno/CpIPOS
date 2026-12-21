@@ -577,3 +577,11 @@ zero new staff sessions/orders/print jobs since #814 READY).
   only approved pinned files changed. No production migration, flag, or APK.
 - Remaining: verify full CI and review, live schema rehearsal, other shared close
   paths, table/kitchen and noncash flow, Android physical payment/receipt UAT.
+
+### Increment 24 — review finding: original settlement evidence
+- Review of 5522e40487 found legacy PATCH could change paid_total, cash_received,
+  change_amount, and payment completion fields before payment deletion failed.
+  Include settlement and receipt identity/financial fields in shift fencing;
+  block line edits on a committed snapshot, preserve refund metadata-only update.
+- Test rejected settlement-only update and closed line edit. Existing other-device
+  fixture remains in place. All changes candidate only; no production action.

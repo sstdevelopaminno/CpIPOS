@@ -104,8 +104,8 @@ create function app.pos118_lock_order_financial_shift_v1() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public,app as $fn$
 begin
  if tg_op='UPDATE' then
-  if (new.id,new.tenant_id,new.branch_id,new.shift_id,new.status,new.grand_total,new.total_amount,new.device_code)
-     is not distinct from (old.id,old.tenant_id,old.branch_id,old.shift_id,old.status,old.grand_total,old.total_amount,old.device_code)
+  if (new.id,new.tenant_id,new.branch_id,new.shift_id,new.status,new.grand_total,new.total_amount,new.device_code,new.paid_total,new.cash_received,new.change_amount,new.payment_completed_at,new.payment_completed_by,new.subtotal,new.discount_amount,new.gp_amount,new.tax_total,new.order_no,new.order_type,new.table_id,new.channel,new.created_at,new.created_by,new.cashier_user_id,new.pos_session_id)
+     is not distinct from (old.id,old.tenant_id,old.branch_id,old.shift_id,old.status,old.grand_total,old.total_amount,old.device_code,old.paid_total,old.cash_received,old.change_amount,old.payment_completed_at,old.payment_completed_by,old.subtotal,old.discount_amount,old.gp_amount,old.tax_total,old.order_no,old.order_type,old.table_id,old.channel,old.created_at,old.created_by,old.cashier_user_id,old.pos_session_id)
   then return new; end if;
  end if;
  if tg_op<>'INSERT' and old.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'
@@ -137,6 +137,32 @@ $fn$;
 revoke all on function app.pos118_lock_payment_financial_shift_v1() from public,anon,authenticated,service_role;
 create trigger trg_pos118_lock_payment_financial_shift_v1 before insert or update or delete on public.payments
 for each row execute function app.pos118_lock_payment_financial_shift_v1();
+
+-- Historical receipt rows are also evidence. Refund writes only stock and
+-- linked metadata, never the original sale lines. Prevent an edit that leaves
+-- an immutable cash total but changes its line detail. Exact shift join only.
+create function app.pos118_lock_line_financial_shift_v1() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public,app as $fn$
+declare o record;
+begin
+ if tg_op<>'INSERT' and old.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' then
+  select x.tenant_id,x.branch_id,x.shift_id into o from public.orders x
+   join public.shifts sh on sh.id=x.shift_id and sh.tenant_id=x.tenant_id and sh.branch_id=x.branch_id and sh.device_code='POS-118'
+   where x.id=old.order_id and x.tenant_id=old.tenant_id and x.branch_id=old.branch_id for update of x;
+  if found then perform app.pos118_lock_financial_shift_v1(o.tenant_id,o.branch_id,o.shift_id); end if;
+ end if;
+ if tg_op<>'DELETE' and new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' then
+  select x.tenant_id,x.branch_id,x.shift_id into o from public.orders x
+   join public.shifts sh on sh.id=x.shift_id and sh.tenant_id=x.tenant_id and sh.branch_id=x.branch_id and sh.device_code='POS-118'
+   where x.id=new.order_id and x.tenant_id=new.tenant_id and x.branch_id=new.branch_id for update of x;
+  if found then perform app.pos118_lock_financial_shift_v1(o.tenant_id,o.branch_id,o.shift_id); end if;
+ end if;
+ if tg_op='DELETE' then return old; end if; return new;
+end;
+$fn$;
+revoke all on function app.pos118_lock_line_financial_shift_v1() from public,anon,authenticated,service_role;
+create trigger trg_pos118_lock_line_financial_shift_v1 before insert or update or delete on public.order_items
+for each row execute function app.pos118_lock_line_financial_shift_v1();
 
 -- Runs before the existing trg_shifts_close_guard; that guard keeps the
 -- existing mismatch approval requirement. Do not let another closure path
