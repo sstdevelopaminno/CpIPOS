@@ -936,7 +936,9 @@ export async function queueRoutedShiftReport(args: {
     const endAt = new Date(Math.min(Date.parse(shift.closed_at),rwSummary?.cutoffAt
       ? Date.parse(rwSummary.cutoffAt) : opticalMidnight ? opticalMidnight.getTime()-1 : bangkokEnd));
     if (!Number.isFinite(endAt.getTime())) throw new Error("shift_product_cutoff_unavailable");
-    const completedIds = completedOrderIds ?? (pos118Snapshot?(orderPage.data??[]).filter(o=>o.status==="completed").map(o=>o.id):shiftCompletedOrderIds(orderPage.data??[],shift.opened_at,endAt));
+    const completedIds = pos118Snapshot
+      ? (orderPage.data??[]).filter(o=>o.status==="completed").map(o=>o.id)
+      : completedOrderIds ?? shiftCompletedOrderIds(orderPage.data??[],shift.opened_at,endAt);
     const lines = await collectShiftRowsForIds(completedIds,async(batch,from,to)=>supabase.from("order_items")
       .select("order_id,product_id,name,quantity,unit_price,line_total")
       .eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!)

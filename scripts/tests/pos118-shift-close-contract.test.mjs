@@ -52,6 +52,7 @@ test("history preview and print derive from authoritative scoped snapshot, not c
  const close=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/shifts/close/route.ts",import.meta.url),"utf8");
  assert.ok(close.includes("completedOrderIds:shiftCompletedOrderIds(orders,shift.opened_at,shiftSummaryEndAt)"));
  assert.ok(print.includes("completedOrderIds=undefined;"));
- assert.ok(print.includes('pos118Snapshot?(orderPage.data??[]).filter(o=>o.status==="completed").map(o=>o.id):shiftCompletedOrderIds'));
+ assert.ok(print.includes('const completedIds = pos118Snapshot\n      ? (orderPage.data??[]).filter(o=>o.status==="completed").map(o=>o.id)\n      : completedOrderIds ?? shiftCompletedOrderIds'));
+ assert.ok(print.includes("completedOrderIds ?? shiftCompletedOrderIds(orderPage.data??[],shift.opened_at,endAt)"));
 
 });

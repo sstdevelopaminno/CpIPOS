@@ -596,3 +596,13 @@ zero new staff sessions/orders/print jobs since #814 READY).
   No test weakened; assert both the existing caller and snapshot override.
 - Scope is the prior approved protected close route only; no new migration,
   production configuration, deployment or physical print request.
+
+
+### Increment 26 — preserve ordinary routed report selection contract
+- Exact bc50e0d main CI failed the next assertion in the same existing source
+  test; Typecheck/Lint, Recycling and POS118 PostgreSQL passed.
+- Make the snapshot-specific full-shift list the explicit outer condition,
+  with the original ordinary fallback expression unchanged. No behavioral
+  change to either path, no existing test modification. Re-pin only the
+  previously approved shared routed report source.
+- No production migration, deployment, flag or native device change.
