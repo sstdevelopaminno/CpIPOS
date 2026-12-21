@@ -20,7 +20,7 @@ create table public.orders(
  unique(tenant_id,branch_id,request_id),unique(tenant_id,branch_id,order_no));
 create table public.order_items(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid references orders(id),
  product_id uuid references products(id),quantity numeric,unit_price numeric,line_total numeric,notes text,name text,metadata jsonb default '{}');
-create table public.stock_movements(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,ingredient_id uuid,
+create table public.stock_movements(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid references public.branches(id),ingredient_id uuid,
  movement_type stock_movement_type,quantity_delta numeric,reason text,ref_table text,ref_id uuid,created_by uuid,request_id text,unique(tenant_id,branch_id,request_id));
 create table public.payments(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid,method payment_method,
  amount numeric,reference_no text,received_by uuid,request_group_id text,unique(tenant_id,branch_id,order_id,request_group_id));
@@ -37,6 +37,9 @@ create trigger trg_sync_orders_financial_pair before insert or update of subtota
 \ir ../../ops/pos118-order-tx-schema-candidate.sql
 do $$ begin
  if has_function_privilege('authenticated','public.pos118_create_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_function_privilege('authenticated','app.pos118_lock_order_scope_v1(uuid,boolean)','EXECUTE')
+ or has_function_privilege('authenticated','app.pos118_paid_receipt_v1(uuid)','EXECUTE')
+ or has_function_privilege('anon','app.pos118_order_session_scope_v1(uuid,boolean)','EXECUTE')
  or has_table_privilege('anon','app.pos118_order_line_permits_v1','SELECT,INSERT,DELETE') then raise exception 'POS118 TX ACL bypass'; end if;
 end $$;
 insert into dining_tables values('00000000-0000-0000-0000-000000000040','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',true,'available');
@@ -47,8 +50,27 @@ declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4
  actor uuid:='00000000-0000-0000-0000-000000000003'; p uuid:='00000000-0000-0000-0000-000000000032';
  rid uuid:='00000000-0000-0000-0000-000000000071'; rid2 uuid:='00000000-0000-0000-0000-000000000072';
  request jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000032","price_kind":"regular","quantity":2,"policy_revision":5,"selection":{"choices":[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1},{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":2}],"expected_unit_satang":9400}}]';
- a jsonb; oid uuid; paid_id uuid; n numeric; v record; out_json jsonb;
+ a jsonb; oid uuid; paid_id uuid; n numeric; v record; out_json jsonb; free_request jsonb;
 begin
+ -- Zero totals must not leave an unpayable order or any stock movements.
+ select quantity_on_hand into n from ingredients where id='00000000-0000-0000-0000-000000000007';
+ begin
+   perform public.pos118_create_order_v1(s,rid,'takeaway',null,request,18800,0);
+   raise exception 'Fully discounted sale accepted';
+ exception when others then if sqlerrm<>'POS118_ZERO_TOTAL_UNSUPPORTED' then raise; end if; end;
+ update products set price=0 where id=p;
+ free_request:=jsonb_set(jsonb_set(request,'{0,selection,choices}', '[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1}]'),'{0,selection,expected_unit_satang}','0');
+ begin
+   perform public.pos118_create_order_v1(s,rid,'takeaway',null,free_request,0,0);
+   raise exception 'Zero price sale accepted';
+ exception when others then if sqlerrm<>'POS118_ZERO_TOTAL_UNSUPPORTED' then raise; end if; end;
+ update products set price=50 where id=p;
+ begin
+   perform public.pos118_create_order_v1(s,rid,'takeaway',null,jsonb_set(request,'{0,quantity}','0'),0,0);
+   raise exception 'Zero quantity accepted';
+ exception when others then if sqlerrm<>'POS118_ORDER_LINE_INVALID' then raise; end if; end;
+ if exists(select 1 from orders) or exists(select 1 from stock_movements) or exists(select 1 from app.pos118_order_line_permits_v1)
+   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>n then raise exception 'Zero order mutated data'; end if;
  a:=public.pos118_create_order_v1(s,rid,'dine_in','00000000-0000-0000-0000-000000000040',request,300,18500);
  oid:=(a->>'order_id')::uuid;
  if (a->>'total_satang')::bigint<>18500 or (select unit_price from order_items where order_id=oid)<>94
@@ -75,26 +97,78 @@ begin
    raise exception 'Forged permit accepted';
  exception when others then if sqlerrm<>'POS118_LINE_PERMIT_REQUIRED' then raise; end if; end;
  -- Actual canonical void: unpaid, unchanged snapshot only; replay must not restore twice.
+ update products set is_active=false where id=p;
+ -- Deactivation is not a reason to lose access to the committed bill.
+ if not (public.pos118_create_order_v1(s,rid,'dine_in','00000000-0000-0000-0000-000000000040',request,300,18500)->>'duplicate_request')::boolean
+ then raise exception 'Inactive product order replay failed'; end if;
+ update pos_sessions set role='staff' where id=s;
+ update user_branch_roles set role='staff' where user_id=actor and tenant_id=t and branch_id=b;
+ begin
+   perform public.pos118_unpaid_void_v1(s,oid); raise exception 'Staff void accepted';
+ exception when others then if sqlerrm<>'POS118_VOID_SCOPE_DENIED' then raise; end if; end;
+ update pos_sessions set role='manager' where id=s;
+ update user_branch_roles set role='manager' where user_id=actor and tenant_id=t and branch_id=b;
+ update shifts set status='closed' where id='00000000-0000-0000-0000-000000000031';
+ begin
+   perform public.pos118_unpaid_void_v1(s,oid); raise exception 'Closed shift void accepted';
+ exception when others then if sqlerrm<>'POS118_VOID_SCOPE_DENIED' then raise; end if; end;
+ update shifts set status='open' where id='00000000-0000-0000-0000-000000000031';
  out_json:=public.pos118_unpaid_void_v1(s,oid);
  if (out_json->>'restored_ingredient_count')::integer<>3 then raise exception 'Canonical restore mismatch'; end if;
  out_json:=public.pos118_unpaid_void_v1(s,oid);
  if (out_json->>'restored_ingredient_count')::integer<>0 or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>100
   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000012')<>100 then raise exception 'Double restore'; end if;
+ update products set is_active=true where id=p;
  a:=public.pos118_create_order_v1(s,rid2,'takeaway',null,request,300,18500);
  paid_id:=(a->>'order_id')::uuid;
+ update products set is_active=false where id=p;
+ update branch_devices set is_locked=true where id='03af6b52-18e3-4a55-a480-8d10ba51d354';
+ begin
+   perform public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500,20000);
+   raise exception 'Locked device payment accepted';
+ exception when others then if sqlerrm<>'POS118_PAYMENT_SCOPE_DENIED' then raise; end if; end;
+ update branch_devices set is_locked=false where id='03af6b52-18e3-4a55-a480-8d10ba51d354';
+ begin
+   perform public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500,18499);
+   raise exception 'Insufficient cash accepted';
+ exception when others then if sqlerrm<>'POS118_PAYMENT_INVALID' then raise; end if; end;
  -- Exact satang check before canonical payment (canonical tolerance is one satang).
  begin
-   perform public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18499);
+   perform public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18499,20000);
    raise exception 'Wrong tender accepted';
  exception when others then if sqlerrm<>'POS118_PAYMENT_TOTAL_MISMATCH' then raise; end if; end;
- out_json:=public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500);
+ out_json:=public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500,20000);
  if (out_json->>'paid_satang')::bigint<>18500 or (select grand_total from orders where id=paid_id)<>(select sum(amount) from payments where order_id=paid_id)
-   or (select paid_total from orders where id=paid_id)<>185 then raise exception 'Canonical paid receipt source mismatch'; end if;
- out_json:=public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500);
+   or (select paid_total from orders where id=paid_id)<>185
+   or (select cash_received from orders where id=paid_id)<>200
+   or (select change_amount from orders where id=paid_id)<>15
+   or (out_json->'receipt'->>'subtotal_satang')::numeric<>18800
+   or (out_json->'receipt'->>'discount_satang')::numeric<>300
+   or (out_json->'receipt'->>'total_satang')::numeric<>18500
+   or (out_json->'receipt'->>'cash_received_satang')::numeric<>20000
+   or (out_json->'receipt'->>'change_satang')::numeric<>1500
+   or (out_json->'receipt'->'lines'->0->>'line_total_satang')::numeric<>18800
+   or jsonb_array_length(out_json->'receipt'->'lines'->0->'choices')<>2 then raise exception 'Canonical paid receipt source mismatch'; end if;
+ out_json:=public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500,20000);
  if not (out_json->>'duplicate_request')::boolean or (select count(*) from payments where order_id=paid_id)<>1 then raise exception 'Duplicate payment'; end if;
  begin
    perform public.pos118_unpaid_void_v1(s,paid_id); raise exception 'Paid cancellation accepted';
  exception when others then if sqlerrm<>'POS118_REFUND_INTEGRATION_REQUIRED' then raise; end if; end;
+ begin
+   perform public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000082',18500,20000);
+   raise exception 'Different payment request accepted';
+ exception when others then if sqlerrm<>'POS118_PAYMENT_RETRY_CONFLICT' then raise; end if; end;
+ update products set is_active=true where id=p;
+ begin
+   perform public.pos118_cash_pay_v1(s,paid_id,'00000000-0000-0000-0000-000000000081',18500,21000);
+   raise exception 'Changed cash retry accepted';
+ exception when others then if sqlerrm<>'POS118_PAYMENT_RETRY_CONFLICT' then raise; end if; end;
+ -- A mismatch cannot become a valid printable receipt (rollback synthetic corruption).
+ begin
+   update orders set change_amount=16 where id=paid_id;
+   perform app.pos118_paid_receipt_v1(paid_id);
+   raise exception 'Mismatched receipt accepted';
+ exception when others then if sqlerrm<>'POS118_RECEIPT_RECONCILIATION_FAILED' then raise; end if; end;
  -- Stock failure must roll back both order and ordered-price permits.
  update ingredients set quantity_on_hand=0 where id='00000000-0000-0000-0000-000000000012';
  select quantity_on_hand into n from ingredients where id='00000000-0000-0000-0000-000000000007';

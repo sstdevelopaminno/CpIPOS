@@ -216,3 +216,28 @@ zero new staff sessions/orders/print jobs since #814 READY).
   concurrency/load remain gates. No automatic install, activation, merge or deployment.
   Rollback: leave flags off; review exact shared guard fingerprint and retain previous
   known-good deployment. Do not rollback financial records or replay print attempts.
+
+## Increment 9 — address lifecycle transaction Review P2 (candidate)
+- Prior exact head 750d2439722524eed280ff48a1c5f3fcb02612a1: CI, Auth and PG17 passed;
+  reviewer identified three P2 blockers. This revision addresses those before activation.
+- Dedicated order create/pay/unpaid void now share the same scoped session/device/open
+  shift/branch lock sequence before table/order/catalog/ingredient locks. Fixture uses
+  a real stock movement branch FK. Cross-legacy concurrent operations and production
+  lock/load testing are still required; branch serialization is not a universal lock fix.
+- Existing order replay/settlement/void use immutable order scope plus fresh registered
+  session, current membership/role, device, open shift and entitlement, not current
+  product eligibility. Deactivated menus remain payable and restorable; staff void
+  remains blocked. Canonical API sale/cancellation permissions still need integration.
+- Reject exact zero-total sales before any writes until zero-tender settlement has a
+  reviewed canonical implementation. Reject a different cash request group/method
+  for an already-settled bill. Test zero-price, full discount, zero quantity, inactive
+  menu retry/pay/restore, locked device, closed shift and staff void on disposable data.
+- No real API/cart/receipt execution or production mutation. Mixed carts, paid refunds,
+  cash received/change, permissions, print routing and physical UAT remain open gates.
+- Candidate exact cash settlement now requires actual cash received separately from
+  amount due and computes server-side change in the same transaction; mismatched
+  received cash on replay is rejected. Reconcile persisted line snapshots, subtotal,
+  discount, tax, canonical payment, cash received and change before returning a
+  receipt-data snapshot; deliberately no print enqueue or physical receipt evidence.
+  Fixture tests 188 baht less 3 discount = 185 due, 200 cash, 15 change, replay and
+  inconsistent receipt rejection. Real receipt layout/queue/hardware remain gates.

@@ -100,6 +100,77 @@ grant execute on function app.pos118_guard_order_snapshot_v1() to service_role;
 create trigger trg_pos118_guard_order_snapshot_v1 before update or delete on public.orders
 for each row execute function app.pos118_guard_order_snapshot_v1();
 
+-- Order lifecycle authorization is independent of the mutable catalog. Existing
+-- immutable bills remain payable/voidable after menu deactivation/reclassification.
+-- Future API must additionally enforce the canonical sales/void permission.
+create function app.pos118_order_session_scope_v1(p_session_id uuid,p_manage boolean)
+returns table(tenant_id uuid,branch_id uuid,user_id uuid,shift_id uuid)
+language sql stable security invoker set search_path = pg_catalog,public
+as $fn$
+    select s.tenant_id,s.branch_id,s.user_id,s.shift_id
+    from public.pos_sessions s
+    join public.users_profiles u on u.id=s.user_id and u.is_active is true and u.archived_at is null
+    join public.tenants t on t.id=s.tenant_id and t.is_active is true
+    join public.branches b on b.id=s.branch_id and b.tenant_id=s.tenant_id and b.is_active is true
+    join public.branch_devices d on d.id=s.device_id and d.tenant_id=s.tenant_id
+      and d.branch_id=s.branch_id and d.device_code=s.device_code
+      and d.status='active' and d.is_active is true and d.is_locked is false
+    join public.tenant_data_lifecycle l on l.tenant_id=s.tenant_id
+      and l.data_home='primary' and l.migration_status='idle' and l.access_locked is false
+    join public.tenant_subscription_runtime r on r.tenant_id=s.tenant_id
+      and r.access_locked is false and (r.expires_at is null or r.expires_at>statement_timestamp())
+    join lateral (
+      select c.package_id from public.tenant_subscription_contracts c
+      where c.tenant_id=s.tenant_id order by c.created_at desc, c.id desc limit 1
+    ) c on true
+    join public.subscription_packages p on p.id=c.package_id and lower(p.code)='custom' and p.is_active is true
+    join public.shifts sh on sh.id=s.shift_id and sh.tenant_id=s.tenant_id
+      and sh.branch_id=s.branch_id and sh.status='open' and sh.device_code=s.device_code
+    where s.id=p_session_id and s.status='active' and s.revoked_at is null
+      and s.expires_at>statement_timestamp()
+      and s.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+      and s.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid
+      and s.device_id='03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid and s.device_code='POS-118'
+      and s.role in ('owner','manager','staff')
+      and exists (select 1 from public.user_branch_roles m
+        where m.user_id=s.user_id and m.tenant_id=s.tenant_id and m.branch_id=s.branch_id and m.role::text=s.role)
+      and (p_manage is false or (p_manage is true and s.role in ('owner','manager')));
+$fn$;
+revoke all on function app.pos118_order_session_scope_v1(uuid,boolean) from public,anon,authenticated,service_role;
+grant execute on function app.pos118_order_session_scope_v1(uuid,boolean) to service_role;
+
+-- Lock ordering for every dedicated transaction: scoped session -> device ->
+-- shift -> branch -> table/order -> catalog/ingredient. The branch lock also
+-- prevents FK-backed stock movement inserts from inverting the ingredient lock.
+create function app.pos118_lock_order_scope_v1(p_session uuid,p_manage boolean)
+returns table(tenant_id uuid,branch_id uuid,user_id uuid,shift_id uuid)
+language plpgsql volatile security invoker set search_path=pg_catalog,public,app as $fn$
+declare e record;
+begin
+ if current_user<>'service_role' then return; end if;
+ select * into e from app.pos118_order_session_scope_v1(p_session,p_manage);
+ if not found then return; end if;
+ perform 1 from public.pos_sessions s where s.id=p_session
+   and s.tenant_id=e.tenant_id and s.branch_id=e.branch_id for update;
+ if not found then return; end if;
+ perform 1 from public.branch_devices d where d.id='03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid
+   and d.tenant_id=e.tenant_id and d.branch_id=e.branch_id and d.device_code='POS-118'
+   and d.status='active' and d.is_active is true and d.is_locked is false for share;
+ if not found then return; end if;
+ perform 1 from public.shifts sh where sh.id=e.shift_id and sh.tenant_id=e.tenant_id and sh.branch_id=e.branch_id
+   and sh.status='open' and sh.device_code='POS-118' for share;
+ if not found then return; end if;
+ perform 1 from public.branches b where b.id=e.branch_id and b.tenant_id=e.tenant_id and b.is_active is true for update;
+ if not found then return; end if;
+ return query select x.tenant_id,x.branch_id,x.user_id,x.shift_id
+   from app.pos118_order_session_scope_v1(p_session,p_manage) x
+   where x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
+     and x.user_id=e.user_id and x.shift_id=e.shift_id;
+end;
+$fn$;
+revoke all on function app.pos118_lock_order_scope_v1(uuid,boolean) from public,anon,authenticated,service_role;
+grant execute on function app.pos118_lock_order_scope_v1(uuid,boolean) to service_role;
+
 -- Dedicated transaction, not exposed to browser. All inputs are choices or
 -- expected amounts; authoritative price/stock from current locked recipe data.
 create function public.pos118_create_order_v1(p_session uuid,p_request uuid,p_type text,p_table uuid,
@@ -135,14 +206,8 @@ begin
    if v_qty not between 1 and 999 or trunc(v_qty)<>v_qty or v_rev not between 1 and 9007199254740991
      or trunc(v_rev)<>v_rev or v_expected not between 0 and 999999999999 or trunc(v_expected)<>v_expected then raise exception 'POS118_ORDER_LINE_INVALID'; end if;
  end loop;
- -- Pin session and exact device/shift, then validate fresh context through the
- -- same scope as quote. Product/ingredient locks serialize catalog FK inserts.
- perform 1 from public.pos_sessions s where s.id=p_session for update;
- select * into e from app.pos118_menu_scope_v1(p_session,(p_lines->0->>'product_id')::uuid,false);
- if not found then raise exception 'POS118_ORDER_SCOPE_DENIED' using errcode='42501'; end if;
- perform 1 from public.branch_devices d where d.id='03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid for share;
- perform 1 from public.shifts sh where sh.id=e.shift_id and sh.tenant_id=e.tenant_id and sh.branch_id=e.branch_id
-   and sh.status='open' and sh.device_code='POS-118' for share;
+ -- Pin the exact current session and branch before any table or catalog locks.
+ select * into e from app.pos118_lock_order_scope_v1(p_session,false);
  if not found then raise exception 'POS118_ORDER_SCOPE_DENIED' using errcode='42501'; end if;
  v_request:='pos118-v1:'||p_request::text;
  v_payload:=jsonb_build_object('order_type',p_type,'table_id',p_table,'lines',p_lines,'discount_satang',p_discount_satang,'expected_total_satang',p_expected_total_satang);
@@ -159,11 +224,6 @@ begin
     and t.is_active is true and t.status not in ('disabled','reserved') for update;
    if not found then raise exception 'POS118_TABLE_UNAVAILABLE'; end if;
  end if;
- -- Lock scoped parent to prevent a new FK-backed tax/settings row while
- -- resolving absent settings; other branches never take this lock. Measure
- -- same-branch contention before activation.
- perform 1 from public.branches b where b.id=e.branch_id and b.tenant_id=e.tenant_id and b.is_active is true for update;
- if not found then raise exception 'POS118_ORDER_SCOPE_DENIED'; end if;
  perform 1 from public.tenant_tax_settings t where t.tenant_id=e.tenant_id and t.branch_id=e.branch_id for share;
  perform 1 from public.branch_inventory_settings t where t.tenant_id=e.tenant_id and t.branch_id=e.branch_id for share;
  -- Reviewed initial scope mirrors existing default disabled tax setting.
@@ -192,6 +252,7 @@ begin
  end loop;
  v_total:=v_subtotal-p_discount_satang;
  if v_total<0 or v_total<>p_expected_total_satang then raise exception 'POS118_ORDER_TOTAL_CHANGED'; end if;
+ if v_total=0 then raise exception 'POS118_ZERO_TOTAL_UNSUPPORTED'; end if;
  insert into public.orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,table_id,subtotal,discount_amount,gp_amount,
    tax_total,total_amount,grand_total,status,created_by,request_id,device_code,cashier_user_id,pos_session_id,metadata)
  values(v_order,e.tenant_id,e.branch_id,e.shift_id,'POS118-'||v_order::text,p_type::public.order_type,'walk_home',p_table,
@@ -226,48 +287,109 @@ end;
 $fn$;
 revoke all on function public.pos118_create_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint) from public,anon,authenticated,service_role;
 grant execute on function public.pos118_create_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint) to service_role;
--- Candidate adapter for one exact cash tender. Real payments must still retain
--- canonical permission, cash received/change, transfer verification and printing path.
-create function public.pos118_cash_pay_v1(p_session uuid,p_order uuid,p_request uuid,p_paid_satang bigint)
-returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app set lock_timeout='5s' as $fn$
-declare o record; e record; v record; item_id uuid; expected bigint; paid numeric;
+-- Internal reconciliation of actual committed row values. This is a receipt
+-- data contract only, never a printer job, HTML renderer, or reprint authority.
+-- Called inside the locked payment transaction so any mismatch rolls back.
+create function app.pos118_paid_receipt_v1(p_order uuid)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public as $fn$
+declare o record; lines jsonb; line_count bigint; paid numeric; payment_count bigint;
+ line_sum numeric; valid_lines boolean; valid_payment boolean;
 begin
- if current_user<>'service_role' or p_request is null or p_paid_satang is null or p_paid_satang<=0 then raise exception 'POS118_PAYMENT_INVALID'; end if;
+ if current_user<>'service_role' then raise exception 'POS118_RECEIPT_SCOPE_DENIED'; end if;
+ select * into o from public.orders x where x.id=p_order
+   and x.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+   and x.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid and x.device_code='POS-118'
+   and x.metadata ? 'pos118_order_v1' and x.status='completed';
+ if not found then raise exception 'POS118_RECEIPT_SCOPE_DENIED'; end if;
+ select count(*),sum(i.line_total),coalesce(bool_and(coalesce(
+   i.product_id::text=i.metadata->'pos118_line_v1'->>'product_id'
+   and i.quantity=(i.metadata->'pos118_line_v1'->>'quantity')::numeric
+   and i.unit_price*100=(i.metadata->'pos118_line_v1'->>'unit_satang')::numeric
+   and i.line_total*100=(i.metadata->'pos118_line_v1'->>'line_total_satang')::numeric
+   and i.line_total=i.quantity*i.unit_price and i.name is not null and i.quantity>0
+   and i.metadata ? 'pos118_line_v1',false)),false),
+   jsonb_agg(jsonb_build_object('item_id',i.id,'name',i.name,'quantity',i.quantity,
+     'unit_satang',i.unit_price*100,'line_total_satang',i.line_total*100,
+     'notes',i.notes,'choices',i.metadata->'pos118_line_v1'->'choices') order by i.id)
+ into line_count,line_sum,valid_lines,lines
+ from public.order_items i where i.order_id=o.id and i.tenant_id=o.tenant_id and i.branch_id=o.branch_id;
+ select count(*),sum(p.amount),coalesce(bool_and(coalesce(p.method::text='cash' and p.amount>0
+   and p.request_group_id like 'pos118-cash:%',false)),false)
+ into payment_count,paid,valid_payment from public.payments p
+ where p.order_id=o.id and p.tenant_id=o.tenant_id and p.branch_id=o.branch_id;
+ if line_count=0 or line_count is distinct from jsonb_array_length(o.metadata->'pos118_order_v1'->'lines')::bigint
+   or not valid_lines or line_sum is distinct from o.subtotal or payment_count<>1 or not valid_payment
+   or paid is distinct from o.paid_total or paid is distinct from o.grand_total
+   or o.total_amount is distinct from o.grand_total or o.grand_total<=0
+   or o.grand_total is distinct from o.subtotal-o.discount_amount-o.gp_amount+o.tax_total
+   or o.cash_received is null or o.cash_received<paid
+   or o.change_amount is distinct from o.cash_received-paid
+   then raise exception 'POS118_RECEIPT_RECONCILIATION_FAILED'; end if;
+ return jsonb_build_object('order_id',o.id,'order_no',o.order_no,'order_type',o.order_type,
+   'lines',lines,'subtotal_satang',o.subtotal*100,'discount_satang',o.discount_amount*100,
+   'tax_satang',o.tax_total*100,'total_satang',o.grand_total*100,'paid_satang',paid*100,
+   'method','cash','cash_received_satang',o.cash_received*100,'change_satang',o.change_amount*100);
+end;
+$fn$;
+revoke all on function app.pos118_paid_receipt_v1(uuid) from public,anon,authenticated,service_role;
+grant execute on function app.pos118_paid_receipt_v1(uuid) to service_role;
+
+-- Candidate adapter for one exact cash tender. Actual cash received is a
+-- distinct amount; change is calculated on the server. No transfer/refund/
+-- printing path or external money collection is added here.
+create function public.pos118_cash_pay_v1(p_session uuid,p_order uuid,p_request uuid,p_paid_satang bigint,
+ p_cash_received_satang bigint)
+returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app set lock_timeout='5s' as $fn$
+declare o record; e record; v record; expected bigint; paid numeric; receipt jsonb;
+begin
+ if current_user<>'service_role' or p_request is null or p_paid_satang is null or p_paid_satang<=0
+   or p_cash_received_satang is null or p_cash_received_satang not between p_paid_satang and 999999999999
+   then raise exception 'POS118_PAYMENT_INVALID'; end if;
+ select * into e from app.pos118_lock_order_scope_v1(p_session,false);
+ if not found then raise exception 'POS118_PAYMENT_SCOPE_DENIED'; end if;
  select * into o from public.orders where id=p_order and tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
   and branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid and device_code='POS-118'
   and pos_session_id=p_session and metadata ? 'pos118_order_v1' for update;
  if not found then raise exception 'POS118_PAYMENT_SCOPE_DENIED'; end if;
- select product_id into item_id from public.order_items where order_id=o.id and tenant_id=o.tenant_id and branch_id=o.branch_id order by id limit 1;
- select * into e from app.pos118_menu_scope_v1(p_session,item_id,false);
- if not found or e.shift_id<>o.shift_id or not exists(select 1 from public.shifts sh where sh.id=e.shift_id and sh.status='open' and sh.device_code='POS-118') then
-   raise exception 'POS118_PAYMENT_SCOPE_DENIED'; end if;
+ if e.shift_id<>o.shift_id then raise exception 'POS118_PAYMENT_SCOPE_DENIED'; end if;
  expected:=round(o.grand_total*100)::bigint;
  if p_paid_satang<>expected or o.total_amount<>o.grand_total then raise exception 'POS118_PAYMENT_TOTAL_MISMATCH'; end if;
  select coalesce(sum(p.amount),0) into paid from public.payments p where p.order_id=o.id and p.tenant_id=o.tenant_id and p.branch_id=o.branch_id;
  if paid<>0 and paid*100<>expected then raise exception 'POS118_PAYMENT_TOTAL_MISMATCH'; end if;
+ if exists(select 1 from public.payments p where p.order_id=o.id and p.tenant_id=o.tenant_id and p.branch_id=o.branch_id
+   and (p.method::text is distinct from 'cash' or p.request_group_id is distinct from 'pos118-cash:'||p_request::text))
+   or (paid<>0 and (o.cash_received*100 is distinct from p_cash_received_satang::numeric
+     or o.change_amount*100 is distinct from (p_cash_received_satang-expected)::numeric))
+   then raise exception 'POS118_PAYMENT_RETRY_CONFLICT'; end if;
  select * into v from app.complete_pos_payment_tx(o.tenant_id,o.branch_id,o.id,e.user_id,
    jsonb_build_array(jsonb_build_object('method','cash','amount',p_paid_satang/100.0)), 'pos118-cash:'||p_request::text);
  if v.total_paid*100<>expected or v.order_status<>'completed' then raise exception 'POS118_PAYMENT_TOTAL_MISMATCH'; end if;
- return jsonb_build_object('order_id',o.id,'total_satang',expected,'paid_satang',round(v.total_paid*100)::bigint,'status',v.order_status,'duplicate_request',v.duplicate_request);
+ if not v.duplicate_request then
+   update public.orders x set cash_received=p_cash_received_satang/100.0,
+     change_amount=(p_cash_received_satang-expected)/100.0
+   where x.id=o.id and x.tenant_id=o.tenant_id and x.branch_id=o.branch_id;
+ end if;
+ receipt:=app.pos118_paid_receipt_v1(o.id);
+ return jsonb_build_object('order_id',o.id,'total_satang',expected,'paid_satang',round(v.total_paid*100)::bigint,
+   'status',v.order_status,'duplicate_request',v.duplicate_request,'receipt',receipt);
 end;
 $fn$;
-revoke all on function public.pos118_cash_pay_v1(uuid,uuid,uuid,bigint) from public,anon,authenticated,service_role;
-grant execute on function public.pos118_cash_pay_v1(uuid,uuid,uuid,bigint) to service_role;
+revoke all on function public.pos118_cash_pay_v1(uuid,uuid,uuid,bigint,bigint) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_cash_pay_v1(uuid,uuid,uuid,bigint,bigint) to service_role;
 
 -- Unpaid queued cancellation only; paid refunds and revised bills stay blocked.
 create function public.pos118_unpaid_void_v1(p_session uuid,p_order uuid)
 returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app set lock_timeout='5s' as $fn$
-declare o record; e record; v record; item_id uuid;
+declare o record; e record; v record;
 begin
  if current_user<>'service_role' then raise exception 'POS118_VOID_SCOPE_DENIED'; end if;
+ select * into e from app.pos118_lock_order_scope_v1(p_session,true);
+ if not found then raise exception 'POS118_VOID_SCOPE_DENIED'; end if;
  select * into o from public.orders where id=p_order and tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
    and branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid and device_code='POS-118'
    and metadata ? 'pos118_order_v1' for update;
  if not found then raise exception 'POS118_VOID_SCOPE_DENIED'; end if;
- select product_id into item_id from public.order_items where order_id=o.id and tenant_id=o.tenant_id and branch_id=o.branch_id order by id limit 1;
- select * into e from app.pos118_menu_scope_v1(p_session,item_id,true);
- if not found or e.shift_id<>o.shift_id or not exists(select 1 from public.shifts sh where sh.id=e.shift_id and sh.status='open' and sh.device_code='POS-118') then
-   raise exception 'POS118_VOID_SCOPE_DENIED'; end if;
+ if e.shift_id<>o.shift_id then raise exception 'POS118_VOID_SCOPE_DENIED'; end if;
  if o.status not in ('queued','cancelled') or coalesce(o.paid_total,0)<>0 or exists(select 1 from public.payments p
    where p.order_id=o.id and p.tenant_id=o.tenant_id and p.branch_id=o.branch_id) then raise exception 'POS118_REFUND_INTEGRATION_REQUIRED'; end if;
  select * into v from app.void_order_and_restore_stock_tx(o.tenant_id,o.branch_id,o.id,e.user_id,'POS118 unpaid bill cancellation',false);
