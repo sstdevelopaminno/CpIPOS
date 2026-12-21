@@ -232,7 +232,9 @@ export function parseRefundRequest(value:unknown):RefundRequest{
 export function parseRefundQuote(value:unknown){
  const x=row(value);
  if(typeof x.order_no!=="string"||!x.order_no.trim()||x.order_no.length>200)throw Error("invalid_order_no");
- return {order_id:id(x.order_id),order_no:x.order_no,refund_satang:int(x.refund_satang,1)};
+ if(x.status==="pending")return {status:"pending" as const,order_no:x.order_no,terms:parseRefundTerms(x.terms)};
+ if(x.status!=="eligible")throw Error("invalid_refund_quote");
+ return {status:"eligible" as const,order_id:id(x.order_id),order_no:x.order_no,refund_satang:int(x.refund_satang,1)};
 }
 export function parseRefundSummary(value:unknown){
  const x=row(value),gross=int(x.candidate_gross_cash_satang),refund=int(x.recorded_cash_refund_satang);

@@ -32,13 +32,14 @@ test("candidate shift total and refund lookup are reconciled, not a complete cas
  const shift={shift_id:id(5),candidate_gross_cash_satang:100,recorded_cash_refund_satang:200,candidate_net_cash_satang:-100,unreconciled_count:1};
  assert.deepEqual(parseRefundSummary(shift),shift);
  assert.throws(()=>parseRefundSummary({...shift,candidate_net_cash_satang:0}));
- assert.deepEqual(parseRefundQuote({order_id:id(1),order_no:"POS118-Synthetic",refund_satang:28500}),{order_id:id(1),order_no:"POS118-Synthetic",refund_satang:28500});
+ assert.deepEqual(parseRefundQuote({status:"pending",order_no:"POS118-Synthetic",terms}),{status:"pending",order_no:"POS118-Synthetic",terms});
+ assert.deepEqual(parseRefundQuote({status:"eligible",order_id:id(1),order_no:"POS118-Synthetic",refund_satang:28500}),{status:"eligible",order_id:id(1),order_no:"POS118-Synthetic",refund_satang:28500});
 });
 test("refund endpoint default-off, exact manager role, explicit confirmation, no PIN logging",()=>{
  const route=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/pos118-refund/route.ts",import.meta.url),"utf8");
  for(const s of ['POS118_FULL_CASH_REFUND_ENABLED','isPos118TakeawayTarget(scope)','["owner","manager"].includes(s.role)','pos118RecoveryKey(scope)','requirePermission(scope,"sales:list:view")','pos118_prepare_full_cash_refund_v1','pos118_finish_full_cash_refund_v1','p_cash_returned:request.cash_returned'])assert.ok(route.includes(s),s);
  assert.ok(!route.includes("console."));
  const ui=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-manager-refund.tsx",import.meta.url),"utf8");
- for(const s of ['save(state)','setPin("")','setFresh(!response.duplicate_request)','!returned','ห้ามจ่ายซ้ำ','ไม่ใช่ยอดลิ้นชัก'])assert.ok(ui.includes(s),s);
+ for(const s of ['save(state)','setPin("")','setFresh(!response.duplicate_request)','q.status==="pending"','!returned','ห้ามจ่ายซ้ำ','ไม่ใช่ยอดลิ้นชัก'])assert.ok(ui.includes(s),s);
  assert.ok(!ui.includes("sessionStorage.setItem(key,JSON.stringify(input))"));
 });

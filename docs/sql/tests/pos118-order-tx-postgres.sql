@@ -518,18 +518,19 @@ do $$ begin
  if has_function_privilege('authenticated','public.pos118_prepare_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,text)','EXECUTE')
  or has_function_privilege('authenticated','public.pos118_finish_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,boolean)','EXECUTE')
  or has_table_privilege('anon','app.pos118_refund_reservations_v1','SELECT')
+ or has_table_privilege('authenticated','app.pos118_refund_recovery_claims_v1','INSERT')
  or has_table_privilege('anon','app.pos118_refund_pin_limits_v1','SELECT')
  then raise exception 'PIN refund ACL bypass'; end if;
 end $$;
 set role service_role;
 do $$
-declare s uuid:='00000000-0000-0000-0000-000000000004'; oid uuid; oid2 uuid; req uuid:=gen_random_uuid(); r jsonb;
+declare s uuid:='00000000-0000-0000-0000-000000000004'; s2 uuid:=gen_random_uuid(); oid uuid; oid2 uuid; req uuid:=gen_random_uuid(); r jsonb;
  line jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":1,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
 begin
  oid:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,line,0,2500)->>'order_id')::uuid;
  perform public.pos118_cash_pay_v1(s,oid,gen_random_uuid(),2500,2500);
  r:=public.pos118_refund_quote_v1(s,(select order_no from orders where id=oid));
- if (r->>'order_id')::uuid<>oid or (r->>'refund_satang')::int<>2500 then raise exception 'Refund lookup mismatch'; end if;
+ if r->>'status'<>'eligible' or (r->>'order_id')::uuid<>oid or (r->>'refund_satang')::int<>2500 then raise exception 'Refund lookup mismatch'; end if;
  begin
   perform public.pos118_finish_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund',false);
   raise exception 'Missing cash confirmation accepted';
@@ -563,7 +564,19 @@ begin
   update shifts set status='closed' where id='00000000-0000-0000-0000-000000000031';
   raise exception 'Pending handover allowed shift close';
  exception when others then if sqlerrm<>'POS118_REFUND_HANDOVER_UNRECONCILED' then raise; end if; end;
- r:=public.pos118_finish_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund',true);
+ insert into public.pos_sessions(id,tenant_id,branch_id,user_id,role,device_id,device_code,status,expires_at,revoked_at,shift_id)
+ select s2,tenant_id,branch_id,user_id,role,device_id,device_code,status,expires_at,revoked_at,shift_id from pos_sessions where id=s;
+ r:=public.pos118_refund_quote_v1(s2,(select order_no from orders where id=oid));
+ if r->>'status'<>'pending' or (r->'terms'->>'request_id')::uuid<>req then raise exception 'Pending recovery lookup mismatch'; end if;
+ begin
+  perform public.pos118_finish_full_cash_refund_v1(s2,oid,req,2500,false,'Synthetic manager refund',true);
+  raise exception 'New session without PIN claim accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_RESERVATION_REQUIRED' then raise; end if; end;
+ r:=public.pos118_prepare_full_cash_refund_v1(s2,oid,req,2500,false,'Synthetic manager refund','000000');
+ if r->>'status'<>'pin_rejected' then raise exception 'Bad recovery PIN accepted'; end if;
+ r:=public.pos118_prepare_full_cash_refund_v1(s2,oid,req,2500,false,'Synthetic manager refund','529104');
+ if r->>'status'<>'reserved' or not (r->>'duplicate_request')::boolean then raise exception 'Recovery claim offers new payout'; end if;
+ r:=public.pos118_finish_full_cash_refund_v1(s2,oid,req,2500,false,'Synthetic manager refund',true);
  if r->>'status'<>'recorded' or (r->'refund'->>'refund_satang')::int<>2500 or (r->'refund'->>'duplicate_request')::boolean
  then raise exception 'Valid manager refund failed %',r; end if;
  r:=public.pos118_finish_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund',true);
@@ -573,7 +586,8 @@ begin
  if (r->>'unreconciled_count')::int<>0 then raise exception 'Recorded handover still pending'; end if;
  oid2:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,line,0,2500)->>'order_id')::uuid;
  perform public.pos118_cash_pay_v1(s,oid2,gen_random_uuid(),2500,2500);
- for n in 1..3 loop
+ update app.pos118_refund_pin_limits_v1 set window_started_at=clock_timestamp()-interval '61 seconds';
+ for n in 1..5 loop
   r:=public.pos118_prepare_full_cash_refund_v1(s,oid2,gen_random_uuid(),2500,true,'Synthetic manager refund','000000');
   if r->>'status'<>'pin_rejected' then raise exception 'Unexpected PIN rejection status %',r; end if;
  end loop;
@@ -582,4 +596,4 @@ begin
  then raise exception 'Manager PIN throttle bypass'; end if;
 end $$;
 reset role;
-select 'POS118 actual manager bcrypt PIN reservation, shift guard, exact refund confirmation, retry and throttle PASS' as result;
+select 'POS118 actual manager bcrypt PIN reservation, shift guard, cross-session PIN recovery, exact refund confirmation, retry and throttle PASS' as result;

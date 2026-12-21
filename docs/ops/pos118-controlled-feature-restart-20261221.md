@@ -487,3 +487,22 @@ zero new staff sessions/orders/print jobs since #814 READY).
 - Still required: unpaid cancellation UI, dine-in/table/kitchen and non-cash
   integration, cross-session recovery, complete shift accounting integration,
   full actual schema rehearsal, physical Android/printing UAT and final gates.
+
+## Increment 19 — exact same-shift recovery after manager session changes
+- The initial PG17 run 50845708841 of 1f150c3 identified a numeric-to-integer
+  cast in lookup fixture (JSON numeric 2500.00). Normalize authoritative lookup
+  amount to integer satang; keep all other ledger arithmetic unchanged.
+- Pending lookup returns only exact candidate bill and original terms in the
+  same open POS118 shift. A different manager session requires its own bcrypt
+  PIN/rate limit to append an immutable recovery claim. All claim/replay
+  responses are duplicate/reconciliation only; never a second handover.
+- Finish accepts original manager session or authorized claim, locks original
+  order, records actual confirmer; an already committed exact same-shift
+  request returns existing ledger regardless of which authorized session
+  finished. No new payment or stock restore on retry.
+- Synthetic tests exercise new session with no claim, bad PIN, valid claim,
+  pending summary, exact retry, and PIN throttling. Source tests 48/48.
+- Pending handover with no confirmed payout still requires explicit operational
+  reconciliation; there is no automatic cancel/release. Complete close totals,
+  dine-in/table/kitchen, non-cash, unpaid standalone void and physical UAT are
+  not released. Re-run PG17 and full CI/reviews before activation.

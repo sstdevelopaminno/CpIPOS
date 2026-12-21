@@ -3,7 +3,7 @@
 import {useEffect,useRef,useState} from "react";
 import {parseRefundConfirmation,parseRefundQuote,parseRefundRecovery,parseRefundRequest,parseRefundReservation,parseRefundSummary,parseRefundTerms,type RefundRecovery,type RefundRequest} from "@/lib/pos118/checkout-contract";
 const fmt=(n:number)=>(n/100).toFixed(2);
-type Quote=ReturnType<typeof parseRefundQuote>;
+type Quote=Extract<ReturnType<typeof parseRefundQuote>,{status:"eligible"}>;
 type Summary=ReturnType<typeof parseRefundSummary>;
 export function Pos118ManagerRefund({recoveryKey}:{recoveryKey:string}){
  const key="pos118-refund-v1:"+recoveryKey;
@@ -42,7 +42,10 @@ export function Pos118ManagerRefund({recoveryKey}:{recoveryKey:string}){
    if(input.action==="quote"){
     const q=parseRefundQuote(result.data);
     if(q.order_no!==input.order_no)throw Error("quote_mismatch");
-    setQuote(q);setStock("");setReason("");
+    if(q.status==="pending"){
+     save({stage:"prepare",terms:q.terms});
+     setFresh(false);setMessage("พบรายการอนุมัติคืนเงินค้างในกะนี้ ยืนยัน PIN เพื่อกระทบยอดเดิมเท่านั้น ห้ามจ่ายซ้ำ");
+    }else{setQuote(q);setStock("");setReason("");}
    }else if(input.action==="summary")setSummary(parseRefundSummary(result.data));
    else if(input.action==="prepare"){
     if(!state)throw Error("missing_recovery");
@@ -52,7 +55,8 @@ export function Pos118ManagerRefund({recoveryKey}:{recoveryKey:string}){
      setFresh(!response.duplicate_request);
      setReturned(false);
     }else{
-     // PIN rejected/limited is a definitive response with no reservation.
+     // PIN rejected/limited is definitive for this authorization attempt;
+     // any earlier server reservation remains durable, never released.
      clear();setMessage(response.status==="pin_limited"?"ลองใหม่หลัง "+response.retry_after_seconds+" วินาที":"PIN ไม่ถูกต้อง กรุณาค้นหาบิลใหม่");
     }
    }else{
