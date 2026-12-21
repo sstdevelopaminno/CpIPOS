@@ -203,14 +203,56 @@ export function parseTakeawayProducts(value:unknown):Product[]{
  return products;
 }
 /** Manager-only full cash refund transport, never store raw PIN in recovery. */
-export type RefundTerms={order_id:string;request_id:string;refund_satang:number;return_stock:boolean;reason:string;cash_returned:true};
-export function parseRefundRequest(value:unknown):RefundTerms & {manager_pin:string}{
- const x=row(value);exact(x,["order_id","request_id","refund_satang","return_stock","reason","manager_pin","cash_returned"]);
- if(typeof x.return_stock!=="boolean"||x.cash_returned!==true||typeof x.reason!=="string"||
-    x.reason.trim().length<1||x.reason.trim().length>500||typeof x.manager_pin!=="string"||
-    x.manager_pin.trim().length<4||x.manager_pin.trim().length>32)throw Error("invalid_refund");
+export type RefundTerms={order_id:string;request_id:string;refund_satang:number;return_stock:boolean;reason:string};
+export type RefundRequest={action:"quote";order_no:string}|{action:"summary"}|
+ ({action:"prepare";manager_pin:string}&RefundTerms)|({action:"finish";cash_returned:true}&RefundTerms);
+export function parseRefundTerms(value:unknown):RefundTerms{
+ const x=row(value);exact(x,["order_id","request_id","refund_satang","return_stock","reason"]);
+ if(typeof x.return_stock!=="boolean"||typeof x.reason!=="string"||
+    x.reason.trim().length<1||x.reason.trim().length>500)throw Error("invalid_refund");
  return {order_id:id(x.order_id),request_id:id(x.request_id),refund_satang:int(x.refund_satang,1),
-    return_stock:x.return_stock,reason:x.reason.trim(),cash_returned:true,manager_pin:x.manager_pin.trim()};
+    return_stock:x.return_stock,reason:x.reason.trim()};
+}
+export function parseRefundRequest(value:unknown):RefundRequest{
+ const x=row(value);
+ if(x.action==="summary"){exact(x,["action"]);return {action:"summary"};}
+ if(x.action==="quote"){
+  exact(x,["action","order_no"]);
+  if(typeof x.order_no!=="string"||x.order_no.trim().length<1||x.order_no.trim().length>200)throw Error("invalid_order_no");
+  return {action:"quote",order_no:x.order_no.trim()};
+ }
+ const {action,manager_pin,cash_returned,...terms}=x;
+ if(action==="prepare"&&Object.hasOwn(x,"manager_pin")&&!Object.hasOwn(x,"cash_returned")){
+  if(typeof manager_pin!=="string"||manager_pin.trim().length<4||manager_pin.trim().length>32)throw Error("invalid_pin");
+  return {action,...parseRefundTerms(terms),manager_pin:manager_pin.trim()};
+ }
+ if(action==="finish"&&cash_returned===true&&!Object.hasOwn(x,"manager_pin"))return {action,...parseRefundTerms(terms),cash_returned:true};
+ throw Error("invalid_refund");
+}
+export function parseRefundQuote(value:unknown){
+ const x=row(value);
+ if(typeof x.order_no!=="string"||!x.order_no.trim()||x.order_no.length>200)throw Error("invalid_order_no");
+ return {order_id:id(x.order_id),order_no:x.order_no,refund_satang:int(x.refund_satang,1)};
+}
+export function parseRefundSummary(value:unknown){
+ const x=row(value),gross=int(x.candidate_gross_cash_satang),refund=int(x.recorded_cash_refund_satang);
+ if(x.candidate_net_cash_satang!==gross-refund)throw Error("refund_summary_mismatch");
+ return {shift_id:id(x.shift_id),candidate_gross_cash_satang:gross,recorded_cash_refund_satang:refund,candidate_net_cash_satang:gross-refund,unreconciled_count:int(x.unreconciled_count)};
+}
+export function parseRefundReservation(value:unknown,terms:RefundTerms){
+ const x=row(value);
+ if(x.status==="pin_rejected")return {status:"pin_rejected" as const};
+ if(x.status==="pin_limited")return {status:"pin_limited" as const,retry_after_seconds:int(x.retry_after_seconds,1,60)};
+ if(x.status!=="reserved"||id(x.order_id)!==terms.order_id||id(x.request_id)!==terms.request_id||
+    int(x.refund_satang,1)!==terms.refund_satang||x.return_stock!==terms.return_stock||typeof x.duplicate_request!=="boolean")
+  throw Error("refund_reservation_mismatch");
+ return {status:"reserved" as const,order_id:terms.order_id,request_id:terms.request_id,refund_satang:terms.refund_satang,return_stock:terms.return_stock,duplicate_request:x.duplicate_request};
+}
+export type RefundRecovery={stage:"prepare"|"reserved"|"finish";terms:RefundTerms};
+export function parseRefundRecovery(value:unknown):RefundRecovery{
+ const x=row(value);exact(x,["stage","terms"]);
+ if(x.stage!=="prepare"&&x.stage!=="reserved"&&x.stage!=="finish")throw Error("invalid_refund_recovery");
+ return {stage:x.stage,terms:parseRefundTerms(x.terms)};
 }
 export function parseRefundConfirmation(value:unknown,terms:RefundTerms){
  const x=row(value);

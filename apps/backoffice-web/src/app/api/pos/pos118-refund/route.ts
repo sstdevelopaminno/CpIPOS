@@ -7,7 +7,7 @@ import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import {invalidatePosScopeRuntimeCaches} from "@/lib/pos-cache-invalidation";
 import {invalidatePosSalesListCacheForScope} from "@/lib/services/pos-sales-list-service";
 import {isPos118TakeawayTarget,pos118ExclusiveTakeawayCandidateEnabled,pos118RecoveryKey} from "@/lib/pos118/takeaway-cashier-server";
-import {parseRefundRequest,parseRefundConfirmation} from "@/lib/pos118/checkout-contract";
+import {parseRefundRequest,parseRefundConfirmation,parseRefundReservation,parseRefundQuote,parseRefundSummary} from "@/lib/pos118/checkout-contract";
 import {ok,fail} from "@/lib/http";
 
 function noStore(r:Response){r.headers.set("Cache-Control","private, no-store");return r;}
@@ -40,16 +40,27 @@ export async function POST(req:Request){
     return noStore(fail("pos118_refund_scope","ไม่มีสิทธิ์",403));
   let request:ReturnType<typeof parseRefundRequest>;
   try{request=parseRefundRequest(await body(req));}catch{return noStore(fail("pos118_refund_invalid","ข้อมูลคืนเงินไม่ถูกต้อง",422));}
-  // PIN sent only to service-only RPC, never logged or echoed. Raw pin is
-  // not included in the response and is never persisted by this endpoint.
-  const result=await getSupabaseServiceClient().rpc("pos118_confirm_full_cash_refund_v1",{
-    p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_refund_satang:request.refund_satang,
-    p_return_stock:request.return_stock,p_reason:request.reason,p_manager_pin:request.manager_pin,p_cash_returned:request.cash_returned
-  });
+  const db=getSupabaseServiceClient();
+  if(request.action==="quote"){
+   const result=await db.rpc("pos118_refund_quote_v1",{p_session:s.id,p_order_no:request.order_no});
+   if(result.error)return noStore(fail("pos118_refund_lookup","ไม่พบบิลที่คืนได้ หรือมีรายการคืนเงินค้างอยู่",409));
+   return noStore(ok(parseRefundQuote(result.data)));
+  }
+  if(request.action==="summary"){
+   const result=await db.rpc("pos118_refund_shift_summary_v1",{p_session:s.id});
+   if(result.error)return noStore(fail("pos118_refund_summary","ตรวจสอบยอดไม่ได้",503));
+   return noStore(ok(parseRefundSummary(result.data)));
+  }
+  // Only prepare receives the manager PIN. Never log, echo or persist it in the client.
+  const terms={p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_refund_satang:request.refund_satang,
+    p_return_stock:request.return_stock,p_reason:request.reason};
+  const result=request.action==="prepare"?await db.rpc("pos118_prepare_full_cash_refund_v1",{...terms,p_manager_pin:request.manager_pin}):
+   await db.rpc("pos118_finish_full_cash_refund_v1",{...terms,p_cash_returned:request.cash_returned});
   if(result.error){
    if(result.error.code==="42501")return noStore(fail("pos118_refund_scope","ไม่มีสิทธิ์",403));
    return noStore(fail("pos118_refund_unconfirmed","ยังยืนยันผลคืนเงินไม่ได้ ห้ามจ่ายคืนซ้ำ ตรวจประวัติก่อน",503));
   }
+  if(request.action==="prepare")return noStore(ok(parseRefundReservation(result.data,request)));
   const confirmation=parseRefundConfirmation(result.data,request);
   if(confirmation.status==="recorded"){
    invalidatePosScopeRuntimeCaches({tenantId:s.tenant_id,branchId:s.branch_id});

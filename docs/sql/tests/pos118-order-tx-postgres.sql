@@ -515,7 +515,9 @@ alter table public.users_profiles add column pin_hash text;
 update public.users_profiles set pin_hash='$2b$'||substring(extensions.crypt('529104',extensions.gen_salt('bf',4)) from 5)
  where id='00000000-0000-0000-0000-000000000003';
 do $$ begin
- if has_function_privilege('authenticated','public.pos118_confirm_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,text,boolean)','EXECUTE')
+ if has_function_privilege('authenticated','public.pos118_prepare_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,text)','EXECUTE')
+ or has_function_privilege('authenticated','public.pos118_finish_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,boolean)','EXECUTE')
+ or has_table_privilege('anon','app.pos118_refund_reservations_v1','SELECT')
  or has_table_privilege('anon','app.pos118_refund_pin_limits_v1','SELECT')
  then raise exception 'PIN refund ACL bypass'; end if;
 end $$;
@@ -526,28 +528,58 @@ declare s uuid:='00000000-0000-0000-0000-000000000004'; oid uuid; oid2 uuid; req
 begin
  oid:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,line,0,2500)->>'order_id')::uuid;
  perform public.pos118_cash_pay_v1(s,oid,gen_random_uuid(),2500,2500);
+ r:=public.pos118_refund_quote_v1(s,(select order_no from orders where id=oid));
+ if (r->>'order_id')::uuid<>oid or (r->>'refund_satang')::int<>2500 then raise exception 'Refund lookup mismatch'; end if;
  begin
-  perform public.pos118_confirm_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund','529104',false);
+  perform public.pos118_finish_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund',false);
   raise exception 'Missing cash confirmation accepted';
  exception when others then if sqlerrm<>'POS118_REFUND_INVALID' then raise; end if; end;
- r:=public.pos118_confirm_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund','000000',true);
+ begin
+  perform public.pos118_finish_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund',true);
+  raise exception 'Refund without reservation accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_RESERVATION_REQUIRED' then raise; end if; end;
+ r:=public.pos118_prepare_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund','000000');
  if r->>'status'<>'pin_rejected' or exists(select 1 from app.pos118_full_cash_refunds_v1 where order_id=oid)
+   or exists(select 1 from app.pos118_refund_reservations_v1 where order_id=oid)
  then raise exception 'Bad manager PIN accepted'; end if;
- r:=public.pos118_confirm_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund','529104',true);
+ r:=public.pos118_prepare_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund','529104');
+ if r->>'status'<>'reserved' or (r->>'duplicate_request')::boolean
+   or exists(select 1 from app.pos118_full_cash_refunds_v1 where order_id=oid)
+ then raise exception 'Valid manager PIN reservation failed %',r; end if;
+ r:=public.pos118_prepare_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund','529104');
+ if r->>'status'<>'reserved' or not (r->>'duplicate_request')::boolean
+ then raise exception 'Reservation replay offers new handover'; end if;
+ begin
+  perform public.pos118_prepare_full_cash_refund_v1(s,oid,gen_random_uuid(),2500,false,'Synthetic manager refund','529104');
+  raise exception 'Duplicate reservation accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_RETRY_CONFLICT' then raise; end if; end;
+ begin
+  perform public.pos118_finish_full_cash_refund_v1(s,oid,req,2500,true,'Synthetic manager refund',true);
+  raise exception 'Changed reservation terms accepted';
+ exception when others then if sqlerrm<>'POS118_REFUND_RESERVATION_REQUIRED' then raise; end if; end;
+ r:=public.pos118_refund_shift_summary_v1(s);
+ if (r->>'unreconciled_count')::int<>1 then raise exception 'Pending handover omitted from summary'; end if;
+ begin
+  update shifts set status='closed' where id='00000000-0000-0000-0000-000000000031';
+  raise exception 'Pending handover allowed shift close';
+ exception when others then if sqlerrm<>'POS118_REFUND_HANDOVER_UNRECONCILED' then raise; end if; end;
+ r:=public.pos118_finish_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund',true);
  if r->>'status'<>'recorded' or (r->'refund'->>'refund_satang')::int<>2500 or (r->'refund'->>'duplicate_request')::boolean
- then raise exception 'Valid manager PIN refund failed %',r; end if;
- r:=public.pos118_confirm_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund','',true);
+ then raise exception 'Valid manager refund failed %',r; end if;
+ r:=public.pos118_finish_full_cash_refund_v1(s,oid,req,2500,false,'Synthetic manager refund',true);
  if r->>'status'<>'recorded' or not (r->'refund'->>'duplicate_request')::boolean
  then raise exception 'Exact manager refund retry failed'; end if;
+ r:=public.pos118_refund_shift_summary_v1(s);
+ if (r->>'unreconciled_count')::int<>0 then raise exception 'Recorded handover still pending'; end if;
  oid2:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,line,0,2500)->>'order_id')::uuid;
  perform public.pos118_cash_pay_v1(s,oid2,gen_random_uuid(),2500,2500);
  for n in 1..3 loop
-  r:=public.pos118_confirm_full_cash_refund_v1(s,oid2,gen_random_uuid(),2500,true,'Synthetic manager refund','000000',true);
+  r:=public.pos118_prepare_full_cash_refund_v1(s,oid2,gen_random_uuid(),2500,true,'Synthetic manager refund','000000');
   if r->>'status'<>'pin_rejected' then raise exception 'Unexpected PIN rejection status %',r; end if;
  end loop;
- r:=public.pos118_confirm_full_cash_refund_v1(s,oid2,gen_random_uuid(),2500,true,'Synthetic manager refund','529104',true);
+ r:=public.pos118_prepare_full_cash_refund_v1(s,oid2,gen_random_uuid(),2500,true,'Synthetic manager refund','529104');
  if r->>'status'<>'pin_limited' or exists(select 1 from app.pos118_full_cash_refunds_v1 where order_id=oid2)
  then raise exception 'Manager PIN throttle bypass'; end if;
 end $$;
 reset role;
-select 'POS118 actual manager bcrypt PIN, exact refund confirmation, retry and throttle PASS' as result;
+select 'POS118 actual manager bcrypt PIN reservation, shift guard, exact refund confirmation, retry and throttle PASS' as result;

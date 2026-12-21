@@ -462,3 +462,28 @@ zero new staff sessions/orders/print jobs since #814 READY).
   replay coverage. Full CI/review, physical Android, live schema compatibility,
   independent cancellation, manager refund/payout UI, dine-in/table/kitchen,
   transfer, net shift close and printing UAT still required. All flags remain off.
+
+## Increment 18 — manager pre-authorized cash handover and refund UI
+- Exact prior head bb6fe88: four GitHub workflow runs passed (CI, PG17,
+  Recycling synthetic, isolated Auth). No production rollout.
+- Default-off manager panel looks up exact candidate POS118 paid takeaway
+  receipt number, shows authoritative full amount, requires explicit stock
+  choice, reason and own PIN before any payout. Durable order/request-unique
+  reservation locks terms and shift before handover. Only newly committed
+  reservation response may display a first handover instruction; retry or
+  reload explicitly requires reconciliation and never automatically pays.
+- Finish requires exact active session/actor/shift/terms plus explicit proof
+  of physical cash returned, records original payment/receipt and optional
+  stock restoration atomically. PIN is never stored in browser or ledger.
+  Pending reservations continue across timeouts; no automatic expiry/release.
+  Same shift close/delete is blocked while unreconciled; operational recovery
+  across a revoked/expired session must be designed before rollout.
+- Read-only candidate gross cash minus recorded cash refunds, including pending
+  handovers, exposed to manager; NOT complete drawer/legacy/tax/close totals.
+- Source regression 48/48. SQL fixture extended for authorization before
+  handover, changed terms, competing request, replay, PIN throttle and pending
+  shift closure. Exact new-head PostgreSQL/CI/review required. No production
+  install, flag enablement or external cash disbursement.
+- Still required: unpaid cancellation UI, dine-in/table/kitchen and non-cash
+  integration, cross-session recovery, complete shift accounting integration,
+  full actual schema rehearsal, physical Android/printing UAT and final gates.

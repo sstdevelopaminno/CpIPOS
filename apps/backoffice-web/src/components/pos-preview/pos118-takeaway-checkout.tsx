@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState} from "react";
 import {useRouter} from "next/navigation";
+import {Pos118ManagerRefund} from "./pos118-manager-refund";
 import {Pos118CashierMenuPicker} from "./pos118-cashier-menu-picker";
 import {cashConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,parseRecovery,quoteLine,readCashInput,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
 
@@ -10,9 +11,9 @@ type Picker={product:Product;kind:"regular"|"special";quantity:number;replaceId?
 type Receipt=ReturnType<typeof cashConfirmation>;
 /** Dedicated candidate cashier. No other POS controllers are mounted alongside it.
  * Only an explicitly enabled, server-authorized POS118 page may mount this component.
- * It is takeaway cash only; table, kitchen, refund, transfer and shift report are
+ * It is takeaway cash only; table, kitchen, transfer and complete shift report are
  * intentionally not released here. */
-export function Pos118TakeawayCheckout({products,recoveryKey,canRevise}:{products:Product[];recoveryKey:string;canRevise:boolean}){
+export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund}:{products:Product[];recoveryKey:string;canRevise:boolean;canRefund:boolean}){
  const router=useRouter();
  const [editing,setEditing]=useState(false);
  const [cart,setCart]=useState<CartLine[]>([]);
@@ -148,6 +149,7 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise}:{product
     <button type="button" disabled={blocked||busy} onClick={()=>void execute({kind:"cash",request:recovery.request})}>ตรวจสอบใบเสร็จเดิม (ไม่รับเงินซ้ำ)</button>
    </>}
   </div>}
+  {canRefund&&hydrated&&!blocked&&!recovery&&<Pos118ManagerRefund recoveryKey={recoveryKey}/>}
   {recovery?.kind==="check_history"&&<div className="rounded border p-4">
    <p role="alert">มีบิลเดิมที่ต้องตรวจสอบในรายการขาย: {recovery.order_id} กรุณาให้ผู้จัดการตรวจสอบก่อนดำเนินการต่อ</p>
   </div>}

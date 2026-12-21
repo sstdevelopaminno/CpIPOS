@@ -103,6 +103,37 @@ grant execute on function app.pos118_guard_refunded_payment_v1() to service_role
 create trigger trg_pos118_guard_refunded_payment_v1 before insert or update or delete on public.payments
 for each row execute function app.pos118_guard_refunded_payment_v1();
 
+-- Shared preflight before authorization and again before recording.
+create function app.pos118_assert_refund_stock_v1(p_tenant uuid,p_branch uuid,p_order uuid,p_return_stock boolean)
+returns void language plpgsql stable security invoker set search_path=pg_catalog,public,app as $fn$
+begin
+ if exists(select 1 from public.stock_movements sm where sm.tenant_id=p_tenant and sm.branch_id=p_branch
+     and sm.ref_table='orders' and sm.ref_id=p_order and (sm.movement_type='sale_void_restore'
+       or (sm.movement_type='sale_deduction' and (sm.quantity_delta is null or sm.quantity_delta>=0))))
+   or exists(
+     with expected as (
+       select (r->>'ingredient_id')::uuid as ingredient_id,sum((r->>'required_quantity')::numeric) as required
+       from public.order_items i cross join lateral jsonb_array_elements(i.metadata->'pos118_line_v1'->'stock_requirements') r
+       where i.order_id=p_order and i.tenant_id=p_tenant and i.branch_id=p_branch group by 1
+     ), actual as (
+       select sm.ingredient_id,sum(-sm.quantity_delta) as deducted
+       from public.stock_movements sm where sm.tenant_id=p_tenant and sm.branch_id=p_branch
+         and sm.ref_table='orders' and sm.ref_id=p_order and sm.movement_type='sale_deduction'
+       group by 1
+     )
+     select 1 from expected x full join actual y using(ingredient_id) where x.required is distinct from y.deducted
+   ) then raise exception 'POS118_REFUND_STOCK_LEDGER_MISMATCH'; end if;
+ if p_return_stock and exists(
+   select 1 from public.stock_movements sm left join public.ingredients i on i.id=sm.ingredient_id
+     and i.tenant_id=sm.tenant_id and i.branch_id=sm.branch_id
+   where sm.tenant_id=p_tenant and sm.branch_id=p_branch and sm.ref_table='orders'
+     and sm.ref_id=p_order and sm.movement_type='sale_deduction' and i.id is null)
+ then raise exception 'POS118_REFUND_STOCK_INGREDIENT_MISSING'; end if;
+end;
+$fn$;
+revoke all on function app.pos118_assert_refund_stock_v1(uuid,uuid,uuid,boolean) from public,anon,authenticated,service_role;
+grant execute on function app.pos118_assert_refund_stock_v1(uuid,uuid,uuid,boolean) to service_role;
+
 create function public.pos118_record_full_cash_refund_v1(p_session uuid,p_order uuid,p_request uuid,
  p_approval uuid,p_refund_satang bigint,p_return_stock boolean,p_reason text)
 returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app
@@ -150,22 +181,7 @@ begin
  if not found then raise exception 'POS118_FULL_CASH_REFUND_REQUIRED'; end if;
  -- Original stock deductions must equal the immutable chosen/fixed requirements.
  -- Reject an inconsistent/previously restored ledger even for no-stock refund.
- if exists(select 1 from public.stock_movements sm where sm.tenant_id=e.tenant_id and sm.branch_id=e.branch_id
-     and sm.ref_table='orders' and sm.ref_id=o.id and (sm.movement_type='sale_void_restore'
-       or (sm.movement_type='sale_deduction' and (sm.quantity_delta is null or sm.quantity_delta>=0))))
-   or exists(
-     with expected as (
-       select (r->>'ingredient_id')::uuid as ingredient_id,sum((r->>'required_quantity')::numeric) as required
-       from public.order_items i cross join lateral jsonb_array_elements(i.metadata->'pos118_line_v1'->'stock_requirements') r
-       where i.order_id=o.id and i.tenant_id=e.tenant_id and i.branch_id=e.branch_id group by 1
-     ), actual as (
-       select sm.ingredient_id,sum(-sm.quantity_delta) as deducted
-       from public.stock_movements sm where sm.tenant_id=e.tenant_id and sm.branch_id=e.branch_id
-         and sm.ref_table='orders' and sm.ref_id=o.id and sm.movement_type='sale_deduction'
-       group by 1
-     )
-     select 1 from expected x full join actual y using(ingredient_id) where x.required is distinct from y.deducted
-   ) then raise exception 'POS118_REFUND_STOCK_LEDGER_MISMATCH'; end if;
+ perform app.pos118_assert_refund_stock_v1(e.tenant_id,e.branch_id,o.id,p_return_stock);
  if p_return_stock then
    for rec in select sm.ingredient_id,sum(-sm.quantity_delta) amount
      from public.stock_movements sm where sm.tenant_id=e.tenant_id and sm.branch_id=e.branch_id
@@ -211,38 +227,77 @@ alter table app.pos118_refund_pin_limits_v1 enable row level security;
 revoke all on app.pos118_refund_pin_limits_v1 from public,anon,authenticated,service_role;
 grant select,insert,update on app.pos118_refund_pin_limits_v1 to service_role;
 
--- One atomic, exact-terms approval and recording after manager confirms cash
--- actually handed back. No payment gateway/cash drawer actuation. The caller
--- must persist the request ID before handing cash back; uncertain result may
--- only be retried with exactly the same terms and active manager session.
-create function public.pos118_confirm_full_cash_refund_v1(p_session uuid,p_order uuid,p_request uuid,
- p_refund_satang bigint,p_return_stock boolean,p_reason text,p_manager_pin text,p_cash_returned boolean)
+-- A successful PIN verification creates a durable, unique handover reservation.
+-- There is deliberately no automatic expiry or release: uncertain physical
+-- cash handover must be reconciled, never authorize another payout.
+create table app.pos118_refund_reservations_v1(
+ request_id uuid primary key,
+ tenant_id uuid not null check(tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid),
+ branch_id uuid not null check(branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid),
+ order_id uuid not null unique references public.orders(id),
+ session_id uuid not null, actor_id uuid not null, shift_id uuid not null,
+ refund_satang bigint not null check(refund_satang between 1 and 999999999999),
+ return_stock boolean not null, reason text not null check(length(btrim(reason)) between 1 and 500),
+ authorized_at timestamptz not null default statement_timestamp()
+);
+alter table app.pos118_refund_reservations_v1 enable row level security;
+revoke all on app.pos118_refund_reservations_v1 from public,anon,authenticated,service_role;
+grant select,insert on app.pos118_refund_reservations_v1 to service_role;
+
+-- Scope exact paid receipt lookup; no arbitrary tenant/order enumeration.
+create function public.pos118_refund_quote_v1(p_session uuid,p_order_no text)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app as $fn$
+declare e record; o record; receipt jsonb;
+begin
+ if current_user<>'service_role' or length(btrim(p_order_no)) not between 1 and 200
+ then raise exception 'POS118_REFUND_INVALID'; end if;
+ select * into e from app.pos118_order_session_scope_v1(p_session,true);
+ if not found then raise exception 'POS118_REFUND_SCOPE_DENIED' using errcode='42501'; end if;
+ select x.* into strict o from public.orders x where x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
+   and x.device_code='POS-118' and x.order_type='takeaway' and x.status='completed'
+   and x.order_no=btrim(p_order_no) and x.metadata ? 'pos118_order_v1';
+ if o.metadata ? 'pos118_refund_v1' or exists(select 1 from app.pos118_refund_reservations_v1 r where r.order_id=o.id)
+ then raise exception 'POS118_REFUND_ALREADY_HANDLED'; end if;
+ receipt:=app.pos118_paid_receipt_v1(o.id);
+ return jsonb_build_object('order_id',o.id,'order_no',o.order_no,'refund_satang',receipt->'paid_satang');
+end;
+$fn$;
+revoke all on function public.pos118_refund_quote_v1(uuid,text) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_refund_quote_v1(uuid,text) to service_role;
+
+create function public.pos118_prepare_full_cash_refund_v1(p_session uuid,p_order uuid,p_request uuid,
+ p_refund_satang bigint,p_return_stock boolean,p_reason text,p_manager_pin text)
 returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app,extensions
 set lock_timeout='5s' as $fn$
 declare e record; o record; prior record; v_now timestamptz:=clock_timestamp(); v_attempts integer; v_started timestamptz;
- v_hash text; normalized text; approval_id uuid:=gen_random_uuid(); reason_text text:=btrim(p_reason); result jsonb;
+ v_hash text; normalized text; reason_text text:=btrim(p_reason);
 begin
  if current_user<>'service_role' or p_session is null or p_order is null or p_request is null or
     p_refund_satang is null or p_refund_satang not between 1 and 999999999999
-    or p_return_stock is null or reason_text is null or length(reason_text) not between 1 and 500 or p_cash_returned is distinct from true
+    or p_return_stock is null or reason_text is null or length(reason_text) not between 1 and 500
  then raise exception 'POS118_REFUND_INVALID'; end if;
  select * into e from app.pos118_lock_order_scope_v1(p_session,true);
  if not found then raise exception 'POS118_REFUND_SCOPE_DENIED' using errcode='42501'; end if;
  select x.* into o from public.orders x where x.id=p_order and x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
-   and x.device_code='POS-118' and x.metadata ? 'pos118_order_v1' for update;
+   and x.device_code='POS-118' and x.order_type='takeaway' and x.metadata ? 'pos118_order_v1' for update;
  if not found then raise exception 'POS118_REFUND_SCOPE_DENIED' using errcode='42501'; end if;
- select * into prior from app.pos118_full_cash_refunds_v1 r where r.order_id=o.id and r.tenant_id=e.tenant_id and r.branch_id=e.branch_id;
+ select * into prior from app.pos118_refund_reservations_v1 r where r.order_id=o.id;
  if found then
-   -- Reuse the original approval, never accept changed terms or dispense cash
-   -- again; this exact already-committed request only returns its receipt.
-   result:=public.pos118_record_full_cash_refund_v1(p_session,p_order,p_request,prior.approval_id,p_refund_satang,p_return_stock,reason_text);
-   return jsonb_build_object('status','recorded','refund',result);
+   if row(prior.request_id,prior.session_id,prior.actor_id,prior.shift_id,prior.refund_satang,prior.return_stock,prior.reason)
+      is distinct from row(p_request,p_session,e.user_id,e.shift_id,p_refund_satang,p_return_stock,reason_text)
+   then raise exception 'POS118_REFUND_RETRY_CONFLICT'; end if;
+   return jsonb_build_object('status','reserved','order_id',o.id,'request_id',p_request,
+     'refund_satang',p_refund_satang,'return_stock',p_return_stock,'duplicate_request',true);
  end if;
- if o.status<>'completed' or o.paid_total*100 is distinct from p_refund_satang::numeric
+ if o.status<>'completed' or o.metadata ? 'pos118_refund_v1'
+   or o.paid_total*100 is distinct from p_refund_satang::numeric
    or o.grand_total*100 is distinct from p_refund_satang::numeric
  then raise exception 'POS118_FULL_CASH_REFUND_REQUIRED'; end if;
- -- Verify financial evidence before PIN attempt; record RPC reconciles again.
+ if exists(select 1 from app.pos118_full_cash_refunds_v1 r where r.order_id=o.id or r.request_id=p_request)
+   or exists(select 1 from app.pos118_refund_reservations_v1 r where r.request_id=p_request)
+ then raise exception 'POS118_REFUND_RETRY_CONFLICT'; end if;
  perform app.pos118_paid_receipt_v1(o.id);
+ perform app.pos118_assert_refund_stock_v1(e.tenant_id,e.branch_id,o.id,p_return_stock);
  insert into app.pos118_refund_pin_limits_v1 as l(tenant_id,branch_id,user_id,window_started_at,attempts)
  values(e.tenant_id,e.branch_id,e.user_id,v_now,1)
  on conflict(tenant_id,branch_id,user_id) do update set
@@ -259,22 +314,77 @@ begin
  -- No dev fallback, staff approval, IT admin PIN, or reuse of cancel_bill.
  if extensions.crypt(btrim(p_manager_pin),normalized) is distinct from normalized
  then return jsonb_build_object('status','pin_rejected'); end if;
- insert into app.pos118_full_cash_refund_approvals_v1(id,tenant_id,branch_id,order_id,session_id,approved_by,
-   refund_satang,return_stock,reason,expires_at)
- values(approval_id,e.tenant_id,e.branch_id,o.id,p_session,e.user_id,p_refund_satang,p_return_stock,reason_text,statement_timestamp()+interval '5 minutes');
- result:=public.pos118_record_full_cash_refund_v1(p_session,p_order,p_request,approval_id,p_refund_satang,p_return_stock,reason_text);
+ insert into app.pos118_refund_reservations_v1(request_id,tenant_id,branch_id,order_id,session_id,actor_id,shift_id,refund_satang,return_stock,reason)
+ values(p_request,e.tenant_id,e.branch_id,o.id,p_session,e.user_id,e.shift_id,p_refund_satang,p_return_stock,reason_text);
+ return jsonb_build_object('status','reserved','order_id',o.id,'request_id',p_request,
+   'refund_satang',p_refund_satang,'return_stock',p_return_stock,'duplicate_request',false);
+end;
+$fn$;
+revoke all on function public.pos118_prepare_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,text) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_prepare_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,text) to service_role;
+
+-- Only the same authorized manager/session/shift and exact reserved terms may
+-- record cash already handed back. No PIN stored or required at this step,
+-- because the durable reservation proves PIN authorization before handover.
+create function public.pos118_finish_full_cash_refund_v1(p_session uuid,p_order uuid,p_request uuid,
+ p_refund_satang bigint,p_return_stock boolean,p_reason text,p_cash_returned boolean)
+returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app
+set lock_timeout='5s' as $fn$
+declare e record; o record; prior record; reservation record; approval_id uuid:=gen_random_uuid(); result jsonb;
+begin
+ if current_user<>'service_role' or p_cash_returned is distinct from true
+ then raise exception 'POS118_REFUND_INVALID'; end if;
+ select * into e from app.pos118_lock_order_scope_v1(p_session,true);
+ if not found then raise exception 'POS118_REFUND_SCOPE_DENIED' using errcode='42501'; end if;
+ select x.* into o from public.orders x where x.id=p_order and x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
+   and x.device_code='POS-118' and x.order_type='takeaway' and x.metadata ? 'pos118_order_v1' for update;
+ if not found then raise exception 'POS118_REFUND_SCOPE_DENIED' using errcode='42501'; end if;
+ select * into reservation from app.pos118_refund_reservations_v1 r
+ where r.order_id=o.id and r.request_id=p_request and r.session_id=p_session and r.actor_id=e.user_id
+   and r.shift_id=e.shift_id and r.tenant_id=e.tenant_id and r.branch_id=e.branch_id
+   and r.refund_satang=p_refund_satang and r.return_stock=p_return_stock and r.reason=btrim(p_reason);
+ if not found then raise exception 'POS118_REFUND_RESERVATION_REQUIRED'; end if;
+ select * into prior from app.pos118_full_cash_refunds_v1 r where r.order_id=o.id;
+ if found then
+   result:=public.pos118_record_full_cash_refund_v1(p_session,p_order,p_request,prior.approval_id,p_refund_satang,p_return_stock,p_reason);
+ else
+   insert into app.pos118_full_cash_refund_approvals_v1(id,tenant_id,branch_id,order_id,session_id,approved_by,
+     refund_satang,return_stock,reason,expires_at)
+   values(approval_id,e.tenant_id,e.branch_id,o.id,p_session,e.user_id,p_refund_satang,p_return_stock,btrim(p_reason),statement_timestamp()+interval '5 minutes');
+   result:=public.pos118_record_full_cash_refund_v1(p_session,p_order,p_request,approval_id,p_refund_satang,p_return_stock,p_reason);
+ end if;
  return jsonb_build_object('status','recorded','refund',result);
 end;
 $fn$;
-revoke all on function public.pos118_confirm_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,text,boolean) from public,anon,authenticated,service_role;
-grant execute on function public.pos118_confirm_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,text,boolean) to service_role;
+revoke all on function public.pos118_finish_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,boolean) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_finish_full_cash_refund_v1(uuid,uuid,uuid,bigint,boolean,text,boolean) to service_role;
+
+-- Do not permit closure/deletion of the refund's shift while a physical
+-- handover is unreconciled. Reservation shares the same shift row lock.
+create function app.pos118_guard_unreconciled_refund_shift_v1() returns trigger
+language plpgsql security definer set search_path=pg_catalog,app as $fn$
+begin
+ if old.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+   and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid and old.device_code='POS-118'
+   and (tg_op='DELETE' or new.status is distinct from old.status or new.device_code is distinct from old.device_code
+     or new.id is distinct from old.id or new.tenant_id is distinct from old.tenant_id or new.branch_id is distinct from old.branch_id)
+   and exists(select 1 from app.pos118_refund_reservations_v1 r where r.shift_id=old.id
+     and not exists(select 1 from app.pos118_full_cash_refunds_v1 f where f.request_id=r.request_id))
+ then raise exception 'POS118_REFUND_HANDOVER_UNRECONCILED'; end if;
+ if tg_op='DELETE' then return old; end if;
+ return new;
+end;
+$fn$;
+revoke all on function app.pos118_guard_unreconciled_refund_shift_v1() from public,anon,authenticated,service_role;
+create trigger trg_pos118_guard_unreconciled_refund_shift_v1 before update or delete on public.shifts
+for each row execute function app.pos118_guard_unreconciled_refund_shift_v1();
 
 -- Scoped audit summary for the current manager's open shift only. This is
 -- candidate-order cash inflow minus recorded full-cash refund outflow, NOT
 -- the complete cash drawer, tax, legacy order or branch accounting report.
 create function public.pos118_refund_shift_summary_v1(p_session uuid)
 returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app as $fn$
-declare e record; gross numeric; refunded numeric;
+declare e record; gross numeric; refunded numeric; pending numeric;
 begin
  if current_user<>'service_role' then raise exception 'POS118_REFUND_SCOPE_DENIED'; end if;
  select * into e from app.pos118_order_session_scope_v1(p_session,true);
@@ -285,7 +395,9 @@ begin
    and o.device_code='POS-118' and o.metadata ? 'pos118_order_v1' and o.status='completed' and p.method::text='cash';
  select coalesce(sum(r.refund_satang),0) into refunded from app.pos118_full_cash_refunds_v1 r
  where r.tenant_id=e.tenant_id and r.branch_id=e.branch_id and r.refund_shift_id=e.shift_id;
- return jsonb_build_object('shift_id',e.shift_id,'candidate_gross_cash_satang',gross,
+ select count(*) into pending from app.pos118_refund_reservations_v1 r where r.tenant_id=e.tenant_id and r.branch_id=e.branch_id and r.shift_id=e.shift_id
+   and not exists(select 1 from app.pos118_full_cash_refunds_v1 f where f.request_id=r.request_id);
+ return jsonb_build_object('shift_id',e.shift_id,'unreconciled_count',pending,'candidate_gross_cash_satang',gross,
    'recorded_cash_refund_satang',refunded,'candidate_net_cash_satang',gross-refunded);
 end;
 $fn$;

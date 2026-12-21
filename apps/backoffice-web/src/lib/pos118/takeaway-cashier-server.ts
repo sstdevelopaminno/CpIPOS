@@ -36,5 +36,6 @@ export async function loadPos118TakeawayCashier(scope:PosSessionScope){
  const r=await getSupabaseServiceClient().rpc("pos118_takeaway_catalog_v1",{p_session:s.id});
  if(r.error)throw Error("pos118_catalog_unavailable");
  return {products:parseTakeawayProducts(r.data),
-  recoveryKey:pos118RecoveryKey(scope),canRevise:["owner","manager"].includes(s.role)};
+  recoveryKey:pos118RecoveryKey(scope),canRevise:["owner","manager"].includes(s.role),
+  canRefund:process.env.POS118_FULL_CASH_REFUND_ENABLED==="true"&&["owner","manager"].includes(s.role)};
 }
