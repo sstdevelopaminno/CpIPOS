@@ -26,5 +26,16 @@ test("receipt data is accepted only when committed amounts, line totals and rece
 test("default-off endpoint uses verified scope, canonical RPC and routed queue only after new committed cash payment",()=>{
  const route=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/pos118-checkout/route.ts",import.meta.url),"utf8");
  for(const v of ["POS118_ORDER_TX_ENABLED","POS118_CASHIER_QUOTE_ENABLED","POS118_INGREDIENT_CHOICES_ENABLED","requirePosSession()","sale:create","receipts:view","loadPosRuntimeDevicePolicyForSession","requireTenantFeature","p_session:s.id","pos118_create_order_v1","pos118_cash_pay_v1","parsePaid(result.data,request)","if(!paid.duplicate_request)after","queueRoutedSalesReceipt","appendPosDeadLetter","private, no-store"])assert.ok(route.includes(v),v);
- assert.doesNotMatch(route,/pos118_unpaid_void_v1|pos118_replace_unpaid_takeaway_v1|\.insert\(|\.update\(|\.delete\(/);
+ assert.doesNotMatch(route,/pos118_unpaid_void_v1|\.insert\(|\.update\(|\.delete\(/);
+});
+
+test("replacement transport is scoped to the original order and exact amount",()=>{
+ const request={...order,action:"replace",order_id:id(5)};
+ assert.deepEqual(parseCheckoutRequest(request),request);
+ const result={original_order_id:id(5),order_id:id(6),status:"queued",duplicate_request:false,total_satang:28500};
+ assert.equal(parseCreated(result,request).order_id,id(6));
+ for(const r of [{...result,original_order_id:id(99)},{...result,order_id:id(5)},{...result,total_satang:28499},{...result,status:"completed"}])assert.throws(()=>parseCreated(r,request));
+ assert.equal(parseCreated({...result,status:"completed",duplicate_request:true},request).status,"completed");
+ const route=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/pos118-checkout/route.ts",import.meta.url),"utf8");
+ for(const v of ['if(request.action==="replace")','["owner","manager"].includes(s.role)','requirePermission(scope,"sales:list:view")','pos118_replace_unpaid_takeaway_v1','pos118_replace_requote','request.action!=="cash"&&request.discount_satang!==0'])assert.ok(route.includes(v),v);
 });

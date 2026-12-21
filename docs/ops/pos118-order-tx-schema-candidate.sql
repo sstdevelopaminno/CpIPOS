@@ -582,7 +582,7 @@ end;
 $fn$;
 revoke all on function public.pos118_unpaid_void_v1(uuid,uuid) from public,anon,authenticated,service_role;
 grant execute on function public.pos118_unpaid_void_v1(uuid,uuid) to service_role;
--- Rehearsal-only revision of an unpaid takeaway bill. Keep the original
+-- Candidate revision of an unpaid takeaway bill. Keep the original
 -- immutable order/ledger for audit, void and recreate atomically. Do not wire
 -- a dine-in/table-session or kitchen-dispatched order to this adapter until
 -- its canonical session, cancellation approval and kitchen delta are integrated.
@@ -603,7 +603,7 @@ create function public.pos118_replace_unpaid_takeaway_v1(p_session uuid,p_order 
  p_lines jsonb,p_discount_satang bigint,p_expected_total_satang bigint)
 returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app
 set lock_timeout='5s' as $fn$
-declare e record; o record; prev record; v_payload jsonb; created jsonb; replacement_id uuid;
+declare e record; o record; prev record; v_payload jsonb; created jsonb; replacement_id uuid; replacement record;
 begin
  if current_user<>'service_role' or p_request is null or p_order is null or p_session is null
    or jsonb_typeof(p_lines) is distinct from 'array' or pg_column_size(p_lines)>131072
@@ -620,7 +620,14 @@ begin
  if found then
    if prev.request_id is distinct from p_request or prev.session_id is distinct from p_session
      or prev.payload is distinct from v_payload then raise exception 'POS118_REVISION_RETRY_CONFLICT'; end if;
-   return jsonb_build_object('original_order_id',o.id,'order_id',prev.replacement_order_id,'duplicate_request',true);
+   select x.id,x.status,x.grand_total into replacement from public.orders x
+    where x.id=prev.replacement_order_id and x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
+    and x.device_code='POS-118' and x.pos_session_id=p_session and x.shift_id=e.shift_id
+    and x.order_type='takeaway' and x.metadata ? 'pos118_order_v1' for update;
+   if not found or replacement.grand_total*100 is distinct from p_expected_total_satang::numeric
+      then raise exception 'POS118_REVISION_RETRY_CONFLICT'; end if;
+   return jsonb_build_object('original_order_id',o.id,'order_id',replacement.id,'status',replacement.status,
+     'total_satang',p_expected_total_satang,'duplicate_request',true);
  end if;
  if o.status<>'queued' or coalesce(o.paid_total,0)<>0 or exists(select 1 from public.payments p where p.order_id=o.id
     and p.tenant_id=e.tenant_id and p.branch_id=e.branch_id)
@@ -637,7 +644,8 @@ begin
  replacement_id:=(created->>'order_id')::uuid;
  insert into app.pos118_takeaway_replacements_v1(tenant_id,branch_id,original_order_id,replacement_order_id,session_id,request_id,payload,actor_id)
  values(e.tenant_id,e.branch_id,o.id,replacement_id,p_session,p_request,v_payload,e.user_id);
- return jsonb_build_object('original_order_id',o.id,'order_id',replacement_id,'duplicate_request',false);
+ return jsonb_build_object('original_order_id',o.id,'order_id',replacement_id,'status',created->>'status',
+   'total_satang',created->'total_satang','duplicate_request',false);
 end;
 $fn$;
 revoke all on function public.pos118_replace_unpaid_takeaway_v1(uuid,uuid,uuid,jsonb,bigint,bigint) from public,anon,authenticated,service_role;

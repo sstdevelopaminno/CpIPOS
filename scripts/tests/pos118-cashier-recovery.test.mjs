@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
-import {cashConfirmation,fixedLine,newCash,newCreate,onCreated,parseRecovery,parseTakeawayProducts,quoteLine,readCashInput} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
+import {cashConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,parseRecovery,parseTakeawayProducts,quoteLine,readCashInput} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
 const id=n=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
 const p={id:id(1),name:"ก๋วยเตี๋ยว",regular_satang:5000,special_satang:6000};
 const fixed={id:id(2),name:"น้ำ",regular_satang:2500,special_satang:null};
@@ -73,4 +73,20 @@ test("confirmed checkout survives reload with the exact immutable cash request",
  const hydration=client.slice(client.indexOf("useEffect(()=>"),client.indexOf("function save("));
  assert.ok(!hydration.includes("execute("));
  assert.ok(!hydration.includes("fetch("));
+});
+
+test("unpaid replacement stores the original and does not reopen paid/replaced history",()=>{
+ const cart=[fixedLine(fixed,"regular",1,id(5))],create=newCreate(cart,id(6));
+ const original=onCreated({order_id:id(7),status:"queued",total_satang:2500,duplicate_request:false},create);
+ const request=newReplacement(original,[fixedLine(fixed,"regular",2,id(5))],id(8));
+ const pending={kind:"replace",request,original};
+ assert.deepEqual(parseRecovery(JSON.parse(JSON.stringify(pending))),pending);
+ assert.throws(()=>parseRecovery({...pending,original:{...original,order_id:id(99)}}));
+ assert.throws(()=>parseRecovery({...pending,original:pending}));
+ const result={original_order_id:id(7),order_id:id(9),status:"queued",total_satang:5000,duplicate_request:false};
+ const ready=onCreated(result,request);
+ assert.equal(ready.kind,"ready");assert.equal(ready.order_id,id(9));assert.deepEqual(parseRecovery(ready),ready);
+ for(const status of ["completed","cancelled"])assert.equal(onCreated({...result,status,duplicate_request:true},request).kind,"check_history");
+ const client=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
+ for(const v of ["canRevise&&recovery.source","save(pending.original);loadEditCart(pending.request.lines)","staleIds.length>0","newReplacement(recovery,cart","!editing&&recovery?.kind"])assert.ok(client.includes(v),v);
 });

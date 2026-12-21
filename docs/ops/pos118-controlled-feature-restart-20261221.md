@@ -446,3 +446,19 @@ zero new staff sessions/orders/print jobs since #814 READY).
 - Source regression suite 44/44 passes (Node TypeScript stripping; separate VM
   auth test requires full dependency install in CI). Git diff check clean. Exact
   new-head CI/reviews still required. No production migration, flag or deploy.
+
+## Increment 17 — manager unpaid takeaway revision candidate
+- Connect existing atomic replacement RPC to the guarded checkout API and
+  manager/owner-only same-session UI. Preserve the old immutable bill until
+  void/stock restore and new bill creation commit together. No direct order
+  or payment writes. Staff cannot invoke the replacement API. Require canonical
+  sales and sales-list permissions, scoped device/session/shift, no discounts.
+- Keep the original ready request in persisted recovery, require fresh quote of
+  each carried-forward line, and allow abandoning the editing cart before write.
+  Requote after a definitive SQL rollback; any unconfirmed outcome stays locked
+  and may only retry identical parameters. Replacement replay returns the current
+  replacement status and total; never reopen completed/cancelled as payable.
+- Source regression suite 46/46; PG17 tests extend atomic replacement and paid
+  replay coverage. Full CI/review, physical Android, live schema compatibility,
+  independent cancellation, manager refund/payout UI, dine-in/table/kitchen,
+  transfer, net shift close and printing UAT still required. All flags remain off.

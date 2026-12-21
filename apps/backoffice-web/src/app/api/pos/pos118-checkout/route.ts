@@ -45,7 +45,7 @@ export async function POST(req:Request) {
   let request:ReturnType<typeof parseCheckoutRequest>;
   try {request=parseCheckoutRequest(await readBody(req));
     // No new discount authority until canonical permission/promotion integration.
-    if(request.action==="create"&&request.discount_satang!==0)throw new Error("discount_not_released");}
+    if(request.action!=="cash"&&request.discount_satang!==0)throw new Error("discount_not_released");}
   catch {return privateResponse(fail("pos118_checkout_invalid","ข้อมูลบิลไม่ถูกต้อง",422));}
   try {
     const scope=await requirePosSession(),s=scope.session;
@@ -56,6 +56,10 @@ export async function POST(req:Request) {
     if(req.headers.get("x-pos118-recovery-key")!==pos118RecoveryKey(scope))return privateResponse(fail("pos118_session_changed","เซสชันเปลี่ยน กรุณาตรวจสอบบิลเดิม",403));
     requirePermission(scope,"sales:enter");requirePermission(scope,"sale:create");
     if(request.action==="cash")requirePermission(scope,"receipts:view");
+    if(request.action==="replace"){
+      if(!["owner","manager"].includes(s.role))return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
+      requirePermission(scope,"sales:list:view");
+    }
     await requireTenantFeature(s.tenant_id,"core_pos_sales",s.branch_id);
     const fence=await checkRwLegacyWriteFence(s.tenant_id,s.branch_id);
     if(fence)return privateResponse(fail(fence.code,fence.message,fence.status));
@@ -65,7 +69,7 @@ export async function POST(req:Request) {
     if(auth.tenantId!==s.tenant_id||auth.branchId!==s.branch_id||auth.userId!==s.user_id)
       return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
     const db=getSupabaseServiceClient();
-    if(request.action==="cash") {
+    if(request.action!=="create") {
       // Candidate API exposes takeaway only. The immutable order scope is also
       // rechecked inside the SQL payment RPC before any mutation.
       const order=await db.from("orders").select("id,order_type,metadata").eq("id",request.order_id)
@@ -77,6 +81,9 @@ export async function POST(req:Request) {
     const language=await getCurrentLanguage().catch(()=>"th" as const);
     const result=request.action==="create"?await db.rpc("pos118_create_order_v1",{
       p_session:s.id,p_request:request.request_id,p_type:request.order_type,p_table:null,p_lines:request.lines,
+      p_discount_satang:request.discount_satang,p_expected_total_satang:request.expected_total_satang
+    }):request.action==="replace"?await db.rpc("pos118_replace_unpaid_takeaway_v1",{
+      p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_lines:request.lines,
       p_discount_satang:request.discount_satang,p_expected_total_satang:request.expected_total_satang
     }):await db.rpc("pos118_cash_pay_v1",{
       p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_paid_satang:request.paid_satang,
@@ -90,6 +97,8 @@ export async function POST(req:Request) {
       const requote=["POS118_ORDER_TOTAL_CHANGED","POS118_PRICE_CHANGED","POS118_MENU_POLICY_STALE","POS118_INSUFFICIENT_STOCK","POS118_MENU_POLICY_NOT_CONFIGURED","POS118_ZERO_TOTAL_UNSUPPORTED"];
       if(request.action==="create"&&requote.includes(result.error.message))
         return privateResponse(fail("pos118_create_requote","ราคา สูตร หรือสต๊อกเปลี่ยน กรุณาเลือกใหม่",409));
+      if(request.action==="replace"&&requote.includes(result.error.message))
+        return privateResponse(fail("pos118_replace_requote","บิลเดิมยังไม่เปลี่ยน กรุณาตรวจราคาและวัตถุดิบใหม่",409));
       const known=["POS118_ORDER_TOTAL_CHANGED","POS118_PRICE_CHANGED","POS118_MENU_POLICY_STALE","POS118_INSUFFICIENT_STOCK","POS118_PAYMENT_TOTAL_MISMATCH","POS118_PAYMENT_RETRY_CONFLICT","POS118_ORDER_RETRY_CONFLICT","POS118_ZERO_TOTAL_UNSUPPORTED"];
       if(known.includes(result.error.message))return privateResponse(fail("pos118_checkout_conflict","ยอด ราคา หรือสต๊อกเปลี่ยน กรุณาตรวจสอบบิล",409));
       if(result.error.code==="42501")return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
@@ -97,7 +106,10 @@ export async function POST(req:Request) {
     }
     invalidatePosScopeRuntimeCaches({tenantId:s.tenant_id,branchId:s.branch_id});
     invalidatePosSalesListCacheForScope({tenantId:s.tenant_id,branchId:s.branch_id});
-    if(request.action==="create")return privateResponse(ok(parseCreated(result.data,request)));
+    if(request.action!=="cash"){
+      const parsed=parseCreated(result.data,request);
+      return privateResponse(ok(request.action==="replace"?{...parsed,original_order_id:request.order_id}:parsed));
+    }
     const paid=parsePaid(result.data,request);
     // Existing canonical routed receipt renderer/queue. It deduplicates by
     // sales-receipt:<order ID> per route/copy; never resend unknown physical jobs.

@@ -264,7 +264,7 @@ begin
   then raise exception 'Failed replacement mutated original'; end if;
  a:=public.pos118_replace_unpaid_takeaway_v1(s,orig,rev,replacement,300,28500);
  revised:=(a->>'order_id')::uuid;
- if revised=orig or (select status from orders where id=orig)<>'cancelled'
+ if a->>'status'<>'queued' or (a->>'total_satang')::numeric<>28500 or revised=orig or (select status from orders where id=orig)<>'cancelled'
   or (select status from orders where id=revised)<>'queued'
   or (select grand_total from orders where id=revised)<>285
   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>80
@@ -272,7 +272,7 @@ begin
   or (select count(*) from app.pos118_takeaway_replacements_v1 where original_order_id=orig and replacement_order_id=revised)<>1
   then raise exception 'Atomic mixed replacement mismatch'; end if;
  a:=public.pos118_replace_unpaid_takeaway_v1(s,orig,rev,replacement,300,28500);
- if (a->>'order_id')::uuid<>revised or not (a->>'duplicate_request')::boolean
+ if a->>'status'<>'queued' or (a->>'total_satang')::numeric<>28500 or (a->>'order_id')::uuid<>revised or not (a->>'duplicate_request')::boolean
   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>80
   then raise exception 'Replacement retry double deducted'; end if;
  begin
@@ -285,6 +285,9 @@ begin
   or (receipt->>'change_satang')::numeric<>1500
   or not exists(select 1 from jsonb_array_elements(receipt->'lines') l where l->>'name'='Legacy menu' and (l->>'line_total_satang')::numeric=10000 and l->'choices'='[]'::jsonb)
   then raise exception 'Mixed receipt mismatch'; end if;
+ a:=public.pos118_replace_unpaid_takeaway_v1(s,orig,rev,replacement,300,28500);
+ if (a->>'order_id')::uuid<>revised or a->>'status'<>'completed' or not (a->>'duplicate_request')::boolean
+  or (a->>'total_satang')::numeric<>28500 then raise exception 'Completed replacement replay reopened payable bill'; end if;
  begin
    perform public.pos118_replace_unpaid_takeaway_v1(s,revised,'00000000-0000-0000-0000-000000000076',mixed,300,26000);
    raise exception 'Paid bill revision accepted';

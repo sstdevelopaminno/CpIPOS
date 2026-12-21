@@ -19,13 +19,20 @@ function int(value:unknown,min=0,max=MAX):number {
 export type OrderLine={product_id:string;price_kind:"regular"|"special";quantity:number;policy_revision:number;selection:{choices:Pick[];expected_unit_satang:number}};
 export type CreateRequest={action:"create";request_id:string;order_type:"takeaway";lines:OrderLine[];discount_satang:number;expected_total_satang:number};
 export type CashRequest={action:"cash";request_id:string;order_id:string;paid_satang:number;cash_received_satang:number};
-export type CheckoutRequest=CreateRequest|CashRequest;
+export type ReplaceRequest=Omit<CreateRequest,"action">&{action:"replace";order_id:string};
+export type CheckoutRequest=CreateRequest|CashRequest|ReplaceRequest;
 export function parseCheckoutRequest(value:unknown):CheckoutRequest {
   const x=row(value);
   if(x.action==="cash") {
     exact(x,["action","request_id","order_id","paid_satang","cash_received_satang"]);
     const paid=int(x.paid_satang,1),received=int(x.cash_received_satang,paid);
     return {action:"cash",request_id:id(x.request_id),order_id:id(x.order_id),paid_satang:paid,cash_received_satang:received};
+  }
+  if(x.action==="replace"){
+    exact(x,["action","order_id","request_id","order_type","lines","discount_satang","expected_total_satang"]);
+    const parsed=parseCheckoutRequest({action:"create",request_id:x.request_id,order_type:x.order_type,lines:x.lines,discount_satang:x.discount_satang,expected_total_satang:x.expected_total_satang});
+    if(parsed.action!=="create")throw Error("invalid_replace");
+    return {...parsed,action:"replace",order_id:id(x.order_id)};
   }
   exact(x,["action","request_id","order_type","lines","discount_satang","expected_total_satang"]);
   // Table session, kitchen delta, tax and other tender paths are not released here.
@@ -49,10 +56,11 @@ export function parseCheckoutRequest(value:unknown):CheckoutRequest {
   if(subtotal-discount!==total) throw new Error("stale_total");
   return {action:"create",request_id:id(x.request_id),order_type:"takeaway",lines,discount_satang:discount,expected_total_satang:total};
 }
-export function parseCreated(value:unknown,request:CreateRequest) {
+export function parseCreated(value:unknown,request:CreateRequest|ReplaceRequest) {
   const x=row(value);
   if(typeof x.duplicate_request!=="boolean" || !["queued","completed","cancelled"].includes(String(x.status)) || int(x.total_satang,1)!==request.expected_total_satang) throw new Error("order_mismatch");
   if(!x.duplicate_request && x.status!=="queued")throw new Error("order_state");
+  if(request.action==="replace"&&(id(x.original_order_id)!==request.order_id||id(x.order_id)===request.order_id))throw Error("replacement_mismatch");
   return {order_id:id(x.order_id),total_satang:request.expected_total_satang,status:String(x.status),duplicate_request:x.duplicate_request};
 }
 export function parsePaid(value:unknown,request:CashRequest) {
@@ -88,8 +96,8 @@ export function parsePaid(value:unknown,request:CashRequest) {
 
 export type Product={id:string;name:string;regular_satang:number;special_satang:number|null};
 export type CartLine={local_id:string;name:string;choice_labels:string[];line:OrderLine};
-export type Ready={kind:"ready";order_id:string;total_satang:number};
-export type Pending={kind:"create";request:CreateRequest}|{kind:"cash";request:CashRequest};
+export type Ready={kind:"ready";order_id:string;total_satang:number;source?:CreateRequest|ReplaceRequest};
+export type Pending={kind:"create";request:CreateRequest}|{kind:"cash";request:CashRequest}|{kind:"replace";request:ReplaceRequest;original:Ready};
 export type Recovery=Ready|Pending|{kind:"confirmed";request:CashRequest}|{kind:"check_history";order_id:string};
 
 export function quoteLine(p:Product,q:Quote,local_id:string):CartLine{
@@ -111,13 +119,33 @@ export function newCash(order:Ready,received:number,request_id:string):CashReque
  const request=parseCheckoutRequest({action:"cash",request_id,order_id:order.order_id,paid_satang:order.total_satang,cash_received_satang:received});
  if(request.action!=="cash")throw Error("invalid_cash");return request;
 }
-export function onCreated(response:unknown,request:CreateRequest):Recovery{
+export function newReplacement(order:Ready,lines:CartLine[],request_id:string):ReplaceRequest{
+ const request=parseCheckoutRequest({...newCreate(lines,request_id),action:"replace",order_id:order.order_id});
+ if(request.action!=="replace")throw Error("invalid_replacement");return request;
+}
+export function onCreated(response:unknown,request:CreateRequest|ReplaceRequest):Recovery{
  const result=parseCreated(response,request);
- return result.status==="queued"?{kind:"ready",order_id:result.order_id,total_satang:result.total_satang}:{kind:"check_history",order_id:result.order_id};
+ return result.status==="queued"?{kind:"ready",order_id:result.order_id,total_satang:result.total_satang,source:request}:{kind:"check_history",order_id:result.order_id};
 }
 export function parseRecovery(value:unknown):Recovery{
  const x=row(value);
- if(x.kind==="ready")return {kind:"ready",order_id:id(x.order_id),total_satang:int(x.total_satang,1)};
+ if(x.kind==="ready"){
+  const ready:Ready={kind:"ready",order_id:id(x.order_id),total_satang:int(x.total_satang,1)};
+  if(x.source!==undefined){
+   const source=parseCheckoutRequest(x.source);
+   if(source.action==="cash"||source.expected_total_satang!==ready.total_satang||
+      (source.action==="replace"&&source.order_id===ready.order_id))throw Error("invalid_ready_source");
+   ready.source=source;
+  }
+  return ready;
+ }
+ if(x.kind==="replace"){
+  exact(x,["kind","request","original"]);
+  if(row(x.original).kind!=="ready")throw Error("invalid_original");
+  const request=parseCheckoutRequest(x.request),original=parseRecovery(x.original);
+  if(request.action!=="replace"||original.kind!=="ready"||request.order_id!==original.order_id)throw Error("invalid_recovery");
+  return {kind:"replace",request,original};
+ }
  if(x.kind==="check_history")return {kind:"check_history",order_id:id(x.order_id)};
  if(x.kind==="confirmed"){
   exact(x,["kind","request"]);
@@ -128,7 +156,9 @@ export function parseRecovery(value:unknown):Recovery{
  if(x.kind==="create"||x.kind==="cash"){
   const request=parseCheckoutRequest(x.request);
   if(request.action!==x.kind)throw Error("invalid_recovery");
-  return request.action==="create"?{kind:"create",request}:{kind:"cash",request};
+  if(request.action==="create")return {kind:"create",request};
+  if(request.action==="cash")return {kind:"cash",request};
+  throw Error("invalid_recovery");
  }
  throw Error("invalid_recovery");
 }

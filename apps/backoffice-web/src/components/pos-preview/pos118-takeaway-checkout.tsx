@@ -3,7 +3,7 @@
 import {useEffect,useRef,useState} from "react";
 import {useRouter} from "next/navigation";
 import {Pos118CashierMenuPicker} from "./pos118-cashier-menu-picker";
-import {cashConfirmation,fixedLine,newCash,newCreate,onCreated,parseRecovery,quoteLine,readCashInput,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
+import {cashConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,parseRecovery,quoteLine,readCashInput,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
 
 const fmt=(satang:number)=>(satang/100).toFixed(2);
 type Picker={product:Product;kind:"regular"|"special";quantity:number;replaceId?:string};
@@ -12,8 +12,9 @@ type Receipt=ReturnType<typeof cashConfirmation>;
  * Only an explicitly enabled, server-authorized POS118 page may mount this component.
  * It is takeaway cash only; table, kitchen, refund, transfer and shift report are
  * intentionally not released here. */
-export function Pos118TakeawayCheckout({products,recoveryKey}:{products:Product[];recoveryKey:string}){
+export function Pos118TakeawayCheckout({products,recoveryKey,canRevise}:{products:Product[];recoveryKey:string;canRevise:boolean}){
  const router=useRouter();
+ const [editing,setEditing]=useState(false);
  const [cart,setCart]=useState<CartLine[]>([]);
  const [staleIds,setStaleIds]=useState<string[]>([]);
  const [picker,setPicker]=useState<Picker|null>(null);
@@ -31,6 +32,10 @@ export function Pos118TakeawayCheckout({products,recoveryKey}:{products:Product[
   catch{setBlocked(true);setError("อ่านบิลที่ค้างไม่ได้ กรุณาตรวจสอบประวัติและติดต่อผู้จัดการ");}
   setHydrated(true);
  },[storageKey]);
+ function loadEditCart(lines:CartLine["line"][]){
+  const stale=lines.map(l=>({local_id:crypto.randomUUID(),name:products.find(p=>p.id===l.product_id)?.name??"เมนูเดิมที่ไม่พบ",choice_labels:[],line:l}));
+  setCart(stale);setStaleIds(stale.map(l=>l.local_id));setPicker(null);
+ }
  function save(state:Recovery){
   // Persist the same immutable request before any network write, including
   // before a retry. Failure to persist blocks the operation.
@@ -54,9 +59,13 @@ export function Pos118TakeawayCheckout({products,recoveryKey}:{products:Product[
     sessionStorage.removeItem(storageKey);setRecovery(null);setCart(stale);setStaleIds(stale.map(l=>l.local_id));
     setError("ราคา สูตร หรือสต๊อกเปลี่ยน กรุณาตรวจสอบและเลือกแต่ละรายการใหม่");router.refresh();return;
    }
+   if(pending.kind==="replace"&&r.status===409&&body?.error?.code==="pos118_replace_requote"){
+    save(pending.original);loadEditCart(pending.request.lines);setEditing(true);
+    setError("การแก้บิลไม่สำเร็จ บิลเดิมยังอยู่ กรุณาตรวจแต่ละรายการใหม่");router.refresh();return;
+   }
    if(!r.ok||body?.error!==null)throw Error("unconfirmed");
-   if(pending.kind==="create"){
-    const next=onCreated(body.data,pending.request);save(next);
+   if(pending.kind==="create"||pending.kind==="replace"){
+    const next=onCreated(body.data,pending.request);save(next);setEditing(false);setCart([]);setStaleIds([]);
     if(next.kind==="ready")setReceived(fmt(next.total_satang));
    }else{
     const confirmed=cashConfirmation(body.data,pending.request);
@@ -73,7 +82,7 @@ export function Pos118TakeawayCheckout({products,recoveryKey}:{products:Product[
   catch{setBlocked(true);setError("ล้างสถานะไม่ได้ กรุณาตรวจสอบประวัติก่อน");}
  }
  function add(line:CartLine){
-  if(recovery||busy||blocked||!hydrated||(!picker?.replaceId&&cart.length>=100))return;
+  if((recovery&&!(editing&&canRevise&&recovery.kind==="ready"))||busy||blocked||!hydrated||(!picker?.replaceId&&cart.length>=100))return;
   const replaceId=picker?.replaceId;
   if(replaceId){
     setCart(current=>current.map(l=>l.local_id===replaceId?{...line,local_id:replaceId}:l));
@@ -88,7 +97,11 @@ export function Pos118TakeawayCheckout({products,recoveryKey}:{products:Product[
   <h1 className="text-xl font-semibold">ฮั้ว สาขา 002 · ขายกลับบ้าน</h1>
   {error&&<p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
   {!hydrated&&<p role="status">กำลังตรวจสอบบิลค้าง...</p>}
-  {!blocked&&hydrated&&!recovery&&<>
+  {!blocked&&hydrated&&(!recovery||(editing&&canRevise&&recovery.kind==="ready"))&&<>
+   {editing&&recovery?.kind==="ready"&&<div className="rounded border p-3">
+    <p>แก้ไขบิลที่ยังไม่ชำระ · ยอดเดิม {fmt(recovery.total_satang)} บาท</p>
+    <button type="button" disabled={busy} onClick={()=>{setEditing(false);setCart([]);setStaleIds([]);setPicker(null);}}>กลับไปชำระบิลเดิม</button>
+   </div>}
    <div className="grid grid-cols-2 gap-2 md:grid-cols-3" aria-label="เมนูอาหาร">
     {products.map(p=><button type="button" key={p.id} disabled={busy||cart.length>=100} className="rounded border p-3 text-left" onClick={()=>setPicker({product:p,kind:"regular",quantity:1})}>
      <strong>{p.name}</strong><span className="block">{fmt(p.regular_satang)} บาท</span>
@@ -106,17 +119,21 @@ export function Pos118TakeawayCheckout({products,recoveryKey}:{products:Product[
     <h2 className="font-semibold">ตะกร้า</h2>
     {cart.map(l=><div className="flex items-center justify-between border-b py-2" key={l.local_id}><div>{l.name} × {l.line.quantity}<p>{l.choice_labels.join(" / ")}</p>{staleIds.includes(l.local_id)&&<p role="status">ต้องตรวจสอบราคาใหม่</p>}</div><div>{fmt(l.line.quantity*l.line.selection.expected_unit_satang)} บาท {staleIds.includes(l.local_id)&&<button type="button" onClick={()=>{const p=products.find(p=>p.id===l.line.product_id);if(p)setPicker({product:p,kind:l.line.price_kind==="special"&&p.special_satang!==null?"special":"regular",quantity:l.line.quantity,replaceId:l.local_id});else setError("ไม่พบเมนูเดิม กรุณานำออก");}}>เลือกใหม่</button>} <button type="button" onClick={()=>{setCart(c=>c.filter(x=>x.local_id!==l.local_id));setStaleIds(ids=>ids.filter(id=>id!==l.local_id));}}>นำออก</button></div></div>)}
     <p className="text-lg font-semibold">รวม {fmt(total)} บาท</p>
-    <button type="button" disabled={!cart.length||!!picker||total<=0||busy||staleIds.length>0} className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" onClick={()=>{try{void execute({kind:"create",request:newCreate(cart,crypto.randomUUID())});}catch{setError("ยอดหรือจำนวนรายการไม่ถูกต้อง");}}}>ตรวจสอบและสร้างบิล</button>
+    <button type="button" disabled={!cart.length||!!picker||total<=0||busy||staleIds.length>0} className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" onClick={()=>{try{
+      if(editing&&canRevise&&recovery?.kind==="ready")void execute({kind:"replace",request:newReplacement(recovery,cart,crypto.randomUUID()),original:recovery});
+      else if(!recovery)void execute({kind:"create",request:newCreate(cart,crypto.randomUUID())});
+    }catch{setError("ยอดหรือจำนวนรายการไม่ถูกต้อง");}}}>{editing?"ยืนยันแก้ไขบิล":"ตรวจสอบและสร้างบิล"}</button>
    </div>
   </>}
-  {!blocked&&recovery?.kind==="ready"&&<div role="dialog" aria-label="ชำระเงินสด" className="space-y-3 rounded border p-4">
+  {!blocked&&!editing&&recovery?.kind==="ready"&&<div role="dialog" aria-label="ชำระเงินสด" className="space-y-3 rounded border p-4">
    <p className="text-xl font-semibold">ยอดที่ต้องชำระ {fmt(recovery.total_satang)} บาท</p>
+   {canRevise&&recovery.source&&<button type="button" disabled={busy} onClick={()=>{if(recovery.source){loadEditCart(recovery.source.lines);setEditing(true);}}}>แก้ไขบิลก่อนรับเงิน</button>}
    <label>เงินสดที่รับ <input inputMode="decimal" value={received} disabled={busy} onChange={e=>setReceived(e.target.value)}/></label>
    <button type="button" disabled={busy} onClick={()=>setReceived(fmt(recovery.total_satang))}>รับเงินพอดี</button>
    <p>เงินทอน {cash!==null&&cash>=recovery.total_satang?fmt(cash-recovery.total_satang):"—"} บาท</p>
    <button type="button" disabled={busy||cash===null||cash<recovery.total_satang} onClick={()=>{try{if(cash!==null)void execute({kind:"cash",request:newCash(recovery,cash,crypto.randomUUID())});}catch{setError("จำนวนเงินไม่ถูกต้อง");}}} className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50">ยืนยันรับเงินสด</button>
   </div>}
-  {!blocked&&(recovery?.kind==="create"||recovery?.kind==="cash")&&<div className="rounded border p-4">
+  {!blocked&&(recovery?.kind==="create"||recovery?.kind==="cash"||recovery?.kind==="replace")&&<div className="rounded border p-4">
    <p role="status">{busy?"กำลังตรวจสอบธุรกรรมเดิม...":"ผลธุรกรรมยังไม่ยืนยัน ห้ามรับเงินหรือสร้างบิลซ้ำ"}</p>
    <button type="button" disabled={busy} onClick={()=>void execute(recovery)}>ตรวจสอบด้วยคำขอเดิม</button>
   </div>}
