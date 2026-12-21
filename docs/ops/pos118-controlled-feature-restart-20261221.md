@@ -140,3 +140,26 @@ zero new staff sessions/orders/print jobs since #814 READY).
   choice/financial/stock snapshots, reconcile revisions/void from ledger, verify tax,
   discount, payment and receipt, and handle idempotent retries. Never treat a read-only
   line plan as authorization to submit or deduct stock. Existing PRIMARY remains unchanged.
+
+## Increment 6 — manager per-menu editor (default-off candidate)
+- Exact prior head 686222284a9f9e1998b2e69fc5695bf0a8d46e9a: CI, isolated Auth,
+  PG17 and two Codex review receipts completed without new findings.
+- Adds one scoped product-row editor button for existing recipe products, with
+  explicit none/optional/required mode, designated choices, fixed recipe preview
+  and stale-choice warning/removal. An unset policy stays unset until explicit
+  manager confirmation. No automatic classification by menu name and no batch
+  changes. The same-origin, bounded JSON API invokes the existing service-role
+  policy RPC with cookie-derived session and exact compare-and-set revision;
+  read combines the manager-authorized policy and scoped ingredient catalog.
+- New POS118_MENU_CHOICE_MANAGER_ENABLED is default off and also requires the
+  existing price-editor gate (exact owner/manager tenant, branch, device, active
+  session, inventory permission, CUSTOM and stock menu). Existing SQL rechecks
+  current role/device/menu/product and every selected recipe ID. A changed recipe
+  still requires canonical transaction-time validation; policy revision cannot
+  substitute for locks and recipe/price version validation at checkout.
+- Uncertain save requires read-back before retry, no automatic write replay.
+  No cashier picker mount, stock deduction, payment, receipt, shared price logic,
+  native change, migration, production SQL, flag activation or deployment.
+- Local selected tests cover unset vs none, modes, duplicate/foreign-shaped
+  request fields, CAS confirmation, stale/fixed classification, scoped mount
+  and API boundary; full remote CI/Auth and independent review remain required.

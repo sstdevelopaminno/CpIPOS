@@ -1,6 +1,7 @@
 import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { isPos118IngredientEditorEnabled } from "@/lib/pos118/ingredient-price-server";
+import { isPos118MenuChoiceManagerEnabled } from "@/lib/pos118/menu-choice-policy-server";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { normalizeVerifiedRwStockQuantity } from "@/lib/retail-wholesale/stock-advanced-filters";
@@ -746,6 +747,7 @@ export default async function PosStockPage({
             categoryList={categoryList}
             ingredientList={ingredientList}
             pos118IngredientPricing={canManageCatalog && !retailWholesale && await isPos118IngredientEditorEnabled(scope, selectedBranchId).catch(() => false)}
+            pos118MenuChoiceManager={canManageCatalog && !retailWholesale && await isPos118MenuChoiceManagerEnabled(scope, selectedBranchId).catch(() => false)}
             deliveryRates={deliveryRatesForAddProduct}
             unitStockList={unitStockList}
             allowNegativeStock={allowNegativeStock}
