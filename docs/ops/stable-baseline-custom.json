@@ -29,7 +29,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/rw-thermal-layout.ts",
-      "blob": "cf4faa5600b3dccf3a4c0ba80efa05439048dcd5"
+      "blob": "9eb70140dcb97e154fbefc8a66d3102d6c8a4fb5"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/custom-receipt-layout.ts",

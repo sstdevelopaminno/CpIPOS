@@ -606,3 +606,18 @@ zero new staff sessions/orders/print jobs since #814 READY).
   change to either path, no existing test modification. Re-pin only the
   previously approved shared routed report source.
 - No production migration, deployment, flag or native device change.
+
+
+### Increment 27 — approved thermal slip pin across protected CUSTOM manifests
+- Exact d87986e9: all main Vitest tests, Typecheck, Lint and schema drift passed;
+  release preflight 141/142 failed on the still-old CUSTOM pin for the same
+  scoped thermal slip approved in increment 23 (print-critical already pinned).
+- Independent comparison of prior vs current thermal renderer without scoped
+  refund input: byte-for-byte equal for 48 combinations (58/80 mm, opening/
+  closing, TH/EN/LO, counted/not counted and THB/LAK). Existing 5/5 snapshot
+  contract tests verify the new values only with the scoped refund argument.
+- Reviewed all six remote manifests against exact tree; precisely this one
+  CUSTOM entry differed. Align that entry only, no source code change, no
+  removed or weakened gate. Preserve prior baseline commit and rollback plan.
+- Physical Core/CUSTOM/Android UAT and independent review are still required.
+  No merge, live migration, flags or deployment.
