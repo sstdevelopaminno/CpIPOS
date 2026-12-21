@@ -585,3 +585,14 @@ zero new staff sessions/orders/print jobs since #814 READY).
   block line edits on a committed snapshot, preserve refund metadata-only update.
 - Test rejected settlement-only update and closed line edit. Existing other-device
   fixture remains in place. All changes candidate only; no production action.
+
+### Increment 25 — shared close print compatibility regression
+- Exact 0fbde3f9: SQL, Recycling PG17 and isolated Auth PASS; main CI Test
+  2360/2361, sole failure shift-product-print-summary existing close caller
+  contract. Typecheck succeeded. Codex review reported no major findings.
+- Restore the common close caller's ordinary time-windowed completed-order list.
+  Exact POS118 immutable snapshot renderer already discards the advisory list and
+  reads every completed order from its physical shift, covering midnight.
+  No test weakened; assert both the existing caller and snapshot override.
+- Scope is the prior approved protected close route only; no new migration,
+  production configuration, deployment or physical print request.

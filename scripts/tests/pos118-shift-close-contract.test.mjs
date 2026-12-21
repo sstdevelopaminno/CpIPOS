@@ -46,4 +46,12 @@ test("history preview and print derive from authoritative scoped snapshot, not c
  assert.ok(print.includes("readPos118ClosedSnapshot(shift)"));
  assert.ok(print.includes("rwSummary={...pos118CloseMetrics(pos118Snapshot),cutoffAt:shift.closed_at}"));
  assert.ok(print.includes("refundCashTotal:pos118Snapshot.refund_cash_satang/100"));
+ // The common close caller retains its ordinary time-windowed list.
+ // Snapshot-specific renderer discards that advisory list and re-reads every
+ // completed order on the immutable physical shift (including cross-midnight).
+ const close=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/shifts/close/route.ts",import.meta.url),"utf8");
+ assert.ok(close.includes("completedOrderIds:shiftCompletedOrderIds(orders,shift.opened_at,shiftSummaryEndAt)"));
+ assert.ok(print.includes("completedOrderIds=undefined;"));
+ assert.ok(print.includes('pos118Snapshot?(orderPage.data??[]).filter(o=>o.status==="completed").map(o=>o.id):shiftCompletedOrderIds'));
+
 });
