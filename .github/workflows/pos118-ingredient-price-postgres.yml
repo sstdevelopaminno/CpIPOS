@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - 'docs/ops/pos118-ingredient-price-schema-candidate.sql'
+      - 'docs/ops/pos118-ingredient-choice-schema-candidate.sql'
+      - 'apps/backoffice-web/src/lib/pos118/ingredient-choice-model.ts'
+      - 'apps/backoffice-web/src/app/api/pos/pos118-ingredient-choices/route.ts'
+      - 'apps/backoffice-web/src/components/pos-preview/pos118-ingredient-choice-picker.tsx'
       - 'docs/sql/tests/pos118-ingredient-price-postgres.sql'
       - '.github/workflows/pos118-ingredient-price-postgres.yml'
       - 'apps/backoffice-web/src/lib/pos118/ingredient-price-*.ts'

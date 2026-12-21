@@ -82,3 +82,25 @@ zero new staff sessions/orders/print jobs since #814 READY).
 - Next gated increment: cashier option popup with server-derived scoped prices,
   authoritative atomic totals/stock and receipt evidence. Do not use client
   calculated totals as checkout authority. No physical sale/print is certified.
+
+## Increment 4 — scoped cashier ingredient picker source (review only)
+- Prior exact head c2c179c1221ec3a8b86cf5c5f858c2962f309520: CI, Auth and isolated
+  PostgreSQL 17 workflow all PASS. Code Review completed without findings;
+  separate Security Review status is still unconfirmed.
+- Read-only PRIMARY schema confirmed products/recipes/ingredients scope columns,
+  20 active products with eligible recipes, at most seven ingredients per recipe.
+- Additive read-only candidate RPC uses exact current session/device/branch/tenant,
+  current Owner/Manager/Staff branch role, active CUSTOM, Primary lifecycle,
+  active product and scoped recipe/ingredient joins; only server service role may
+  execute it. Null means unset, zero explicit free; never use inventory cost.
+  No data-changing SQL, no changes to the previous reviewed SQL bytes.
+- Default-off dedicated GET route and unmounted picker source: bounded read,
+  quantity +/- per ingredient, cancel/retry, first selected portion included,
+  selection consists only of ingredient IDs and quantities. Display surcharge
+  is explicitly a preview; the future order path must re-read and validate
+  actual configured prices, recipe quantities and stock atomically.
+- Picker is **not mounted** in existing shared cart or popup. Do not enable
+  POS118_INGREDIENT_CHOICES_ENABLED or install either SQL candidate on live
+  PRIMARY until authoritative sale, payment and receipt integration, protected
+  actual schema rehearsal, exact-head review/CI and owner Change Control pass.
+  No change to core modes, other stores or native/physical print behavior.

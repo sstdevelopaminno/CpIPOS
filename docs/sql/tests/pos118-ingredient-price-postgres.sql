@@ -115,3 +115,84 @@ do $$ begin
  if exists(select 1 from public.ingredients where avg_unit_cost<>12.3 or last_purchase_unit_cost<>23.4) then raise exception 'stock cost changed'; end if;
 end $$;
 select 'POS118 ingredient pricing SQL isolation PASS' as result;
+
+-- Increment 4: separately reviewed read-only cashier choices depend on the price candidate.
+update public.tenant_data_lifecycle set data_home='primary';
+create table public.products(id uuid primary key, tenant_id uuid, branch_id uuid, is_active boolean);
+create table public.recipes(id uuid primary key, tenant_id uuid, branch_id uuid, product_id uuid, ingredient_id uuid);
+grant select on public.products,public.recipes to service_role;
+insert into public.products values
+ ('00000000-0000-0000-0000-000000000021','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',true),
+ ('00000000-0000-0000-0000-000000000022','81c69db0-930a-4312-9319-80fcf61b4449','00000000-0000-0000-0000-000000000002',true),
+ ('00000000-0000-0000-0000-000000000023','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',false);
+insert into public.ingredients values
+ ('00000000-0000-0000-0000-000000000012','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','synthetic free',12.3,23.4),
+ ('00000000-0000-0000-0000-000000000013','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','synthetic unset',12.3,23.4);
+-- Include intentionally malformed cross-scope recipe rows.
+insert into public.recipes select gen_random_uuid(),'81c69db0-930a-4312-9319-80fcf61b4449',
+ '98845064-c288-42ad-bf7c-80185e40c90b','00000000-0000-0000-0000-000000000021',id from public.ingredients;
+insert into public.recipes values (gen_random_uuid(),'81c69db0-930a-4312-9319-80fcf61b4449',
+ '00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000021','00000000-0000-0000-0000-000000000007');
+set role service_role;
+select * from public.pos118_ingredient_price_manage_v1('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000012',0);
+reset role;
+\ir ../../ops/pos118-ingredient-choice-schema-candidate.sql
+do $$ begin
+  if has_function_privilege('anon','public.pos118_ingredient_choices_v1(uuid,uuid)','EXECUTE')
+     or has_function_privilege('authenticated','public.pos118_ingredient_choices_v1(uuid,uuid)','EXECUTE') then
+    raise exception 'Direct catalog RPC privilege bypass';
+  end if;
+end $$;
+create function public.test_pos118_choices(p_allowed boolean) returns void language plpgsql security invoker as $$
+declare s uuid := '00000000-0000-0000-0000-000000000004'; p uuid := '00000000-0000-0000-0000-000000000021'; n integer;
+begin
+  select count(*) into n from public.pos118_ingredient_choices_v1(s,p);
+  if not p_allowed then
+    if n<>0 then raise exception 'Unauthorized catalog read'; end if;
+    return;
+  end if;
+  if n<>3 then raise exception 'Unexpected scoped option count %',n; end if;
+  if (select price_satang from public.pos118_ingredient_choices_v1(s,p) where ingredient_id='00000000-0000-0000-0000-000000000007') is distinct from 2200
+     or (select price_satang from public.pos118_ingredient_choices_v1(s,p) where ingredient_id='00000000-0000-0000-0000-000000000012') is distinct from 0
+     or not exists(select 1 from public.pos118_ingredient_choices_v1(s,p) where ingredient_id='00000000-0000-0000-0000-000000000013' and price_satang is null) then
+    raise exception 'Incorrect stored, explicit zero, or missing price';
+  end if;
+  if exists(select 1 from public.pos118_ingredient_choices_v1(s,'00000000-0000-0000-0000-000000000022'))
+     or exists(select 1 from public.pos118_ingredient_choices_v1(s,'00000000-0000-0000-0000-000000000023'))
+     or exists(select 1 from public.pos118_ingredient_choices_v1('00000000-0000-0000-0000-000000000099',p)) then
+    raise exception 'Foreign/inactive product or unknown session accepted';
+  end if;
+end $$;
+set role service_role; select public.test_pos118_choices(true); reset role;
+update public.user_branch_roles set role='staff'; update public.pos_sessions set role='staff';
+set role service_role; select public.test_pos118_choices(true); reset role;
+-- Cashier can read configured prices but still cannot write them.
+set role service_role; select public.test_pos118_denied(); reset role;
+update public.user_branch_roles set role='kitchen'; update public.pos_sessions set role='kitchen';
+set role service_role; select public.test_pos118_choices(false); reset role;
+update public.user_branch_roles set role='accountant'; update public.pos_sessions set role='accountant';
+set role service_role; select public.test_pos118_choices(false); reset role;
+update public.user_branch_roles set role='staff'; update public.pos_sessions set role='staff';
+update public.branch_devices set is_locked=true;
+set role service_role; select public.test_pos118_choices(false); reset role;
+update public.branch_devices set is_locked=false;
+update public.pos_sessions set device_code='POS-119';
+set role service_role; select public.test_pos118_choices(false); reset role;
+update public.pos_sessions set device_code='POS-118';
+update public.user_branch_roles set role='manager';
+set role service_role; select public.test_pos118_choices(false); reset role;
+update public.user_branch_roles set role='staff';
+update public.tenant_data_lifecycle set data_home='archive';
+set role service_role; select public.test_pos118_choices(false); reset role;
+update public.tenant_data_lifecycle set data_home='primary';
+update public.subscription_packages set code='business';
+set role service_role; select public.test_pos118_choices(false); reset role;
+update public.subscription_packages set code='custom';
+update public.pos_sessions set expires_at=now()-interval '1 second';
+set role service_role; select public.test_pos118_choices(false); reset role;
+do $$ begin
+  if (select count(*) from public.pos118_custom_ingredient_prices)<>2
+    or exists(select 1 from public.ingredients where avg_unit_cost<>12.3 or last_purchase_unit_cost<>23.4)
+    then raise exception 'Read path changed data'; end if;
+end $$;
+select 'POS118 cashier catalog SQL isolation PASS' as result;
