@@ -55,3 +55,30 @@ zero new staff sessions/orders/print jobs since #814 READY).
 - Source tests cover scope rejection, integer price validation, cancellation,
   timeout, no retry and unknown-save readback requirements. Physical baseline
   UAT remains pending; no actual sale or print since #814 at latest observation.
+
+## Increment 3 — existing PRIMARY pricing path (candidate, dormant)
+- Exact previous head 467ac90a426a7ece7d6d86d8ed8c519de3bc1389: both CI and
+  isolated Auth workflows passed; review had no findings.
+- Read-only PRIMARY confirmed 7 eligible ingredients, no private price table,
+  CUSTOM active package, both stock navigation entries enabled, primary/idle/
+  unlocked lifecycle, active unlocked POS-118. No customer data or prices changed.
+- Added an explicitly default-off server flag POS118_INGREDIENT_PRICE_EDITOR_ENABLED,
+  exact scope-only mount in the existing ingredient table and same-origin
+  authenticated API/adapter. Other scope returns false before new policy queries.
+  The UI loads only after clicking the selected ingredient. No package, role,
+  menu, QR, payment, sale, print or native settings are modified.
+- SQL candidate is deliberately in docs/ops, not an auto-applied migration:
+  independent review, full required schema rehearsal and explicit install approval
+  are still required. It creates only a dedicated service-role price table,
+  scoped guard and invoker RPC; no existing function replacement or stock-cost
+  writes. It uses an ingredient FK and same-statement current session, role,
+  device, entitlement, menu, lifecycle and ingredient checks; never trusts
+  request-supplied tenant, role or session ID. No anon/authenticated grants.
+- PostgreSQL 17 synthetic fixture tests unset/zero/save/read, invalid price,
+  other tenant/branch, archived/pseudo ingredient, stale membership/session,
+  locked device, menu denial, non-CUSTOM, non-primary lifecycle, and unchanged
+  costs. CI runs isolated and does not use customer data, credentials, QA branch
+  or production access.
+- Next gated increment: cashier option popup with server-derived scoped prices,
+  authoritative atomic totals/stock and receipt evidence. Do not use client
+  calculated totals as checkout authority. No physical sale/print is certified.

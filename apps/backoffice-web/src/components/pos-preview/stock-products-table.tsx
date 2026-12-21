@@ -17,6 +17,8 @@ import { RwCatalogArchive } from "@/components/pos-preview/rw-catalog-archive";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { formatRwStockQuantity } from "@/lib/retail-wholesale/product-units";
 import { RwProductUnitManager } from "@/components/pos-preview/rw-product-unit-manager";
+import { Pos118IngredientPriceEditor } from "@/components/pos-preview/pos118-ingredient-price-editor";
+import { pos118IngredientPriceAccess } from "@/lib/pos118/ingredient-price-client";
 import { StockSkuReveal } from "@/components/pos-preview/stock-sku-reveal";
 import { RwBarcodePrint } from "@/components/pos-preview/rw-barcode-print";
 import { UnitStockPopupButton } from "@/components/pos-preview/unit-stock-popup-button";
@@ -89,6 +91,7 @@ type Props = {
   products: ProductRow[];
   categoryList: CategoryItem[];
   ingredientList: IngredientItem[];
+  pos118IngredientPricing?: boolean;
   deliveryRates: Array<{
     channel: "line_man" | "grab" | "shopee";
     channelLabel: string;
@@ -182,6 +185,7 @@ export function StockProductsTable({
   products,
   categoryList,
   ingredientList,
+  pos118IngredientPricing = false,
   deliveryRates,
   unitStockList,
   allowNegativeStock,
@@ -1140,7 +1144,7 @@ const headerTools = (
               {filteredIngredients.length === 0 ? <tr><td colSpan={6} className="px-3 py-6 text-center text-sm text-slate-500">{th ? "ไม่พบรายการวัตถุดิบตามตัวกรองนี้" : "No ingredients match this filter."}</td></tr> : pagedIngredients.map((item) => (
                 <tr key={item.id}>
                   <td className="border-b border-slate-100 px-3 py-3"><input type="checkbox" checked={selectedIngredientIds.includes(item.id)} onChange={() => toggleIngredientSelection(item.id)} aria-label={th ? `เลือกรายการวัตถุดิบ ${item.name}` : `Select ingredient ${item.name}`} className="h-4 w-4 rounded border-slate-300" /></td>
-                  <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-900">{item.name}</td>
+                  <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-900">{item.name}{pos118IngredientPricing ? <Pos118IngredientPriceEditor ingredientId={item.id} ingredientName={item.name} access={pos118IngredientPriceAccess} /> : null}</td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-800">{formatIngredientQty(item)}</td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-600">{ingredientUnitDisplayLabel(item.baseUnit)}</td>
                   <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = getIngredientStatus(item); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
