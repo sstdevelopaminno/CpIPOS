@@ -148,6 +148,82 @@ function envFallbackAllowNegativeStock() {
   return process.env.POS_ALLOW_NEGATIVE_STOCK === "1" || process.env.POS_ALLOW_NEGATIVE_STOCK?.toLowerCase() === "true";
 }
 
+
+// A delegated target is a catalog-only view. Do not reuse the ordinary stock,
+// recipe, commission or inventory-settings loader, even for a tenant owner.
+type DelegatedCatalogSource = Pick<ProductRow, "id"|"sku"|"name"|"category"|"price"|"is_active"|"updated_at"|"sell_unit"|"stock_deduction_mode"> & {
+  recommended_raw: unknown;
+  is_recommended_raw: unknown;
+  special_raw: unknown;
+  online_raw: unknown;
+  wholesale_raw: unknown;
+  reference_raw: unknown;
+};
+type DelegatedMapping = { product_id: string; ingredient_id: string; quantity_per_item: number; applies_when_takeaway_only: boolean };
+type DelegatedPrivateStock = { id: string; quantity_on_hand: number | null; avg_unit_cost: number | null };
+
+async function loadDelegatedCatalog(supabase: ReturnType<typeof getSupabaseServiceClient>, tenantId: string, branchId: string, stockEnabled: boolean, th: boolean) {
+  const products = await collectPagedShiftRows<DelegatedCatalogSource>((from,to)=>supabase.from("products")
+    .select<string,DelegatedCatalogSource>("id,sku,name,category,price,is_active,updated_at,sell_unit,stock_deduction_mode,recommended_raw:metadata->recommended,is_recommended_raw:metadata->is_recommended,special_raw:metadata->special_price,online_raw:metadata->rw_online_price,wholesale_raw:metadata->rw_wholesale_price,reference_raw:metadata->rw_reference_unit_cost")
+    .eq("tenant_id",tenantId).eq("branch_id",branchId).eq("is_active",true).is("deleted_at",null)
+    .order("updated_at",{ascending:false}).order("id",{ascending:true}).range(from,to));
+  const categories = await collectPagedShiftRows<{name:string}>((from,to)=>supabase.from("product_categories")
+    .select("name").eq("tenant_id",tenantId).eq("branch_id",branchId).order("name").range(from,to));
+  if(products.error||categories.error) throw new Error("Delegated catalog lookup failed.");
+  const rows=products.data??[];
+  const privateStock = new Map<string,{quantity:number; cost:number|null}>();
+  if(stockEnabled&&rows.length){
+    const mappings=await collectShiftRowsForIds<DelegatedMapping>(rows.filter(p=>p.stock_deduction_mode==="recipe_deduction").map(p=>p.id),
+      (batch,from,to)=>supabase.from("recipes").select("product_id,ingredient_id,quantity_per_item,applies_when_takeaway_only")
+      .eq("tenant_id",tenantId).eq("branch_id",branchId).in("product_id",batch).order("id").range(from,to));
+    if(mappings.error) throw new Error("Delegated stock mapping lookup failed.");
+    const groups=new Map<string,DelegatedMapping[]>();
+    for(const r of mappings.data??[])groups.set(r.product_id,[...(groups.get(r.product_id)??[]),r]);
+    const candidates=Array.from(groups.entries()).flatMap(([productId,group])=>group.length===1&&Number(group[0].quantity_per_item)===1&&group[0].applies_when_takeaway_only===false?[{productId,ingredientId:group[0].ingredient_id}]:[]);
+    const ids=Array.from(new Set(candidates.map(c=>c.ingredientId)));
+    const uses=await collectShiftRowsForIds<{ingredient_id:string}>(ids,(batch,from,to)=>supabase.from("recipes").select("ingredient_id")
+      .eq("tenant_id",tenantId).eq("branch_id",branchId).in("ingredient_id",batch).order("id").range(from,to));
+    if(uses.error) throw new Error("Delegated private stock verification failed.");
+    const usage=new Map<string,number>();
+    for(const r of uses.data??[])usage.set(r.ingredient_id,(usage.get(r.ingredient_id)??0)+1);
+    const inventory=await collectShiftRowsForIds<DelegatedPrivateStock>(ids.filter(id=>usage.get(id)===1),
+      (batch,from,to)=>supabase.from("ingredients").select("id,quantity_on_hand,avg_unit_cost")
+        .eq("tenant_id",tenantId).eq("branch_id",branchId).eq("base_unit","piece").like("name","STOCK:%")
+        .in("id",batch).order("id").range(from,to));
+    if(inventory.error) throw new Error("Delegated private stock lookup failed.");
+    const byIngredient=new Map((inventory.data??[]).map(i=>[i.id,i]));
+    for(const c of candidates){
+      const i=byIngredient.get(c.ingredientId);
+      if(!i||usage.get(c.ingredientId)!==1)continue;
+      const quantity=normalizeVerifiedRwStockQuantity(i.quantity_on_hand,false);
+      if(quantity!==null)privateStock.set(c.productId,{quantity,cost:estimateRetailStockCost([{quantity:1,cost:i.avg_unit_cost}])});
+    }
+  }
+  const thumbnails=new Map<string,string>();
+  try {
+    for(let offset=0;offset<rows.length;offset+=200){
+      const assets=await loadProductMediaMap({tenantId,branchId,productIds:rows.slice(offset,offset+200).map(p=>p.id)});
+      for(const [id,asset] of assets)thumbnails.set(id,asset.thumbnail_url);
+    }
+  }catch {
+    // Catalog thumbnails are optional; never block product work.
+  }
+  // Explicit DTO: never serialize raw product metadata, recipe rows, ingredient IDs,
+  // delivery commission settings or negative-stock configuration to a delegated client.
+  const result: ProductRow[]=rows.map(p=>({
+    id:p.id,sku:p.sku,name:p.name,category:p.category,price:Number(p.price),is_active:p.is_active,
+    updated_at:p.updated_at,sell_unit:p.sell_unit,
+    is_recommended:p.is_recommended_raw===true||p.recommended_raw===true,
+    special_price:explicitRetailPrice(p.special_raw),rw_online_price:explicitRetailPrice(p.online_raw),
+    rw_wholesale_price:explicitRetailPrice(p.wholesale_raw),rw_reference_cost:explicitRetailPrice(p.reference_raw),
+    rw_cost:privateStock.get(p.id)?.cost??null,stock_on_hand_units:privateStock.get(p.id)?.quantity??null,rw_thumbnail:thumbnails.get(p.id)??null
+  }));
+  return {products:result,categories:mergeCategoryCountItems([
+    ...result.map(p=>({name:p.category??"",productCount:1})),
+    ...(categories.data??[]).map(c=>({name:c.name,productCount:0}))
+  ],th?"th":"en")};
+}
+
 export default async function PosStockPage({
   searchParams
 }: {
@@ -249,7 +325,7 @@ export default async function PosStockPage({
       throw new Error("Failed to load branch options.");
     }
 
-    const delegatedIds = new Set(retailWholesale&&!warehouseView&&!mobileCount&&canManageCatalog?await delegatedCatalogBranches(auth):[]);
+    const delegatedIds = new Set(retailWholesale&&!warehouseView&&!mobileCount&&initialParams.view!=="phone-stock"&&canManageCatalog?await delegatedCatalogBranches(auth):[]);
     const allowedBranchIds = new Set(
       (membershipRows ?? [])
         .map((row) => String((row as { branch_id?: string | null }).branch_id ?? ""))
@@ -291,6 +367,13 @@ export default async function PosStockPage({
         rwBranchStockEnabled=!adjustmentGate.error&&rwBranchStockReleaseAllowed(adjustmentGate.data);
       }
     }
+    if(delegatedCatalogAccess&&!rwCatalogEnabled) {
+      return <section className="p-4 space-y-3">
+        <PosBackButton lang={lang} href="/preview/pos/more" label={th?"กลับเมนูเพิ่มเติม":"Back to More"}/>
+        <StockBranchSelector th={th} canManageCatalog={canSelectBranch} branchOptions={branchOptions} selectedBranchId={selectedBranchId}/>
+        <p role="alert">{th?"สาขานี้ยังไม่ได้เปิดสิทธิ์จัดการสินค้า":"Catalog access is not enabled for this branch."}</p>
+      </section>;
+    }
     if (rwCatalogEnabled && process.env.RW_PRODUCT_UNITS_ENABLED === "true") {
       const units=await supabase.rpc("rw_product_units_manage_v1",{t:auth.tenantId,b:selectedBranchId,a:auth.userId,op:"list",old_name:null,new_name:null});
       if(!units.error&&Array.isArray(units.data)&&units.data.every((x:unknown)=>typeof x==="string"))rwUnitOptions=units.data as string[];
@@ -327,6 +410,12 @@ export default async function PosStockPage({
       </section>
     );
 
+    if(delegatedCatalogAccess){
+      const catalog=await loadDelegatedCatalog(supabase,auth.tenantId!,selectedBranchId,rwBranchStockEnabled,th);
+      productsForTable=catalog.products;
+      categoryList=catalog.categories;
+      totalProducts=productsForTable.length;
+    }else{
     const queryActiveProducts = () =>
       supabase
         .from("products")
@@ -630,6 +719,7 @@ export default async function PosStockPage({
         commissionRatePct: Number(row.commission_rate_pct ?? 0),
         commissionVatRatePct: Number(row.commission_vat_rate_pct ?? 0)
       }));
+    }
   } catch {
     rwCatalogEnabled=false;
     rwBranchStockEnabled=false;
@@ -705,13 +795,13 @@ export default async function PosStockPage({
                   <p className="text-[11px] text-slate-500">{t(lang, "pos_stock_total_products")}</p>
                   <p className="mt-0.5 text-2xl font-extrabold leading-none text-slate-900">{totalProducts}</p>
                 </div>
-                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
+                {!delegatedCatalogAccess&&<div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
                   <p className="text-[11px] text-amber-700">{t(lang, "pos_stock_low_ingredients")}</p>
                   <p className="mt-0.5 text-2xl font-extrabold leading-none text-amber-900">{lowStockCount}</p>
-                </div>
+                </div>}
               </div>
             </details>
-            {!warehouseView&&retailWholesale&&!rwAtomicUat&&canManageCatalog&&mobileEnabled&&selectedBranchId&&
+            {!warehouseView&&retailWholesale&&!delegatedCatalogAccess&&!rwAtomicUat&&canManageCatalog&&mobileEnabled&&selectedBranchId&&
               <div className="flex flex-wrap items-center gap-2">
 
                 <RwMobileCountQrDialog th={th} branchName={selectedBranchName} phoneStock qrImage={await QRCode.toDataURL("https://pos.cuttingpointinnovation.com/mobile/stock?branch_id="+encodeURIComponent(selectedBranchId),{width:280,margin:4,errorCorrectionLevel:"M"})} url={"https://pos.cuttingpointinnovation.com/mobile/stock?branch_id="+encodeURIComponent(selectedBranchId)}/>
@@ -732,7 +822,7 @@ export default async function PosStockPage({
 
         {retailWholesale ? <nav aria-label={th ? "ประเภทสต๊อก" : "Inventory scope"} className="mt-3 flex flex-wrap gap-2">
           <Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}`} aria-current={!warehouseView?"page":undefined} style={{color:!warehouseView?"#fff":"#1e293b",backgroundColor:!warehouseView?"#1d4ed8":"#fff"}} className={`rounded-lg border px-4 py-2 text-sm font-bold ${!warehouseView?"border-blue-600 bg-blue-600 text-white":"border-slate-300 bg-white text-slate-700"}`}>{th?"สต๊อกร้าน / สาขา":"Branch stock"}</Link>
-          <Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&stock_scope=warehouse`} aria-current={warehouseView?"page":undefined} style={{color:warehouseView?"#fff":"#1e293b",backgroundColor:warehouseView?"#1d4ed8":"#fff"}} className={`rounded-lg border px-4 py-2 text-sm font-bold ${warehouseView?"border-blue-600 bg-blue-600 text-white":"border-slate-300 bg-white text-slate-700"}`}>{th?"สต๊อกคลังสินค้า":"Warehouse stock"}</Link>
+          <Link href={`/preview/pos/stock?branch_id=${encodeURIComponent(delegatedCatalogAccess?scope.session.branch_id:selectedBranchId)}&stock_scope=warehouse`} aria-current={warehouseView?"page":undefined} style={{color:warehouseView?"#fff":"#1e293b",backgroundColor:warehouseView?"#1d4ed8":"#fff"}} className={`rounded-lg border px-4 py-2 text-sm font-bold ${warehouseView?"border-blue-600 bg-blue-600 text-white":"border-slate-300 bg-white text-slate-700"}`}>{th?"สต๊อกคลังสินค้า":"Warehouse stock"}</Link>
         </nav>:null}
         {!warehouseView ? <div
           id="stock-page-action-toolbar"
