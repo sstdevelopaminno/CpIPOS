@@ -70,8 +70,22 @@ export async function POST(req:Request) {
       return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
     const db=getSupabaseServiceClient();
     let orderType:"takeaway"|"dine_in"="takeaway";
-    if(request.action==="create"&&request.order_type==="dine_in"&&!pos118DineInCandidateEnabled())
-      return privateResponse(fail("pos118_dine_in_disabled","ยังไม่เปิดโหมดทานที่ร้าน",403));
+    // Disabling new dine-in creation must not strand a committed request whose
+    // response was lost. This branch is a read-only lookup, never a create.
+    if(request.action==="create"&&request.order_type==="dine_in"&&!pos118DineInCandidateEnabled()){
+      const recovered=await db.rpc("pos118_recover_kitchen_create_v1",{
+        p_session:s.id,p_request:request.request_id,p_table:request.table_id,p_lines:request.lines,
+        p_discount_satang:request.discount_satang,p_expected_total_satang:request.expected_total_satang
+      });
+      if(recovered.error){
+        if(recovered.error.message==="POS118_KITCHEN_RECOVERY_NOT_FOUND")
+          return privateResponse(fail("pos118_dine_in_recovery_pending","ยังไม่พบผลบิลเดิม ห้ามสร้างบิลซ้ำ",409));
+        return privateResponse(fail("pos118_checkout_unconfirmed","ยังยืนยันผลไม่ได้ กรุณาตรวจสอบรายการเดิม",503));
+      }
+      const parsed=parseCreated(recovered.data,request);
+      if(!parsed.duplicate_request)throw Error("pos118_recovery_not_duplicate");
+      return privateResponse(ok(parsed));
+    }
     if(request.action!=="create") {
       // Existing orders are authorized by exact session and immutable SQL marker,
       // not by the client-supplied type. Recover existing dine-in even if new

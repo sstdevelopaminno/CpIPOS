@@ -937,6 +937,8 @@ select 'POS118 canonical legacy-session/table lock contention, safe retry, cash 
 do $$ begin
  if has_function_privilege('authenticated','public.pos118_create_kitchen_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
  or has_function_privilege('anon','app.pos118_cancel_kitchen_v1(uuid)','EXECUTE')
+ or has_function_privilege('authenticated','public.pos118_recover_kitchen_create_v1(uuid,uuid,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_function_privilege('anon','public.pos118_recover_kitchen_create_v1(uuid,uuid,uuid,jsonb,bigint,bigint)','EXECUTE')
  or has_table_privilege('authenticated','app.pos118_kitchen_line_v1','SELECT,INSERT,UPDATE')
  or has_table_privilege('service_role','app.pos118_kitchen_line_v1','UPDATE')
  or has_table_privilege('anon','app.pos118_kitchen_event_permits_v1','INSERT')
@@ -952,7 +954,7 @@ declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4
  z1 uuid:=gen_random_uuid(); z2 uuid:=gen_random_uuid(); z3 uuid:=gen_random_uuid(); req uuid:=gen_random_uuid();
  mixed jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000032","price_kind":"regular","quantity":2,"policy_revision":5,"selection":{"choices":[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1},{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":2}],"expected_unit_satang":9400}},{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":3,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
  result jsonb; oid uuid; old_ticket uuid; old_qty numeric; before_orders bigint; before_movements bigint;
- no_dispatch uuid; paid_id uuid; legacy uuid:=gen_random_uuid(); pay_req uuid:=gen_random_uuid(); takeaway uuid;
+ no_dispatch uuid; paid_id uuid; legacy uuid:=gen_random_uuid(); pay_req uuid:=gen_random_uuid(); takeaway uuid; paid_create uuid:=gen_random_uuid(); replay_session uuid:=gen_random_uuid();
 begin
  update public.ingredients set quantity_on_hand=100 where tenant_id=t and branch_id=b;
  select quantity_on_hand into old_qty from ingredients where id=ing;
@@ -967,6 +969,16 @@ begin
   perform public.pos118_available_tables_v1(gen_random_uuid());
   raise exception 'Invalid table catalog session accepted';
  exception when others then if sqlerrm<>'POS118_TABLE_SCOPE_DENIED' then raise; end if; end;
+ -- Feature-disabled replay is read-only even when a fully valid new request
+ -- arrives. Missing result is not proof that another transaction rolled back.
+ begin
+  perform public.pos118_recover_kitchen_create_v1(s,req,tbl,mixed,0,26300);
+  raise exception 'Recovery created a new order';
+ exception when others then if sqlerrm<>'POS118_KITCHEN_RECOVERY_NOT_FOUND' then raise; end if; end;
+ if (select count(*) from orders)<>before_orders or (select count(*) from stock_movements)<>before_movements
+ or (select quantity_on_hand from ingredients where id=ing)<>old_qty
+ or (select status from dining_tables where id=tbl)<>'available'
+ then raise exception 'Recovery-only lookup mutated inventory or table'; end if;
  -- Zero actual routes must fail atomically. No silent success or occupied table.
  begin
   perform public.pos118_create_kitchen_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
@@ -1013,6 +1025,37 @@ begin
  if result->>'kitchen_status'<>'check_existing' or (result->>'order_id')::uuid<>oid
  or (select count(*) from kitchen_tickets where order_id=oid)<>2
  then raise exception 'Kitchen retry re-created routing'; end if;
+ -- The disabled-create recovery uses immutable request identity, not new
+ -- routing or current prices; it cannot create, re-route or deduct stock.
+ select count(*) into before_orders from orders; select count(*) into before_movements from stock_movements;
+ result:=public.pos118_recover_kitchen_create_v1(s,req,tbl,mixed,0,26300);
+ if result->>'kitchen_status'<>'check_existing' or (result->>'order_id')::uuid<>oid
+ or result->>'status'<>'queued' or not (result->>'duplicate_request')::boolean
+ or (select count(*) from orders)<>before_orders or (select count(*) from stock_movements)<>before_movements
+ or (select count(*) from kitchen_tickets where order_id=oid)<>2
+ then raise exception 'Read-only recovery identity or stock mismatch'; end if;
+ begin
+  perform public.pos118_recover_kitchen_create_v1(s,req,tbl,mixed,0,26299);
+  raise exception 'Altered recovery total accepted';
+ exception when others then if sqlerrm<>'POS118_ORDER_RETRY_CONFLICT' then raise; end if; end;
+ begin
+  perform public.pos118_recover_kitchen_create_v1(s,req,gen_random_uuid(),mixed,0,26300);
+  raise exception 'Altered recovery table accepted';
+ exception when others then if sqlerrm<>'POS118_ORDER_RETRY_CONFLICT' then raise; end if; end;
+ begin
+  perform public.pos118_recover_kitchen_create_v1(s,req,tbl,jsonb_build_array(mixed->1,mixed->0),0,26300);
+  raise exception 'Altered recovery payload accepted';
+ exception when others then if sqlerrm<>'POS118_ORDER_RETRY_CONFLICT' then raise; end if; end;
+ begin
+  perform public.pos118_recover_kitchen_create_v1(gen_random_uuid(),req,tbl,mixed,0,26300);
+  raise exception 'Invalid recovery session accepted';
+ exception when others then if sqlerrm<>'POS118_KITCHEN_RECOVERY_SCOPE_DENIED' then raise; end if; end;
+ insert into pos_sessions(id,tenant_id,branch_id,user_id,role,device_id,device_code,status,expires_at,revoked_at,shift_id)
+ select replay_session,tenant_id,branch_id,user_id,role,device_id,device_code,status,expires_at,revoked_at,shift_id from pos_sessions where id=s;
+ begin
+  perform public.pos118_recover_kitchen_create_v1(replay_session,req,tbl,mixed,0,26300);
+  raise exception 'Different authenticated session replay accepted';
+ exception when others then if sqlerrm<>'POS118_ORDER_RETRY_CONFLICT' then raise; end if; end;
  -- Original pending kitchen print work is terminalized by the actual canonical trigger.
  select id into old_ticket from kitchen_tickets where order_id=oid and zone_id=z1;
  insert into print_jobs(tenant_id,branch_id,order_id,kitchen_ticket_id,status) values(t,b,oid,old_ticket,'pending');
@@ -1033,6 +1076,9 @@ begin
  then raise exception 'Cancellation replay created duplicate kitchen events'; end if;
  if not exists(select 1 from jsonb_array_elements(public.pos118_available_tables_v1(s)) x where x->>'id'=tbl::text)
  then raise exception 'Cancelled table not returned to catalog'; end if;
+ result:=public.pos118_recover_kitchen_create_v1(s,req,tbl,mixed,0,26300);
+ if result->>'status'<>'cancelled' or (result->>'order_id')::uuid<>oid
+ then raise exception 'Cancelled recovery returned incorrect history'; end if;
  -- Previously unsubmitted checkout must not emit phantom kitchen cancellations.
  no_dispatch:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
  perform public.pos118_unpaid_void_v1(s,no_dispatch);
@@ -1049,7 +1095,7 @@ begin
  perform public.pos118_unpaid_void_v1(s,takeaway);
  -- Provisional candidate-only safeguard against canonical terminalization of
  -- undelivered dine-in work. A failed tender cannot move money or close table.
- paid_id:=(public.pos118_create_kitchen_order_v1(s,gen_random_uuid(),'dine_in',tbl,mixed,0,26300)->>'order_id')::uuid;
+ paid_id:=(public.pos118_create_kitchen_order_v1(s,paid_create,'dine_in',tbl,mixed,0,26300)->>'order_id')::uuid;
  begin
   perform public.pos118_cash_pay_v1(s,paid_id,pay_req,26300,30000);
   raise exception 'Unfinished kitchen settlement accepted';
@@ -1060,6 +1106,10 @@ begin
  perform public.pos118_cash_pay_v1(s,paid_id,pay_req,26300,30000);
  if (select count(*) from payments where order_id=paid_id)<>1 or (select status from dining_tables where id=tbl)<>'available'
  then raise exception 'Ready kitchen settlement mismatch'; end if;
+ result:=public.pos118_recover_kitchen_create_v1(s,paid_create,tbl,mixed,0,26300);
+ if result->>'status'<>'completed' or (result->>'order_id')::uuid<>paid_id
+ or (select count(*) from payments where order_id=paid_id)<>1
+ then raise exception 'Paid recovery duplicated payment or returned incorrect history'; end if;
  -- Ordinary same-branch POS order still uses unmodified canonical route.
  insert into orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,subtotal,total_amount,grand_total,created_by,status,device_code)
  select legacy,t,b,shift_id,'synthetic-ordinary-kitchen','takeaway','walk_home',25,25,25,user_id,'queued','POS-OTHER'

@@ -68,6 +68,9 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
     save(pending.original);loadEditCart(pending.request.lines);setEditing(true);
     setError("การแก้บิลไม่สำเร็จ บิลเดิมยังอยู่ กรุณาตรวจแต่ละรายการใหม่");router.refresh();return;
    }
+   if(pending.kind==="create"&&r.status===409&&body?.error?.code==="pos118_dine_in_recovery_pending"){
+    setError("ยังไม่พบผลบิลเดิมและปิดการสร้างบิลทานที่ร้านชั่วคราว กรุณาตรวจสอบคำขอเดิม ห้ามสร้างบิลซ้ำ");return;
+   }
    if(pending.kind==="cash"&&r.status===409&&body?.error?.code==="pos118_kitchen_not_ready"){
     // Keep the same immutable tender, including the actual cash received.
     // Never solicit a second cash payment; retry only after kitchen is ready.

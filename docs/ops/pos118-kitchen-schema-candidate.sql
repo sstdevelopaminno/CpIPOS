@@ -148,6 +148,45 @@ revoke all on function public.pos118_create_kitchen_order_v1(uuid,uuid,text,uuid
  from public,anon,authenticated,service_role;
 grant execute on function public.pos118_create_kitchen_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint) to service_role;
 
+-- Recovery-only lookup, never creates new rows when the dine-in flag is off.
+-- A concurrent in-flight create may not yet be visible: caller must retain its
+-- immutable pending request and retry lookup, never infer rollback from absence.
+create function public.pos118_recover_kitchen_create_v1(p_session uuid,p_request uuid,p_table uuid,
+ p_lines jsonb,p_discount_satang bigint,p_expected_total_satang bigint)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app as $fn$
+declare e record; o record; payload jsonb; n bigint;
+begin
+ if current_user<>'service_role' or p_session is null or p_request is null or p_table is null
+    or p_discount_satang is null or p_discount_satang<0 or p_expected_total_satang is null
+    or p_expected_total_satang not between 1 and 999999999999
+    or jsonb_typeof(p_lines) is distinct from 'array'
+ then raise exception 'POS118_KITCHEN_RECOVERY_SCOPE_DENIED' using errcode='42501'; end if;
+ if jsonb_array_length(p_lines) not between 1 and 100 or pg_column_size(p_lines)>131072
+ then raise exception 'POS118_KITCHEN_RECOVERY_INVALID'; end if;
+ select * into e from app.pos118_order_session_scope_v1(p_session,false);
+ if not found then raise exception 'POS118_KITCHEN_RECOVERY_SCOPE_DENIED' using errcode='42501'; end if;
+ select x.id,x.status,x.pos_session_id,x.shift_id,x.device_code,x.table_id,x.order_type,x.metadata,x.total_amount
+   into o from public.orders x where x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
+    and x.request_id='pos118-v1:'||p_request::text;
+ if not found then raise exception 'POS118_KITCHEN_RECOVERY_NOT_FOUND'; end if;
+ payload:=jsonb_build_object('order_type','dine_in','table_id',p_table,'lines',p_lines,
+    'discount_satang',p_discount_satang,'expected_total_satang',p_expected_total_satang);
+ if o.pos_session_id is distinct from p_session or o.shift_id is distinct from e.shift_id
+   or o.device_code is distinct from 'POS-118' or o.table_id is distinct from p_table
+   or o.order_type is distinct from 'dine_in' or not (o.metadata ? 'pos118_table_session_v1')
+   or o.metadata->'pos118_order_v1' is distinct from payload
+   or round(o.total_amount*100)::bigint is distinct from p_expected_total_satang
+ then raise exception 'POS118_ORDER_RETRY_CONFLICT'; end if;
+ select count(*) into n from app.pos118_kitchen_line_v1 x where x.tenant_id=e.tenant_id and x.branch_id=e.branch_id and x.order_id=o.id;
+ if n<>jsonb_array_length(p_lines) then raise exception 'POS118_KITCHEN_RETRY_UNCONFIRMED'; end if;
+ return jsonb_build_object('order_id',o.id,'status',o.status,'total_satang',p_expected_total_satang,
+   'duplicate_request',true,'kitchen_status','check_existing');
+end;
+$fn$;
+revoke all on function public.pos118_recover_kitchen_create_v1(uuid,uuid,uuid,jsonb,bigint,bigint)
+ from public,anon,authenticated,service_role;
+grant execute on function public.pos118_recover_kitchen_create_v1(uuid,uuid,uuid,jsonb,bigint,bigint) to service_role;
+
 -- Called only by the existing order-cancel trigger. No ghost cancellation
 -- for a never-dispatched order. Full cancellation follows immutable original
 -- zone/quantity/name/notes, not the latest product/category routing rules.

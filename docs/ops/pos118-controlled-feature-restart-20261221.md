@@ -722,3 +722,20 @@ zero new staff sessions/orders/print jobs since #814 READY).
   No physical kitchen print, same-table additional rounds, kitchen delta
   edits, transfer payment, Core/CUSTOM/Android end-to-end or deployment
   acceptance claimed. All are release gates; no production writes.
+
+### Increment 32 — recover a committed dine-in create when new sales are disabled
+- Address exact a11a46e1 Code Review finding 5011024205. If response is lost
+  and either dine-in creation gate is switched off, the same authenticated
+  pending request now uses a service-role-only **read-only** SQL lookup.
+- Require exact session/shift/device, tenant/branch, original table and
+  immutable payload/amount, and original kitchen snapshot coverage. Never
+  call a create/dispatch/stock RPC from disabled creation. A missing row
+  (including an in-flight commit not visible yet) preserves the pending
+  request; it is not assumed to be a definitive rollback. Terminal results
+  go to history verification instead of reopening a table/bill.
+- Rehearsal includes no prior record, queued/cancelled/completed recovery,
+  changed route, invalid session, different authenticated session, altered
+  table/total/line order, ACL, unchanged stock/order/ticket/payment counts.
+- No change to existing active flags, printer configuration, or PRIMARY.
+  Kitchen printer destination, delta orders, transfer policy, physical UAT
+  and release controls remain unresolved; this does not authorize rollout.

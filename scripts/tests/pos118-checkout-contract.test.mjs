@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
-import {parseCheckoutRequest,parseCreated,parsePaid,parseVoided,parseRecovery,parseAvailableTables,newReplacement} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
+import {parseCheckoutRequest,parseCreated,parsePaid,parseVoided,parseRecovery,parseAvailableTables,newReplacement,onCreated} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
 const id=n=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
 const line=(rev,price,qty,product)=>({product_id:id(product),price_kind:"regular",quantity:qty,policy_revision:rev,selection:{choices:rev?[{ingredient_id:id(8),quantity:1}]:[],expected_unit_satang:price}});
 const order={action:"create",request_id:id(1),order_type:"takeaway",lines:[line(5,9400,2,2),line(0,2500,4,3)],discount_satang:300,expected_total_satang:28500};
@@ -77,4 +77,22 @@ test("table catalog rejects non-scoped or malformed returned identities",()=>{
  for(const x of ["POS118_DINE_IN_CANDIDATE_ENABLED","POS118_KITCHEN_ORDER_ENABLED","pos118_available_tables_v1"])assert.ok(server.includes(x),x);
  for(const x of ["pos118_create_kitchen_order_v1","pos118_cancel_unpaid_dine_in_v1","pos118_kitchen_not_ready","pos118_table_session_v1"])assert.ok(api.includes(x),x);
  for(const x of ['order_type={orderType}','tableId||undefined','recovery.source.order_type==="takeaway"','pos118_create_table_unavailable','pos118_kitchen_not_ready'])assert.ok(ui.includes(x),x);
+});
+
+test("disabled dine-in only recovers a committed exact create, retains a missing pending request",()=>{
+ const dine={...order,order_type:"dine_in",table_id:id(91)};
+ const committed={order_id:id(5),status:"queued",total_satang:28500,duplicate_request:true};
+ assert.deepEqual(onCreated(committed,dine),{kind:"ready",order_id:id(5),total_satang:28500,source:dine});
+ for(const status of ["completed","cancelled"])assert.deepEqual(onCreated({...committed,status},dine),{kind:"check_history",order_id:id(5)});
+ const root="../../apps/backoffice-web/src/";
+ const api=readFileSync(new URL(root+"app/api/pos/pos118-checkout/route.ts",import.meta.url),"utf8");
+ const ui=readFileSync(new URL(root+"components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
+ const start=api.indexOf('&&!pos118DineInCandidateEnabled()){'),end=api.indexOf('if(request.action!=="create")',start);
+ assert.ok(start>0&&end>start);
+ const branch=api.slice(start,end);
+ assert.match(branch,/pos118_recover_kitchen_create_v1/);
+ assert.doesNotMatch(branch,/pos118_create_order_v1|pos118_create_kitchen_order_v1|after\(/);
+ assert.match(branch,/if\(!parsed\.duplicate_request\)/);
+ const pending=ui.slice(ui.indexOf('body?.error?.code==="pos118_dine_in_recovery_pending"'),ui.indexOf('body?.error?.code==="pos118_kitchen_not_ready"'));
+ assert.match(pending,/return;/);assert.doesNotMatch(pending,/removeItem|setRecovery\(null\)|newCreate/);
 });
