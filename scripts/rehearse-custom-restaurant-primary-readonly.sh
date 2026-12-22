@@ -152,7 +152,9 @@ else:
 PY
 }
 if [ "$mode" = smoke ]; then schema_connection_url smoke; fi
-if [ "$mode" = private_export ]; then test "$candidate_profile" = pos118; fi
+if [ "$mode" = private_export ]; then
+  case "$candidate_profile" in pos118|pos118-direct-v2) ;; *) echo PRIVATE_EXPORT_PROFILE_REJECTED; exit 1 ;; esac
+fi
 image='supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e'
 work="$(mktemp -d)"
 container="cpi-restaurant-schema-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
