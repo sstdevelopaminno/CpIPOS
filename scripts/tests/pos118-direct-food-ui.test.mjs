@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
-import {parseDirectFoodCommand,parseDirectCreated,onDirectCreated,parseTransferTerms,parseDirectCancelTerms,parseDirectCancelled,parseTransferPaid,transferConfirmation,parseRecovery,newReplacement} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
+import {parseDirectFoodCommand,parseDirectCreated,onDirectCreated,parseTransferTerms,correctRejectedTransfer,parseDirectCancelTerms,parseDirectCancelled,parseTransferPaid,transferConfirmation,parseRecovery,newReplacement} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
 import {parseRecoveryBills,parseRecoveryTerms,parseRecoveryCommand,parseRecoveryResult} from "../../apps/backoffice-web/src/lib/pos118/unpaid-recovery-contract.ts";
 const id=n=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
 const create={action:"create",request_id:id(1),order_type:"takeaway",lines:[{product_id:id(2),price_kind:"regular",quantity:1,policy_revision:0,selection:{choices:[],expected_unit_satang:2500}}],discount_satang:0,expected_total_satang:2500};
@@ -66,8 +66,21 @@ test("server-only dormant route, exact scope, read-only recovery and new tender 
  assert.doesNotMatch(api,/\.insert\(|\.update\(|\.delete\(/);
  assert.match(server,/POS118_DIRECT_FOOD_CANDIDATE_ENABLED==="true"/);
  assert.match(legacy,/pos118DirectFoodCandidateEnabled\(\)&&\(request.action==="create"\|\|request.action==="replace"\)/);
- assert.match(legacy,/pos118_direct_cash_pay_v1/);
+ assert.match(legacy,/pos118_cash_pay_for_order_v1/);
  assert.match(ui,/save\(pending\);/);assert.match(ui,/manager_pin:pin/);assert.doesNotMatch(ui,/sessionStorage\.setItem\([^\n]*pin/i);
  assert.match(ui,/directFoodCandidate\?"direct_create":"create"/);
  assert.match(ui,/transferSatang!==recovery.total_satang/);
+});
+
+test("definitely rejected transfer persists a correction-only state and reuses original funds",()=>{
+ const rejected={kind:"transfer_reference_rejected",request:terms};
+ assert.deepEqual(parseRecovery(JSON.parse(JSON.stringify(rejected))),rejected);
+ assert.throws(()=>correctRejectedTransfer(terms,id(7),"TEST-1234",true));
+ assert.throws(()=>correctRejectedTransfer(terms,id(5),"CORRECT123",true));
+ assert.throws(()=>correctRejectedTransfer(terms,id(7),"CORRECT123",false));
+ assert.deepEqual(correctRejectedTransfer(terms,id(7)," correct-123 ",true),{...terms,request_id:id(7),reference_no:"CORRECT123"});
+ const ui=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
+ assert.match(ui,/body\?\.error\?\.code==="pos118_transfer_reference_used"/);
+ assert.match(ui,/save\(\{kind:"transfer_reference_rejected",request:pending.request\}\)/);
+ assert.match(ui,/correctRejectedTransfer\(recovery.request,crypto.randomUUID\(\),transferRef,transferChecked\)/);
 });

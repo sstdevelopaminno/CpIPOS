@@ -194,3 +194,27 @@ end;
 $fn$;
 revoke all on function public.pos118_direct_cash_pay_v1(uuid,uuid,uuid,bigint,bigint) from public,anon,authenticated,service_role;
 grant execute on function public.pos118_direct_cash_pay_v1(uuid,uuid,uuid,bigint,bigint) to service_role;
+
+-- When the creation mode changes, existing pre-direct cash requests still
+-- require canonical exact replay. Determine the historical mode from durable
+-- server-side order/confirmation evidence under the exact scoped lock, never
+-- from browser data or the current creation flag. Direct creation is atomic:
+-- no direct food order can commit without its confirmation row.
+create function public.pos118_cash_pay_for_order_v1(p_session uuid,p_order uuid,p_request uuid,p_paid_satang bigint,p_cash_received_satang bigint)
+returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app set lock_timeout='5s' as $fn$
+declare e record;
+begin
+ if current_user<>'service_role' then raise exception 'POS118_PAYMENT_SCOPE_DENIED' using errcode='42501'; end if;
+ select * into e from app.pos118_lock_order_scope_v1(p_session,false);
+ if not found then raise exception 'POS118_PAYMENT_SCOPE_DENIED' using errcode='42501'; end if;
+ if not exists(select 1 from public.orders o where o.id=p_order and o.tenant_id=e.tenant_id and o.branch_id=e.branch_id
+  and o.pos_session_id=p_session and o.shift_id=e.shift_id and o.device_code='POS-118' and o.metadata ? 'pos118_order_v1')
+ then raise exception 'POS118_PAYMENT_SCOPE_DENIED' using errcode='42501'; end if;
+ if exists(select 1 from app.pos118_direct_food_confirmation_v1 c where c.order_id=p_order) then
+  return public.pos118_direct_cash_pay_v1(p_session,p_order,p_request,p_paid_satang,p_cash_received_satang);
+ end if;
+ return public.pos118_cash_pay_v1(p_session,p_order,p_request,p_paid_satang,p_cash_received_satang);
+end;
+$fn$;
+revoke all on function public.pos118_cash_pay_for_order_v1(uuid,uuid,uuid,bigint,bigint) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_cash_pay_for_order_v1(uuid,uuid,uuid,bigint,bigint) to service_role;

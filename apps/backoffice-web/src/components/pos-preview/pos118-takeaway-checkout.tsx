@@ -5,7 +5,7 @@ import {useRouter} from "next/navigation";
 import {Pos118ManagerRefund} from "./pos118-manager-refund";
 import {Pos118UnpaidRecovery} from "./pos118-unpaid-recovery";
 import {Pos118CashierMenuPicker} from "./pos118-cashier-menu-picker";
-import {cashConfirmation,transferConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,onDirectCreated,parseDirectCancelled,parseDirectCancelTerms,parseTransferTerms,parseRecovery,parseVoided,quoteLine,readCashInput,type AvailableTable,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
+import {cashConfirmation,transferConfirmation,correctRejectedTransfer,fixedLine,newCash,newCreate,newReplacement,onCreated,onDirectCreated,parseDirectCancelled,parseDirectCancelTerms,parseTransferTerms,parseRecovery,parseVoided,quoteLine,readCashInput,type AvailableTable,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
 
 const fmt=(satang:number)=>(satang/100).toFixed(2);
 type Picker={product:Product;kind:"regular"|"special";quantity:number;replaceId?:string};
@@ -89,6 +89,12 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
     // original bill and require an actual fresh human decision, no auto-retry.
     save(pending.original);setCancelReason(pending.request.reason);setNoFunds(false);setKitchenStopped(false);setCancelPrompt(true);
     setError(body.error.code==="pos118_direct_kitchen_stop_required"?"แจ้งครัวหยุดอาหารจริงและยืนยันก่อนยกเลิก":"คิวพิมพ์ยังทำงาน กรุณารอแล้วตรวจสอบอีกครั้ง");return;
+   }
+   if(pending.kind==="transfer"&&r.status===409&&body?.error?.code==="pos118_transfer_reference_used"){
+    // SQL checked this exact order is unpaid and rejected before confirmation/
+    // payment. Preserve the received amount and block cash/void/new sale.
+    save({kind:"transfer_reference_rejected",request:pending.request});setTransferRef("");setTransferChecked(false);
+    setError("เลขอ้างอิงซ้ำ กรุณาตรวจบัญชีและรายการขายกับผู้จัดการก่อนแก้เลขอ้างอิง ห้ามรับเงินซ้ำ");return;
    }
    if(pending.kind==="transfer"&&r.status===409){setError("มีรายการโอนที่ต้องตรวจสอบ ห้ามรับเงินซ้ำ กรุณาตรวจเลขอ้างอิงและประวัติกับผู้จัดการ");return;}
    if(!r.ok||body?.error!==null)throw Error("unconfirmed");
@@ -215,6 +221,17 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
      const request=parseTransferTerms({order_id:recovery.order_id,request_id:crypto.randomUUID(),expected_total_satang:recovery.total_satang,received_satang:transferSatang,reference_no:transferRef,confirmed_received:transferChecked});void execute({kind:"transfer",request});
     }catch{setError("ตรวจสอบยอดและเลขอ้างอิงธนาคาร");}}}>ยืนยันรับเงินโอน</button>
    </div>}
+  </div>}
+  {!blocked&&recovery?.kind==="transfer_reference_rejected"&&<div role="dialog" aria-label="ตรวจสอบเลขอ้างอิงเงินโอน" className="space-y-3 rounded border p-4">
+   <h2 className="font-semibold">ตรวจสอบรายการโอนเดิม (ห้ามรับเงินซ้ำ)</h2>
+   <p>ยอดที่ได้รับตามคำยืนยันเดิม {fmt(recovery.request.received_satang)} บาท</p>
+   <p>เลขอ้างอิงที่ถูกปฏิเสธ: {recovery.request.reference_no}</p>
+   <p>ตรวจสอบรายการเดินบัญชีและรายการขายกับผู้จัดการก่อนแก้ไข ห้ามชำระด้วยวิธีอื่นหรือเริ่มบิลใหม่</p>
+   <label className="block">เลขอ้างอิงจริงที่ตรวจสอบแล้ว <input value={transferRef} maxLength={150} disabled={busy||!directFoodCandidate} onChange={e=>{setTransferRef(e.target.value);setTransferChecked(false);}}/></label>
+   <label className="block"><input type="checkbox" checked={transferChecked} disabled={busy||!directFoodCandidate} onChange={e=>setTransferChecked(e.target.checked)}/> ตรวจสอบกับผู้จัดการแล้วว่าเป็นเงินเดิมสำหรับบิลนี้ ยอดตรง และไม่ใช่ยอดของบิลอื่น</label>
+   <button type="button" className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" disabled={busy||!directFoodCandidate||!transferChecked||!transferRef.trim()} onClick={()=>{try{
+    const request=correctRejectedTransfer(recovery.request,crypto.randomUUID(),transferRef,transferChecked);void execute({kind:"transfer",request});
+   }catch{setError("ต้องเป็นเลขอ้างอิงจริงที่แตกต่างจากเลขเดิม และยืนยันการตรวจสอบ");}}}>บันทึกเงินโอนเดิมด้วยเลขอ้างอิงที่แก้ไข</button>
   </div>}
   {!blocked&&(recovery?.kind==="create"||recovery?.kind==="cash"||recovery?.kind==="replace"||recovery?.kind==="void"||recovery?.kind==="direct_create"||recovery?.kind==="transfer"||recovery?.kind==="direct_void")&&<div className="rounded border p-4">
    <p role="status">{busy?"กำลังตรวจสอบธุรกรรมเดิม...":"ผลธุรกรรมยังไม่ยืนยัน ห้ามรับเงินหรือสร้างบิลซ้ำ"}</p>

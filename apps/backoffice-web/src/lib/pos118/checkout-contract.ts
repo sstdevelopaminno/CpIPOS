@@ -115,7 +115,7 @@ export type Product={id:string;name:string;regular_satang:number;special_satang:
 export type CartLine={local_id:string;name:string;choice_labels:string[];line:OrderLine};
 export type Ready={kind:"ready";order_id:string;total_satang:number;source?:CreateRequest|ReplaceRequest;direct_food?:true};
 export type Pending={kind:"create";request:CreateRequest}|{kind:"direct_create";request:CreateRequest}|{kind:"cash";request:CashRequest}|{kind:"replace";request:ReplaceRequest;original:Ready}|{kind:"void";request:VoidRequest}|{kind:"transfer";request:TransferTerms}|{kind:"direct_void";request:DirectCancelTerms;original:Ready};
-export type Recovery=Ready|Pending|{kind:"confirmed";request:CashRequest}|{kind:"transfer_confirmed";request:TransferTerms}|{kind:"direct_voided";request:DirectCancelTerms;original:Ready}|{kind:"voided";request:VoidRequest}|{kind:"check_history";order_id:string};
+export type Recovery=Ready|Pending|{kind:"confirmed";request:CashRequest}|{kind:"transfer_confirmed";request:TransferTerms}|{kind:"transfer_reference_rejected";request:TransferTerms}|{kind:"direct_voided";request:DirectCancelTerms;original:Ready}|{kind:"voided";request:VoidRequest}|{kind:"check_history";order_id:string};
 
 export function quoteLine(p:Product,q:Quote,local_id:string,expectedOrderType:"takeaway"|"dine_in"="takeaway"):CartLine{
  if(q.product_id!==p.id||q.order_type!==expectedOrderType||!q.policy_revision)throw Error("quote_context");
@@ -162,7 +162,7 @@ export function parseRecovery(value:unknown):Recovery{
   exact(x,["kind","request"]);const request=parseCheckoutRequest(x.request);
   if(request.action!=="create")throw Error("invalid_recovery");return {kind:"direct_create",request};
  }
- if(x.kind==="transfer"||x.kind==="transfer_confirmed"){
+ if(x.kind==="transfer"||x.kind==="transfer_confirmed"||x.kind==="transfer_reference_rejected"){
   exact(x,["kind","request"]);return {kind:x.kind,request:parseTransferTerms(x.request)};
  }
  if(x.kind==="direct_void"||x.kind==="direct_voided"){
@@ -341,6 +341,13 @@ export function parseTransferTerms(value:unknown):TransferTerms{
  const reference=x.reference_no.trim().toUpperCase().replace(/[\s-]+/g,"");
  if(!/^[A-Z0-9]{4,100}$/.test(reference))throw Error("invalid_reference");
  return {order_id:id(x.order_id),request_id:id(x.request_id),expected_total_satang:due,received_satang:received,reference_no:reference,confirmed_received:true};
+}
+// Only after a definitive reference rejection and an explicit fresh human
+// reconciliation. Amount and order stay immutable; never collect funds again.
+export function correctRejectedTransfer(original:TransferTerms,requestId:string,reference:string,reconciled:boolean):TransferTerms{
+ const next=parseTransferTerms({...original,request_id:requestId,reference_no:reference,confirmed_received:reconciled});
+ if(next.request_id===original.request_id||next.reference_no===original.reference_no)throw Error("invalid_reference_correction");
+ return next;
 }
 export function parseDirectCancelTerms(value:unknown):DirectCancelTerms{
  const x=row(value);exact(x,["order_id","request_id","expected_total_satang","reason","no_funds_confirmed","kitchen_stopped_confirmed"]);

@@ -112,7 +112,7 @@ export async function POST(req:Request) {
       p_discount_satang:request.discount_satang,p_expected_total_satang:request.expected_total_satang
     }):request.action==="void"?await db.rpc(orderType==="dine_in"?"pos118_cancel_unpaid_dine_in_v1":"pos118_cancel_unpaid_takeaway_v1",{
       p_session:s.id,p_order:request.order_id,p_expected_total_satang:request.expected_total_satang
-    }):await db.rpc(pos118DirectFoodCandidateEnabled()?"pos118_direct_cash_pay_v1":"pos118_cash_pay_v1",{
+    }):await db.rpc(pos118DirectFoodCandidateEnabled()?"pos118_cash_pay_for_order_v1":"pos118_cash_pay_v1",{
       p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_paid_satang:request.paid_satang,
       p_cash_received_satang:request.cash_received_satang
     });

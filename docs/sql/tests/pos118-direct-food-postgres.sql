@@ -19,6 +19,8 @@ grant select,insert,update,delete on public.printer_profiles,public.printer_devi
 do $$ begin
  if has_function_privilege('authenticated','public.pos118_create_direct_food_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
  or has_function_privilege('anon','public.pos118_create_direct_food_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_function_privilege('anon','public.pos118_cash_pay_for_order_v1(uuid,uuid,uuid,bigint,bigint)','EXECUTE')
+ or has_function_privilege('authenticated','public.pos118_cash_pay_for_order_v1(uuid,uuid,uuid,bigint,bigint)','EXECUTE')
  or has_table_privilege('authenticated','app.pos118_direct_food_confirmation_v1','SELECT,INSERT')
  or has_table_privilege('service_role','app.pos118_direct_food_confirmation_v1','UPDATE,DELETE')
  then raise exception 'POS118 direct food ACL bypass'; end if;
@@ -31,7 +33,7 @@ declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4
  profile uuid:='684da171-58d4-40b8-a298-74bc14676693'; dev uuid:='9deffcdf-a4a6-4f9d-b2aa-6a335a4ec5dc';
  assignment uuid:='3e7639be-c3c5-4651-a471-3b661f31e02f'; req uuid:=gen_random_uuid();
  mixed jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000032","price_kind":"regular","quantity":2,"policy_revision":5,"selection":{"choices":[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1},{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":2}],"expected_unit_satang":9400}},{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":3,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
- r jsonb; oid uuid; jid uuid; cancel_id uuid; cancel_job uuid; pay_req uuid:=gen_random_uuid();
+ r jsonb; oid uuid; jid uuid; cancel_id uuid; cancel_job uuid; pay_req uuid:=gen_random_uuid(); legacy_paid uuid; legacy_unpaid uuid; legacy_req uuid:=gen_random_uuid(); legacy_req2 uuid:=gen_random_uuid();
  before_orders bigint; before_movements bigint; ing uuid:='00000000-0000-0000-0000-000000000007'; before_stock numeric;
 begin
  update public.ingredients set quantity_on_hand=100 where tenant_id=t and branch_id=b;
@@ -91,7 +93,7 @@ begin
  if r->>'food_confirmation'<>'check_existing' or (r->>'print_job_id')::uuid<>jid
  or (select count(*) from print_jobs where order_id=oid)<>1 then raise exception 'Direct food replay duplicated print'; end if;
  -- Payment is after durable food confirmation, not KDS readiness or print ack.
- perform public.pos118_direct_cash_pay_v1(s,oid,pay_req,26300,30000);
+ perform public.pos118_cash_pay_for_order_v1(s,oid,pay_req,26300,30000);
  if (select status from orders where id=oid)<>'completed' or (select status from print_jobs where id=jid)<>'pending'
  or (select count(*) from payments where order_id=oid)<>1
  or (select status from dining_tables where id=tbl)<>'available'
@@ -99,6 +101,23 @@ begin
  r:=public.pos118_create_direct_food_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
  if r->>'status'<>'completed' or (r->>'print_job_id')::uuid<>jid
  or (select count(*) from print_jobs where order_id=oid)<>1 then raise exception 'Paid replay duplicated print'; end if;
+ -- Historical legacy cash request: already-paid replay and genuinely pending
+ -- tender both remain recoverable after switching the mode. Exact scope and
+ -- immutable request IDs still apply; no direct food or second payment.
+ legacy_paid:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
+ perform public.pos118_cash_pay_v1(s,legacy_paid,legacy_req,26300,30000);
+ r:=public.pos118_cash_pay_for_order_v1(s,legacy_paid,legacy_req,26300,30000);
+ if not (r->>'duplicate_request')::boolean or (select count(*) from payments where order_id=legacy_paid)<>1
+ then raise exception 'Historical cash replay failed'; end if;
+ legacy_unpaid:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
+ r:=public.pos118_cash_pay_for_order_v1(s,legacy_unpaid,legacy_req2,26300,26300);
+ if (r->>'duplicate_request')::boolean or (select count(*) from payments where order_id=legacy_unpaid)<>1
+ or exists(select 1 from app.pos118_direct_food_confirmation_v1 where order_id in (legacy_paid,legacy_unpaid))
+ then raise exception 'Historical pending cash recovery failed'; end if;
+ begin
+  perform public.pos118_cash_pay_for_order_v1(gen_random_uuid(),legacy_unpaid,legacy_req2,26300,26300);
+  raise exception 'Foreign cash recovery accepted';
+ exception when others then if sqlerrm<>'POS118_PAYMENT_SCOPE_DENIED' then raise; end if; end;
  -- A confirmed takeaway cannot yet be silently voided or replaced: cancel-slip disposition remains a release blocker.
  update public.printer_devices set status='online' where id=dev;
  r:=public.pos118_create_direct_food_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300);

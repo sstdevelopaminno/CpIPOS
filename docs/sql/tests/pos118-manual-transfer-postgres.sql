@@ -20,7 +20,7 @@ declare orig uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930
  assignment uuid:='3e7639be-c3c5-4651-a471-3b661f31e02f'; req uuid:=gen_random_uuid();
  sh uuid:=gen_random_uuid(); s uuid:=gen_random_uuid(); actor uuid:='00000000-0000-0000-0000-000000000003';
  mixed jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000032","price_kind":"regular","quantity":2,"policy_revision":5,"selection":{"choices":[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1},{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":2}],"expected_unit_satang":9400}},{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":3,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
- r jsonb; oid uuid; jid uuid; oid2 uuid; unconfirmed uuid; snap jsonb; legacy uuid:=gen_random_uuid(); old_shift uuid;
+ r jsonb; oid uuid; jid uuid; oid2 uuid; oid3 uuid; unconfirmed uuid; snap jsonb; legacy uuid:=gen_random_uuid(); old_shift uuid;
 begin
  update public.ingredients set quantity_on_hand=100 where tenant_id=t and branch_id=b;
  insert into shifts(id,tenant_id,branch_id,status,device_code,opening_cash) values(sh,t,b,'open','POS-118',100);
@@ -119,10 +119,16 @@ begin
   perform public.pos118_confirm_manual_transfer_v1(s,oid2,gen_random_uuid(),26300,26300,'LEGACYREF01',true);
   raise exception 'Existing branch transfer reference reused';
  exception when others then if sqlerrm<>'POS118_TRANSFER_REFERENCE_USED' then raise; end if; end;
- perform public.pos118_cash_pay_v1(s,oid2,gen_random_uuid(),26300,30000);
+ if exists(select 1 from app.pos118_manual_transfer_confirmations_v1 where order_id=oid2)
+ or exists(select 1 from payments where order_id=oid2) then raise exception 'Rejected reference left settlement'; end if;
+ r:=public.pos118_confirm_manual_transfer_v1(s,oid2,gen_random_uuid(),26300,26300,'CORRECTREF02',true);
+ if (r->>'duplicate_request')::boolean or not exists(select 1 from payments where order_id=oid2 and reference_no='CORRECTREF02')
+ then raise exception 'Corrected reference failed on same unpaid bill'; end if;
+ oid3:=(public.pos118_create_direct_food_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
+ perform public.pos118_cash_pay_for_order_v1(s,oid3,gen_random_uuid(),26300,30000);
  snap:=public.pos118_shift_close_preview_v1(s);
- if (snap->>'gross_sales_satang')::bigint<>52600 or (snap->>'gross_cash_satang')::bigint<>26300
- or (snap->>'gross_transfer_satang')::bigint<>26300 or (snap->>'expected_cash_satang')::bigint<>36300
+ if (snap->>'gross_sales_satang')::bigint<>78900 or (snap->>'gross_cash_satang')::bigint<>26300
+ or (snap->>'gross_transfer_satang')::bigint<>52600 or (snap->>'expected_cash_satang')::bigint<>36300
  or (snap->>'cancelled_order_count')::bigint<>1 then raise exception 'Manual transfer shift totals mismatch %',snap; end if;
  update shifts set status='closed',closing_cash=363,actual_cash=363,expected_cash=363,closed_by=actor,closed_at=now(),
  metadata=jsonb_build_object('pos_session_id',s,'pos118_close_snapshot_v1',snap) where id=sh;
