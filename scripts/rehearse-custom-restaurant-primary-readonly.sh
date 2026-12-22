@@ -9,6 +9,7 @@ candidate_profile="${2:-restaurant}"
 case "$candidate_profile" in
   restaurant) candidate_sha256='831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754' ;;
   pos118) candidate_sha256='b89630dcd37ecb083cdecbe2724e44f7548b7203ef933507269e38dfe001332f' ;;
+  pos118-direct-v2) candidate_sha256='7eb923a9311c21bd6c46fc1ddab987dbc9089dc6c5212658021f15aecb179d4a' ;;
   *) echo 'UNKNOWN_REVIEWED_CANDIDATE'; exit 1 ;;
 esac
 # The helper accepts synthetic URLs in the disconnected smoke job, or reads
@@ -310,7 +311,7 @@ do $check$ begin
   end if;
 end $check$;
 SQL
-else
+elif [ "$candidate_profile" = pos118 ]; then
 local_sql > "$work/verify.log" 2>&1 <<'SQL'
 do $check$ begin
   if to_regclass('public.pos118_custom_food_policy') is null
@@ -383,6 +384,65 @@ do $check$ begin
   end if;
 end $check$;
 SQL
+else
+local_sql > "$work/verify.log" 2>&1 <<'SQL'
+do $check$
+declare tbl text; fn text; rel regclass; proc regprocedure; populated boolean;
+begin
+  foreach tbl in array array[
+    'public.pos118_custom_ingredient_prices',
+    'public.pos118_menu_choice_policies',
+    'app.pos118_order_line_permits_v1',
+    'app.pos118_lifecycle_permits_v1',
+    'app.pos118_takeaway_replacements_v1',
+    'app.pos118_full_cash_refund_approvals_v1',
+    'app.pos118_full_cash_refunds_v1',
+    'app.pos118_refund_pin_limits_v1',
+    'app.pos118_refund_reservations_v1',
+    'app.pos118_refund_recovery_claims_v1',
+    'app.pos118_kitchen_event_permits_v1',
+    'app.pos118_kitchen_line_v1',
+    'app.pos118_unpaid_recovery_audit_v1',
+    'app.pos118_direct_food_confirmation_v1',
+    'app.pos118_direct_food_cancel_audit_v1',
+    'app.pos118_manual_transfer_confirmations_v1'
+  ] loop
+    rel:=to_regclass(tbl);
+    if rel is null or not exists(select 1 from pg_class where oid=rel and relrowsecurity)
+      or has_table_privilege('anon',rel,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+      or has_table_privilege('authenticated',rel,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') then
+        raise exception 'POS118_DIRECT_TABLE_SCOPE_OR_RLS_FAILED';
+    end if;
+    execute format('select exists(select 1 from %s)',rel) into populated;
+    if populated then raise exception 'POS118_DIRECT_UNEXPECTED_ACTIVATION'; end if;
+  end loop;
+  foreach fn in array array[
+    'public.pos118_create_direct_food_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)',
+    'public.pos118_recover_direct_food_create_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)',
+    'public.pos118_recover_legacy_order_v1(uuid,uuid,uuid,text,uuid,jsonb,bigint,bigint)',
+    'public.pos118_cash_pay_for_order_v1(uuid,uuid,uuid,bigint,bigint)',
+    'public.pos118_direct_cash_pay_v1(uuid,uuid,uuid,bigint,bigint)',
+    'public.pos118_cancel_direct_food_order_v1(uuid,uuid,uuid,bigint,text,boolean,boolean,text)',
+    'public.pos118_confirm_manual_transfer_v1(uuid,uuid,uuid,bigint,bigint,text,boolean)',
+    'public.pos118_list_orphaned_unpaid_with_food_v1(uuid)',
+    'public.pos118_shift_close_preview_v1(uuid)'
+  ] loop
+    proc:=to_regprocedure(fn);
+    if proc is null or has_function_privilege('anon',proc,'EXECUTE')
+      or has_function_privilege('authenticated',proc,'EXECUTE')
+      or not has_function_privilege('service_role',proc,'EXECUTE')
+      or exists(select 1 from pg_proc where oid=proc and prosecdef) then
+        raise exception 'POS118_DIRECT_RPC_SCOPE_FAILED';
+    end if;
+  end loop;
+  if has_table_privilege('service_role','app.pos118_direct_food_confirmation_v1','UPDATE,DELETE,TRUNCATE')
+     or has_table_privilege('service_role','app.pos118_manual_transfer_confirmations_v1','UPDATE,DELETE,TRUNCATE')
+     or has_table_privilege('service_role','app.pos118_direct_food_cancel_audit_v1','UPDATE,DELETE,TRUNCATE') then
+    raise exception 'POS118_DIRECT_AUDIT_IMMUTABILITY_FAILED';
+  end if;
+end $check$;
+SQL
+echo 'POS118_DIRECT_DORMANT_RLS_RPC_ACL_PASS'
 fi
 echo 'PRODUCTION_SHAPED_DORMANT_SCHEMA_INSTALL_PASS'
 echo 'Schema-only rehearsal; not production data, full role-membership equivalence, load, or physical UAT.'
