@@ -37,20 +37,22 @@ describe("RW staged branch stock policy",()=>{
  it("keeps write fences while removing persistent rollout warnings from customer UI",()=>{
   const bulk=read("components/pos-preview/rw-bulk-catalog-entry.tsx");
   const page=read("app/preview/pos/stock/page.tsx");
-  expect(bulk).toContain("||!canManage||!enabled||branchId!==sessionBranchId");
+  expect(bulk).toContain("||!canManage||!enabled||(branchId!==sessionBranchId&&!delegatedCatalogAccess)");
   expect(bulk).not.toContain('id="rw-bulk-save-blocked"');
   expect(bulk).not.toContain("โดยไม่ข้ามสิทธิ์ของสาขา");
   expect(bulk).toContain('title={blockedReason||undefined}');
   const table=read("components/pos-preview/stock-products-table.tsx");
   expect(table).not.toContain("ระบบยอดยกมาและปรับเพิ่ม/ตัดสต๊อกของสาขานี้ยังไม่ได้รับอนุมัติ");
-  expect(bulk).toContain('const saveLocked=!recoveryReady||busy||branchPending||!!saved||uncertain||!canManage||!enabled||branchId!==sessionBranchId||!!recoveryBatch&&!batchEnabled;');
+  expect(bulk).toContain('const saveLocked=!recoveryReady||busy||branchPending||!!saved||uncertain||!canManage||!enabled||(branchId!==sessionBranchId&&!delegatedCatalogAccess)||!!recoveryBatch&&!batchEnabled;');
   expect(bulk).toContain('const locked=saveLocked||!!recoveryBatch;');
-  expect(bulk).toContain('if(running.current||saveLocked||!enabled||branchId!==sessionBranchId||nextBranchId!==branchId)return;');
+  expect(bulk).toContain('if(running.current||saveLocked||!enabled||(branchId!==sessionBranchId&&!delegatedCatalogAccess)||nextBranchId!==branchId)return;');
   expect(bulk).toContain('const n=recoveryBatch??await ensureBatch();issuedBatch=n;');
   expect(bulk).toContain('if((recoveryBatch&&!definitive)||!body?.error?.code||res.status>=500){unconfirmed();return;}');
   expect(bulk).toContain('const definitive=append&&isDefinitiveMasterAppendRejection(res.status,body?.error?.code);');
   expect(bulk).toContain('localStorage.removeItem(recoveryPrefix+appendRequest.current);appendRequest.current=null;setRecoveryBatch(null);');
   expect(page).not.toContain("bulkDisabledReason");
+  expect(page).toContain("const catalogTargetAuthorized=selectedBranchId===auth.branchId||delegatedCatalogAccess;");
+  expect(page).toContain("const manage=canManageCatalog&&catalogTargetAuthorized");
   expect(page).toContain('enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}');
  });
  it("preserves exact retry command, blocks repeated submissions without client PIN",()=>{

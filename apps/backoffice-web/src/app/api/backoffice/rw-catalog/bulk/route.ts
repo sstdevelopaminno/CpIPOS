@@ -1,3 +1,4 @@
+import {catalogTargetAllowed} from "@/lib/retail-wholesale/catalog-branch-scope";
 import {getPosApiAuthContext} from "@/lib/pos-api-auth";
 import {PosGuardError} from "@/lib/pos-session-guard";
 import {requirePosApiFeature,featureGateFail} from "@/lib/pos-api-feature-guard";
@@ -16,11 +17,11 @@ export async function POST(req:Request){
   await requirePosApiFeature(a,"stock_management");
   if(process.env.RW_CATALOG_ENABLED!=="true"||process.env.RW_BULK_CATALOG_ENABLED!=="true")return nc(fail("RW_CATALOG_NOT_ENABLED","Bulk catalog not enabled.",503));
   let c;try{const raw=await req.text();if(raw.length>65536)throw Error();c=parseRwBulkCatalog(JSON.parse(raw),()=>String(crypto.getRandomValues(new Uint8Array(6)).reduce((n,b)=>n*256+b,0)%100000000000000).padStart(14,"0"));}catch(e){return e instanceof RwBulkCatalogError?rowError(e.code,e.row,422):rowError("RW_INVALID_CATALOG",0,422);}
-  if(c.branchId!==a.branchId)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session first.",403));
+  if(!await catalogTargetAllowed(a,c.branchId))return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session first.",403));
   const rows=c.rows.map(({sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended,sellUnit})=>({sku,name,category,storePrice,onlinePrice,specialPrice,wholesalePrice,recommended,...(sellUnit?{sellUnit}:{})}));
   const withUnit=rows.some(r=>r.sellUnit);
   if(withUnit&&process.env.RW_PRODUCT_UNITS_ENABLED!=="true")return rowError("RW_UNIT_UNAVAILABLE",0,503);
-  const r=await getPrimarySupabaseServiceClient().rpc(withUnit?"rw_bulk_catalog_save_with_unit_v1":"rw_bulk_catalog_save_v1",{p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId,p_rows:rows});
+  const r=await getPrimarySupabaseServiceClient().rpc(withUnit?"rw_bulk_catalog_save_with_unit_v1":"rw_bulk_catalog_save_v1",{p_tenant:a.tenantId,p_branch:c.branchId,p_actor:a.userId,p_rows:rows});
   if(r.error){
    const code=r.error.message?.split("\n")[0]??"";
    const row=/^\d{1,2}$/.test(r.error.details??"")?Number(r.error.details):0;

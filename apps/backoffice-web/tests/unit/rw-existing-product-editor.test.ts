@@ -4,7 +4,9 @@ import {parseRwCatalogCommand} from "@/lib/retail-wholesale/catalog-command";
 const read=(path:string)=>readFileSync(new URL("../../src/"+path,import.meta.url),"utf8");
 it("opens verified existing SKU for explicit edit without creating duplicates",()=>{
  const api=read("app/api/backoffice/rw-catalog/route.ts");
- expect(api).toContain('.eq("tenant_id",a.tenantId).eq("branch_id",a.branchId)');
+ expect(api).toContain("!await catalogTargetAllowed(a,c.branchId)");
+ expect(api.indexOf("!await catalogTargetAllowed(a,c.branchId)")).toBeLessThan(api.indexOf(".rpc("));
+ expect(api).toContain('.eq("tenant_id",a.tenantId).eq("branch_id",c.branchId)');
  expect(api).toContain("conflict.existingProduct?.active?");
  expect(api).toContain("row.is_active&&!row.deleted_at");
  expect(api).toContain("updated_at:matched.updated_at");

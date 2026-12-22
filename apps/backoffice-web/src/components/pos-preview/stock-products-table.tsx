@@ -105,6 +105,7 @@ type Props = {
   retailWholesale?: boolean;
   rwAdvancedFiltersEnabled?: boolean;
   rwAtomicUat?: boolean;
+  delegatedCatalogAccess?: boolean;
   rwCatalogEnabled?: boolean;
   rwUnitOptions?: string[] | null;
   rwBatchEnabled?: boolean;
@@ -193,6 +194,7 @@ export function StockProductsTable({
   retailWholesale = false,
   rwAdvancedFiltersEnabled = false,
   rwAtomicUat = false,
+  delegatedCatalogAccess = false,
   rwCatalogEnabled = false,
   rwUnitOptions = null,
   rwBatchEnabled = false,
@@ -939,7 +941,7 @@ const headerTools = (
   <div className="flex w-full flex-wrap items-center justify-between gap-2">
     {modeTabs}
     <div className="flex flex-wrap items-center justify-end gap-2">
-      <BestSellersPopupButton th={th} branchId={branchId} branchOptions={branchOptions} canViewAllBranches={canManageCatalog && branchOptions.length > 1} />
+      {!delegatedCatalogAccess&&<BestSellersPopupButton th={th} branchId={branchId} branchOptions={branchOptions} canViewAllBranches={canManageCatalog && branchOptions.length > 1} />}
       {retailWholesale&&!rwAtomicUat&&canManageCatalog&&<>
         <RwReferenceCost key={branchId+":cost"} th={th} branchId={branchId} products={products} enabled={rwReferenceCostEnabled&&!rwDataIncomplete}/>
         <RwBranchStockAdjustment key={branchId} th={th} branchId={branchId} products={products} enabled={rwBranchStockEnabled&&!rwDataIncomplete}/>
@@ -968,8 +970,8 @@ const headerTools = (
         {th ? `ค้นหา/กรอง${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}` : `Search/Filter${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}`}
       </button>}
 
-      {retailWholesale&&canManageCatalog&&rwCatalogEnabled&&rwUnitOptions&&<RwProductUnitManager key={branchId} th={th} branchId={branchId} units={rwUnitOptions}/>}
-      {(!retailWholesale || (canManageCatalog && rwCatalogEnabled)) && <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
+      {!delegatedCatalogAccess&&retailWholesale&&canManageCatalog&&rwCatalogEnabled&&rwUnitOptions&&<RwProductUnitManager key={branchId} th={th} branchId={branchId} units={rwUnitOptions}/>}
+      {!delegatedCatalogAccess&&(!retailWholesale || (canManageCatalog && rwCatalogEnabled)) && <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <CategoryManagePopupButton th={th} categories={categoryList} branchId={branchId} />
       </div>}
       {!retailWholesale&&<>      <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
@@ -986,7 +988,7 @@ const headerTools = (
         <UnitStockPopupButton th={th} items={unitStockList} />
       </div></>}
       <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
-        <StockSettingsPopupButton th={th} initialAllowNegativeStock={allowNegativeStock} storageReady={inventorySettingsReady} initialStorageMessage={inventorySettingsMessage} />
+        {!delegatedCatalogAccess&&<StockSettingsPopupButton th={th} initialAllowNegativeStock={allowNegativeStock} storageReady={inventorySettingsReady} initialStorageMessage={inventorySettingsMessage} />}
       </div>
     </div>
   </div>
@@ -1190,7 +1192,7 @@ const headerTools = (
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-orange-600">{retailWholesale?(item.rw_wholesale_price==null?"—":formatMoney(item.rw_wholesale_price)):formatMoney(item.delivery_price_preview ?? item.price)}</td>
                   <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = retailWholesale&&rwAdvancedFiltersEnabled&&item.is_active&&typeof item.stock_on_hand_units==="number"&&item.stock_on_hand_units<0?{label:th?"สต๊อกติดลบ":"Negative stock",className:"border-red-300 bg-red-100 text-red-800"}:retailWholesale&&item.stock_on_hand_units==null&&item.is_active?{label:th?"รอตรวจสอบ":"Unverified",className:"border-slate-300 bg-slate-100 text-slate-700"}:getSellableStockStatus(item.stock_on_hand_units, item.is_active, th); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
                   <td className="sticky right-0 z-10 min-w-[132px] border-b border-l border-slate-100 bg-white px-3 py-3 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"><div className="flex flex-nowrap items-center gap-1.5">
-                    {retailWholesale?<RwProductPopup stockAdjustmentEnabled={canManageCatalog&&rwBranchStockEnabled&&!rwDataIncomplete&&!rwAtomicUat} referenceCostEnabled={rwReferenceCostEnabled&&!rwDataIncomplete} th={th} branchId={branchId} categories={categoryList} unitOptions={rwUnitOptions} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
+                    {retailWholesale?<RwProductPopup stockAdjustmentEnabled={canManageCatalog&&rwBranchStockEnabled&&!rwDataIncomplete&&!rwAtomicUat} delegatedCatalogAccess={delegatedCatalogAccess} referenceCostEnabled={rwReferenceCostEnabled&&!rwDataIncomplete} th={th} branchId={branchId} categories={categoryList} unitOptions={rwUnitOptions} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
                     {!retailWholesale||rwAtomicUat?<StockRowActionIcons th={th} busy={busyProductId === item.id} onDelete={() => openDeactivateProductPopup(item)} onStock={() => openStockPopup(item)} disabled={!canManageCatalog}/>:canManageCatalog?<RwCatalogArchive th={th} branchId={branchId} items={[item]} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?"ลบสินค้า":"Delete"}/>:null}
                   </div></td>
                 </tr>

@@ -47,7 +47,7 @@ describe("RW master lookup feedback and bulk catalog layout",()=>{
   expect(source).toContain('masterError?<div role="alert"');
   expect(source).toContain('if(masterEnabled&&e.key==="Enter"){e.preventDefault();void openMaster();}');
   expect(source).toContain('if(!masterEnabled||locked||running.current||nextBranchId!==branchId)return;');
-  expect(source).toContain('if(running.current||saveLocked||!enabled||branchId!==sessionBranchId||nextBranchId!==branchId)return;');
+  expect(source).toContain('if(running.current||saveLocked||!enabled||(branchId!==sessionBranchId&&!delegatedCatalogAccess)||nextBranchId!==branchId)return;');
  });
  it("validates the entire CSV before publishing its master identity and cumulative count",()=>{
   const csv=source.slice(source.indexOf("async function loadCsv"),source.indexOf("async function save"));

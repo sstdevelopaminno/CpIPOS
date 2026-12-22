@@ -19,7 +19,7 @@ describe("RW edit barcode popup",()=>{
   const s=read("components/pos-preview/rw-product-popup.tsx");
   for(const marker of ['checked={skuEdit}','setSkuEdit(false)','if(!e.target.checked)setSku(product.sku??"")','readOnly={!barcodeEditable}','setSku("");skuInput.current?.focus()','<RwMobileBarcodeCamera','normalizeProductSku(raw)','isValidProductSku(value)','product&&skuEdit?{skuEdit:true as const}','if(e.key==="Enter")e.preventDefault()'])expect(s).toContain(marker);
   const route=read("app/api/backoffice/rw-catalog/route.ts");
-  for(const marker of ['c.skuEdit?"rw_catalog_edit_barcode_v1"','c.branchId!==a.branchId','RW_BARCODE_HISTORY_REVIEW','strictWrite:true'])expect(route).toContain(marker);
+  for(const marker of ['c.skuEdit?"rw_catalog_edit_barcode_v1"','!await catalogTargetAllowed(a,c.branchId)','RW_BARCODE_HISTORY_REVIEW','strictWrite:true'])expect(route).toContain(marker);
  });
  it("retains permission fallback and releases camera stream",()=>{
   const s=read("components/pos-preview/rw-mobile-barcode-camera.tsx");
