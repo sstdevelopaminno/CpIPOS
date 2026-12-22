@@ -874,3 +874,58 @@ begin
 end $$;
 rollback;
 select 'POS118 canonical table triggers, atomic release, stale state rollback and historical retry PASS' as result;
+
+-- Two remote connections, committed disposable orders. Hold the same first two
+-- row locks as the real legacy set_table_payment_lock_tx; the scoped cashier
+-- must reject immediately BEFORE locking order or changing money/stock.
+select dblink_connect('legacy_table_lock','dbname='||current_database());
+select dblink_connect('table_cashier','dbname='||current_database());
+select dblink_exec('table_cashier','SET ROLE service_role');
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004';
+ t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ tbl uuid:='00000000-0000-0000-0000-000000000040';
+ line jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":1,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
+ act text; oid uuid; req uuid; result jsonb; outcome text; statement text; locked_id uuid;
+begin
+ foreach act in array array['cash','void'] loop
+  req:=gen_random_uuid();
+  select r.data into result from dblink('table_cashier',format(
+   'select public.pos118_create_order_v1(%L,%L,%L,%L,%L::jsonb,0,2500)',
+   s,gen_random_uuid(),'dine_in',tbl,line)) as r(data jsonb);
+  oid:=(result->>'order_id')::uuid;
+  perform dblink_exec('legacy_table_lock','BEGIN');
+  perform * from dblink('legacy_table_lock',format(
+   'select id from public.table_bill_sessions where order_id=%L for update',oid)) as r(id uuid);
+  perform * from dblink('legacy_table_lock',format(
+   'select id from public.dining_tables where id=%L for update',tbl)) as r(id uuid);
+  statement:=case when act='cash' then format('select public.pos118_cash_pay_v1(%L,%L,%L,2500,3000)',s,oid,req)
+    else format('select public.pos118_unpaid_void_v1(%L,%L)',s,oid) end;
+  perform * from dblink('table_cashier',statement,false) as r(data jsonb);
+  outcome:=dblink_error_message('table_cashier');
+  if outcome not like '%could not obtain lock on row in relation "table_bill_sessions"%'
+  then raise exception 'Expected fail-fast session lock, got %',outcome; end if;
+  select r.id into locked_id from dblink('legacy_table_lock',format(
+    'select id from public.orders where id=%L for update nowait',oid)) as r(id uuid);
+  if locked_id is distinct from oid then raise exception 'Cashier locked order ahead of canonical table session'; end if;
+  if exists(select 1 from payments where order_id=oid)
+    or (select status from orders where id=oid)<>'queued'
+  then raise exception 'Contended table mutated payment or order'; end if;
+  -- Execute the captured exact production RPC under its own locks. It must
+  -- be rejected by the candidate identity/state guard, not leave a lock state.
+  perform * from dblink('legacy_table_lock',format(
+   'select * from app.set_table_payment_lock_tx(%L,%L,%L,%L,true)',t,b,tbl,oid),false)
+    as r(table_session_id uuid,table_id uuid,order_id uuid,status text);
+  outcome:=dblink_error_message('legacy_table_lock');
+  if outcome not like '%POS118_TABLE_SESSION_IMMUTABLE%' then raise exception 'Legacy table lock not fenced: %',outcome; end if;
+  perform dblink_exec('legacy_table_lock','ROLLBACK');
+  select r.data into result from dblink('table_cashier',statement) as r(data jsonb);
+  if (select status from dining_tables where id=tbl)<>'available'
+    or (act='cash' and ((result->>'status') is distinct from 'completed' or (select count(*) from payments where order_id=oid)<>1))
+    or (act='void' and ((result->>'already_cancelled')::boolean is distinct from false or exists(select 1 from payments where order_id=oid)))
+  then raise exception 'Table retry after contention failed: % %',act,result; end if;
+ end loop;
+end $$;
+select dblink_disconnect('legacy_table_lock');
+select dblink_disconnect('table_cashier');
+select 'POS118 canonical legacy-session/table lock contention, safe retry, cash and void PASS' as result;

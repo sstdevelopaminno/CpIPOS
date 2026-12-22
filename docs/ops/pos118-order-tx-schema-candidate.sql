@@ -591,6 +591,40 @@ revoke all on function app.pos118_guard_candidate_table_qr_v1() from public,anon
 create trigger trg_pos118_guard_candidate_table_qr_v1 before insert or update of status,table_session_id,tenant_id,branch_id on public.table_qr_sessions
 for each row execute function app.pos118_guard_candidate_table_qr_v1();
 
+-- Match canonical set_table_payment_lock_tx lock order: session -> table ->
+-- order. A contended legacy session/table fails immediately, before payment or
+-- stock mutation; a retry is safe. Historical sessions never lock a new bill.
+create function app.pos118_prelock_table_v1(p_order uuid,p_shift uuid,p_session uuid)
+returns void language plpgsql security invoker set search_path=pg_catalog,public,app as $fn$
+declare o record; q record;
+begin
+ if current_user<>'service_role' then raise exception 'POS118_TABLE_SCOPE_DENIED'; end if;
+ select x.* into o from public.orders x where x.id=p_order
+   and x.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'
+   and x.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' and x.device_code='POS-118'
+   and x.shift_id=p_shift and (p_session is null or x.pos_session_id=p_session)
+   and x.metadata ? 'pos118_order_v1';
+ if not found then return; end if;
+ if o.order_type='takeaway' and o.table_id is null then return; end if;
+ if o.order_type<>'dine_in' or o.table_id is null or not (o.metadata ? 'pos118_table_session_v1')
+ then raise exception 'POS118_TABLE_SCOPE_DENIED'; end if;
+ select * into q from public.table_bill_sessions x
+   where x.id=(o.metadata->>'pos118_table_session_v1')::uuid and x.tenant_id=o.tenant_id
+   and x.branch_id=o.branch_id and x.table_id=o.table_id and x.order_id=o.id
+   and x.metadata->>'pos118_table_order_v1'=o.id::text for update nowait;
+ if not found then raise exception 'POS118_TABLE_BIND_REQUIRED'; end if;
+ if q.status='ordering' and q.closed_at is null then
+   perform 1 from public.dining_tables t where t.id=o.table_id and t.tenant_id=o.tenant_id
+     and t.branch_id=o.branch_id and t.is_active is true and t.status='ordering' for update nowait;
+   if not found then raise exception 'POS118_TABLE_STATE_CHANGED'; end if;
+ elsif not (q.status in ('closed','cancelled') and q.closed_at is not null) then
+   raise exception 'POS118_TABLE_STATE_CHANGED';
+ end if;
+end;
+$fn$;
+revoke all on function app.pos118_prelock_table_v1(uuid,uuid,uuid) from public,anon,authenticated,service_role;
+grant execute on function app.pos118_prelock_table_v1(uuid,uuid,uuid) to service_role;
+
 -- Close only the exact canonical session belonging to this immutable order.
 -- All writes occur inside the same financial/stock transaction. QR/kitchen
 -- integration is not released by this candidate; refuse an active QR session.
@@ -613,19 +647,17 @@ begin
  else raise exception 'POS118_TABLE_TERMINAL_MISMATCH'; end if;
  -- On replay, inspect only the historical session; a later customer may
  -- already occupy the same table. Never release the later customer's table.
- if not p_replayed then
-   perform 1 from public.dining_tables t where t.id=o.table_id and t.tenant_id=o.tenant_id
-     and t.branch_id=o.branch_id and t.is_active is true and t.status='ordering' for update;
-   if not found then raise exception 'POS118_TABLE_STATE_CHANGED'; end if;
- end if;
  select * into q from public.table_bill_sessions x where x.id=(o.metadata->>'pos118_table_session_v1')::uuid
    and x.tenant_id=o.tenant_id and x.branch_id=o.branch_id and x.table_id=o.table_id
-   and x.order_id=o.id and x.metadata->>'pos118_table_order_v1'=o.id::text for update;
+   and x.order_id=o.id and x.metadata->>'pos118_table_order_v1'=o.id::text for update nowait;
  if not found then raise exception 'POS118_TABLE_BIND_REQUIRED'; end if;
  if p_replayed then
    if q.status is distinct from terminal or q.closed_at is null then raise exception 'POS118_TABLE_TERMINAL_MISMATCH'; end if;
    return;
  end if;
+ perform 1 from public.dining_tables t where t.id=o.table_id and t.tenant_id=o.tenant_id
+   and t.branch_id=o.branch_id and t.is_active is true and t.status='ordering' for update nowait;
+ if not found then raise exception 'POS118_TABLE_STATE_CHANGED'; end if;
  if q.status<>'ordering' or q.closed_at is not null
    or exists(select 1 from public.table_qr_sessions r where r.tenant_id=o.tenant_id and r.branch_id=o.branch_id
       and r.table_session_id=q.id and r.status='active')
@@ -657,6 +689,7 @@ begin
    then raise exception 'POS118_PAYMENT_INVALID'; end if;
  select * into e from app.pos118_lock_order_scope_v1(p_session,false);
  if not found then raise exception 'POS118_PAYMENT_SCOPE_DENIED'; end if;
+ perform app.pos118_prelock_table_v1(p_order,e.shift_id,p_session);
  select * into o from public.orders where id=p_order and tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
   and branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid and device_code='POS-118'
   and pos_session_id=p_session and metadata ? 'pos118_order_v1' for update;
@@ -700,6 +733,7 @@ begin
  if current_user<>'service_role' then raise exception 'POS118_VOID_SCOPE_DENIED'; end if;
  select * into e from app.pos118_lock_order_scope_v1(p_session,true);
  if not found then raise exception 'POS118_VOID_SCOPE_DENIED'; end if;
+ perform app.pos118_prelock_table_v1(p_order,e.shift_id,null);
  select * into o from public.orders where id=p_order and tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid
    and branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid and device_code='POS-118'
    and metadata ? 'pos118_order_v1' for update;

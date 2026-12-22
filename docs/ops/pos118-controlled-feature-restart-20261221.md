@@ -649,3 +649,19 @@ zero new staff sessions/orders/print jobs since #814 READY).
   concurrency/full-schema rehearsal (including remaining live trigger bodies),
   transfer policy, real hardware and Android/Core/CUSTOM UAT. No SQL migration,
   Production deployment, flags, native update or live transactions.
+
+### Increment 29 — table payment-lock review finding
+- Review of 14186ae found inverse row locking against the existing legacy
+  set_table_payment_lock_tx (session -> table -> order) from another POS.
+  The prior PostgreSQL fixture passed but did not exercise that competing RPC.
+- Prelock only the immutable candidate session, then its current table, with
+  NOWAIT before locking the order or performing settlement/stock writes.
+  Historical retries lock the historical session only. Retain fail-closed
+  final checks; no modification to the ordinary RPC or other tenant paths.
+- Capture the canonical RPC read-only and test two independent PostgreSQL
+  connections holding its initial locks, cash and void failure, free order row,
+  actual legacy guard rejection, and successful exact retry after rollback.
+- Existing kitchen routing preflight found no active zone/rule or product route
+  in the target branch. Existing enabled receipt profile does not prove actual
+  printer availability. Kitchen destination and transfer confirmation require
+  operational decisions; no database migration or production activation.

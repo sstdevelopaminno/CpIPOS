@@ -747,3 +747,89 @@ begin
   return new;
 end;
 $function$;
+
+-- Existing PRIMARY canonical payment lock RPC, read-only captured for rehearsal.
+CREATE OR REPLACE FUNCTION app.set_table_payment_lock_tx(p_tenant_id uuid, p_branch_id uuid, p_table_id uuid, p_order_id uuid, p_locked boolean DEFAULT true)
+ RETURNS TABLE(table_session_id uuid, table_id uuid, order_id uuid, status text)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app'
+ SET lock_timeout TO '5s'
+AS $function$
+#variable_conflict use_column
+declare
+  v_session public.table_bill_sessions%rowtype;
+  v_table public.dining_tables%rowtype;
+  v_order_status text;
+  v_next_status text := case when coalesce(p_locked, true) then 'pending_payment' else 'ordering' end;
+begin
+  if p_tenant_id is null or p_branch_id is null or p_table_id is null or p_order_id is null then
+    raise exception 'INVALID_PAYMENT_LOCK_SCOPE';
+  end if;
+
+  select s.*
+    into v_session
+  from public.table_bill_sessions s
+  where s.tenant_id = p_tenant_id
+    and s.branch_id = p_branch_id
+    and s.table_id = p_table_id
+    and s.order_id = p_order_id
+    and s.status in ('open', 'ordering', 'pending_payment')
+    and s.closed_at is null
+  order by s.opened_at desc
+  limit 1
+  for update;
+
+  if not found then
+    raise exception 'TABLE_SESSION_NOT_OPEN';
+  end if;
+
+  select dt.*
+    into v_table
+  from public.dining_tables dt
+  where dt.tenant_id = p_tenant_id
+    and dt.branch_id = p_branch_id
+    and dt.id = p_table_id
+  for update;
+
+  if not found or v_table.is_active is not true or v_table.status in ('disabled', 'reserved') then
+    raise exception 'TABLE_NOT_AVAILABLE';
+  end if;
+
+  select o.status::text
+    into v_order_status
+  from public.orders o
+  where o.tenant_id = p_tenant_id
+    and o.branch_id = p_branch_id
+    and o.id = p_order_id
+    and o.table_id = p_table_id
+  for update;
+
+  if not found then
+    raise exception 'ORDER_NOT_FOUND';
+  end if;
+
+  if lower(coalesce(v_order_status, '')) in ('paid', 'closed', 'cleared', 'cancelled', 'completed') then
+    raise exception 'ORDER_NOT_PAYABLE';
+  end if;
+
+  update public.table_bill_sessions s
+  set status = v_next_status,
+      metadata = coalesce(s.metadata, '{}'::jsonb) || jsonb_build_object(
+        'payment_lock_updated_at', now(),
+        'payment_lock_status', v_next_status
+      )
+  where s.id = v_session.id
+    and s.tenant_id = p_tenant_id
+    and s.branch_id = p_branch_id;
+
+  update public.dining_tables dt
+  set status = v_next_status
+  where dt.id = p_table_id
+    and dt.tenant_id = p_tenant_id
+    and dt.branch_id = p_branch_id;
+
+  return query
+  select v_session.id, p_table_id, p_order_id, v_next_status;
+end;
+$function$
