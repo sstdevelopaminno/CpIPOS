@@ -1,8 +1,9 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-const m=vi.hoisted(()=>({auth:vi.fn(),feature:vi.fn(),mode:vi.fn(),pin:vi.fn(),rate:vi.fn(),rpc:vi.fn(),from:vi.fn(),select:vi.fn(),eq:vi.fn(),maybeSingle:vi.fn()}));
+const m=vi.hoisted(()=>({auth:vi.fn(),feature:vi.fn(),targetFeature:vi.fn(),mode:vi.fn(),pin:vi.fn(),rate:vi.fn(),rpc:vi.fn(),from:vi.fn(),select:vi.fn(),eq:vi.fn(),maybeSingle:vi.fn()}));
 vi.mock("@/lib/pos-api-auth",()=>({getPosApiAuthContext:m.auth}));
 vi.mock("@/lib/pos-session-guard",()=>({PosGuardError:class extends Error{code="forbidden";status=403;}}));
 vi.mock("@/lib/pos-api-feature-guard",()=>({requirePosApiFeature:m.feature,featureGateFail:()=>null}));
+vi.mock("@/lib/feature-gate",()=>({hasBranchFeature:m.targetFeature}));
 vi.mock("@/lib/server/custom-stock-ui-policy",()=>({getCustomPosStockUiMode:m.mode}));
 vi.mock("@/lib/pin-approval",()=>({validateManagerPin:m.pin}));
 vi.mock("@/lib/server/rate-limit",()=>({enforceRateLimit:m.rate}));
@@ -22,7 +23,7 @@ beforeEach(()=>{
  vi.stubEnv("RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED","false");
  for(const [key,value] of Object.entries({VERCEL_ENV:"production",NEXT_PUBLIC_SUPABASE_URL:"https://deejlitaivfnsbwqdugy.supabase.co",RW_LIVE_READINESS_ENABLED:"true",RW_CATALOG_ENABLED:"true",RW_LIVE_BRANCH_STOCK_ENABLED:"true",RATE_LIMIT_BACKEND:"upstash",UPSTASH_REDIS_REST_URL:"https://mock.invalid",UPSTASH_REDIS_REST_TOKEN:"synthetic"}))vi.stubEnv(key,value);
  m.auth.mockResolvedValue({tenantId,branchId,userId,branchRole:"owner"});
- m.feature.mockResolvedValue(undefined);m.mode.mockResolvedValue("retail_wholesale");
+ m.feature.mockResolvedValue(undefined);m.targetFeature.mockResolvedValue(true);m.mode.mockResolvedValue("retail_wholesale");
  m.pin.mockResolvedValue({approved:true,approverUserId:userId,approverRole:"owner"});
  m.rate.mockResolvedValue({ok:true,source:"upstash"});
  const builder={select:m.select,eq:m.eq,maybeSingle:m.maybeSingle};
@@ -133,6 +134,27 @@ describe("RW session-authorized stock count",()=>{
   expect((await sessionStock(req())).status).toBe(200);
   expect(m.rpc).toHaveBeenCalledWith("rw_live_branch_stock_adjust_v1",{p_tenant:tenantId,p_branch:branchId,p_actor:userId,p_product:productId,p_request:requestId,p_approver:userId,p_kind:"opening_balance",p_delta:5,p_opening_unit_cost:12.5,p_reason:"SESSION_AUTHORIZED_OPENING_BALANCE",p_evidence:"system-request:"+requestId});
   expect(m.pin).not.toHaveBeenCalled();expect(m.rate).not.toHaveBeenCalled();
+ });
+ it("permits only Suphalak manager delegated target, retaining target stock gates and excluding PIN/archive lanes",async()=>{
+  const tenant="5abc8248-7218-43fa-8e93-a3c64b74b81e",target="00000000-0000-4000-8000-000000000012";
+  m.auth.mockResolvedValue({tenantId:tenant,branchId,userId,branchRole:"manager"});
+  m.rpc.mockImplementation(async(name:string)=>name==="rw_catalog_delegate_branches_v1"?{data:[branchId,target],error:null}:name==="rw_catalog_actor_v1"?{data:"manager",error:null}:{data:{movement_id:requestId,quantity_after:5},error:null});
+  expect((await sessionStock(req({branchId:target}))).status).toBe(200);
+  expect(m.rpc).toHaveBeenCalledWith("rw_live_branch_stock_adjust_v1",expect.objectContaining({p_tenant:tenant,p_branch:target,p_actor:userId,p_approver:userId}));
+  expect(m.eq).toHaveBeenCalledWith("branch_id",target);
+  expect(m.targetFeature).toHaveBeenCalledWith(tenant,target,"stock_management");
+  m.rpc.mockClear();
+  m.targetFeature.mockResolvedValueOnce(false);
+  expect((await sessionStock(req({branchId:target}))).status).toBe(403);
+  expect(m.rpc.mock.calls.some(([name])=>name==="rw_live_branch_stock_adjust_v1")).toBe(false);
+  m.targetFeature.mockRejectedValueOnce(new Error("feature lookup unavailable"));
+  expect((await sessionStock(req({branchId:target}))).status).toBe(403);
+  expect(m.rpc.mock.calls.some(([name])=>name==="rw_live_branch_stock_adjust_v1")).toBe(false);
+  m.maybeSingle.mockResolvedValue({data:{stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:false},error:null});
+  expect((await sessionStock(req({branchId:target}))).status).toBe(503);
+  expect(m.rpc.mock.calls.some(([name])=>name==="rw_live_branch_stock_adjust_v1")).toBe(false);
+  expect((await POST(request({branchId:target}))).status).toBe(403);
+  expect(m.pin).not.toHaveBeenCalled();
  });
  it("rejects forged approval, PIN or external evidence and cross-branch request",async()=>{
   for(const patch of [{approverId:userId},{actorId:userId},{pin:"1234"},{reason:"manual"},{evidence:"fake"},{delta:0},{openingUnitCost:"12.345"}])expect((await sessionStock(req(patch))).status).toBe(422);

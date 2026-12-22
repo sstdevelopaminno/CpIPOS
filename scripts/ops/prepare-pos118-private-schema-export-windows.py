@@ -12,10 +12,14 @@ import subprocess
 import sys
 import tempfile
 import warnings
+import urllib.request
+import urllib.error
 
 PROJECT = "deejlitaivfnsbwqdugy"
 HOST = "aws-1-ap-south-1.pooler.supabase.com"
 USER = "postgres." + PROJECT
+LOGIN_ENDPOINT = "https://api.supabase.com/v1/projects/" + PROJECT + "/cli/login-role"
+TEMP_ROLE = re.compile(r"cli_login_[a-z0-9_]{1,40}")
 HELPER_SHA256 = "06a64f2ddf2159622b6006be2bc0629810f38f81f45e4e469b87047d9300b50d"
 OS_ENV = {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERPROFILE", "APPDATA",
           "LOCALAPPDATA", "TEMP", "TMP", "COMSPEC", "PATHEXT"}
@@ -34,9 +38,59 @@ def clean_env():
     return {k: v for k, v in os.environ.items() if k.upper() in OS_ENV}
 
 
-def database_env(password, work):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def validate_temp_credentials(obj):
+    require(isinstance(obj, dict) and set(obj) == {"role", "password", "ttl_seconds"}, "TEMP_ROLE_RESPONSE_REJECTED")
+    role, password, ttl = obj["role"], obj["password"], obj["ttl_seconds"]
+    require(isinstance(role, str) and TEMP_ROLE.fullmatch(role) and "read" in role and role != "cli_login_postgres",
+            "TEMP_ROLE_IDENTITY_REJECTED")
+    require(isinstance(password, str) and 12 <= len(password) <= 1024 and not any(ord(c)<32 or ord(c)==127 for c in password),
+            "TEMP_ROLE_RESPONSE_REJECTED")
+    require(type(ttl) is int and 120 <= ttl <= 900, "TEMP_ROLE_TTL_REJECTED")
+    return role, password
+
+
+def request_temp_credentials(token, opener=None):
+    # Explicit owner-local experimental API, fixed project, read_only=true.
+    # No redirect, proxy from ambient environment, token logging, retries or storage.
+    require(isinstance(token, str) and token.startswith("sbp_") and 12 <= len(token) <= 1024
+            and not any(ord(c)<=32 or ord(c)==127 for c in token), "TEMP_ROLE_TOKEN_REJECTED")
+    req = urllib.request.Request(LOGIN_ENDPOINT, data=b'{"read_only":true}', method="POST",
+                                 headers={"Authorization": "Bearer "+token, "Content-Type": "application/json",
+                                          "Accept": "application/json"})
+    opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(req, timeout=20) as response:
+            require(response.geturl()==LOGIN_ENDPOINT and response.status==201, "TEMP_ROLE_API_FAILED")
+            raw=response.read(8193)
+        require(len(raw)<=8192, "TEMP_ROLE_RESPONSE_REJECTED")
+        return validate_temp_credentials(json.loads(raw))
+    except (OSError, ValueError, urllib.error.URLError):
+        raise RuntimeError("TEMP_ROLE_API_FAILED") from None
+
+
+def guard_for_role(role):
+    if role is None:
+        return GUARD
+    require(TEMP_ROLE.fullmatch(role) and "read" in role and role != "cli_login_postgres", "TEMP_ROLE_IDENTITY_REJECTED")
+    # Never impersonate an administrator, accept a non-expiring role or use
+    # SET ROLE. The fixed metadata-only queries still require read-only TLS.
+    return (GUARD.replace("current_user='postgres'", "current_user='"+role+"'")
+            .replace("session_user='postgres'", "session_user='"+role+"'")
+            + " AND NOT pg_has_role(session_user,'postgres','MEMBER')"
+            + " AND NOT pg_has_role(session_user,'supabase_admin','MEMBER')"
+            + " AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=session_user"
+              " AND NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication"
+              " AND rolvaliduntil > clock_timestamp() AND rolvaliduntil < clock_timestamp()+interval '16 minutes')")
+
+
+def database_env(password, work, role=None):
     env = clean_env()
-    env.update(PGHOST=HOST, PGPORT="5432", PGDATABASE="postgres", PGUSER=USER,
+    env.update(PGHOST=HOST, PGPORT="5432", PGDATABASE="postgres", PGUSER=USER if role is None else role+"."+PROJECT,
                PGSSLMODE="verify-full", PGSSLROOTCERT="system", PGGSSENCMODE="disable",
                PGCONNECT_TIMEOUT="10", PGCLIENTENCODING="UTF8",
                PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000 -c lock_timeout=2000",
@@ -101,23 +155,24 @@ def validate_clients(pg, work):
         require(re.fullmatch(rb"" + name.encode("ascii") + rb" \(PostgreSQL\) 17\.[0-9]+(?:\s+.*)?", output.strip()), "PG17_CLIENT_REQUIRED")
 
 
-def capture(pg, password, work):
-    env = database_env(password, work)
+def capture(pg, password, work, role=None):
+    guard = guard_for_role(role)
+    env = database_env(password, work, role)
     pg = Path(pg)
     work = Path(work)
     def query(sql, code):
         return run([pg / "psql.exe", "-XAt", "-w", "-v", "ON_ERROR_STOP=1", "-c", sql],
                    env=env, work=work, timeout=30, code=code).strip()
     try:
-        version = query("SELECT current_setting('server_version_num') WHERE " + GUARD,
+        version = query("SELECT current_setting('server_version_num') WHERE " + guard,
                         "PRIVATE_EXPORT_READONLY_AUTH_FAILED")
         require(re.fullmatch(rb"17[0-9]{4}", version), "PRIVATE_EXPORT_READONLY_AUTH_FAILED")
-        safe = query("SELECT CASE WHEN " + GUARD + " AND NOT EXISTS(SELECT 1 FROM pg_foreign_server) "
+        safe = query("SELECT CASE WHEN " + guard + " AND NOT EXISTS(SELECT 1 FROM pg_foreign_server) "
                      "AND NOT EXISTS(SELECT 1 FROM pg_subscription) THEN 1 ELSE 0 END",
                      "PRIVATE_EXPORT_EXTERNAL_CONNECTION_UNVERIFIABLE")
         require(safe == b"1", "PRIVATE_EXPORT_EXTERNAL_CONNECTION_UNVERIFIABLE")
         roles = query("SELECT coalesce(json_agg(rolname ORDER BY rolname),'[]'::json) FROM pg_roles "
-                      "WHERE left(rolname,3)<>'pg_' AND rolname<>'postgres' HAVING " + GUARD,
+                      "WHERE left(rolname,3)<>'pg_' AND rolname<>'postgres' HAVING " + guard,
                       "PRIVATE_EXPORT_ROLE_NAMES_FAILED")
         require(isinstance(json.loads(roles), list), "PRIVATE_EXPORT_ROLE_NAMES_FAILED")
         (work / "roles.json").write_bytes(roles)
@@ -152,7 +207,7 @@ def handoff(helper, version, work, gh):
 def main():
     require(os.name == "nt" and not (os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")), "TRUSTED_WINDOWS_ADMIN_REQUIRED")
     require(sys.stdin.isatty() and sys.stderr.isatty(), "LOCAL_INTERACTIVE_CONSOLE_REQUIRED")
-    require(len(sys.argv) == 2 and sys.argv[1] == "capture-and-upload", "EXPLICIT_CAPTURE_AND_UPLOAD_REQUIRED")
+    require(len(sys.argv) == 2 and sys.argv[1] in ("capture-and-upload","capture-and-upload-temp-readonly"), "EXPLICIT_CAPTURE_AND_UPLOAD_REQUIRED")
     helper = Path(__file__).resolve().parent.parent / "qa" / "pos118-private-schema-bundle.py"
     require(hashlib.sha256(helper.read_bytes()).hexdigest() == HELPER_SHA256, "PRIVATE_EXPORT_HELPER_HASH_FAILED")
     pg = Path(os.environ["USERPROFILE"]) / "Downloads" / "CPI-PG17" / "pgsql" / "bin"
@@ -166,10 +221,18 @@ def main():
             code="EXISTING_GITHUB_AUTH_REQUIRED")
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
-            password = getpass.getpass("Existing CpiPOS-001 database password (local only): ")
+            role = None
+            if sys.argv[1] == "capture-and-upload-temp-readonly":
+                token = getpass.getpass("CpiPOS-001 project-only short-lived owner token (local only): ")
+                try:
+                    role, password = request_temp_credentials(token)
+                finally:
+                    del token
+            else:
+                password = getpass.getpass("Existing CpiPOS-001 database password (local only): ")
         require(bool(password), "EXISTING_DATABASE_PASSWORD_REQUIRED")
         try:
-            version = capture(pg, password, work)
+            version = capture(pg, password, work, role)
         finally:
             del password
         digest = handoff(helper, version, work, gh)

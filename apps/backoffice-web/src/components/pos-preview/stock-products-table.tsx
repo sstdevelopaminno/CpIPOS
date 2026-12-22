@@ -25,6 +25,7 @@ import { RwBarcodePrint } from "@/components/pos-preview/rw-barcode-print";
 import { UnitStockPopupButton } from "@/components/pos-preview/unit-stock-popup-button";
 import { IngredientUnitManagePopupButton, type IngredientUnitOption } from "@/components/pos-preview/ingredient-unit-manage-popup-button";
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
+import { buildSuphalakCatalogSearchIndex, searchSuphalakCatalog } from "@/lib/retail-wholesale/suphalak-catalog-search";
 import { rwCatalogProductMatches } from "@/lib/retail-wholesale/catalog-access";
 import { fetchWithTimeout } from "@/lib/client-fetch";
 import { catalogCsv, catalogPrintHtml, RW_BATCH_PATTERN } from "@/lib/retail-wholesale/catalog-csv";
@@ -110,6 +111,9 @@ type Props = {
   retailWholesale?: boolean;
   rwAdvancedFiltersEnabled?: boolean;
   rwAtomicUat?: boolean;
+  delegatedCatalogAccess?: boolean;
+  suphalakBranch002PhotoPicker?: boolean;
+  suphalakCatalogSearchEnabled?: boolean;
   rwCatalogEnabled?: boolean;
   rwUnitOptions?: string[] | null;
   rwBatchEnabled?: boolean;
@@ -200,6 +204,9 @@ export function StockProductsTable({
   retailWholesale = false,
   rwAdvancedFiltersEnabled = false,
   rwAtomicUat = false,
+  delegatedCatalogAccess = false,
+  suphalakBranch002PhotoPicker = false,
+  suphalakCatalogSearchEnabled = false,
   rwCatalogEnabled = false,
   rwUnitOptions = null,
   rwBatchEnabled = false,
@@ -333,7 +340,17 @@ export function StockProductsTable({
     );
   }, [baseProductsByMode, categoryList, th]);
 
+  const catalogSearchIndex = useMemo(() => retailWholesale && suphalakCatalogSearchEnabled
+    ? buildSuphalakCatalogSearchIndex(baseProductsByMode) : null, [baseProductsByMode, retailWholesale, suphalakCatalogSearchEnabled]);
+
   const filteredProducts = useMemo(() => {
+    // Batch lookup and existing category/advanced filters keep precedence.
+    if (catalogSearchIndex && (!activeBatch || batchResult?.error === "RW_BATCH_NOT_FOUND")) {
+      const eligible = baseProductsByMode.filter(item =>
+        (!rwAdvancedFiltersEnabled || matchesRwAdvancedFilters(item, rwAdvanced, canManageCatalog))
+        && rwCatalogProductMatches(item, "", productCategoryFilter));
+      return searchSuphalakCatalog(eligible, catalogSearchIndex, productSearchText).items;
+    }
     const keyword = productSearchText.trim().toLowerCase();
     return baseProductsByMode.filter((item) => {
       if (retailWholesale) {
@@ -349,7 +366,7 @@ export function StockProductsTable({
       if (!keyword) return true;
       return `${item.name} ${item.sku ?? ""} ${item.category ?? ""}`.toLowerCase().includes(keyword);
     });
-  }, [baseProductsByMode, productCategoryFilter, productSearchText, retailWholesale,activeBatch,batchResult,rwAdvancedFiltersEnabled,rwAdvanced,canManageCatalog]);
+  }, [baseProductsByMode, productCategoryFilter, productSearchText, retailWholesale,activeBatch,batchResult,rwAdvancedFiltersEnabled,rwAdvanced,canManageCatalog,catalogSearchIndex]);
 
   const filteredIngredients = useMemo(() => {
     const keyword = ingredientSearchText.trim().toLowerCase();
@@ -946,7 +963,7 @@ const headerTools = (
   <div className="flex w-full flex-wrap items-center justify-between gap-2">
     {modeTabs}
     <div className="flex flex-wrap items-center justify-end gap-2">
-      <BestSellersPopupButton th={th} branchId={branchId} branchOptions={branchOptions} canViewAllBranches={canManageCatalog && branchOptions.length > 1} />
+      {!delegatedCatalogAccess&&<BestSellersPopupButton th={th} branchId={branchId} branchOptions={branchOptions} canViewAllBranches={canManageCatalog && branchOptions.length > 1} />}
       {retailWholesale&&!rwAtomicUat&&canManageCatalog&&<>
         <RwReferenceCost key={branchId+":cost"} th={th} branchId={branchId} products={products} enabled={rwReferenceCostEnabled&&!rwDataIncomplete}/>
         <RwBranchStockAdjustment key={branchId} th={th} branchId={branchId} products={products} enabled={rwBranchStockEnabled&&!rwDataIncomplete}/>
@@ -975,8 +992,8 @@ const headerTools = (
         {th ? `ค้นหา/กรอง${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}` : `Search/Filter${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}`}
       </button>}
 
-      {retailWholesale&&canManageCatalog&&rwCatalogEnabled&&rwUnitOptions&&<RwProductUnitManager key={branchId} th={th} branchId={branchId} units={rwUnitOptions}/>}
-      {(!retailWholesale || (canManageCatalog && rwCatalogEnabled)) && <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
+      {!delegatedCatalogAccess&&retailWholesale&&canManageCatalog&&rwCatalogEnabled&&rwUnitOptions&&<RwProductUnitManager key={branchId} th={th} branchId={branchId} units={rwUnitOptions}/>}
+      {!delegatedCatalogAccess&&(!retailWholesale || (canManageCatalog && rwCatalogEnabled)) && <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
         <CategoryManagePopupButton th={th} categories={categoryList} branchId={branchId} />
       </div>}
       {!retailWholesale&&<>      <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
@@ -993,7 +1010,7 @@ const headerTools = (
         <UnitStockPopupButton th={th} items={unitStockList} />
       </div></>}
       <div className={canManageCatalog ? "" : "pointer-events-none opacity-60"}>
-        <StockSettingsPopupButton th={th} initialAllowNegativeStock={allowNegativeStock} storageReady={inventorySettingsReady} initialStorageMessage={inventorySettingsMessage} />
+        {!delegatedCatalogAccess&&<StockSettingsPopupButton th={th} initialAllowNegativeStock={allowNegativeStock} storageReady={inventorySettingsReady} initialStorageMessage={inventorySettingsMessage} />}
       </div>
     </div>
   </div>
@@ -1007,7 +1024,7 @@ const headerTools = (
       {retailWholesale&&rwBatchEnabled&&reportRows.length>1000&&<p className="mb-2 text-xs text-amber-800">{th?"เลือกหรือกรองไม่เกิน 1,000 รายการต่อชุดเอกสาร":"Select or filter at most 1,000 products per document batch."}</p>}
       {retailWholesale&&!rwBatchEnabled&&canManageCatalog&&<p className="mb-2 text-xs text-slate-600">{th?"รายงาน CSV/A4 ยังไม่ผูกเลขชุดจนกว่าจะเปิดระบบทะเบียนชุด":"CSV/A4 reports are untracked until the batch registry is enabled."}</p>}
       {retailWholesale&&<section aria-label={th?"ค้นหาสินค้าในสาขา":"Search branch products"} className="mb-3 grid items-end gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-[minmax(0,1fr)_minmax(140px,220px)_auto]">
-        <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"ค้นหาชื่อสินค้า / SKU / บาร์โค้ด":"Search name / SKU / barcode"}<input type="search" value={productSearchText} onChange={e=>{setProductSearchText(e.target.value);setCurrentPage(1);}} placeholder={rwBatchEnabled?(th?"พิมพ์หรือสแกนบาร์โค้ดสินค้า / เลขชุด...":"Type or scan product / batch barcode..."):(th?"พิมพ์หรือสแกนบาร์โค้ด...":"Type or scan barcode...")} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"/></label>
+        <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"ค้นหาชื่อสินค้า / SKU / บาร์โค้ด":"Search name / SKU / barcode"}<input type="search" value={productSearchText} onChange={e=>{setProductSearchText(e.target.value);setCurrentPage(1);if(suphalakCatalogSearchEnabled)setSelectedProductIds([]);}} placeholder={suphalakCatalogSearchEnabled?(th?"เช่น น้ำปลา 700 / SKU / บาร์โค้ด"+(rwBatchEnabled?" / เลขชุด":""):"e.g. fish sauce 700 / SKU / barcode"+(rwBatchEnabled?" / batch":"")):rwBatchEnabled?(th?"พิมพ์หรือสแกนบาร์โค้ดสินค้า / เลขชุด...":"Type or scan product / batch barcode..."):(th?"พิมพ์หรือสแกนบาร์โค้ด...":"Type or scan barcode...")} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"/></label>
         <label className="grid min-w-0 gap-1 text-xs font-bold text-slate-700">{th?"หมวดหมู่":"Category"}<select value={productCategoryFilter} onChange={e=>{setProductCategoryFilter(e.target.value);setCurrentPage(1);}} className="min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900"><option value="all">{th?"ทุกหมวดหมู่":"All categories"}</option>{productCategoryOptions.map(n=><option key={n} value={n}>{n}</option>)}</select></label>
         <div className="flex flex-wrap items-center justify-between gap-2"><span aria-live="polite" className="text-xs font-semibold tabular-nums text-slate-600">{filteredProducts.length} / {products.length} {th?"รายการที่โหลด":"loaded products"}</span>
           <button type="button" disabled={refreshingStock || reportBusy} aria-busy={refreshingStock}
@@ -1197,7 +1214,7 @@ const headerTools = (
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-orange-600">{retailWholesale?(item.rw_wholesale_price==null?"—":formatMoney(item.rw_wholesale_price)):formatMoney(item.delivery_price_preview ?? item.price)}</td>
                   <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = retailWholesale&&rwAdvancedFiltersEnabled&&item.is_active&&typeof item.stock_on_hand_units==="number"&&item.stock_on_hand_units<0?{label:th?"สต๊อกติดลบ":"Negative stock",className:"border-red-300 bg-red-100 text-red-800"}:retailWholesale&&item.stock_on_hand_units==null&&item.is_active?{label:th?"รอตรวจสอบ":"Unverified",className:"border-slate-300 bg-slate-100 text-slate-700"}:getSellableStockStatus(item.stock_on_hand_units, item.is_active, th); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
                   <td className="sticky right-0 z-10 min-w-[132px] border-b border-l border-slate-100 bg-white px-3 py-3 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"><div className="flex flex-nowrap items-center gap-1.5">
-                    {retailWholesale?<RwProductPopup stockAdjustmentEnabled={canManageCatalog&&rwBranchStockEnabled&&!rwDataIncomplete&&!rwAtomicUat} referenceCostEnabled={rwReferenceCostEnabled&&!rwDataIncomplete} th={th} branchId={branchId} categories={categoryList} unitOptions={rwUnitOptions} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
+                    {retailWholesale?<RwProductPopup stockAdjustmentEnabled={canManageCatalog&&rwBranchStockEnabled&&!rwDataIncomplete&&!rwAtomicUat} delegatedCatalogAccess={delegatedCatalogAccess} referenceCostEnabled={rwReferenceCostEnabled&&!rwDataIncomplete} th={th} branchId={branchId} categories={categoryList} unitOptions={rwUnitOptions} product={item} disabled={!canManageCatalog} enabled={rwCatalogEnabled} suphalakBranch002PhotoPicker={suphalakBranch002PhotoPicker}/>:<EditProductPopupButton th={th} compact product={{ id: item.id, sku: item.sku, name: item.name, category: item.category, price: item.price, specialPrice: item.special_price ?? null, deliveryPrice: item.delivery_price_preview ?? item.price, isRecommended: item.is_recommended === true }} categories={categoryList} ingredients={ingredientList} deliveryRates={deliveryRates} branchId={branchId} disabled={!canManageCatalog} />}
                     {!retailWholesale||rwAtomicUat?<StockRowActionIcons th={th} busy={busyProductId === item.id} onDelete={() => openDeactivateProductPopup(item)} onStock={() => openStockPopup(item)} disabled={!canManageCatalog}/>:canManageCatalog?<RwCatalogArchive th={th} branchId={branchId} items={[item]} enabled={rwArchiveEnabled&&!rwDataIncomplete} label={th?"ลบสินค้า":"Delete"}/>:null}
                   </div></td>
                 </tr>

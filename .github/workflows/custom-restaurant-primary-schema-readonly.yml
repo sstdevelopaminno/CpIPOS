@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/custom-restaurant-primary-schema-readonly.yml'
       - 'scripts/rehearse-custom-restaurant-primary-readonly.sh'
+      - 'scripts/qa/pos118-direct-rehearsal-candidate.py'
       - 'docs/ops/custom-restaurant-primary-readonly-rehearsal-20261219.md'
   workflow_dispatch:
     inputs:
@@ -16,6 +17,7 @@ on:
         options:
           - restaurant
           - pos118
+          - pos118-direct-v2
 permissions:
   contents: read
 concurrency:
@@ -31,6 +33,7 @@ jobs:
           persist-credentials: false
       - name: Verify shell syntax and disconnected local restore with synthetic schema
         run: |
+          python3 scripts/qa/pos118-direct-rehearsal-candidate.py --selftest
           bash -n scripts/rehearse-custom-restaurant-primary-readonly.sh
           bash scripts/rehearse-custom-restaurant-primary-readonly.sh smoke
           if bash scripts/rehearse-custom-restaurant-primary-readonly.sh smoke unreviewed; then exit 1; fi
@@ -52,6 +55,10 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          if [ "$CPI_REHEARSAL_CANDIDATE" = pos118-direct-v2 ]; then
+            python3 scripts/qa/pos118-direct-rehearsal-candidate.py "$RUNNER_TEMP/cpi-restaurant-candidate.sql"
+            exit 0
+          fi
           python3 - <<'PY'
           import hashlib, os, pathlib, urllib.request
           candidates = {

@@ -19,11 +19,11 @@ describe("RW bulk branch selection",()=>{
   expect(s).toContain('.from("product_categories").select("name").eq("tenant_id",auth.tenantId!).eq("branch_id",selectedBranchId)');
   expect(s).toContain("selectedBranchId===auth.branchId");
  });
- it("does not remove catalogue save gates or permit posting to a different branch session",()=>{
+ it("keeps catalogue gates and permits delegated targets only",()=>{
   const s=read("components/pos-preview/rw-bulk-catalog-entry.tsx");
-  expect(s).toContain("!enabled||branchId!==sessionBranchId||nextBranchId!==branchId");
+  expect(s).toContain("!enabled||(branchId!==sessionBranchId&&!delegatedCatalogAccess)||nextBranchId!==branchId");
   const api=read("app/api/backoffice/rw-catalog/bulk/route.ts");
-  expect(api).toContain("c.branchId!==a.branchId");
+  expect(api).toContain("!await catalogTargetAllowed(a,c.branchId)");
   expect(api).toContain("RW_BULK_CATALOG_ENABLED");
  });
 });

@@ -53,6 +53,51 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(timeout, 90)
             self.assertNotIn("PGPASSWORD", observed[4][1])
 
+    def test_temp_role_api_fixed_request_and_reject_unsafe_response(self):
+        import io
+        import json
+        class Response(io.BytesIO):
+            status = 201
+            def geturl(self):
+                return M.LOGIN_ENDPOINT
+        class Opener:
+            def open(self, request, timeout):
+                self.request = request
+                self.timeout = timeout
+                return Response(json.dumps({"role":"cli_login_readonly","password":"synthetic-password", "ttl_seconds":300}).encode())
+        opener = Opener()
+        self.assertEqual(M.request_temp_credentials("sbp_synthetic-token", opener), ("cli_login_readonly","synthetic-password"))
+        self.assertEqual(opener.request.full_url, M.LOGIN_ENDPOINT)
+        self.assertEqual(opener.request.get_method(), "POST")
+        self.assertEqual(json.loads(opener.request.data), {"read_only":True})
+        self.assertEqual(opener.timeout, 20)
+        for role, ttl in (("postgres",300),("cli_login_postgres",300),("cli_login_readonly",1200),("cli_login_readonly",1),("cli_login_readonly';",300)):
+            with self.assertRaises(RuntimeError):
+                M.validate_temp_credentials({"role":role, "password":"synthetic-password", "ttl_seconds":ttl})
+        with self.assertRaises(RuntimeError):
+            M.request_temp_credentials("not-a-token", opener)
+
+    def test_temp_capture_never_uses_admin_or_logs_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            observed = []
+            def fake(args, *, env, work, timeout, code):
+                observed.append((list(map(str,args)),dict(env)))
+                return [b"170006",b"1",b'["authenticated"]',b"",b"; archive"][len(observed)-1]
+            with patch.object(M,"run",side_effect=fake):
+                self.assertEqual(M.capture(Path("pg"),"synthetic-password",work,"cli_login_readonly"),"170006")
+            for args,env in observed[:3]:
+                self.assertIn("current_user='cli_login_readonly'",args[-1])
+                self.assertIn("NOT pg_has_role(session_user,'postgres','MEMBER')",args[-1])
+                self.assertIn("rolvaliduntil",args[-1])
+                self.assertEqual(env["PGUSER"], "cli_login_readonly."+M.PROJECT)
+                self.assertNotIn("synthetic-password"," ".join(args))
+            self.assertNotIn("PGPASSWORD",observed[4][1])
+            with patch.object(M,"run") as m:
+                with self.assertRaises(RuntimeError):
+                    M.capture(Path("pg"),"synthetic-password",work,"cli_login_postgres")
+                m.assert_not_called()
+
     def test_invalid_preflight_no_dump(self):
         with tempfile.TemporaryDirectory() as directory:
             for results, count in (([b""], 1), ([b"160001"], 1), ([b"170006", b"0"], 2)):

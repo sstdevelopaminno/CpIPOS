@@ -14,6 +14,7 @@ import {
   resolveProductMediaQuota
 } from "@/lib/product-media";
 import { PosGuardError, requirePosSession } from "@/lib/pos-session-guard";
+import { assertSuphalakDelegatedPhotoUpload } from "@/lib/server/suphalak-product-photo-guard";
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -110,6 +111,7 @@ export async function POST(request: Request, context: { params: Promise<{ produc
 
     const form = await request.formData();
     const requestedBranchId = String(form.get("branch_id") ?? "").trim() || null;
+    await assertSuphalakDelegatedPhotoUpload(scope, requestedBranchId, request);
     const resolved = await resolveProductMediaBranchForSession({ scope, requestedBranchId, requireManage: true });
     const product = await assertProductInMediaScope({ tenantId: resolved.tenantId, branchId: resolved.branchId, productId });
 
