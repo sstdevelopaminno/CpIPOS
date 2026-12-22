@@ -19,10 +19,14 @@ export function pos118ExclusiveTakeawayCandidateEnabled():boolean{
   process.env.POS118_ORDER_TX_ENABLED==="true"&&process.env.POS118_CASHIER_QUOTE_ENABLED==="true"&&
   process.env.POS118_INGREDIENT_CHOICES_ENABLED==="true";
 }
+/** Separately dormant: new direct food orders and manual tender. */
+export function pos118DirectFoodCandidateEnabled():boolean{
+ return pos118ExclusiveTakeawayCandidateEnabled()&&process.env.POS118_DIRECT_FOOD_CANDIDATE_ENABLED==="true";
+}
 /** Dormant first-table path; not a release approval. */
 export function pos118DineInCandidateEnabled():boolean{
  return pos118ExclusiveTakeawayCandidateEnabled()&&process.env.POS118_DINE_IN_CANDIDATE_ENABLED==="true"&&
-   process.env.POS118_KITCHEN_ORDER_ENABLED==="true";
+   (pos118DirectFoodCandidateEnabled()||process.env.POS118_KITCHEN_ORDER_ENABLED==="true");
 }
 export function pos118RecoveryKey(scope:PosSessionScope):string{
  const s=scope.session;
@@ -45,7 +49,7 @@ export async function loadPos118TakeawayCashier(scope:PosSessionScope){
  const tableResult=dineInCandidate?await client.rpc("pos118_available_tables_v1",{p_session:s.id}):null;
  if(tableResult?.error)throw Error("pos118_table_catalog_unavailable");
  const tables=tableResult?parseAvailableTables(tableResult.data):[];
- return {products:parseTakeawayProducts(r.data),dineInCandidate,tables,
+ return {products:parseTakeawayProducts(r.data),dineInCandidate,directFoodCandidate:pos118DirectFoodCandidateEnabled(),tables,
   recoveryKey:pos118RecoveryKey(scope),canRevise:["owner","manager"].includes(s.role),
   canRecover:process.env.POS118_UNPAID_RECOVERY_ENABLED==="true"&&["owner","manager"].includes(s.role),
   canRefund:process.env.POS118_FULL_CASH_REFUND_ENABLED==="true"&&["owner","manager"].includes(s.role)};

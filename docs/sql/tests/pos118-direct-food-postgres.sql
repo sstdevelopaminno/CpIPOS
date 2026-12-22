@@ -72,13 +72,26 @@ begin
     and j.metadata->>'payload_html' like '%&lt;script&gt;&amp;%' and j.metadata->>'payload_html' not like '%<script>%')
  or exists(select 1 from kitchen_tickets where order_id=oid)
  then raise exception 'Direct food confirmation/queue/escaped payload mismatch'; end if;
+ -- Disabled direct create path is strictly a read-only exact request lookup.
+ r:=public.pos118_recover_direct_food_create_v1(s,req,'dine_in',tbl,mixed,0,26300);
+ if r->>'food_confirmation'<>'check_existing' or (r->>'print_job_id')::uuid<>jid or not (r->>'duplicate_request')::boolean
+ then raise exception 'Direct read-only replay mismatch'; end if;
+ begin
+  perform public.pos118_recover_direct_food_create_v1(s,gen_random_uuid(),'dine_in',tbl,mixed,0,26300);
+  raise exception 'Missing direct recovery created sale';
+ exception when others then if sqlerrm<>'POS118_DIRECT_FOOD_RECOVERY_NOT_FOUND' then raise; end if; end;
+ begin
+  perform public.pos118_recover_direct_food_create_v1(s,req,'dine_in',tbl,mixed,0,26299);
+  raise exception 'Changed recovery payload accepted';
+ exception when others then if sqlerrm<>'POS118_DIRECT_FOOD_RETRY_CONFLICT' then raise; end if; end;
+ if (select count(*) from print_jobs where order_id=oid)<>1 then raise exception 'Read-only recovery created print'; end if;
  -- A second submission, even with a lost printer acknowledgment, never creates another job.
  update public.printer_devices set status='needs_check' where id=dev;
  r:=public.pos118_create_direct_food_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
  if r->>'food_confirmation'<>'check_existing' or (r->>'print_job_id')::uuid<>jid
  or (select count(*) from print_jobs where order_id=oid)<>1 then raise exception 'Direct food replay duplicated print'; end if;
  -- Payment is after durable food confirmation, not KDS readiness or print ack.
- perform public.pos118_cash_pay_v1(s,oid,pay_req,26300,30000);
+ perform public.pos118_direct_cash_pay_v1(s,oid,pay_req,26300,30000);
  if (select status from orders where id=oid)<>'completed' or (select status from print_jobs where id=jid)<>'pending'
  or (select count(*) from payments where order_id=oid)<>1
  or (select status from dining_tables where id=tbl)<>'available'

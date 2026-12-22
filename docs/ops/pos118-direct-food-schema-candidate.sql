@@ -125,3 +125,72 @@ $fn$;
 revoke all on function public.pos118_create_direct_food_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)
  from public,anon,authenticated,service_role;
 grant execute on function public.pos118_create_direct_food_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint) to service_role;
+
+-- Read-only exact create replay when direct creation is disabled. Absence is
+-- not proof of rollback: the browser retains the original request.
+create function public.pos118_recover_direct_food_create_v1(p_session uuid,p_request uuid,p_type text,p_table uuid,
+ p_lines jsonb,p_discount_satang bigint,p_expected_total_satang bigint)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app as $fn$
+declare e record; o record; c record; payload jsonb;
+begin
+ if current_user<>'service_role' or p_session is null or p_request is null or p_type is null or p_type not in ('dine_in','takeaway')
+  or (p_type='dine_in')<>(p_table is not null) or p_discount_satang is null or p_discount_satang<0
+  or p_expected_total_satang is null or p_expected_total_satang not between 1 and 999999999999
+  or jsonb_typeof(p_lines) is distinct from 'array'
+ then raise exception 'POS118_DIRECT_FOOD_SCOPE_DENIED' using errcode='42501'; end if;
+ if jsonb_array_length(p_lines) not between 1 and 100 or pg_column_size(p_lines)>131072
+ then raise exception 'POS118_DIRECT_FOOD_RECOVERY_INVALID'; end if;
+ select * into e from app.pos118_order_session_scope_v1(p_session,false);
+ if not found then raise exception 'POS118_DIRECT_FOOD_SCOPE_DENIED' using errcode='42501'; end if;
+ select x.* into o from public.orders x where x.tenant_id=e.tenant_id and x.branch_id=e.branch_id and x.request_id='pos118-v1:'||p_request::text;
+ if not found then raise exception 'POS118_DIRECT_FOOD_RECOVERY_NOT_FOUND'; end if;
+ payload:=jsonb_build_object('order_type',p_type,'table_id',p_table,'lines',p_lines,'discount_satang',p_discount_satang,'expected_total_satang',p_expected_total_satang);
+ if o.pos_session_id is distinct from p_session or o.shift_id is distinct from e.shift_id or o.device_code is distinct from 'POS-118'
+   or o.table_id is distinct from p_table or o.order_type::text is distinct from p_type or o.metadata->'pos118_order_v1' is distinct from payload
+   or round(o.total_amount*100)::bigint is distinct from p_expected_total_satang
+ then raise exception 'POS118_DIRECT_FOOD_RETRY_CONFLICT'; end if;
+ select * into c from app.pos118_direct_food_confirmation_v1 x where x.order_id=o.id and x.tenant_id=e.tenant_id
+  and x.branch_id=e.branch_id and x.session_id=p_session and x.shift_id=e.shift_id;
+ if not found then raise exception 'POS118_DIRECT_FOOD_RETRY_CONFLICT'; end if;
+ return jsonb_build_object('order_id',o.id,'status',o.status,'total_satang',p_expected_total_satang,
+   'duplicate_request',true,'food_confirmation','check_existing','print_job_id',c.print_job_id);
+end;
+$fn$;
+revoke all on function public.pos118_recover_direct_food_create_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_recover_direct_food_create_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint) to service_role;
+
+-- Existing manager orphan list already validates exact shift/device and
+-- terminal original session. Add only the direct-food marker for disposition.
+create function public.pos118_list_orphaned_unpaid_with_food_v1(p_session uuid) returns jsonb
+language plpgsql stable security invoker set search_path=pg_catalog,public,app as $fn$
+declare e record; original jsonb; result jsonb;
+begin
+ if current_user<>'service_role' then raise exception 'POS118_RECOVERY_SCOPE_DENIED' using errcode='42501'; end if;
+ select * into e from app.pos118_order_session_scope_v1(p_session,true);
+ if not found then raise exception 'POS118_RECOVERY_SCOPE_DENIED' using errcode='42501'; end if;
+ original:=public.pos118_list_orphaned_unpaid_v1(p_session);
+ select coalesce(jsonb_agg(x.value||jsonb_build_object('direct_food',exists(select 1 from app.pos118_direct_food_confirmation_v1 c
+   where c.order_id=(x.value->>'order_id')::uuid and c.tenant_id=e.tenant_id and c.branch_id=e.branch_id and c.shift_id=e.shift_id))
+   order by x.ord),'[]'::jsonb) into result from jsonb_array_elements(original) with ordinality x(value,ord);
+ return result;
+end;
+$fn$;
+revoke all on function public.pos118_list_orphaned_unpaid_with_food_v1(uuid) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_list_orphaned_unpaid_with_food_v1(uuid) to service_role;
+
+-- Direct cash tender uses the existing canonical payment transaction, only
+-- after an exact durable food confirmation of the same active session/shift.
+create function public.pos118_direct_cash_pay_v1(p_session uuid,p_order uuid,p_request uuid,p_paid_satang bigint,p_cash_received_satang bigint)
+returns jsonb language plpgsql volatile security invoker set search_path=pg_catalog,public,app set lock_timeout='5s' as $fn$
+declare e record;
+begin
+ select * into e from app.pos118_lock_order_scope_v1(p_session,false);
+ if not found then raise exception 'POS118_PAYMENT_SCOPE_DENIED' using errcode='42501'; end if;
+ if not exists(select 1 from app.pos118_direct_food_confirmation_v1 c where c.order_id=p_order and c.tenant_id=e.tenant_id
+  and c.branch_id=e.branch_id and c.session_id=p_session and c.shift_id=e.shift_id)
+ then raise exception 'POS118_DIRECT_FOOD_CONFIRMATION_REQUIRED'; end if;
+ return public.pos118_cash_pay_v1(p_session,p_order,p_request,p_paid_satang,p_cash_received_satang);
+end;
+$fn$;
+revoke all on function public.pos118_direct_cash_pay_v1(uuid,uuid,uuid,bigint,bigint) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_direct_cash_pay_v1(uuid,uuid,uuid,bigint,bigint) to service_role;

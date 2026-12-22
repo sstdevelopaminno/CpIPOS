@@ -13,7 +13,7 @@ import {invalidatePosSalesListCacheForScope} from "@/lib/services/pos-sales-list
 import {POS118_INGREDIENT_PRICE_SCOPE as target} from "@/lib/pos118/ingredient-price-scope";
 import {parseCheckoutRequest,parseCreated,parsePaid,parseVoided} from "@/lib/pos118/checkout-contract";
 import {ok,fail} from "@/lib/http";
-import {pos118DineInCandidateEnabled,pos118RecoveryKey} from "@/lib/pos118/takeaway-cashier-server";
+import {pos118DineInCandidateEnabled,pos118DirectFoodCandidateEnabled,pos118RecoveryKey} from "@/lib/pos118/takeaway-cashier-server";
 
 function enabled() {
   // Deliberately dormant: not an authorization to install SQL or activate.
@@ -69,6 +69,10 @@ export async function POST(req:Request) {
     if(auth.tenantId!==s.tenant_id||auth.branchId!==s.branch_id||auth.userId!==s.user_id)
       return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
     const db=getSupabaseServiceClient();
+    // The direct candidate has its own immutable create request and print
+    // queue. Never silently fall back to a legacy create or replacement.
+    if(pos118DirectFoodCandidateEnabled()&&(request.action==="create"||request.action==="replace"))
+      return privateResponse(fail("pos118_direct_flow_required","ใช้หน้ารายการอาหารโดยตรง ห้ามสร้างหรือแก้บิลซ้ำ",409));
     let orderType:"takeaway"|"dine_in"="takeaway";
     // Disabling new dine-in creation must not strand a committed request whose
     // response was lost. This branch is a read-only lookup, never a create.
@@ -108,7 +112,7 @@ export async function POST(req:Request) {
       p_discount_satang:request.discount_satang,p_expected_total_satang:request.expected_total_satang
     }):request.action==="void"?await db.rpc(orderType==="dine_in"?"pos118_cancel_unpaid_dine_in_v1":"pos118_cancel_unpaid_takeaway_v1",{
       p_session:s.id,p_order:request.order_id,p_expected_total_satang:request.expected_total_satang
-    }):await db.rpc("pos118_cash_pay_v1",{
+    }):await db.rpc(pos118DirectFoodCandidateEnabled()?"pos118_direct_cash_pay_v1":"pos118_cash_pay_v1",{
       p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_paid_satang:request.paid_satang,
       p_cash_received_satang:request.cash_received_satang
     });
@@ -149,6 +153,7 @@ export async function POST(req:Request) {
           db.from("print_jobs").select("id",{count:"exact",head:true}).eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).in("status",["pending","printing","retrying"])
         ]);
         if(depth.error||(depth.count??0)>=POS_GUARDS.printQueueHardLimit)throw new Error("print_queue_unavailable");
+        if(prepared.routes.length!==1||prepared.routes[0].printer.id!=="684da171-58d4-40b8-a298-74bc14676693"||prepared.routes[0].copies!==1)throw new Error("pos118_receipt_route_unavailable");
         const jobs=await queueRoutedSalesReceipt({auth,runtimeDeviceCode:s.device_code,order:paid.order,items:paid.items,paymentMethod:"cash",sellerName:scope.user.full_name??null,languageCode:language,preparedContext:prepared});
         if(!jobs.length)throw new Error("receipt_route_unavailable");
       } catch {

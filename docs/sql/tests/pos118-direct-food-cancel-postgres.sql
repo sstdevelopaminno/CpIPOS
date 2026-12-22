@@ -93,6 +93,9 @@ begin
   raise exception 'Active cashier takeover accepted';
  exception when others then if sqlerrm<>'POS118_DIRECT_CANCEL_SESSION_ACTIVE' then raise; end if; end;
  update pos_sessions set expires_at=statement_timestamp()-interval '1 minute' where id=original_session;
+ if not exists(select 1 from jsonb_array_elements(public.pos118_list_orphaned_unpaid_with_food_v1(s)) x
+  where x->>'order_id'=oid::text and (x->>'direct_food')::boolean)
+ then raise exception 'Direct orphan marker missing'; end if;
  -- Active print claim is not safely cancellable, even with verbal confirmation.
  update print_jobs set status='printing',claimed_by_agent_id=agent,claimed_at=now(),claim_expires_at=now()+interval '30 seconds',agent_attempt_id=attempt where id=jid;
  insert into print_job_attempts(tenant_id,branch_id,print_job_id,agent_id,agent_attempt_id,attempt_no,status)

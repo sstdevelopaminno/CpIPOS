@@ -6,7 +6,7 @@ import {loadPosRuntimeDevicePolicyForSession} from "@/lib/pos-device-status";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import {invalidatePosScopeRuntimeCaches} from "@/lib/pos-cache-invalidation";
 import {invalidatePosSalesListCacheForScope} from "@/lib/services/pos-sales-list-service";
-import {isPos118TakeawayTarget,pos118ExclusiveTakeawayCandidateEnabled,pos118RecoveryKey} from "@/lib/pos118/takeaway-cashier-server";
+import {isPos118TakeawayTarget,pos118ExclusiveTakeawayCandidateEnabled,pos118DirectFoodCandidateEnabled,pos118RecoveryKey} from "@/lib/pos118/takeaway-cashier-server";
 import {parseRecoveryCommand,parseRecoveryBills,parseRecoveryResult} from "@/lib/pos118/unpaid-recovery-contract";
 import {ok,fail} from "@/lib/http";
 
@@ -42,13 +42,17 @@ export async function POST(req:Request){
   try{request=parseRecoveryCommand(await body(req));}catch{return noStore(fail("pos118_recovery_invalid","ข้อมูลกู้คืนบิลไม่ถูกต้อง",422));}
   const db=getSupabaseServiceClient();
   if(request.action==="list"){
-   const result=await db.rpc("pos118_list_orphaned_unpaid_v1",{p_session:s.id});
+   const result=await db.rpc(pos118DirectFoodCandidateEnabled()?"pos118_list_orphaned_unpaid_with_food_v1":"pos118_list_orphaned_unpaid_v1",{p_session:s.id});
    if(result.error)return noStore(fail("pos118_recovery_lookup","ตรวจสอบบิลค้างไม่ได้",503));
    return noStore(ok(parseRecoveryBills(result.data)));
   }
   // Never log/echo/persist the manager PIN. The RPC verifies the same active
   // shift/device, original terminal session, amount, no payments, and audit.
-  const result=await db.rpc("pos118_recover_unpaid_void_v1",{p_session:s.id,p_order:request.order_id,
+  if(request.direct_food&&!pos118DirectFoodCandidateEnabled())return noStore(fail("pos118_recovery_unconfirmed","ปิดการกู้คืนรายการอาหารชั่วคราว ตรวจสอบบิลเดิม",409));
+  const result=request.direct_food?await db.rpc("pos118_cancel_direct_food_order_v1",{p_session:s.id,p_order:request.order_id,p_request:request.request_id,
+   p_expected_total_satang:request.expected_total_satang,p_reason:request.reason,p_no_funds_confirmed:request.no_cash_confirmed,
+   p_kitchen_stopped_confirmed:request.kitchen_stopped_confirmed,p_manager_pin:request.manager_pin}):
+   await db.rpc("pos118_recover_unpaid_void_v1",{p_session:s.id,p_order:request.order_id,
    p_request:request.request_id,p_expected_total_satang:request.expected_total_satang,p_reason:request.reason,
    p_no_cash_confirmed:request.no_cash_confirmed,p_manager_pin:request.manager_pin});
   if(result.error){

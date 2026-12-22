@@ -67,9 +67,9 @@ test("confirmed checkout survives reload with the exact immutable cash request",
  assert.throws(()=>parseRecovery({kind:"confirmed",request,receipt:{}}));
  const client=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
  assert.ok(client.includes('save({kind:"confirmed",request:pending.request})'));
- assert.ok(client.includes('onClick={()=>void execute({kind:"cash",request:recovery.request})}'));
+ assert.ok(client.includes('onClick={()=>void execute(recovery.kind==="confirmed"?{kind:"cash",request:recovery.request}:{kind:"transfer",request:recovery.request})}'));
  assert.ok(client.includes('ตรวจสอบใบเสร็จเดิม (ไม่รับเงินซ้ำ)'));
- assert.ok(client.includes('if(recovery?.kind!=="confirmed"||!receipt||busy'));
+ assert.ok(client.includes('if((recovery?.kind!=="confirmed"&&recovery?.kind!=="transfer_confirmed")||!receipt||busy'));
  const hydration=client.slice(client.indexOf("useEffect(()=>"),client.indexOf("function save("));
  assert.ok(!hydration.includes("execute("));
  assert.ok(!hydration.includes("fetch("));
@@ -88,5 +88,5 @@ test("unpaid replacement stores the original and does not reopen paid/replaced h
  assert.equal(ready.kind,"ready");assert.equal(ready.order_id,id(9));assert.deepEqual(parseRecovery(ready),ready);
  for(const status of ["completed","cancelled"])assert.equal(onCreated({...result,status,duplicate_request:true},request).kind,"check_history");
  const client=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
- for(const v of ["canRevise&&recovery.source","save(pending.original);loadEditCart(pending.request.lines)","staleIds.length>0","newReplacement(recovery,cart","!editing&&recovery?.kind"])assert.ok(client.includes(v),v);
+ for(const v of ["canRevise&&!directReady&&recovery.source","save(pending.original);loadEditCart(pending.request.lines)","staleIds.length>0","newReplacement(recovery,cart","!editing&&recovery?.kind"])assert.ok(client.includes(v),v);
 });

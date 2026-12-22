@@ -34,6 +34,10 @@ begin
   perform public.pos118_confirm_manual_transfer_v1(s,unconfirmed,req,26300,26300,'SYNREF001',true);
   raise exception 'Transfer before food confirmation accepted';
  exception when others then if sqlerrm<>'POS118_TRANSFER_FOOD_CONFIRMATION_REQUIRED' then raise; end if; end;
+ begin
+  perform public.pos118_direct_cash_pay_v1(s,unconfirmed,req,26300,26300);
+  raise exception 'Direct cash allowed unconfirmed order';
+ exception when others then if sqlerrm<>'POS118_DIRECT_FOOD_CONFIRMATION_REQUIRED' then raise; end if; end;
  perform public.pos118_unpaid_void_v1(s,unconfirmed);
  r:=public.pos118_create_direct_food_order_v1(s,gen_random_uuid(),'dine_in',tbl,mixed,0,26300);
  oid:=(r->>'order_id')::uuid; jid:=(r->>'print_job_id')::uuid;
