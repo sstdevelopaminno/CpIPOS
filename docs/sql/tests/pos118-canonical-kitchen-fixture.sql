@@ -183,7 +183,7 @@ begin
     end if;
   end loop;
 end;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION app.finalize_dine_in_kitchen_on_order_terminal()
  RETURNS trigger
@@ -232,7 +232,7 @@ begin
 
   return new;
 end;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION app.route_cancelled_order_to_kitchen()
  RETURNS trigger
@@ -254,7 +254,7 @@ begin
   end if;
   return new;
 end;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION app.apply_kitchen_cancel_delta()
  RETURNS trigger
@@ -312,7 +312,7 @@ begin
   new.updated_at := now();
   return new;
 end;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION app.rollup_kitchen_ticket_from_items()
  RETURNS trigger
@@ -364,7 +364,7 @@ begin
 
   return coalesce(new, old);
 end;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION app.assign_kitchen_ticket_queue_no()
  RETURNS trigger
@@ -409,7 +409,7 @@ begin
 
   return new;
 end;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION app.snapshot_kitchen_ticket_table_identity()
  RETURNS trigger
@@ -451,7 +451,7 @@ begin
   );
   return new;
 end;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION app.guard_terminal_dine_in_kitchen_ticket()
  RETURNS trigger
@@ -486,12 +486,12 @@ begin
 
   return new;
 end;
-$function$
+$function$;
 
-undefined;
-undefined;
-undefined;
-undefined;
-undefined;
+CREATE TRIGGER trg_kitchen_cancel_delta BEFORE INSERT ON public.kitchen_ticket_items FOR EACH ROW EXECUTE FUNCTION app.apply_kitchen_cancel_delta();
+CREATE TRIGGER trg_kitchen_item_rollup AFTER INSERT OR UPDATE OF status ON public.kitchen_ticket_items FOR EACH ROW EXECUTE FUNCTION app.rollup_kitchen_ticket_from_items();
+CREATE TRIGGER trg_kitchen_ticket_queue_no BEFORE INSERT ON public.kitchen_tickets FOR EACH ROW EXECUTE FUNCTION app.assign_kitchen_ticket_queue_no();
+CREATE TRIGGER trg_kitchen_ticket_table_snapshot BEFORE INSERT ON public.kitchen_tickets FOR EACH ROW EXECUTE FUNCTION app.snapshot_kitchen_ticket_table_identity();
+CREATE TRIGGER trg_kitchen_ticket_terminal_dine_in_guard BEFORE INSERT OR UPDATE OF status ON public.kitchen_tickets FOR EACH ROW EXECUTE FUNCTION app.guard_terminal_dine_in_kitchen_ticket();
 CREATE TRIGGER trg_order_cancel_kitchen_route AFTER UPDATE OF status ON public.orders FOR EACH ROW EXECUTE FUNCTION app.route_cancelled_order_to_kitchen();
 CREATE TRIGGER trg_orders_finalize_dine_in_kitchen AFTER UPDATE OF status ON public.orders FOR EACH ROW EXECUTE FUNCTION app.finalize_dine_in_kitchen_on_order_terminal();
