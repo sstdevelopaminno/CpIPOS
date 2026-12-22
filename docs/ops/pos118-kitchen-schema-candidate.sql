@@ -2,6 +2,54 @@
 -- First kitchen dispatch and full unpaid cancellation only. Existing ordinary
 -- routes remain unchanged. No physical printing or kitchen configuration.
 begin;
+-- Read-only available table selection, independently session/branch scoped.
+-- Never trust the snapshot as mutation authority; create_order rechecks locks.
+create function public.pos118_available_tables_v1(p_session uuid)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public,app as $fn$
+declare e record; n bigint; result jsonb;
+begin
+ if current_user<>'service_role' then raise exception 'POS118_TABLE_SCOPE_DENIED' using errcode='42501'; end if;
+ select * into e from app.pos118_order_session_scope_v1(p_session,false);
+ if not found then raise exception 'POS118_TABLE_SCOPE_DENIED' using errcode='42501'; end if;
+ select count(*),coalesce(jsonb_agg(jsonb_build_object('id',x.id,'code',x.table_code,'name',x.table_name)
+     order by x.table_code,x.id),'[]'::jsonb) into n,result
+ from (select t.id,t.table_code,t.table_name from public.dining_tables t
+   where t.tenant_id=e.tenant_id and t.branch_id=e.branch_id and t.is_active is true and t.status='available'
+    and not exists(select 1 from public.table_bill_sessions q where q.tenant_id=t.tenant_id and q.branch_id=t.branch_id
+      and q.table_id=t.id and q.status in ('open','ordering','pending_payment'))
+    and not exists(select 1 from public.table_qr_sessions q where q.tenant_id=t.tenant_id and q.branch_id=t.branch_id
+      and q.table_id=t.id and q.status='active')
+   order by t.table_code,t.id limit 101) x;
+ if n>100 then raise exception 'POS118_TABLE_CATALOG_LIMIT'; end if;
+ return result;
+end;
+$fn$;
+revoke all on function public.pos118_available_tables_v1(uuid) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_available_tables_v1(uuid) to service_role;
+
+-- Same-session manager cancellation, with immutable total and canonical
+-- session->table->order lock ordering. Replay is exactly the original void.
+create function public.pos118_cancel_unpaid_dine_in_v1(p_session uuid,p_order uuid,p_expected_total_satang bigint)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public,app set lock_timeout='5s' as $fn$
+declare e record; o record; v jsonb;
+begin
+ if current_user<>'service_role' or p_order is null or p_expected_total_satang is null or p_expected_total_satang<=0
+ then raise exception 'POS118_VOID_SCOPE_DENIED' using errcode='42501'; end if;
+ select * into e from app.pos118_lock_order_scope_v1(p_session,true);
+ if not found then raise exception 'POS118_VOID_SCOPE_DENIED' using errcode='42501'; end if;
+ perform app.pos118_prelock_table_v1(p_order,e.shift_id,p_session);
+ select x.* into o from public.orders x where x.id=p_order and x.tenant_id=e.tenant_id and x.branch_id=e.branch_id
+   and x.device_code='POS-118' and x.shift_id=e.shift_id and x.pos_session_id=p_session and x.order_type='dine_in'
+   and x.metadata ? 'pos118_order_v1' and x.metadata ? 'pos118_table_session_v1' for update;
+ if not found then raise exception 'POS118_VOID_SCOPE_DENIED' using errcode='42501'; end if;
+ if o.grand_total*100 is distinct from p_expected_total_satang::numeric then raise exception 'POS118_VOID_CONFLICT'; end if;
+ v:=public.pos118_unpaid_void_v1(p_session,o.id);
+ return v||jsonb_build_object('status','cancelled','total_satang',p_expected_total_satang);
+end;
+$fn$;
+revoke all on function public.pos118_cancel_unpaid_dine_in_v1(uuid,uuid,bigint) from public,anon,authenticated,service_role;
+grant execute on function public.pos118_cancel_unpaid_dine_in_v1(uuid,uuid,bigint) to service_role;
+
 create table app.pos118_kitchen_event_permits_v1(
  tx_id bigint not null,order_id uuid not null,event_type text not null check(event_type in ('new','cancel')),
  primary key(tx_id,order_id,event_type));

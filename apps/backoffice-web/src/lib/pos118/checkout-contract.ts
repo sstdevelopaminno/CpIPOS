@@ -17,9 +17,12 @@ function int(value:unknown,min=0,max=MAX):number {
   return value;
 }
 export type OrderLine={product_id:string;price_kind:"regular"|"special";quantity:number;policy_revision:number;selection:{choices:Pick[];expected_unit_satang:number}};
-export type CreateRequest={action:"create";request_id:string;order_type:"takeaway";lines:OrderLine[];discount_satang:number;expected_total_satang:number};
+type CreateTerms={action:"create";request_id:string;lines:OrderLine[];discount_satang:number;expected_total_satang:number};
+export type TakeawayCreateRequest=CreateTerms&{order_type:"takeaway"};
+export type DineInCreateRequest=CreateTerms&{order_type:"dine_in";table_id:string};
+export type CreateRequest=TakeawayCreateRequest|DineInCreateRequest;
 export type CashRequest={action:"cash";request_id:string;order_id:string;paid_satang:number;cash_received_satang:number};
-export type ReplaceRequest=Omit<CreateRequest,"action">&{action:"replace";order_id:string};
+export type ReplaceRequest=Omit<TakeawayCreateRequest,"action">&{action:"replace";order_id:string};
 export type VoidRequest={action:"void";order_id:string;expected_total_satang:number};
 export type CheckoutRequest=CreateRequest|CashRequest|ReplaceRequest|VoidRequest;
 export function parseCheckoutRequest(value:unknown):CheckoutRequest {
@@ -36,12 +39,13 @@ export function parseCheckoutRequest(value:unknown):CheckoutRequest {
   if(x.action==="replace"){
     exact(x,["action","order_id","request_id","order_type","lines","discount_satang","expected_total_satang"]);
     const parsed=parseCheckoutRequest({action:"create",request_id:x.request_id,order_type:x.order_type,lines:x.lines,discount_satang:x.discount_satang,expected_total_satang:x.expected_total_satang});
-    if(parsed.action!=="create")throw Error("invalid_replace");
+    if(parsed.action!=="create"||parsed.order_type!=="takeaway")throw Error("invalid_replace");
     return {...parsed,action:"replace",order_id:id(x.order_id)};
   }
-  exact(x,["action","request_id","order_type","lines","discount_satang","expected_total_satang"]);
-  // Table session, kitchen delta, tax and other tender paths are not released here.
-  if(x.action!=="create" || x.order_type!=="takeaway" || !Array.isArray(x.lines) || x.lines.length<1 || x.lines.length>100) throw new Error("invalid_order");
+  // Dine-in requires the explicit table identity; takeaway must NOT carry it.
+  // Scope, table availability and kitchen routing are independently verified in SQL.
+  exact(x,["action","request_id","order_type","lines","discount_satang","expected_total_satang",...(x.order_type==="dine_in"?["table_id"]:[])]);
+  if(x.action!=="create" || (x.order_type!=="takeaway"&&x.order_type!=="dine_in") || !Array.isArray(x.lines) || x.lines.length<1 || x.lines.length>100) throw new Error("invalid_order");
   const lines:OrderLine[]=x.lines.map(raw=>{
     const l=row(raw),s=row(l.selection);
     exact(l,["product_id","price_kind","quantity","policy_revision","selection"]);exact(s,["choices","expected_unit_satang"]);
@@ -59,7 +63,8 @@ export function parseCheckoutRequest(value:unknown):CheckoutRequest {
   const subtotal=lines.reduce((sum,l)=>int(sum+int(l.quantity*l.selection.expected_unit_satang)),0);
   const discount=int(x.discount_satang,0,subtotal), total=int(x.expected_total_satang,1);
   if(subtotal-discount!==total) throw new Error("stale_total");
-  return {action:"create",request_id:id(x.request_id),order_type:"takeaway",lines,discount_satang:discount,expected_total_satang:total};
+  const terms={action:"create" as const,request_id:id(x.request_id),lines,discount_satang:discount,expected_total_satang:total};
+  return x.order_type==="dine_in"?{...terms,order_type:"dine_in",table_id:id(x.table_id)}:{...terms,order_type:"takeaway"};
 }
 export function parseVoided(value:unknown,request:VoidRequest){
  const x=row(value);
@@ -75,11 +80,11 @@ export function parseCreated(value:unknown,request:CreateRequest|ReplaceRequest)
   if(request.action==="replace"&&(id(x.original_order_id)!==request.order_id||id(x.order_id)===request.order_id))throw Error("replacement_mismatch");
   return {order_id:id(x.order_id),total_satang:request.expected_total_satang,status:String(x.status),duplicate_request:x.duplicate_request};
 }
-export function parsePaid(value:unknown,request:CashRequest) {
+export function parsePaid(value:unknown,request:CashRequest,expectedOrderType:"takeaway"|"dine_in"="takeaway") {
   const x=row(value),r=row(x.receipt);
   if(x.status!=="completed" || typeof x.duplicate_request!=="boolean" || id(x.order_id)!==request.order_id ||
      int(x.total_satang,1)!==request.paid_satang || int(x.paid_satang,1)!==request.paid_satang ||
-     id(r.order_id)!==request.order_id || r.order_type!=="takeaway" || r.method!=="cash" || typeof r.order_no!=="string" || !r.order_no ||
+     id(r.order_id)!==request.order_id || r.order_type!==expectedOrderType || r.method!=="cash" || typeof r.order_no!=="string" || !r.order_no ||
      typeof r.paid_at_iso!=="string" || !Number.isFinite(Date.parse(r.paid_at_iso)) ||
      int(r.total_satang,1)!==request.paid_satang || int(r.paid_satang,1)!==request.paid_satang ||
      int(r.tax_satang)!==0 || int(r.cash_received_satang)!==request.cash_received_satang ||
@@ -99,7 +104,7 @@ export function parsePaid(value:unknown,request:CashRequest) {
   if(items.reduce((a,l)=>int(a+l.total_satang),0)!==subtotal || subtotal-discount!==request.paid_satang) throw new Error("receipt_total_mismatch");
   return {
     duplicate_request:x.duplicate_request,
-    order:{id:request.order_id,order_no:r.order_no,paid_at_iso:r.paid_at_iso,total_amount:request.paid_satang/100,discount_amount:discount/100,cash_received:request.cash_received_satang/100,change_amount:(request.cash_received_satang-request.paid_satang)/100},
+    order:{id:request.order_id,order_type:expectedOrderType,order_no:r.order_no,paid_at_iso:r.paid_at_iso,total_amount:request.paid_satang/100,discount_amount:discount/100,cash_received:request.cash_received_satang/100,change_amount:(request.cash_received_satang-request.paid_satang)/100},
     items:items.map(({product_name,quantity,unit_price,line_total,note})=>({product_name,quantity,unit_price,line_total,note}))
   };
 }
@@ -112,8 +117,8 @@ export type Ready={kind:"ready";order_id:string;total_satang:number;source?:Crea
 export type Pending={kind:"create";request:CreateRequest}|{kind:"cash";request:CashRequest}|{kind:"replace";request:ReplaceRequest;original:Ready}|{kind:"void";request:VoidRequest};
 export type Recovery=Ready|Pending|{kind:"confirmed";request:CashRequest}|{kind:"voided";request:VoidRequest}|{kind:"check_history";order_id:string};
 
-export function quoteLine(p:Product,q:Quote,local_id:string):CartLine{
- if(q.product_id!==p.id||q.order_type!=="takeaway"||!q.policy_revision)throw Error("quote_context");
+export function quoteLine(p:Product,q:Quote,local_id:string,expectedOrderType:"takeaway"|"dine_in"="takeaway"):CartLine{
+ if(q.product_id!==p.id||q.order_type!==expectedOrderType||!q.policy_revision)throw Error("quote_context");
  return {local_id,name:p.name,choice_labels:q.choices.map(c=>c.name+" × "+c.quantity),
    line:{product_id:p.id,price_kind:q.price_kind,quantity:q.quantity,policy_revision:q.policy_revision,
     selection:{choices:q.choices.map(c=>({ingredient_id:c.ingredient_id,quantity:c.quantity})),expected_unit_satang:q.unit_satang}}};
@@ -122,9 +127,9 @@ export function fixedLine(p:Product,kind:"regular"|"special",quantity:number,loc
  const price=kind==="regular"?p.regular_satang:p.special_satang;if(price===null)throw Error("missing_price");
  return {local_id,name:p.name,choice_labels:[],line:{product_id:p.id,price_kind:kind,quantity,policy_revision:0,selection:{choices:[],expected_unit_satang:int(price)}}};
 }
-export function newCreate(lines:CartLine[],request_id:string):CreateRequest{
+export function newCreate(lines:CartLine[],request_id:string,tableId?:string):CreateRequest{
  const subtotal=lines.reduce((a,l)=>int(a+int(l.line.quantity*l.line.selection.expected_unit_satang)),0);
- const request=parseCheckoutRequest({action:"create",request_id,order_type:"takeaway",lines:lines.map(l=>l.line),discount_satang:0,expected_total_satang:subtotal});
+ const request=parseCheckoutRequest({action:"create",request_id,order_type:tableId?"dine_in":"takeaway",...(tableId?{table_id:tableId}:{}),lines:lines.map(l=>l.line),discount_satang:0,expected_total_satang:subtotal});
  if(request.action!=="create")throw Error("invalid_create");return request;
 }
 export function newCash(order:Ready,received:number,request_id:string):CashRequest{
@@ -132,6 +137,7 @@ export function newCash(order:Ready,received:number,request_id:string):CashReque
  if(request.action!=="cash")throw Error("invalid_cash");return request;
 }
 export function newReplacement(order:Ready,lines:CartLine[],request_id:string):ReplaceRequest{
+ if(order.source?.order_type==="dine_in")throw Error("dine_in_revision_not_released");
  const request=parseCheckoutRequest({...newCreate(lines,request_id),action:"replace",order_id:order.order_id});
  if(request.action!=="replace")throw Error("invalid_replacement");return request;
 }
@@ -220,6 +226,20 @@ export function parseTakeawayProducts(value:unknown):Product[]{
  if(new Set(products.map(p=>p.id)).size!==products.length)throw Error("duplicate_product");
  return products;
 }
+export type AvailableTable={id:string;label:string};
+export function parseAvailableTables(value:unknown):AvailableTable[]{
+ if(!Array.isArray(value)||value.length>100)throw Error("invalid_table_catalog");
+ const tables=value.map(raw=>{
+  const x=row(raw);exact(x,["id","code","name"]);
+  const label=(v:unknown)=>{if(v===null)return "";if(typeof v!=="string"||v.length>250)throw Error("invalid_table_label");return v.trim();};
+  const code=label(x.code),name=label(x.name);
+  if(!code&&!name)throw Error("invalid_table_label");
+  return {id:id(x.id),label:code&&name&&code!==name?code+" · "+name:code||name};
+ });
+ if(new Set(tables.map(t=>t.id)).size!==tables.length)throw Error("duplicate_table");
+ return tables;
+}
+
 /** Manager-only full cash refund transport, never store raw PIN in recovery. */
 export type RefundTerms={order_id:string;request_id:string;refund_satang:number;return_stock:boolean;reason:string};
 export type RefundRequest={action:"quote";order_no:string}|{action:"summary"}|

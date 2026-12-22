@@ -699,3 +699,26 @@ zero new staff sessions/orders/print jobs since #814 READY).
   kitchen config in the scoped branch. Need safe exact job creation and
   reprint boundary, table/delta UI, bank-transfer decision, concurrency,
   full schema and physical Android/Core/CUSTOM UAT before activation.
+
+### Increment 31 — first-table cashier candidate (not released)
+- Increment 30 PostgreSQL 17 rehearsal passed at 4ee4b039 (workflow
+  50956504022, job 157308403672), including canonical kitchen snapshots,
+  original-zone cancellation, retry fencing and readiness settlement.
+- Adds scoped available-table catalog and same-session manager full unpaid
+  cancellation with original total and canonical table lock ordering.
+- Candidate cashier defaults to takeaway. First dine-in requires an explicit
+  available table, authenticates the immutable server order type for tender
+  and receipt, and calls the atomic kitchen creation wrapper. No new table
+  rows or live kitchen configuration. Changes of order type require fresh
+  line quotes. No edits of kitchen-backed dine-in orders yet.
+- Existing flags plus POS118_DINE_IN_CANDIDATE_ENABLED and
+  POS118_KITCHEN_ORDER_ENABLED must be true; do not set either in production.
+  Keep an unknown tender request immutable, including on kitchen-not-ready.
+- New tests cover strict table/catalog transport, scoped catalog exclusion,
+  wrong-total void rejection, canceled table reopening and receipt type.
+- Operations verification: 18 active available tables at time of read-only
+  inspection; zero kitchen zones/routing rules. Do not infer destinations,
+  printer IPs, bank settlement policy, or approval for early collection.
+  No physical kitchen print, same-table additional rounds, kitchen delta
+  edits, transfer payment, Core/CUSTOM/Android end-to-end or deployment
+  acceptance claimed. All are release gates; no production writes.

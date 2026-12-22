@@ -13,7 +13,7 @@ import {invalidatePosSalesListCacheForScope} from "@/lib/services/pos-sales-list
 import {POS118_INGREDIENT_PRICE_SCOPE as target} from "@/lib/pos118/ingredient-price-scope";
 import {parseCheckoutRequest,parseCreated,parsePaid,parseVoided} from "@/lib/pos118/checkout-contract";
 import {ok,fail} from "@/lib/http";
-import {pos118RecoveryKey} from "@/lib/pos118/takeaway-cashier-server";
+import {pos118DineInCandidateEnabled,pos118RecoveryKey} from "@/lib/pos118/takeaway-cashier-server";
 
 function enabled() {
   // Deliberately dormant: not an authorization to install SQL or activate.
@@ -69,23 +69,30 @@ export async function POST(req:Request) {
     if(auth.tenantId!==s.tenant_id||auth.branchId!==s.branch_id||auth.userId!==s.user_id)
       return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
     const db=getSupabaseServiceClient();
+    let orderType:"takeaway"|"dine_in"="takeaway";
+    if(request.action==="create"&&request.order_type==="dine_in"&&!pos118DineInCandidateEnabled())
+      return privateResponse(fail("pos118_dine_in_disabled","ยังไม่เปิดโหมดทานที่ร้าน",403));
     if(request.action!=="create") {
-      // Candidate API exposes takeaway only. The immutable order scope is also
-      // rechecked inside the SQL payment RPC before any mutation.
+      // Existing orders are authorized by exact session and immutable SQL marker,
+      // not by the client-supplied type. Recover existing dine-in even if new
+      // dine-in creation has been disabled to prevent stranded orders.
       const order=await db.from("orders").select("id,order_type,metadata").eq("id",request.order_id)
         .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("pos_session_id",s.id).eq("device_code",target.device_code).maybeSingle();
       if(order.error)return privateResponse(fail("pos118_checkout_unconfirmed","ตรวจสอบบิลไม่ได้",503));
-      if(!order.data||order.data.order_type!=="takeaway"||!order.data.metadata||!Object.hasOwn(order.data.metadata,"pos118_order_v1"))
+      if(!order.data||(order.data.order_type!=="takeaway"&&order.data.order_type!=="dine_in")||!order.data.metadata||!Object.hasOwn(order.data.metadata,"pos118_order_v1"))
         return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
+      orderType=order.data.order_type;
+      if(orderType==="dine_in"&&(!Object.hasOwn(order.data.metadata,"pos118_table_session_v1")||request.action==="replace"))
+        return privateResponse(fail("pos118_dine_in_revision_required","ยังไม่รองรับแก้ไขบิลที่ส่งครัว",409));
     }
     const language=await getCurrentLanguage().catch(()=>"th" as const);
-    const result=request.action==="create"?await db.rpc("pos118_create_order_v1",{
-      p_session:s.id,p_request:request.request_id,p_type:request.order_type,p_table:null,p_lines:request.lines,
+    const result=request.action==="create"?await db.rpc(request.order_type==="dine_in"?"pos118_create_kitchen_order_v1":"pos118_create_order_v1",{
+      p_session:s.id,p_request:request.request_id,p_type:request.order_type,p_table:request.order_type==="dine_in"?request.table_id:null,p_lines:request.lines,
       p_discount_satang:request.discount_satang,p_expected_total_satang:request.expected_total_satang
     }):request.action==="replace"?await db.rpc("pos118_replace_unpaid_takeaway_v1",{
       p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_lines:request.lines,
       p_discount_satang:request.discount_satang,p_expected_total_satang:request.expected_total_satang
-    }):request.action==="void"?await db.rpc("pos118_cancel_unpaid_takeaway_v1",{
+    }):request.action==="void"?await db.rpc(orderType==="dine_in"?"pos118_cancel_unpaid_dine_in_v1":"pos118_cancel_unpaid_takeaway_v1",{
       p_session:s.id,p_order:request.order_id,p_expected_total_satang:request.expected_total_satang
     }):await db.rpc("pos118_cash_pay_v1",{
       p_session:s.id,p_order:request.order_id,p_request:request.request_id,p_paid_satang:request.paid_satang,
@@ -97,10 +104,14 @@ export async function POST(req:Request) {
       // Only SQL errors after the immutable existing-request lookup prove
       // this create did not commit. Retry conflicts/unknown errors do not.
       const requote=["POS118_ORDER_TOTAL_CHANGED","POS118_PRICE_CHANGED","POS118_MENU_POLICY_STALE","POS118_INSUFFICIENT_STOCK","POS118_MENU_POLICY_NOT_CONFIGURED","POS118_ZERO_TOTAL_UNSUPPORTED"];
+      if(request.action==="create"&&request.order_type==="dine_in"&&["POS118_TABLE_UNAVAILABLE","POS118_KITCHEN_ROUTE_REQUIRED"].includes(result.error.message))
+        return privateResponse(fail("pos118_create_table_unavailable","โต๊ะไม่ว่างหรือยังไม่ได้ตั้งทางส่งครัว กรุณาตรวจสอบใหม่",409));
       if(request.action==="create"&&requote.includes(result.error.message))
         return privateResponse(fail("pos118_create_requote","ราคา สูตร หรือสต๊อกเปลี่ยน กรุณาเลือกใหม่",409));
       if(request.action==="replace"&&requote.includes(result.error.message))
         return privateResponse(fail("pos118_replace_requote","บิลเดิมยังไม่เปลี่ยน กรุณาตรวจราคาและวัตถุดิบใหม่",409));
+      if(request.action==="cash"&&orderType==="dine_in"&&result.error.message==="POS118_KITCHEN_NOT_READY")
+        return privateResponse(fail("pos118_kitchen_not_ready","ครัวยังไม่พร้อมชำระ บิลยังไม่ตัดเงิน",409));
       const known=["POS118_ORDER_TOTAL_CHANGED","POS118_PRICE_CHANGED","POS118_MENU_POLICY_STALE","POS118_INSUFFICIENT_STOCK","POS118_PAYMENT_TOTAL_MISMATCH","POS118_PAYMENT_RETRY_CONFLICT","POS118_ORDER_RETRY_CONFLICT","POS118_ZERO_TOTAL_UNSUPPORTED"];
       if(known.includes(result.error.message))return privateResponse(fail("pos118_checkout_conflict","ยอด ราคา หรือสต๊อกเปลี่ยน กรุณาตรวจสอบบิล",409));
       if(result.error.code==="42501")return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
@@ -113,7 +124,7 @@ export async function POST(req:Request) {
       const parsed=parseCreated(result.data,request);
       return privateResponse(ok(request.action==="replace"?{...parsed,original_order_id:request.order_id}:parsed));
     }
-    const paid=parsePaid(result.data,request);
+    const paid=orderType==="dine_in"?parsePaid(result.data,request,"dine_in"):parsePaid(result.data,request);
     // Existing canonical routed receipt renderer/queue. It deduplicates by
     // sales-receipt:<order ID> per route/copy; never resend unknown physical jobs.
     // New payments only. Duplicate payment replies do not enqueue automatically.

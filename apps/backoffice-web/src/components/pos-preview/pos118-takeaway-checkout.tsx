@@ -4,17 +4,18 @@ import {useEffect,useRef,useState} from "react";
 import {useRouter} from "next/navigation";
 import {Pos118ManagerRefund} from "./pos118-manager-refund";
 import {Pos118CashierMenuPicker} from "./pos118-cashier-menu-picker";
-import {cashConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,parseRecovery,parseVoided,quoteLine,readCashInput,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
+import {cashConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,parseRecovery,parseVoided,quoteLine,readCashInput,type AvailableTable,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
 
 const fmt=(satang:number)=>(satang/100).toFixed(2);
 type Picker={product:Product;kind:"regular"|"special";quantity:number;replaceId?:string};
 type Receipt=ReturnType<typeof cashConfirmation>;
 /** Dedicated candidate cashier. No other POS controllers are mounted alongside it.
  * Only an explicitly enabled, server-authorized POS118 page may mount this component.
- * It is takeaway cash only; table, kitchen, transfer and complete shift report are
- * intentionally not released here. */
-export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund}:{products:Product[];recoveryKey:string;canRevise:boolean;canRefund:boolean}){
+ * The first-table candidate remains separately gated; transfer, kitchen edits
+ * and physical printer acceptance are not released here. */
+export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund,dineInCandidate,tables}:{products:Product[];recoveryKey:string;canRevise:boolean;canRefund:boolean;dineInCandidate:boolean;tables:AvailableTable[]}){
  const router=useRouter();
+ const [tableId,setTableId]=useState("");
  const [editing,setEditing]=useState(false);
  const [cancelPrompt,setCancelPrompt]=useState(false);
  const [voidConfirmed,setVoidConfirmed]=useState(false);
@@ -54,17 +55,23 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
    const r=await fetch("/api/pos/pos118-checkout",{method:"POST",credentials:"same-origin",cache:"no-store",
     headers:{"Content-Type":"application/json","X-POS118-Recovery-Key":recoveryKey},body:JSON.stringify(pending.request),signal:controller.signal});
    const body=await r.json();
-   if(pending.kind==="create"&&r.status===409&&body?.error?.code==="pos118_create_requote"){
+   if(pending.kind==="create"&&((r.status===409&&body?.error?.code==="pos118_create_requote")||(r.status===409&&body?.error?.code==="pos118_create_table_unavailable"))){
     // Explicit SQL rollback evidence, not a network failure. Rebuild the cart
     // even after a reload, force a fresh quote of each line before new UUID.
     const stale=pending.request.lines.map(l=>({local_id:crypto.randomUUID(),
      name:products.find(p=>p.id===l.product_id)?.name??"เมนูเดิมที่ไม่พบ",choice_labels:[],line:l}));
+    setTableId(pending.request.order_type==="dine_in"?pending.request.table_id:"");
     sessionStorage.removeItem(storageKey);setRecovery(null);setCart(stale);setStaleIds(stale.map(l=>l.local_id));
-    setError("ราคา สูตร หรือสต๊อกเปลี่ยน กรุณาตรวจสอบและเลือกแต่ละรายการใหม่");router.refresh();return;
+    setError(body.error.code==="pos118_create_table_unavailable"?"โต๊ะไม่ว่างหรือยังไม่ได้ตั้งทางส่งครัว กรุณาตรวจสอบโต๊ะและเลือกแต่ละรายการใหม่":"ราคา สูตร หรือสต๊อกเปลี่ยน กรุณาตรวจสอบและเลือกแต่ละรายการใหม่");router.refresh();return;
    }
    if(pending.kind==="replace"&&r.status===409&&body?.error?.code==="pos118_replace_requote"){
     save(pending.original);loadEditCart(pending.request.lines);setEditing(true);
     setError("การแก้บิลไม่สำเร็จ บิลเดิมยังอยู่ กรุณาตรวจแต่ละรายการใหม่");router.refresh();return;
+   }
+   if(pending.kind==="cash"&&r.status===409&&body?.error?.code==="pos118_kitchen_not_ready"){
+    // Keep the same immutable tender, including the actual cash received.
+    // Never solicit a second cash payment; retry only after kitchen is ready.
+    setError("ครัวยังไม่พร้อม บิลเดิมยังไม่บันทึกชำระ ห้ามรับเงินซ้ำ ตรวจเงินที่รับจริงแล้วตรวจสอบคำขอเดิมเมื่อครัวพร้อม");return;
    }
    if(!r.ok||body?.error!==null)throw Error("unconfirmed");
    if(pending.kind==="create"||pending.kind==="replace"){
@@ -84,12 +91,12 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
  }
  function startNew(){
   if(recovery?.kind!=="confirmed"||!receipt||busy||inFlight.current||blocked)return;
-  try{sessionStorage.removeItem(storageKey);setRecovery(null);setReceipt(null);setError("");}
+  try{sessionStorage.removeItem(storageKey);setRecovery(null);setTableId("");setReceipt(null);setError("");}
   catch{setBlocked(true);setError("ล้างสถานะไม่ได้ กรุณาตรวจสอบประวัติก่อน");}
  }
  function startAfterVoid(){
   if(recovery?.kind!=="voided"||!voidConfirmed||busy||inFlight.current||blocked)return;
-  try{sessionStorage.removeItem(storageKey);setRecovery(null);setVoidConfirmed(false);setError("");}
+  try{sessionStorage.removeItem(storageKey);setRecovery(null);setTableId("");setVoidConfirmed(false);setError("");}
   catch{setBlocked(true);setError("ล้างสถานะไม่ได้ กรุณาตรวจสอบประวัติก่อน");}
  }
  function add(line:CartLine){
@@ -101,11 +108,13 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
   }else setCart(current=>current.length<100?[...current,line]:current);
   setPicker(null);
  }
+ const orderType=tableId?"dine_in":"takeaway";
+ const tableValid=!tableId||(dineInCandidate&&tables.some(t=>t.id===tableId));
  const total=cart.reduce((a,l)=>a+l.line.quantity*l.line.selection.expected_unit_satang,0);
  let cash:number|null=null;
  try{cash=readCashInput(received);}catch{/* invalid until explicit tender */}
  return <section className="mx-auto max-w-5xl space-y-4 p-4" aria-label="แคชเชียร์ POS-118">
-  <h1 className="text-xl font-semibold">ฮั้ว สาขา 002 · ขายกลับบ้าน</h1>
+  <h1 className="text-xl font-semibold">ฮั้ว สาขา 002 · {dineInCandidate?"แคชเชียร์":"ขายกลับบ้าน"}</h1>
   {error&&<p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
   {!hydrated&&<p role="status">กำลังตรวจสอบบิลค้าง...</p>}
   {!blocked&&hydrated&&(!recovery||(editing&&canRevise&&recovery.kind==="ready"))&&<>
@@ -113,8 +122,15 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
     <p>แก้ไขบิลที่ยังไม่ชำระ · ยอดเดิม {fmt(recovery.total_satang)} บาท</p>
     <button type="button" disabled={busy} onClick={()=>{setEditing(false);setCart([]);setStaleIds([]);setPicker(null);}}>กลับไปชำระบิลเดิม</button>
    </div>}
+   {!editing&&(dineInCandidate||tableId)&&<label className="block rounded border p-3">ประเภทออเดอร์ / โต๊ะ
+    <select aria-label="ประเภทออเดอร์ / โต๊ะ" value={tableId} disabled={busy||!!picker||(cart.length>0&&staleIds.length!==cart.length)} onChange={e=>{setTableId(e.target.value);setStaleIds(cart.map(l=>l.local_id));}}>
+     <option value="">กลับบ้าน</option>
+     {dineInCandidate&&tables.map(t=><option key={t.id} value={t.id}>ทานที่ร้าน · {t.label}</option>)}
+     {tableId&&!tableValid&&<option value={tableId} disabled>โต๊ะเดิมไม่พร้อมใช้งาน</option>}
+    </select>
+   </label>}
    <div className="grid grid-cols-2 gap-2 md:grid-cols-3" aria-label="เมนูอาหาร">
-    {products.map(p=><button type="button" key={p.id} disabled={busy||cart.length>=100} className="rounded border p-3 text-left" onClick={()=>setPicker({product:p,kind:"regular",quantity:1})}>
+    {products.map(p=><button type="button" key={p.id} disabled={busy||!tableValid||cart.length>=100} className="rounded border p-3 text-left" onClick={()=>setPicker({product:p,kind:"regular",quantity:1})}>
      <strong>{p.name}</strong><span className="block">{fmt(p.regular_satang)} บาท</span>
     </button>)}
    </div>
@@ -122,23 +138,24 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
     <h2 className="font-semibold">{picker.product.name}</h2>
     <label>จำนวน <input type="number" min={1} max={999} value={picker.quantity} onChange={e=>{const n=Number(e.target.value);if(Number.isSafeInteger(n)&&n>=1&&n<=999)setPicker({...picker,quantity:n});}}/></label>
     {picker.product.special_satang!==null&&<label>ราคา <select value={picker.kind} onChange={e=>setPicker({...picker,kind:e.target.value==="special"?"special":"regular"})}><option value="regular">ธรรมดา</option><option value="special">พิเศษ</option></select></label>}
-    <Pos118CashierMenuPicker product_id={picker.product.id} order_type="takeaway" price_kind={picker.kind} quantity={picker.quantity}
-      onCancel={()=>setPicker(null)} onQuote={q=>{try{add(quoteLine(picker.product,q,crypto.randomUUID()));}catch{setError("ตรวจสอบรายการไม่ได้");}}}
+    <Pos118CashierMenuPicker product_id={picker.product.id} order_type={orderType} price_kind={picker.kind} quantity={picker.quantity}
+      onCancel={()=>setPicker(null)} onQuote={q=>{try{add(quoteLine(picker.product,q,crypto.randomUUID(),orderType));}catch{setError("ตรวจสอบรายการไม่ได้");}}}
       onUnconfigured={()=>{try{add(fixedLine(picker.product,picker.kind,picker.quantity,crypto.randomUUID()));}catch{setError("ตรวจสอบราคาไม่ได้");}}}/>
    </div>}
    <div className="rounded border p-3">
     <h2 className="font-semibold">ตะกร้า</h2>
     {cart.map(l=><div className="flex items-center justify-between border-b py-2" key={l.local_id}><div>{l.name} × {l.line.quantity}<p>{l.choice_labels.join(" / ")}</p>{staleIds.includes(l.local_id)&&<p role="status">ต้องตรวจสอบราคาใหม่</p>}</div><div>{fmt(l.line.quantity*l.line.selection.expected_unit_satang)} บาท {staleIds.includes(l.local_id)&&<button type="button" onClick={()=>{const p=products.find(p=>p.id===l.line.product_id);if(p)setPicker({product:p,kind:l.line.price_kind==="special"&&p.special_satang!==null?"special":"regular",quantity:l.line.quantity,replaceId:l.local_id});else setError("ไม่พบเมนูเดิม กรุณานำออก");}}>เลือกใหม่</button>} <button type="button" onClick={()=>{setCart(c=>c.filter(x=>x.local_id!==l.local_id));setStaleIds(ids=>ids.filter(id=>id!==l.local_id));}}>นำออก</button></div></div>)}
     <p className="text-lg font-semibold">รวม {fmt(total)} บาท</p>
-    <button type="button" disabled={!cart.length||!!picker||total<=0||busy||staleIds.length>0} className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" onClick={()=>{try{
+    <button type="button" disabled={!cart.length||!!picker||total<=0||busy||!tableValid||staleIds.length>0} className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" onClick={()=>{try{
       if(editing&&canRevise&&recovery?.kind==="ready")void execute({kind:"replace",request:newReplacement(recovery,cart,crypto.randomUUID()),original:recovery});
-      else if(!recovery)void execute({kind:"create",request:newCreate(cart,crypto.randomUUID())});
+      else if(!recovery)void execute({kind:"create",request:newCreate(cart,crypto.randomUUID(),tableId||undefined)});
     }catch{setError("ยอดหรือจำนวนรายการไม่ถูกต้อง");}}}>{editing?"ยืนยันแก้ไขบิล":"ตรวจสอบและสร้างบิล"}</button>
    </div>
   </>}
   {!blocked&&!editing&&recovery?.kind==="ready"&&<div role="dialog" aria-label="ชำระเงินสด" className="space-y-3 rounded border p-4">
+   {recovery.source?.order_type==="dine_in"&&<p>ทานที่ร้าน · ตรวจสอบว่าครัวพร้อมก่อนรับเงิน</p>}
    <p className="text-xl font-semibold">ยอดที่ต้องชำระ {fmt(recovery.total_satang)} บาท</p>
-   {canRevise&&recovery.source&&<button type="button" disabled={busy||cancelPrompt} onClick={()=>{if(recovery.source){loadEditCart(recovery.source.lines);setEditing(true);}}}>แก้ไขบิลก่อนรับเงิน</button>}
+   {canRevise&&recovery.source&&recovery.source.order_type==="takeaway"&&<button type="button" disabled={busy||cancelPrompt} onClick={()=>{if(recovery.source){setTableId("");loadEditCart(recovery.source.lines);setEditing(true);}}}>แก้ไขบิลก่อนรับเงิน</button>}
    {canRevise&&!cancelPrompt&&<button type="button" disabled={busy} onClick={()=>setCancelPrompt(true)}>ยกเลิกบิลก่อนรับเงิน</button>}
    {canRevise&&cancelPrompt&&<div role="alert" className="rounded border p-2">
     <p>ยืนยันยกเลิกบิลที่ยังไม่ชำระและคืนสต๊อกตามบิลเดิมหรือไม่</p>

@@ -6,7 +6,7 @@ import {requireTenantFeature} from "@/lib/feature-gate";
 import {loadPosRuntimeDevicePolicyForSession} from "@/lib/pos-device-status";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import {POS118_INGREDIENT_PRICE_SCOPE as target} from "./ingredient-price-scope";
-import {parseTakeawayProducts} from "./checkout-contract";
+import {parseAvailableTables,parseTakeawayProducts} from "./checkout-contract";
 
 export function isPos118TakeawayTarget(scope:PosSessionScope):boolean{
  const s=scope.session;
@@ -18,6 +18,11 @@ export function pos118ExclusiveTakeawayCandidateEnabled():boolean{
  return process.env.POS118_EXCLUSIVE_TAKEAWAY_ENABLED==="true"&&
   process.env.POS118_ORDER_TX_ENABLED==="true"&&process.env.POS118_CASHIER_QUOTE_ENABLED==="true"&&
   process.env.POS118_INGREDIENT_CHOICES_ENABLED==="true";
+}
+/** Dormant first-table path; not a release approval. */
+export function pos118DineInCandidateEnabled():boolean{
+ return pos118ExclusiveTakeawayCandidateEnabled()&&process.env.POS118_DINE_IN_CANDIDATE_ENABLED==="true"&&
+   process.env.POS118_KITCHEN_ORDER_ENABLED==="true";
 }
 export function pos118RecoveryKey(scope:PosSessionScope):string{
  const s=scope.session;
@@ -33,9 +38,14 @@ export async function loadPos118TakeawayCashier(scope:PosSessionScope){
  if((await loadPosRuntimeDevicePolicyForSession(s)).block_sales)throw Error("pos118_device");
  // The RPC independently revalidates active CUSTOM package, open shift,
  // membership and exact registered device. No browser-supplied scope.
- const r=await getSupabaseServiceClient().rpc("pos118_takeaway_catalog_v1",{p_session:s.id});
+ const client=getSupabaseServiceClient();
+ const r=await client.rpc("pos118_takeaway_catalog_v1",{p_session:s.id});
  if(r.error)throw Error("pos118_catalog_unavailable");
- return {products:parseTakeawayProducts(r.data),
+ const dineInCandidate=pos118DineInCandidateEnabled();
+ const tableResult=dineInCandidate?await client.rpc("pos118_available_tables_v1",{p_session:s.id}):null;
+ if(tableResult?.error)throw Error("pos118_table_catalog_unavailable");
+ const tables=tableResult?parseAvailableTables(tableResult.data):[];
+ return {products:parseTakeawayProducts(r.data),dineInCandidate,tables,
   recoveryKey:pos118RecoveryKey(scope),canRevise:["owner","manager"].includes(s.role),
   canRefund:process.env.POS118_FULL_CASH_REFUND_ENABLED==="true"&&["owner","manager"].includes(s.role)};
 }

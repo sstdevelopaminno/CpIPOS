@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
-import {parseCheckoutRequest,parseCreated,parsePaid,parseVoided,parseRecovery} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
+import {parseCheckoutRequest,parseCreated,parsePaid,parseVoided,parseRecovery,parseAvailableTables,newReplacement} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
 const id=n=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
 const line=(rev,price,qty,product)=>({product_id:id(product),price_kind:"regular",quantity:qty,policy_revision:rev,selection:{choices:rev?[{ingredient_id:id(8),quantity:1}]:[],expected_unit_satang:price}});
 const order={action:"create",request_id:id(1),order_type:"takeaway",lines:[line(5,9400,2,2),line(0,2500,4,3)],discount_satang:300,expected_total_satang:28500};
@@ -53,4 +53,28 @@ test("standalone unpaid void is exact, recoverable and never a paid refund",()=>
  assert.ok(route.includes("pos118_cancel_unpaid_takeaway_v1"));
  const ui=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
  for(const v of ['ยืนยันยกเลิกและคืนสต๊อก','save({kind:"voided",request:pending.request})','!voidConfirmed','ไม่คืนสต๊อกซ้ำ'])assert.ok(ui.includes(v),v);
+});
+
+test("first dine-in requires an exact table, retains recovery and validates committed receipt type",()=>{
+ const dine={...order,order_type:"dine_in",table_id:id(91)};
+ assert.deepEqual(parseCheckoutRequest(dine),dine);
+ assert.deepEqual(parseRecovery({kind:"create",request:dine}),{kind:"create",request:dine});
+ for(const bad of [{...order,table_id:id(91)},{...dine,table_id:"bad"},{...dine,action:"replace",order_id:id(5)},{...dine,order_type:"takeaway"},{...dine,order_type:"delivery"}])assert.throws(()=>parseCheckoutRequest(bad));
+ assert.throws(()=>newReplacement({kind:"ready",order_id:id(5),total_satang:28500,source:dine},[],id(8)));
+ const diner={...paid,receipt:{...receipt,order_type:"dine_in"}};
+ assert.equal(parsePaid(diner,cash,"dine_in").order.order_type,"dine_in");
+ assert.throws(()=>parsePaid(diner,cash));assert.throws(()=>parsePaid(paid,cash,"dine_in"));
+});
+test("table catalog rejects non-scoped or malformed returned identities",()=>{
+ const a={id:id(91),code:"T01",name:"โต๊ะ 1"};
+ assert.deepEqual(parseAvailableTables([a]),[{id:a.id,label:"T01 · โต๊ะ 1"}]);
+ assert.deepEqual(parseAvailableTables([]),[]);
+ for(const bad of [[a,a],[{...a,tenant_id:id(7)}],[{...a,id:"invalid"}],[{...a,code:null,name:""}],Array.from({length:101},(_,n)=>({...a,id:id(n+100)}))])assert.throws(()=>parseAvailableTables(bad));
+ const root="../../apps/backoffice-web/src/";
+ const server=readFileSync(new URL(root+"lib/pos118/takeaway-cashier-server.ts",import.meta.url),"utf8");
+ const api=readFileSync(new URL(root+"app/api/pos/pos118-checkout/route.ts",import.meta.url),"utf8");
+ const ui=readFileSync(new URL(root+"components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
+ for(const x of ["POS118_DINE_IN_CANDIDATE_ENABLED","POS118_KITCHEN_ORDER_ENABLED","pos118_available_tables_v1"])assert.ok(server.includes(x),x);
+ for(const x of ["pos118_create_kitchen_order_v1","pos118_cancel_unpaid_dine_in_v1","pos118_kitchen_not_ready","pos118_table_session_v1"])assert.ok(api.includes(x),x);
+ for(const x of ['order_type={orderType}','tableId||undefined','recovery.source.order_type==="takeaway"','pos118_create_table_unavailable','pos118_kitchen_not_ready'])assert.ok(ui.includes(x),x);
 });

@@ -957,6 +957,16 @@ begin
  update public.ingredients set quantity_on_hand=100 where tenant_id=t and branch_id=b;
  select quantity_on_hand into old_qty from ingredients where id=ing;
  select count(*) into before_orders from orders; select count(*) into before_movements from stock_movements;
+ -- Catalog and cancellation adapter must independently enforce exact scope.
+ if has_function_privilege('authenticated','public.pos118_available_tables_v1(uuid)','EXECUTE')
+ or has_function_privilege('anon','public.pos118_cancel_unpaid_dine_in_v1(uuid,uuid,bigint)','EXECUTE')
+ then raise exception 'Table adapter public ACL leaked'; end if;
+ if not exists(select 1 from jsonb_array_elements(public.pos118_available_tables_v1(s)) x where x->>'id'=tbl::text)
+ then raise exception 'Available table absent from catalog'; end if;
+ begin
+  perform public.pos118_available_tables_v1(gen_random_uuid());
+  raise exception 'Invalid table catalog session accepted';
+ exception when others then if sqlerrm<>'POS118_TABLE_SCOPE_DENIED' then raise; end if; end;
  -- Zero actual routes must fail atomically. No silent success or occupied table.
  begin
   perform public.pos118_create_kitchen_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
@@ -984,6 +994,14 @@ begin
  or not exists(select 1 from app.pos118_kitchen_line_v1 where order_id=oid and zone_id=z1 and product_id=p1 and notes is not null and quantity=2)
  or not exists(select 1 from app.pos118_kitchen_line_v1 where order_id=oid and zone_id=z2 and product_id=p2 and quantity=3)
  then raise exception 'Kitchen initial immutable line snapshot mismatch'; end if;
+ if exists(select 1 from jsonb_array_elements(public.pos118_available_tables_v1(s)) x where x->>'id'=tbl::text)
+ then raise exception 'Occupied table returned as available'; end if;
+ begin
+  perform public.pos118_cancel_unpaid_dine_in_v1(s,oid,26299);
+  raise exception 'Incorrect cancellation total accepted';
+ exception when others then if sqlerrm<>'POS118_VOID_CONFLICT' then raise; end if; end;
+ if (select status from orders where id=oid)<>'queued'
+ then raise exception 'Wrong total changed order'; end if;
  -- Direct legacy routes cannot create another ticket against the candidate.
  begin
   perform * from app.enqueue_kitchen_order(t,b,oid,'legacy-second-dispatch','new',null);
@@ -998,7 +1016,7 @@ begin
  -- Original pending kitchen print work is terminalized by the actual canonical trigger.
  select id into old_ticket from kitchen_tickets where order_id=oid and zone_id=z1;
  insert into print_jobs(tenant_id,branch_id,order_id,kitchen_ticket_id,status) values(t,b,oid,old_ticket,'pending');
- perform public.pos118_unpaid_void_v1(s,oid);
+ perform public.pos118_cancel_unpaid_dine_in_v1(s,oid,26300);
  if (select count(*) from kitchen_tickets where order_id=oid and event_type='cancel')<>2
  or exists(select 1 from kitchen_tickets where order_id=oid and zone_id=z3)
  or exists(select 1 from app.pos118_kitchen_line_v1 x where x.order_id=oid and not exists(
@@ -1010,9 +1028,11 @@ begin
  or (select quantity_on_hand from ingredients where id=ing)<>old_qty
  or (select status from dining_tables where id=tbl)<>'available'
  then raise exception 'Cancellation did not preserve original zone, quantity, table, or stock'; end if;
- perform public.pos118_unpaid_void_v1(s,oid);
+ perform public.pos118_cancel_unpaid_dine_in_v1(s,oid,26300);
  if (select count(*) from kitchen_tickets where order_id=oid and event_type='cancel')<>2
  then raise exception 'Cancellation replay created duplicate kitchen events'; end if;
+ if not exists(select 1 from jsonb_array_elements(public.pos118_available_tables_v1(s)) x where x->>'id'=tbl::text)
+ then raise exception 'Cancelled table not returned to catalog'; end if;
  -- Previously unsubmitted checkout must not emit phantom kitchen cancellations.
  no_dispatch:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
  perform public.pos118_unpaid_void_v1(s,no_dispatch);
