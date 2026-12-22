@@ -17,11 +17,12 @@ grant select,insert,delete on app.pos118_order_line_permits_v1 to service_role;
 -- state or payment rows unless the scoped adapter explicitly authorizes it.
 create table app.pos118_lifecycle_permits_v1(
  tx_id bigint not null, order_id uuid not null,
- action text not null check(action in ('cash','void')),
- actor_id uuid not null, request_group text, amount numeric,
+ action text not null check(action in ('cash','transfer','void')),
+ actor_id uuid not null, request_group text, amount numeric, reference_no text,
  primary key(tx_id,order_id),
- check((action='cash' and request_group is not null and amount>0)
-    or (action='void' and request_group is null and amount is null))
+ check((action='cash' and request_group is not null and amount>0 and reference_no is null)
+    or (action='transfer' and request_group is not null and amount is not null and amount>0 and reference_no is not null and reference_no ~ '^[A-Z0-9]{4,100}$')
+    or (action='void' and request_group is null and amount is null and reference_no is null))
 );
 alter table app.pos118_lifecycle_permits_v1 enable row level security;
 revoke all on app.pos118_lifecycle_permits_v1 from public,anon,authenticated,service_role;
@@ -37,9 +38,11 @@ begin
    -- transaction-local permit rather than current_user inside their triggers.
    select * into permit from app.pos118_lifecycle_permits_v1 q where q.tx_id=txid_current() and q.order_id=old.id;
    if not found then raise exception 'POS118_LIFECYCLE_PERMIT_REQUIRED'; end if;
-   if permit.action='cash' and (new.status::text is distinct from 'completed'
+   if permit.action in ('cash','transfer') and (new.status::text is distinct from 'completed'
       or new.paid_total is distinct from permit.amount or new.payment_completed_at is null
       or new.payment_completed_by is distinct from permit.actor_id)
+   then raise exception 'POS118_LIFECYCLE_PERMIT_MISMATCH'; end if;
+   if permit.action='transfer' and (coalesce(new.cash_received,0)<>0 or coalesce(new.change_amount,0)<>0)
    then raise exception 'POS118_LIFECYCLE_PERMIT_MISMATCH'; end if;
    if permit.action='void' and (new.status::text is distinct from 'cancelled' or coalesce(new.paid_total,0)<>0
       or new.payment_completed_at is not null or new.payment_completed_by is not null)
@@ -76,8 +79,9 @@ begin
    if protected_order is true then
      if tg_op<>'INSERT' then raise exception 'POS118_PAYMENT_PERMIT_REQUIRED'; end if;
      select * into permit from app.pos118_lifecycle_permits_v1 q
-       where q.tx_id=txid_current() and q.order_id=new.order_id and q.action='cash';
-     if not found or new.method::text is distinct from 'cash'
+       where q.tx_id=txid_current() and q.order_id=new.order_id and q.action in ('cash','transfer');
+     if not found or new.method::text is distinct from (case when permit.action='cash' then 'cash' else 'bank_transfer' end)
+       or (permit.action='transfer' and (new.reference_no is distinct from permit.reference_no or new.status::text is distinct from 'paid'))
        or new.request_group_id is distinct from permit.request_group or new.amount is distinct from permit.amount
        or new.received_by is distinct from permit.actor_id then raise exception 'POS118_PAYMENT_PERMIT_REQUIRED'; end if;
      if exists(select 1 from public.payments p where p.tenant_id=new.tenant_id and p.branch_id=new.branch_id
@@ -561,7 +565,7 @@ begin
    select * into permit from app.pos118_lifecycle_permits_v1 x where x.tx_id=txid_current() and x.order_id=order_key;
    if not found or old.order_id is distinct from order_key or new.order_id is distinct from order_key
      or old.status<>'ordering' or new.closed_at is null or old.closed_at is not null or new.closed_by is distinct from permit.actor_id
-     or not ((permit.action='cash' and new.status='closed') or (permit.action='void' and new.status='cancelled'))
+     or not ((permit.action in ('cash','transfer') and new.status='closed') or (permit.action='void' and new.status='cancelled'))
    then raise exception 'POS118_TABLE_SESSION_IMMUTABLE'; end if;
  elsif tg_op='UPDATE' and new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'
    and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' and new.metadata ? 'pos118_table_order_v1' then
@@ -642,7 +646,7 @@ begin
  then raise exception 'POS118_TABLE_SCOPE_DENIED'; end if;
  select * into permit from app.pos118_lifecycle_permits_v1 x where x.tx_id=txid_current() and x.order_id=o.id;
  if not found then raise exception 'POS118_TABLE_SCOPE_DENIED'; end if;
- if permit.action='cash' and o.status='completed' and o.paid_total=o.grand_total then terminal:='closed';
+ if permit.action in ('cash','transfer') and o.status='completed' and o.paid_total=o.grand_total then terminal:='closed';
  elsif permit.action='void' and o.status='cancelled' and coalesce(o.paid_total,0)=0 then terminal:='cancelled';
  else raise exception 'POS118_TABLE_TERMINAL_MISMATCH'; end if;
  -- On replay, inspect only the historical session; a later customer may

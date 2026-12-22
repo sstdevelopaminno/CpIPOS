@@ -1232,3 +1232,4 @@ rollback;
 select 'POS118 canonical kitchen coverage, immutable zone cancellation, ghost/retry fencing, stock rollback and ready dine-in settlement PASS' as result;
 \ir pos118-direct-food-postgres.sql
 \ir pos118-direct-food-cancel-postgres.sql
+\ir pos118-manual-transfer-postgres.sql
