@@ -71,8 +71,24 @@ export async function POST(req:Request) {
     const db=getSupabaseServiceClient();
     // The direct candidate has its own immutable create request and print
     // queue. Never silently fall back to a legacy create or replacement.
-    if(pos118DirectFoodCandidateEnabled()&&(request.action==="create"||request.action==="replace"))
-      return privateResponse(fail("pos118_direct_flow_required","ใช้หน้ารายการอาหารโดยตรง ห้ามสร้างหรือแก้บิลซ้ำ",409));
+    if(pos118DirectFoodCandidateEnabled()&&(request.action==="create"||request.action==="replace")){
+      // Existing legacy pending requests can only recover an already committed
+      // exact result. Never execute a legacy create/replacement in direct mode.
+      const recovered=await db.rpc("pos118_recover_legacy_order_v1",{
+        p_session:s.id,p_request:request.request_id,p_original:request.action==="replace"?request.order_id:null,
+        p_type:request.action==="replace"?"takeaway":request.order_type,
+        p_table:request.action==="create"&&request.order_type==="dine_in"?request.table_id:null,
+        p_lines:request.lines,p_discount_satang:request.discount_satang,p_expected_total_satang:request.expected_total_satang
+      });
+      if(recovered.error){
+        if(recovered.error.message==="POS118_LEGACY_RECOVERY_NOT_FOUND")
+          return privateResponse(fail("pos118_direct_flow_required","ยังไม่พบผลคำขอเดิม ห้ามสร้างหรือแก้บิลซ้ำ กรุณาตรวจประวัติ",409));
+        return privateResponse(fail("pos118_checkout_unconfirmed","ยังยืนยันผลบิลเดิมไม่ได้ ห้ามสร้างซ้ำ",503));
+      }
+      const parsed=parseCreated(recovered.data,request);
+      if(!parsed.duplicate_request)throw Error("pos118_recovery_not_duplicate");
+      return privateResponse(ok(request.action==="replace"?{...parsed,original_order_id:request.order_id}:parsed));
+    }
     let orderType:"takeaway"|"dine_in"="takeaway";
     // Disabling new dine-in creation must not strand a committed request whose
     // response was lost. This branch is a read-only lookup, never a create.

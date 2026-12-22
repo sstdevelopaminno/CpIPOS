@@ -88,5 +88,5 @@ test("unpaid replacement stores the original and does not reopen paid/replaced h
  assert.equal(ready.kind,"ready");assert.equal(ready.order_id,id(9));assert.deepEqual(parseRecovery(ready),ready);
  for(const status of ["completed","cancelled"])assert.equal(onCreated({...result,status,duplicate_request:true},request).kind,"check_history");
  const client=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
- for(const v of ["canRevise&&!directReady&&recovery.source","save(pending.original);loadEditCart(pending.request.lines)","staleIds.length>0","newReplacement(recovery,cart","!editing&&recovery?.kind"])assert.ok(client.includes(v),v);
+ for(const v of ["canRevise&&!directFoodCandidate&&!directReady&&recovery.source","save(pending.original);loadEditCart(pending.request.lines)","staleIds.length>0","newReplacement(recovery,cart","!editing&&recovery?.kind"])assert.ok(client.includes(v),v);
 });

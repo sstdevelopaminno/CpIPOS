@@ -192,7 +192,7 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
   {!blocked&&!editing&&recovery?.kind==="ready"&&<div role="dialog" aria-label="ชำระเงิน" className="space-y-3 rounded border p-4">
    {directReady?<p>ยืนยันรายการอาหารและจัดคิวพิมพ์แล้ว · ชำระได้ทันที โปรดตรวจสอบใบสั่งอาหารที่พิมพ์จริง</p>:recovery.source?.order_type==="dine_in"&&<p>ทานที่ร้าน · ตรวจสอบว่าครัวพร้อมก่อนรับเงิน</p>}
    <p className="text-xl font-semibold">ยอดที่ต้องชำระ {fmt(recovery.total_satang)} บาท</p>
-   {canRevise&&!directReady&&recovery.source&&recovery.source.order_type==="takeaway"&&<button type="button" disabled={busy||cancelPrompt} onClick={()=>{if(recovery.source){setTableId("");loadEditCart(recovery.source.lines);setEditing(true);}}}>แก้ไขบิลก่อนรับเงิน</button>}
+   {canRevise&&!directFoodCandidate&&!directReady&&recovery.source&&recovery.source.order_type==="takeaway"&&<button type="button" disabled={busy||cancelPrompt} onClick={()=>{if(recovery.source){setTableId("");loadEditCart(recovery.source.lines);setEditing(true);}}}>แก้ไขบิลก่อนรับเงิน</button>}
    {canRevise&&!cancelPrompt&&<button type="button" disabled={busy} onClick={()=>{setCancelReason("");setNoFunds(false);setKitchenStopped(false);setManagerPin("");setCancelPrompt(true);}}>ยกเลิกบิลก่อนรับเงิน</button>}
    {canRevise&&cancelPrompt&&<div role="alert" className="rounded border p-2">
     <p>ยืนยันยกเลิกบิลที่ยังไม่ชำระและคืนสต๊อกตามบิลเดิมหรือไม่</p>

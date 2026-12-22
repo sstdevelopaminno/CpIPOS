@@ -67,6 +67,7 @@ test("server-only dormant route, exact scope, read-only recovery and new tender 
  assert.match(server,/POS118_DIRECT_FOOD_CANDIDATE_ENABLED==="true"/);
  assert.match(legacy,/pos118DirectFoodCandidateEnabled\(\)&&\(request.action==="create"\|\|request.action==="replace"\)/);
  assert.match(legacy,/pos118_cash_pay_for_order_v1/);
+ assert.match(legacy,/pos118_recover_legacy_order_v1/);
  assert.match(ui,/save\(pending\);/);assert.match(ui,/manager_pin:pin/);assert.doesNotMatch(ui,/sessionStorage\.setItem\([^\n]*pin/i);
  assert.match(ui,/directFoodCandidate\?"direct_create":"create"/);
  assert.match(ui,/transferSatang!==recovery.total_satang/);
@@ -83,4 +84,15 @@ test("definitely rejected transfer persists a correction-only state and reuses o
  assert.match(ui,/body\?\.error\?\.code==="pos118_transfer_reference_used"/);
  assert.match(ui,/save\(\{kind:"transfer_reference_rejected",request:pending.request\}\)/);
  assert.match(ui,/correctRejectedTransfer\(recovery.request,crypto.randomUUID\(\),transferRef,transferChecked\)/);
+});
+
+test("direct-mode historical create and replacement recover only via authenticated read-only RPC",()=>{
+ const legacy=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/pos118-checkout/route.ts",import.meta.url),"utf8");
+ const gate=legacy.slice(legacy.indexOf("if(pos118DirectFoodCandidateEnabled()"),legacy.indexOf('let orderType:'));
+ assert.match(gate,/pos118_recover_legacy_order_v1/);
+ assert.doesNotMatch(gate,/pos118_create_order_v1|pos118_replace_unpaid_takeaway_v1/);
+ assert.match(gate,/if\(!parsed.duplicate_request\)/);
+ assert.match(gate,/original_order_id:request.order_id/);
+ const ui=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
+ assert.match(ui,/canRevise&&!directFoodCandidate&&!directReady/);
 });

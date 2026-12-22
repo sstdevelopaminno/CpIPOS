@@ -21,6 +21,8 @@ do $$ begin
  or has_function_privilege('anon','public.pos118_create_direct_food_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
  or has_function_privilege('anon','public.pos118_cash_pay_for_order_v1(uuid,uuid,uuid,bigint,bigint)','EXECUTE')
  or has_function_privilege('authenticated','public.pos118_cash_pay_for_order_v1(uuid,uuid,uuid,bigint,bigint)','EXECUTE')
+ or has_function_privilege('anon','public.pos118_recover_legacy_order_v1(uuid,uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_function_privilege('authenticated','public.pos118_recover_legacy_order_v1(uuid,uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
  or has_table_privilege('authenticated','app.pos118_direct_food_confirmation_v1','SELECT,INSERT')
  or has_table_privilege('service_role','app.pos118_direct_food_confirmation_v1','UPDATE,DELETE')
  then raise exception 'POS118 direct food ACL bypass'; end if;
@@ -34,6 +36,7 @@ declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4
  assignment uuid:='3e7639be-c3c5-4651-a471-3b661f31e02f'; req uuid:=gen_random_uuid();
  mixed jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000032","price_kind":"regular","quantity":2,"policy_revision":5,"selection":{"choices":[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1},{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":2}],"expected_unit_satang":9400}},{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":3,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
  r jsonb; oid uuid; jid uuid; cancel_id uuid; cancel_job uuid; pay_req uuid:=gen_random_uuid(); legacy_paid uuid; legacy_unpaid uuid; legacy_req uuid:=gen_random_uuid(); legacy_req2 uuid:=gen_random_uuid();
+ legacy_create uuid:=gen_random_uuid(); legacy_replace uuid:=gen_random_uuid(); legacy_dine uuid:=gen_random_uuid(); legacy_original uuid; legacy_replacement uuid; legacy_table_order uuid; z uuid:=gen_random_uuid(); before_jobs bigint; before_tickets bigint;
  before_orders bigint; before_movements bigint; ing uuid:='00000000-0000-0000-0000-000000000007'; before_stock numeric;
 begin
  update public.ingredients set quantity_on_hand=100 where tenant_id=t and branch_id=b;
@@ -118,6 +121,46 @@ begin
   perform public.pos118_cash_pay_for_order_v1(gen_random_uuid(),legacy_unpaid,legacy_req2,26300,26300);
   raise exception 'Foreign cash recovery accepted';
  exception when others then if sqlerrm<>'POS118_PAYMENT_SCOPE_DENIED' then raise; end if; end;
+ -- Exact historical create/replace recovery after enabling direct mode:
+ -- never create new orders, dispatch, deduct or restore on this read path.
+ update public.ingredients set quantity_on_hand=100 where tenant_id=t and branch_id=b;
+ legacy_original:=(public.pos118_create_order_v1(s,legacy_create,'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
+ r:=public.pos118_recover_legacy_order_v1(s,legacy_create,null,'takeaway',null,mixed,0,26300);
+ if (r->>'order_id')::uuid<>legacy_original or not (r->>'duplicate_request')::boolean then raise exception 'Historical create recovery failed'; end if;
+ legacy_replacement:=(public.pos118_replace_unpaid_takeaway_v1(s,legacy_original,legacy_replace,mixed,0,26300)->>'order_id')::uuid;
+ insert into kitchen_zones(id,tenant_id,branch_id,zone_code,zone_name) values(z,t,b,'HISTORICAL','Historical synthetic');
+ insert into kitchen_routing_rules(tenant_id,branch_id,zone_id,product_id) values
+ (t,b,z,'00000000-0000-0000-0000-000000000032'),(t,b,z,'00000000-0000-0000-0000-000000000033');
+ legacy_table_order:=(public.pos118_create_kitchen_order_v1(s,legacy_dine,'dine_in',tbl,mixed,0,26300)->>'order_id')::uuid;
+ select count(*) into before_orders from orders; select count(*) into before_movements from stock_movements;
+ select count(*) into before_jobs from print_jobs; select count(*) into before_tickets from kitchen_tickets;
+ r:=public.pos118_recover_legacy_order_v1(s,legacy_replace,legacy_original,'takeaway',null,mixed,0,26300);
+ if (r->>'order_id')::uuid<>legacy_replacement or (r->>'original_order_id')::uuid<>legacy_original or not (r->>'duplicate_request')::boolean
+ then raise exception 'Historical replacement recovery failed'; end if;
+ r:=public.pos118_recover_legacy_order_v1(s,legacy_create,null,'takeaway',null,mixed,0,26300);
+ if r->>'status'<>'cancelled' then raise exception 'Historical original reopened'; end if;
+ r:=public.pos118_recover_legacy_order_v1(s,legacy_dine,null,'dine_in',tbl,mixed,0,26300);
+ if (r->>'order_id')::uuid<>legacy_table_order or r->>'kitchen_status'<>'check_existing'
+ then raise exception 'Historical dine-in recovery failed'; end if;
+ begin
+  perform public.pos118_recover_legacy_order_v1(s,gen_random_uuid(),null,'takeaway',null,mixed,0,26300);
+  raise exception 'Historical lookup created order';
+ exception when others then if sqlerrm<>'POS118_LEGACY_RECOVERY_NOT_FOUND' then raise; end if; end;
+ begin
+  perform public.pos118_recover_legacy_order_v1(s,legacy_replace,null,'takeaway',null,mixed,0,26300);
+  raise exception 'Historical replacement recovered as create';
+ exception when others then if sqlerrm<>'POS118_LEGACY_RECOVERY_CONFLICT' then raise; end if; end;
+ begin
+  perform public.pos118_recover_legacy_order_v1(s,legacy_create,null,'takeaway',null,mixed,0,26299);
+  raise exception 'Changed legacy create accepted';
+ exception when others then if sqlerrm<>'POS118_LEGACY_RECOVERY_CONFLICT' then raise; end if; end;
+ begin
+  perform public.pos118_recover_legacy_order_v1(s,req,null,'dine_in',tbl,mixed,0,26300);
+  raise exception 'Direct food recovered through legacy endpoint';
+ exception when others then if sqlerrm<>'POS118_LEGACY_RECOVERY_CONFLICT' then raise; end if; end;
+ if (select count(*) from orders)<>before_orders or (select count(*) from stock_movements)<>before_movements
+ or (select count(*) from print_jobs)<>before_jobs or (select count(*) from kitchen_tickets)<>before_tickets
+ then raise exception 'Historical recovery mutated data'; end if;
  -- A confirmed takeaway cannot yet be silently voided or replaced: cancel-slip disposition remains a release blocker.
  update public.printer_devices set status='online' where id=dev;
  r:=public.pos118_create_direct_food_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300);
