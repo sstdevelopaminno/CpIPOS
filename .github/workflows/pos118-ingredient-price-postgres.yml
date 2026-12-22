@@ -10,6 +10,8 @@ on:
       - 'docs/ops/pos118-order-tx-schema-candidate.sql'
       - 'docs/ops/pos118-kitchen-schema-candidate.sql'
       - 'docs/ops/pos118-unpaid-recovery-schema-candidate.sql'
+      - 'docs/ops/pos118-canonical-bypass-guard-schema-candidate.sql'
+      - 'docs/sql/tests/pos118-canonical-bypass-fixture.sql'
       - 'apps/backoffice-web/src/lib/pos118/unpaid-recovery-contract.ts'
       - 'apps/backoffice-web/src/app/api/pos/pos118-unpaid-recovery/route.ts'
       - 'apps/backoffice-web/src/components/pos-preview/pos118-unpaid-recovery.tsx'

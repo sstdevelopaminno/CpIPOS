@@ -189,6 +189,9 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       if (message.includes("ORDER_NOT_FOUND")) {
         return fail("order_not_found", "Order not found in this branch.", 404);
       }
+      if (message.includes("POS118_RECIPE_ADJUSTMENT_PROTECTED")) {
+        return fail("pos118_recipe_adjustment_protected", "กรุณาใช้รายการแก้ไขหรือคืนสต๊อกของบิล POS-118 โดยตรง", 409);
+      }
       if (message.includes("ORDER_NOT_ADJUSTABLE")) {
         return fail("order_not_adjustable", "Cancelled order cannot adjust ingredient deduction.", 409);
       }

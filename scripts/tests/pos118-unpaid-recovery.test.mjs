@@ -48,3 +48,16 @@ test("recovery is independently scoped, dormant and uses canonical void without 
  assert.match(ui,/manager_pin:managerPin/);
  assert.doesNotMatch(ui,/sessionStorage\.setItem\([^\n]*pin/i);
 });
+
+test("canonical stock and statement kitchen guards target exact stamped orders and preserve baseline",()=>{
+ const guard=read("docs/ops/pos118-canonical-bypass-guard-schema-candidate.sql");
+ const fixture=read("docs/sql/tests/pos118-canonical-bypass-fixture.sql");
+ assert.match(guard,/2561fc85d464351674ca8b5869f80bd7/);
+ assert.match(guard,/6c5b46fddc05fbd5d312f5f05ed0f511/);
+ assert.match(guard,/v_order\.device_code='POS-118' and v_order\.metadata \? 'pos118_order_v1'/);
+ assert.match(guard,/o\.device_code='POS-118' and o\.metadata \? 'pos118_order_v1'/);
+ assert.match(guard,/for update nowait/);
+ assert.match(guard,/then continue; end if;/);
+ assert.doesNotMatch(guard,/disable trigger/i);
+ assert.match(fixture,/AFTER INSERT ON public\.order_items REFERENCING NEW TABLE AS new_order_items FOR EACH STATEMENT/);
+});

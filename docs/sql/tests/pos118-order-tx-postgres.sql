@@ -933,8 +933,10 @@ select 'POS118 canonical legacy-session/table lock contention, safe retry, cash 
 -- Actual PRIMARY kitchen dispatch/cancel/terminal trigger rehearsal, using only
 -- generated fixture zones/recipes. No configuration or write against PRIMARY.
 \ir pos118-canonical-kitchen-fixture.sql
+\ir pos118-canonical-bypass-fixture.sql
 \ir ../../ops/pos118-kitchen-schema-candidate.sql
 \ir ../../ops/pos118-unpaid-recovery-schema-candidate.sql
+\ir ../../ops/pos118-canonical-bypass-guard-schema-candidate.sql
 do $$ begin
  if has_function_privilege('authenticated','public.pos118_create_kitchen_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
  or has_function_privilege('anon','app.pos118_cancel_kitchen_v1(uuid)','EXECUTE')
@@ -962,6 +964,7 @@ declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4
  no_dispatch uuid; paid_id uuid; legacy uuid:=gen_random_uuid(); pay_req uuid:=gen_random_uuid(); takeaway uuid; paid_create uuid:=gen_random_uuid(); replay_session uuid:=gen_random_uuid();
  orphan_takeaway uuid; orphan_dine uuid; orphan_paid uuid; recovery_request uuid:=gen_random_uuid(); recovery_dine_request uuid:=gen_random_uuid();
  before_recovery_stock numeric; after_recovery_count bigint; recovery_result jsonb;
+ guard_mode text; guard_stock numeric; guard_movements bigint; legacy_ingredient uuid; normal_stock numeric; adjustment_count bigint; other_actor uuid:=gen_random_uuid();
 begin
  update public.ingredients set quantity_on_hand=100 where tenant_id=t and branch_id=b;
  select quantity_on_hand into old_qty from ingredients where id=ing;
@@ -1021,6 +1024,23 @@ begin
  exception when others then if sqlerrm<>'POS118_VOID_CONFLICT' then raise; end if; end;
  if (select status from orders where id=oid)<>'queued'
  then raise exception 'Wrong total changed order'; end if;
+ -- Legacy recipe adjustment from another authenticated terminal's actor uses
+ -- the same service-role RPC. Target marked order, not caller device, is the
+ -- security boundary. No request/ledger or ingredient changes may survive.
+ guard_stock:=(select quantity_on_hand from ingredients where id=ing);
+ guard_movements:=(select count(*) from stock_movements where ref_id=oid);
+ foreach guard_mode in array array['deduct','restore'] loop
+  begin
+   perform * from public.adjust_pos_item_recipe_stock_tx(t,b,oid,p1,1,guard_mode,array[ing],other_actor,'synthetic-legacy-protected-'||guard_mode,null);
+   raise exception 'Legacy recipe stock adjustment accepted candidate order';
+  exception when others then if sqlerrm<>'POS118_RECIPE_ADJUSTMENT_PROTECTED' then raise; end if; end;
+ end loop;
+ if (select quantity_on_hand from ingredients where id=ing)<>guard_stock
+ or (select count(*) from stock_movements where ref_id=oid)<>guard_movements
+ or exists(select 1 from pos_item_ingredient_adjustment_requests where order_id=oid)
+ then raise exception 'Protected adjustment mutated inventory or request'; end if;
+ if exists(select 1 from kitchen_tickets where order_id=oid and event_key like 'order:%:items:%')
+ then raise exception 'Canonical automatic kitchen INSERT routed candidate'; end if;
  -- Direct legacy routes cannot create another ticket against the candidate.
  begin
   perform * from app.enqueue_kitchen_order(t,b,oid,'legacy-second-dispatch','new',null);
@@ -1188,6 +1208,21 @@ begin
  from pos_sessions where id=s;
  insert into order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,name)
  values(t,b,legacy,p2,1,25,25,'Legacy menu');
+ if not exists(select 1 from kitchen_tickets where order_id=legacy and event_type='new' and event_key like 'order:%:items:%')
+ then raise exception 'Ordinary statement-level kitchen INSERT route changed'; end if;
+ select ingredient_id into legacy_ingredient from recipes where tenant_id=t and branch_id=b and product_id=p2 and quantity_per_item>0
+ order by ingredient_id limit 1;
+ normal_stock:=(select quantity_on_hand from ingredients where id=legacy_ingredient);
+ select count(*) into adjustment_count from public.adjust_pos_item_recipe_stock_tx(t,b,legacy,p2,1,'deduct',array[legacy_ingredient],other_actor,'synthetic-ordinary-adjustment',null) x
+ where x.duplicate_request is false and x.quantity_delta<0;
+ if adjustment_count<>1 or (select quantity_on_hand from ingredients where id=legacy_ingredient)>=normal_stock
+ then raise exception 'Ordinary stock adjustment behavior changed'; end if;
+ select count(*) into adjustment_count from public.adjust_pos_item_recipe_stock_tx(t,b,legacy,p2,1,'deduct',array[legacy_ingredient],other_actor,'synthetic-ordinary-adjustment',null) x
+ where x.duplicate_request is true and x.quantity_delta<0;
+ if adjustment_count<>1 or (select count(*) from stock_movements where ref_id=legacy)<>1
+ then raise exception 'Ordinary stock adjustment replay changed'; end if;
+ perform * from public.adjust_pos_item_recipe_stock_tx(t,b,legacy,p2,1,'restore',array[legacy_ingredient],other_actor,'synthetic-ordinary-restore',null);
+ if (select quantity_on_hand from ingredients where id=legacy_ingredient)<>normal_stock then raise exception 'Ordinary stock restoration changed'; end if;
  update orders set status='cancelled' where id=legacy;
  if not exists(select 1 from kitchen_tickets where order_id=legacy and event_type='cancel'
    and event_key='order:'||legacy::text||':cancel' and zone_id=z3) then raise exception 'Ordinary cancellation route changed'; end if;
