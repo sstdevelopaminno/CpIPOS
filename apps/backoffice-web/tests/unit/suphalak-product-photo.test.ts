@@ -4,7 +4,7 @@ import type { PosSessionScope } from "@/lib/pos-session-guard";
 import { isSuphalakBranch002PhotoScope, requiresSuphalakDelegatedPhotoCheck, SUPHALAK_PHOTO_TENANT, SUPHALAK_PHOTO_SOURCE_001, SUPHALAK_PHOTO_TARGET_002 } from "@/lib/retail-wholesale/suphalak-product-photo-scope";
 
 const mocks = vi.hoisted(() => ({
-  feature: vi.fn(), target: vi.fn(), mode: vi.fn(), from: vi.fn(), select: vi.fn(), eq: vi.fn(), maybeSingle: vi.fn(), permission: vi.fn()
+  feature: vi.fn(), target: vi.fn(), mode: vi.fn(), from: vi.fn(), select: vi.fn(), eq: vi.fn(), maybeSingle: vi.fn(), membership: vi.fn(), membershipEq: vi.fn(), permission: vi.fn()
 }));
 vi.mock("@/lib/feature-gate", () => ({ hasBranchFeature: mocks.feature }));
 vi.mock("@/lib/retail-wholesale/catalog-branch-scope", () => ({ catalogTargetAllowed: mocks.target }));
@@ -30,7 +30,9 @@ beforeEach(() => {
   mocks.mode.mockResolvedValue("retail_wholesale");
   mocks.feature.mockResolvedValue(true);
   mocks.target.mockResolvedValue(true);
-  mocks.from.mockReturnValue({ select: mocks.select });
+  mocks.from.mockImplementation((table: string) => table === "user_branch_roles" ? { select: () => ({ eq: mocks.membershipEq }) } : { select: mocks.select });
+  mocks.membershipEq.mockReturnValue({ eq: mocks.membershipEq, maybeSingle: mocks.membership });
+  mocks.membership.mockResolvedValue({ data: { role: "owner" }, error: null });
   mocks.select.mockReturnValue({ eq: mocks.eq });
   mocks.eq.mockReturnValue({ eq: mocks.eq, maybeSingle: mocks.maybeSingle });
   mocks.maybeSingle.mockResolvedValue({ data: { stage: "readiness", catalog_enabled: true }, error: null });
@@ -51,6 +53,10 @@ describe("Suphalak owner product photo scope", () => {
     expect(mocks.permission).toHaveBeenCalledWith(session(), "inventory:view");
     expect(mocks.feature).toHaveBeenCalledWith(owner.tenantId, owner.branchId, "stock_management");
     expect(mocks.target).toHaveBeenCalledWith(owner, target);
+    expect(mocks.from).toHaveBeenCalledWith("user_branch_roles");
+    expect(mocks.membershipEq).toHaveBeenCalledWith("tenant_id", owner.tenantId);
+    expect(mocks.membershipEq).toHaveBeenCalledWith("branch_id", owner.branchId);
+    expect(mocks.membershipEq).toHaveBeenCalledWith("user_id", owner.userId);
     expect(mocks.from).toHaveBeenCalledWith("rw_live_branch_release");
     expect(mocks.eq).toHaveBeenCalledWith("tenant_id", owner.tenantId);
     expect(mocks.eq).toHaveBeenCalledWith("branch_id", target);
@@ -62,6 +68,13 @@ describe("Suphalak owner product photo scope", () => {
     await expect(assertSuphalakDelegatedPhotoUpload(session(), target, request("https://other.example"))).rejects.toMatchObject({ status: 403 });
     expect(mocks.target).not.toHaveBeenCalled();
     expect(mocks.from).not.toHaveBeenCalled();
+  });
+  it("rejects stale cached owner sessions after source owner downgrade or membership lookup failure", async () => {
+    mocks.membership.mockResolvedValueOnce({ data: { role: "manager" }, error: null });
+    await expect(assertSuphalakDelegatedPhotoUpload(session(), target, request())).rejects.toMatchObject({ status: 403 });
+    mocks.membership.mockResolvedValueOnce({ data: null, error: { message: "unavailable" } });
+    await expect(assertSuphalakDelegatedPhotoUpload(session(), target, request())).rejects.toMatchObject({ status: 403 });
+    expect(mocks.target).not.toHaveBeenCalled();
   });
   it("fails closed for disabled target/source, missing authorization or invalid feature/catalog release", async () => {
     mocks.mode.mockResolvedValueOnce("legacy");
