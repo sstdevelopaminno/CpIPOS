@@ -21,6 +21,10 @@ USER = "postgres." + PROJECT
 LOGIN_ENDPOINT = "https://api.supabase.com/v1/projects/" + PROJECT + "/cli/login-role"
 TEMP_ROLE = re.compile(r"cli_login_[a-z0-9_]{1,40}")
 HELPER_SHA256 = "06a64f2ddf2159622b6006be2bc0629810f38f81f45e4e469b87047d9300b50d"
+CA_URL = "https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt"
+CA_SHA256 = "700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7"
+CA_NAME = "supabase-prod-ca-2021.crt"
+CA_MAX_BYTES = 4096
 OS_ENV = {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERPROFILE", "APPDATA",
           "LOCALAPPDATA", "TEMP", "TMP", "COMSPEC", "PATHEXT"}
 GUARD = ("current_database()='postgres' AND current_user='postgres' "
@@ -41,6 +45,39 @@ def clean_env():
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def obtain_supabase_ca(work, opener=None):
+    # Fetch only the reviewed Supabase production CA. It is kept inside the
+    # already-private temporary directory and never installed into Windows.
+    request = urllib.request.Request(CA_URL, method="GET",
+                                     headers={"Accept": "application/x-pem-file"})
+    opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(request, timeout=20) as response:
+            require(response.geturl() == CA_URL and response.status == 200,
+                    "SUPABASE_CA_DOWNLOAD_FAILED")
+            raw = response.read(CA_MAX_BYTES + 1)
+    except RuntimeError:
+        raise
+    except (OSError, ValueError, urllib.error.URLError):
+        raise RuntimeError("SUPABASE_CA_DOWNLOAD_FAILED") from None
+    require(len(raw) <= CA_MAX_BYTES, "SUPABASE_CA_SIZE_FAILED")
+    require(hashlib.sha256(raw).hexdigest() == CA_SHA256, "SUPABASE_CA_HASH_FAILED")
+    require(raw.startswith(b"-----BEGIN CERTIFICATE-----\n")
+            and raw.endswith(b"-----END CERTIFICATE-----\n"),
+            "SUPABASE_CA_FORMAT_FAILED")
+    path = Path(work) / CA_NAME
+    try:
+        with path.open("xb") as output:
+            require(output.write(raw) == len(raw), "SUPABASE_CA_WRITE_FAILED")
+    except RuntimeError:
+        raise
+    except OSError:
+        raise RuntimeError("SUPABASE_CA_WRITE_FAILED") from None
+    require(hashlib.sha256(path.read_bytes()).hexdigest() == CA_SHA256,
+            "SUPABASE_CA_WRITE_FAILED")
+    return path
 
 
 def validate_temp_credentials(obj):
@@ -91,7 +128,7 @@ def guard_for_role(role):
 def database_env(password, work, role=None):
     env = clean_env()
     env.update(PGHOST=HOST, PGPORT="5432", PGDATABASE="postgres", PGUSER=USER if role is None else role+"."+PROJECT,
-               PGSSLMODE="verify-full", PGSSLROOTCERT="system", PGGSSENCMODE="disable",
+               PGSSLMODE="verify-full", PGSSLROOTCERT=str(Path(work) / CA_NAME), PGGSSENCMODE="disable",
                PGCONNECT_TIMEOUT="10", PGCLIENTENCODING="UTF8",
                PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000 -c lock_timeout=2000",
                PGPASSFILE=str(Path(work) / "unused.pgpass"), PGPASSWORD=password)
@@ -217,6 +254,7 @@ def main():
         work = Path(directory)
         restrict_windows_directory(work)
         validate_clients(pg, work)
+        obtain_supabase_ca(work)
         run([gh, "auth", "status", "--hostname", "github.com"], env=clean_env(), work=work, timeout=20,
             code="EXISTING_GITHUB_AUTH_REQUIRED")
         with warnings.catch_warnings():
