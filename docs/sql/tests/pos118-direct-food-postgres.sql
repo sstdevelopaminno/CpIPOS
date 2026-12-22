@@ -1,0 +1,103 @@
+-- Synthetic print route and print_jobs extensions for disposable PG17 only.
+-- IDs mirror the approved scope, but no production printer or worker exists here.
+create table public.printer_profiles(
+ id uuid primary key,tenant_id uuid not null,branch_id uuid not null,printer_role text not null,
+ connection_type text not null,paper_width_mm int not null,enabled boolean not null);
+create table public.printer_devices(
+ id uuid primary key,tenant_id uuid not null,branch_id uuid not null,printer_profile_id uuid not null references public.printer_profiles(id),
+ runtime_device_code text not null,is_active boolean not null,status text not null,connection_mode text not null,paper_width_mm int not null);
+create table public.printer_device_assignments(
+ id uuid primary key,tenant_id uuid not null,branch_id uuid not null,printer_device_id uuid not null references public.printer_devices(id),
+ purpose text not null,zone_key text not null,is_enabled boolean not null,copies int not null);
+alter table public.print_jobs add column printer_id uuid references public.printer_profiles(id),
+ add column printer_role text,add column connection_type text,add column payload_text text,add column payload_json jsonb default '{}',
+ add column idempotency_key text,add column retry_count int not null default 0,add column max_retry_count int not null default 3,
+ add column created_by uuid;
+create unique index pos118_fixture_print_idempotency on public.print_jobs(tenant_id,branch_id,idempotency_key) where idempotency_key is not null;
+grant select,insert,update,delete on public.printer_profiles,public.printer_devices,public.printer_device_assignments to service_role;
+\ir ../../ops/pos118-direct-food-schema-candidate.sql
+do $$ begin
+ if has_function_privilege('authenticated','public.pos118_create_direct_food_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_function_privilege('anon','public.pos118_create_direct_food_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_table_privilege('authenticated','app.pos118_direct_food_confirmation_v1','SELECT,INSERT')
+ or has_table_privilege('service_role','app.pos118_direct_food_confirmation_v1','UPDATE,DELETE')
+ then raise exception 'POS118 direct food ACL bypass'; end if;
+end $$;
+begin;
+set local role service_role;
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4312-9319-80fcf61b4449';
+ b uuid:='98845064-c288-42ad-bf7c-80185e40c90b'; tbl uuid:='00000000-0000-0000-0000-000000000040';
+ profile uuid:='684da171-58d4-40b8-a298-74bc14676693'; dev uuid:='9deffcdf-a4a6-4f9d-b2aa-6a335a4ec5dc';
+ assignment uuid:='3e7639be-c3c5-4651-a471-3b661f31e02f'; req uuid:=gen_random_uuid();
+ mixed jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000032","price_kind":"regular","quantity":2,"policy_revision":5,"selection":{"choices":[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1},{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":2}],"expected_unit_satang":9400}},{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":3,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
+ r jsonb; oid uuid; jid uuid; cancel_id uuid; cancel_job uuid; pay_req uuid:=gen_random_uuid();
+ before_orders bigint; before_movements bigint; ing uuid:='00000000-0000-0000-0000-000000000007'; before_stock numeric;
+begin
+ update public.ingredients set quantity_on_hand=100 where tenant_id=t and branch_id=b;
+ update public.products set name='ก๋วยเตี๋ยว <script>&' where id='00000000-0000-0000-0000-000000000033';
+ select count(*) into before_orders from orders;
+ select count(*) into before_movements from stock_movements;
+ select quantity_on_hand into before_stock from ingredients where id=ing;
+ begin
+  perform public.pos118_create_direct_food_order_v1(gen_random_uuid(),req,'dine_in',tbl,mixed,0,26300);
+  raise exception 'Foreign session created direct food';
+ exception when others then if sqlerrm<>'POS118_DIRECT_FOOD_SCOPE_DENIED' then raise; end if; end;
+ begin
+  perform public.pos118_create_direct_food_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
+  raise exception 'Missing printer allowed';
+ exception when others then if sqlerrm<>'POS118_DIRECT_FOOD_ROUTE_REQUIRED' then raise; end if; end;
+ insert into public.printer_profiles values(profile,t,b,'receipt','BLUETOOTH_BRIDGE',80,true);
+ insert into public.printer_devices values(dev,t,b,profile,'POS-118',true,'needs_check','bluetooth',80);
+ insert into public.printer_device_assignments values(assignment,t,b,dev,'kitchen','',true,1);
+ begin
+  perform public.pos118_create_direct_food_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
+  raise exception 'Unqualified printer allowed';
+ exception when others then if sqlerrm<>'POS118_DIRECT_FOOD_ROUTE_REQUIRED' then raise; end if; end;
+ if (select count(*) from orders)<>before_orders or (select count(*) from stock_movements)<>before_movements
+ or (select quantity_on_hand from ingredients where id=ing)<>before_stock
+ or (select status from dining_tables where id=tbl)<>'available'
+ or exists(select 1 from app.pos118_direct_food_confirmation_v1)
+ then raise exception 'Unqualified direct food left partial stock/table/order'; end if;
+ update public.printer_devices set status='online' where id=dev;
+ r:=public.pos118_create_direct_food_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
+ oid:=(r->>'order_id')::uuid; jid:=(r->>'print_job_id')::uuid;
+ if r->>'food_confirmation'<>'queued' or (r->>'duplicate_request')::boolean
+ or not exists(select 1 from app.pos118_direct_food_confirmation_v1 c where c.order_id=oid and c.print_job_id=jid
+    and jsonb_array_length(c.snapshot->'items')=2)
+ or not exists(select 1 from print_jobs j where j.id=jid and j.order_id=oid and j.printer_id=profile
+    and j.kitchen_ticket_id is null and j.status='pending' and j.max_retry_count=1 and j.retry_count=0
+    and j.metadata->>'routing_runtime_device_code'='POS-118'
+    and j.payload_json->>'document_type'='food_order'
+    and j.metadata->>'payload_html' like '%&lt;script&gt;&amp;%' and j.metadata->>'payload_html' not like '%<script>%')
+ or exists(select 1 from kitchen_tickets where order_id=oid)
+ then raise exception 'Direct food confirmation/queue/escaped payload mismatch'; end if;
+ -- A second submission, even with a lost printer acknowledgment, never creates another job.
+ update public.printer_devices set status='needs_check' where id=dev;
+ r:=public.pos118_create_direct_food_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
+ if r->>'food_confirmation'<>'check_existing' or (r->>'print_job_id')::uuid<>jid
+ or (select count(*) from print_jobs where order_id=oid)<>1 then raise exception 'Direct food replay duplicated print'; end if;
+ -- Payment is after durable food confirmation, not KDS readiness or print ack.
+ perform public.pos118_cash_pay_v1(s,oid,pay_req,26300,30000);
+ if (select status from orders where id=oid)<>'completed' or (select status from print_jobs where id=jid)<>'pending'
+ or (select count(*) from payments where order_id=oid)<>1
+ or (select status from dining_tables where id=tbl)<>'available'
+ then raise exception 'Immediate pay cancelled direct food job or failed settlement'; end if;
+ r:=public.pos118_create_direct_food_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
+ if r->>'status'<>'completed' or (r->>'print_job_id')::uuid<>jid
+ or (select count(*) from print_jobs where order_id=oid)<>1 then raise exception 'Paid replay duplicated print'; end if;
+ -- A confirmed takeaway cannot yet be silently voided or replaced: cancel-slip disposition remains a release blocker.
+ update public.printer_devices set status='online' where id=dev;
+ r:=public.pos118_create_direct_food_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300);
+ cancel_id:=(r->>'order_id')::uuid; cancel_job:=(r->>'print_job_id')::uuid;
+ select quantity_on_hand into before_stock from ingredients where id=ing;
+ begin
+  perform public.pos118_unpaid_void_v1(s,cancel_id);
+  raise exception 'Direct food void silently orphaned print';
+ exception when others then if sqlerrm<>'POS118_DIRECT_FOOD_CANCEL_DISPOSITION_REQUIRED' then raise; end if; end;
+ if (select status from orders where id=cancel_id)<>'queued' or (select status from print_jobs where id=cancel_job)<>'pending'
+ or (select quantity_on_hand from ingredients where id=ing)<>before_stock
+ then raise exception 'Blocked direct food cancel mutated data'; end if;
+end $$;
+rollback;
+select 'POS118 direct food exact route, atomic queue, idempotency, early cash settlement and cancellation fence PASS' as result;
