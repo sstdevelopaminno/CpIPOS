@@ -4,6 +4,7 @@ import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { normalizeVerifiedRwStockQuantity } from "@/lib/retail-wholesale/stock-advanced-filters";
+import { isSuphalakBranch002PhotoScope } from "@/lib/retail-wholesale/suphalak-product-photo-scope";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { RwBulkCatalogEntry } from "@/components/pos-preview/rw-bulk-catalog-entry";
 import { MobileStock } from "@/components/pos-preview/mobile-stock";
@@ -741,6 +742,9 @@ export default async function PosStockPage({
     }));
   }
 
+  const suphalakBranch002PhotoPicker=retailWholesale&&rwCatalogEnabled&&canManageCatalog&&!rwDataWarning&&
+    (selectedBranchId===scope.session.branch_id||delegatedCatalogAccess)&&isSuphalakBranch002PhotoScope({tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,userId:scope.session.user_id,branchRole:scope.session.role},selectedBranchId);
+
   if(initialParams.view==="phone-stock"){
     if(!retailWholesale || rwAtomicUat || !mobileEnabled || !selectedBranchId ||
         selectedBranchId!==scope.session.branch_id || initialParams.branch_id!==selectedBranchId ||
@@ -748,7 +752,7 @@ export default async function PosStockPage({
       return <main className="p-5" role="alert">{rwDataWarning || (th?"สาขานี้ยังไม่พร้อมใช้งานสต๊อกมือถือ หรือบัญชีไม่มีสิทธิ์จัดการสินค้า":"Mobile inventory unavailable for this branch or account.")}</main>;
     }
     return <MobileStock key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName}
-      catalog={rwCatalogEnabled} stock={rwBranchStockEnabled} referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} categories={categoryList} units={rwUnitOptions}
+      catalog={rwCatalogEnabled} stock={rwBranchStockEnabled} suphalakBranch002PhotoPicker={suphalakBranch002PhotoPicker} referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} categories={categoryList} units={rwUnitOptions}
       products={productsForTable.map(({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost,rw_reference_cost,category,price,updated_at,special_price,rw_online_price,rw_wholesale_price,is_recommended,rw_thumbnail})=>
         ({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost,rw_reference_cost,category,price,updated_at,special_price,rw_online_price,rw_wholesale_price,is_recommended,rw_thumbnail}))}/>;
   }
@@ -812,7 +816,7 @@ export default async function PosStockPage({
               </div>}
 
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link data-rw-key="W" aria-keyshortcuts="W" href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">W</kbd></Link>}
-            {!warehouseView ? retailWholesale ? <RwProductPopup key={selectedBranchId} delegatedCatalogAccess={delegatedCatalogAccess} referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
+            {!warehouseView ? retailWholesale ? <RwProductPopup key={selectedBranchId} delegatedCatalogAccess={delegatedCatalogAccess} referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`} suphalakBranch002PhotoPicker={suphalakBranch002PhotoPicker}/> : <AddProductPopupButton
               th={th}
               categories={categoryList}
               ingredients={ingredientList}
@@ -857,6 +861,7 @@ export default async function PosStockPage({
             rwAdvancedFiltersEnabled={retailWholesale && isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id) && selectedBranchId === scope.session.branch_id}
             rwAtomicUat={rwAtomicUat}
             rwCatalogEnabled={rwCatalogEnabled}
+            suphalakBranch002PhotoPicker={suphalakBranch002PhotoPicker}
             rwUnitOptions={rwUnitOptions}
             rwBatchEnabled={rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"}
             rwDataIncomplete={!!rwDataWarning}

@@ -12,10 +12,11 @@ import { normalizeProductSku, isValidProductSku } from "@/lib/product-sku";
 type Product = RwStockChoice & RwCatalogEditorItem;
 type Props = {
   th:boolean; branchId:string; branchName:string; catalog:boolean; stock:boolean; referenceCostEnabled?:boolean;
+  suphalakBranch002PhotoPicker?:boolean;
   categories:{name:string;productCount:number}[]; units:string[]|null; products:Product[];
 };
 
-export function MobileStock({th,branchId,branchName,catalog,stock,referenceCostEnabled=false,categories,units,products:serverProducts}:Props) {
+export function MobileStock({th,branchId,branchName,catalog,stock,referenceCostEnabled=false,suphalakBranch002PhotoPicker=false,categories,units,products:serverProducts}:Props) {
   const t = (thai:string,en:string) => th ? thai : en;
   const router = useRouter();
   const [refreshing,refresh] = useTransition();
@@ -76,7 +77,7 @@ export function MobileStock({th,branchId,branchName,catalog,stock,referenceCostE
       <div className={tab==="home"||tab==="scan"?"space-y-3":"hidden"}>
         <RwMobileBarcodeCamera key={camera} hero th={th} disabled={refreshing||(tab!=="home"&&tab!=="scan")} onScan={value=>{change(value,true);setTab("products");}}/>
         {tab==="home"&&<div className="grid grid-cols-2 gap-3" onClickCapture={event=>{if(event.target instanceof Element&&event.target.closest("button")&&event.currentTarget.contains(event.target))setCamera(x=>x+1);}}>
-          <RwProductPopup portrait referenceCostEnabled={referenceCostEnabled} th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories} unitOptions={units} initialSku={initialSku} onFindExisting={value=>{change(value);setTab("products");refresh(()=>router.refresh());}} triggerClassName={tile+" bg-gradient-to-br from-emerald-500 to-green-700"} triggerContent={tileContent("add",t("เพิ่มสินค้า","Add product"),t("สร้างรายการสินค้าใหม่","Create item"))}/>
+          <RwProductPopup portrait referenceCostEnabled={referenceCostEnabled} th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories} unitOptions={units} initialSku={initialSku} onFindExisting={value=>{change(value);setTab("products");refresh(()=>router.refresh());}} triggerClassName={tile+" bg-gradient-to-br from-emerald-500 to-green-700"} triggerContent={tileContent("add",t("เพิ่มสินค้า","Add product"),t("สร้างรายการสินค้าใหม่","Create item"))} suphalakBranch002PhotoPicker={suphalakBranch002PhotoPicker}/>
           <button type="button" disabled={!stock||refreshing} onClick={()=>adjustTrigger.current?.querySelector<HTMLButtonElement>("button")?.click()} className={tile+" bg-gradient-to-br from-orange-500 to-orange-700"}>{tileContent("adjust",t("เพิ่ม/ตัดสต๊อก","Adjust stock"),t("ปรับยอดสินค้า","Change balance"))}</button>
           <button type="button" onClick={()=>find(true)} disabled={!catalog} className={tile+" bg-gradient-to-br from-violet-500 to-violet-700"}>{tileContent("photo",t("ถ่ายรูปสินค้า","Product photo"),t("ค้นหา / เพิ่มรูป","Find / add photo"))}</button>
           <button type="button" onClick={()=>find()} className={tile+" bg-gradient-to-br from-sky-500 to-blue-700"}>{tileContent("box",t("รายการสินค้า","Products"),t("ค้นหา / แก้ไขสินค้า","Find / edit item"))}</button>
@@ -89,8 +90,8 @@ export function MobileStock({th,branchId,branchName,catalog,stock,referenceCostE
         {query.trim()&&!items.length&&<p role="status" className="text-sm text-amber-800">{t("ไม่พบสินค้าในสาขานี้","No product in this branch")}</p>}
         <div className="grid gap-2" onClickCapture={event=>{if(event.target instanceof Element&&event.target.closest("button")&&event.currentTarget.contains(event.target))setCamera(x=>x+1);}}>
           <button type="button" disabled={!stock||refreshing} onClick={()=>adjustTrigger.current?.querySelector<HTMLButtonElement>("button")?.click()} className="min-h-12 rounded-xl bg-teal-700 px-3 font-bold text-white disabled:opacity-50">{t("เพิ่ม/ตัดสต๊อก","Adjust stock")}</button>
-          {selected&&<RwProductPopup key={selected.id} portrait referenceCostEnabled={referenceCostEnabled} th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories} unitOptions={units} product={selected} buttonLabel={photoMode?t("แก้ไข / ถ่ายรูปสินค้า","Edit / take photo"):t("แก้ไขข้อมูลสินค้าเดิม","Edit existing product")}/>}
-          <RwProductPopup portrait referenceCostEnabled={referenceCostEnabled} th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories} unitOptions={units} initialSku={initialSku} onFindExisting={value=>{change(value);refresh(()=>router.refresh());}} buttonLabel={t("+ เพิ่มสินค้าและถ่ายรูป","+ Add product and photo")}/>
+          {selected&&<RwProductPopup key={selected.id} portrait referenceCostEnabled={referenceCostEnabled} th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories} unitOptions={units} product={selected} buttonLabel={photoMode?t("แก้ไข / ถ่ายรูปสินค้า","Edit / take photo"):t("แก้ไขข้อมูลสินค้าเดิม","Edit existing product")} suphalakBranch002PhotoPicker={suphalakBranch002PhotoPicker}/>}
+          <RwProductPopup portrait referenceCostEnabled={referenceCostEnabled} th={th} enabled={catalog&&!refreshing} branchId={branchId} categories={categories} unitOptions={units} initialSku={initialSku} onFindExisting={value=>{change(value);refresh(()=>router.refresh());}} buttonLabel={t("+ เพิ่มสินค้าและถ่ายรูป","+ Add product and photo")} suphalakBranch002PhotoPicker={suphalakBranch002PhotoPicker}/>
         </div>
         {!query.trim()&&<p className="text-center text-sm text-slate-500">{t("ค้นหาหรือสแกนเพื่อแสดงสินค้า","Search or scan to show products")}</p>}
         {!selected&&query.trim()&&items.length>0&&<div className="divide-y rounded-xl border">{items.map(p=><button type="button" key={p.id} onClick={()=>{setPicked(p.id);setCamera(x=>x+1);}} className="flex min-h-16 w-full items-center justify-between gap-3 p-3 text-left"><span className="min-w-0 break-words font-semibold">{p.name}<small className="block break-all font-normal text-slate-500">{p.sku}</small></span><span className="shrink-0 font-bold text-teal-800">{p.stock_on_hand_units??"—"}</span></button>)}</div>}
