@@ -1,3 +1,4 @@
+import {catalogTargetAllowed} from "@/lib/retail-wholesale/catalog-branch-scope";
 import {getPosApiAuthContext} from "@/lib/pos-api-auth";
 import {PosGuardError} from "@/lib/pos-session-guard";
 import {requirePosApiFeature,featureGateFail} from "@/lib/pos-api-feature-guard";
@@ -17,10 +18,10 @@ export async function POST(req:Request){
   if(!a.tenantId||!a.branchId||!a.userId||!["owner","manager"].includes(a.branchRole??"")||await getCustomPosStockUiMode(a.tenantId,{strictWrite:true})!=="retail_wholesale")return nc(fail("RW_FORBIDDEN","Access denied.",403));
   await requirePosApiFeature(a,"stock_management");
   let c;try{const raw=await req.text();if(raw.length>8192)throw Error();c=parseRwReferenceCost(JSON.parse(raw));}catch{return nc(fail("RW_INVALID_REFERENCE_COST","Invalid cost.",422));}
-  if(c.branchId!==a.branchId)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to target branch.",403));
-  const db=getPrimarySupabaseServiceClient(),common={p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId};
-  const actor=await db.rpc("rw_require_live_actor_v1",{...common,p_owner:false});if(actor.error)return nc(fail("RW_FORBIDDEN","Access denied.",403));
-  const gate=await db.from("rw_live_branch_release").select("stage,catalog_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
+  if(!await catalogTargetAllowed(a,c.branchId))return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to target branch.",403));
+  const db=getPrimarySupabaseServiceClient(),common={p_tenant:a.tenantId,p_branch:c.branchId,p_actor:a.userId};
+  const actor=c.branchId===a.branchId?await db.rpc("rw_require_live_actor_v1",{...common,p_owner:false}):await db.rpc("rw_catalog_actor_v1",common);if(actor.error)return nc(fail("RW_FORBIDDEN","Access denied.",403));
+  const gate=await db.from("rw_live_branch_release").select("stage,catalog_enabled").eq("tenant_id",a.tenantId).eq("branch_id",c.branchId).maybeSingle();
   if(gate.error||gate.data?.stage!=="readiness"||gate.data.catalog_enabled!==true)return unavailable();
   const result=await db.rpc("rw_reference_cost_set_v1",{...common,p_product:c.productId,p_request:c.requestId,p_expected_updated_at:c.expectedUpdatedAt,p_cost:c.cost});
   if(result.error){const code=result.error.message?.split("\n")[0]??"";

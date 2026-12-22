@@ -134,6 +134,20 @@ describe("RW session-authorized stock count",()=>{
   expect(m.rpc).toHaveBeenCalledWith("rw_live_branch_stock_adjust_v1",{p_tenant:tenantId,p_branch:branchId,p_actor:userId,p_product:productId,p_request:requestId,p_approver:userId,p_kind:"opening_balance",p_delta:5,p_opening_unit_cost:12.5,p_reason:"SESSION_AUTHORIZED_OPENING_BALANCE",p_evidence:"system-request:"+requestId});
   expect(m.pin).not.toHaveBeenCalled();expect(m.rate).not.toHaveBeenCalled();
  });
+ it("permits only Suphalak manager delegated target, retaining target stock gates and excluding PIN/archive lanes",async()=>{
+  const tenant="5abc8248-7218-43fa-8e93-a3c64b74b81e",target="00000000-0000-4000-8000-000000000012";
+  m.auth.mockResolvedValue({tenantId:tenant,branchId,userId,branchRole:"manager"});
+  m.rpc.mockImplementation(async(name:string)=>name==="rw_catalog_delegate_branches_v1"?{data:[branchId,target],error:null}:name==="rw_catalog_actor_v1"?{data:"manager",error:null}:{data:{movement_id:requestId,quantity_after:5},error:null});
+  expect((await sessionStock(req({branchId:target}))).status).toBe(200);
+  expect(m.rpc).toHaveBeenCalledWith("rw_live_branch_stock_adjust_v1",expect.objectContaining({p_tenant:tenant,p_branch:target,p_actor:userId,p_approver:userId}));
+  expect(m.eq).toHaveBeenCalledWith("branch_id",target);
+  m.rpc.mockClear();
+  m.maybeSingle.mockResolvedValue({data:{stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:false},error:null});
+  expect((await sessionStock(req({branchId:target}))).status).toBe(503);
+  expect(m.rpc.mock.calls.some(([name])=>name==="rw_live_branch_stock_adjust_v1")).toBe(false);
+  expect((await POST(request({branchId:target}))).status).toBe(403);
+  expect(m.pin).not.toHaveBeenCalled();
+ });
  it("rejects forged approval, PIN or external evidence and cross-branch request",async()=>{
   for(const patch of [{approverId:userId},{actorId:userId},{pin:"1234"},{reason:"manual"},{evidence:"fake"},{delta:0},{openingUnitCost:"12.345"}])expect((await sessionStock(req(patch))).status).toBe(422);
   expect((await sessionStock(req({branchId:"00000000-0000-4000-8000-000000000012"}))).status).toBe(403);

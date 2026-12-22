@@ -1,3 +1,4 @@
+import {catalogTargetAllowed} from "@/lib/retail-wholesale/catalog-branch-scope";
 import {getPosApiAuthContext} from "@/lib/pos-api-auth";
 import {PosGuardError} from "@/lib/pos-session-guard";
 import {requirePosApiFeature,featureGateFail} from "@/lib/pos-api-feature-guard";
@@ -22,11 +23,11 @@ export async function POST(req:Request){
   if(!a.tenantId||!a.branchId||!a.userId||!["owner","manager"].includes(a.branchRole??"")||await getCustomPosStockUiMode(a.tenantId,{strictWrite:true})!=="retail_wholesale")return nc(fail("RW_FORBIDDEN","Access denied.",403));
   await requirePosApiFeature(a,"stock_management");
   let c;try{const raw=await req.text();if(raw.length>8192)throw Error();c=parseRwSessionStockAdjustment(JSON.parse(raw));}catch{return nc(fail("RW_INVALID_STOCK_ADJUSTMENT","Invalid stock adjustment.",422));}
-  if(c.branchId!==a.branchId)return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session.",403));
-  const db=getPrimarySupabaseServiceClient(),common={p_tenant:a.tenantId,p_branch:a.branchId,p_actor:a.userId};
-  const actor=await db.rpc("rw_require_live_actor_v1",{...common,p_owner:false});
+  if(!await catalogTargetAllowed(a,c.branchId))return nc(fail("RW_BRANCH_SESSION_REQUIRED","Switch to the target branch session.",403));
+  const db=getPrimarySupabaseServiceClient(),common={p_tenant:a.tenantId,p_branch:c.branchId,p_actor:a.userId};
+  const actor=c.branchId===a.branchId?await db.rpc("rw_require_live_actor_v1",{...common,p_owner:false}):await db.rpc("rw_catalog_actor_v1",common);
   if(actor.error)return nc(fail("RW_FORBIDDEN","Access denied.",403));
-  const gate=await db.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled").eq("tenant_id",a.tenantId).eq("branch_id",a.branchId).maybeSingle();
+  const gate=await db.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled").eq("tenant_id",a.tenantId).eq("branch_id",c.branchId).maybeSingle();
   if(gate.error||!rwBranchStockReleaseAllowed(gate.data))return disabled();
   // Session role and current DB branch membership were verified above.
   // Explicit audit metadata: this is account authorization, NOT a PIN verification

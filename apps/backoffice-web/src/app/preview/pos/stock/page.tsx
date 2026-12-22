@@ -1,3 +1,4 @@
+import {delegatedCatalogBranches} from "@/lib/retail-wholesale/catalog-branch-scope";
 import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
@@ -202,6 +203,7 @@ export default async function PosStockPage({
   let bulkView = false;
   let canSelectBranch = false;
   let rwCatalogEnabled = false;
+  let delegatedCatalogAccess = false;
   let rwUnitOptions: string[] | null = null;
   let rwBranchStockEnabled = false;
 
@@ -247,6 +249,7 @@ export default async function PosStockPage({
       throw new Error("Failed to load branch options.");
     }
 
+    const delegatedIds = new Set(retailWholesale&&!warehouseView&&!mobileCount&&canManageCatalog?await delegatedCatalogBranches(auth):[]);
     const allowedBranchIds = new Set(
       (membershipRows ?? [])
         .map((row) => String((row as { branch_id?: string | null }).branch_id ?? ""))
@@ -259,7 +262,7 @@ export default async function PosStockPage({
         name: String(row.name ?? row.code ?? row.id),
         code: row.code ? String(row.code) : null
       }))
-      .filter((row) => allowedBranchIds.has(row.id));
+      .filter((row) => allowedBranchIds.has(row.id)||delegatedIds.has(row.id));
 
     branchOptions = allBranches.length > 0 ? allBranches : [{ id: auth.branchId!, name: auth.branchId!, code: null }];
     const fallbackBranchId = branchOptions.some((item) => item.id === auth.branchId!) ? auth.branchId! : branchOptions[0].id;
@@ -269,7 +272,7 @@ export default async function PosStockPage({
         : fallbackBranchId;
     selectedBranchName = branchOptions.find((item) => item.id === selectedBranchId)?.name ?? selectedBranchId;
     if (retailWholesale && selectedBranchId !== auth.branchId) {
-      canManageCatalog = canManageCatalog && (membershipRows ?? []).some(row => row.branch_id === selectedBranchId && (row.role === "owner" || row.role === "manager"));
+      canManageCatalog = canManageCatalog && (delegatedIds.has(selectedBranchId)||(membershipRows ?? []).some(row => row.branch_id === selectedBranchId && (row.role === "owner" || row.role === "manager")));
     }
 
     if (requestedBranchId && requestedBranchId !== selectedBranchId) {
@@ -278,16 +281,18 @@ export default async function PosStockPage({
         : "Requested branch is not available for your role.";
     }
 
-    if (retailWholesale && canManageCatalog && selectedBranchId===auth.branchId && process.env.RW_CATALOG_ENABLED==="true") {
-      const release=await supabase.from("rw_live_branch_release").select("stage,catalog_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).maybeSingle();
+    delegatedCatalogAccess=selectedBranchId!==auth.branchId&&delegatedIds.has(selectedBranchId);
+    const catalogTargetAuthorized=selectedBranchId===auth.branchId||delegatedCatalogAccess;
+    if (retailWholesale && canManageCatalog && catalogTargetAuthorized && (!requestedBranchId||requestedBranchId===selectedBranchId) && process.env.RW_CATALOG_ENABLED==="true") {
+      const release=await supabase.from("rw_live_branch_release").select("stage,catalog_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",selectedBranchId).maybeSingle();
       rwCatalogEnabled=!release.error&&release.data?.stage==="readiness"&&release.data.catalog_enabled===true;
       if(rwCatalogEnabled&&rwBranchStockEnvironmentAllowed({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED,RW_CATALOG_ENABLED:process.env.RW_CATALOG_ENABLED,RW_LIVE_BRANCH_STOCK_ENABLED:process.env.RW_LIVE_BRANCH_STOCK_ENABLED,RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED:process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED,RATE_LIMIT_BACKEND:process.env.RATE_LIMIT_BACKEND,rateLimitConfigured:!!(process.env.UPSTASH_REDIS_REST_URL?.trim()&&process.env.UPSTASH_REDIS_REST_TOKEN?.trim())})){
-        const adjustmentGate=await supabase.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!).maybeSingle();
+        const adjustmentGate=await supabase.from("rw_live_branch_release").select("stage,catalog_enabled,branch_stock_adjustment_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",selectedBranchId).maybeSingle();
         rwBranchStockEnabled=!adjustmentGate.error&&rwBranchStockReleaseAllowed(adjustmentGate.data);
       }
     }
     if (rwCatalogEnabled && process.env.RW_PRODUCT_UNITS_ENABLED === "true") {
-      const units=await supabase.rpc("rw_product_units_manage_v1",{t:auth.tenantId,b:auth.branchId,a:auth.userId,op:"list",old_name:null,new_name:null});
+      const units=await supabase.rpc("rw_product_units_manage_v1",{t:auth.tenantId,b:selectedBranchId,a:auth.userId,op:"list",old_name:null,new_name:null});
       if(!units.error&&Array.isArray(units.data)&&units.data.every((x:unknown)=>typeof x==="string"))rwUnitOptions=units.data as string[];
     }
     // Bulk entry uses the same authenticated branch scope, but needs only category data.
@@ -295,10 +300,10 @@ export default async function PosStockPage({
       const registry=await supabase.from("product_categories").select("name").eq("tenant_id",auth.tenantId!).eq("branch_id",selectedBranchId).order("name").limit(1000);
       if(registry.error)throw new Error("Failed to load bulk catalogue categories.");
       const bulkCategories=mergeCategoryCountItems((registry.data??[]).map(r=>({name:String(r.name??""),productCount:0})),th?"th":"en");
-      const manage=canManageCatalog&&selectedBranchId===auth.branchId&&(!requestedBranchId||requestedBranchId===selectedBranchId);
+      const manage=canManageCatalog&&catalogTargetAuthorized&&(!requestedBranchId||requestedBranchId===selectedBranchId);
       // A branch change remounts the draft; never carry rows or new categories to another branch.
-      const bulkBranchOptions=allBranches.filter(branch=>(membershipRows??[]).some(row=>row.branch_id===branch.id&&(row.role==="owner"||row.role==="manager")));
-      return <RwBulkCatalogEntry key={selectedBranchId} masterEnabled={manage&&rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"&&process.env.RW_CATALOG_MASTER_APPEND_ENABLED==="true"} recoveryScope={auth.tenantId&&auth.userId?auth.tenantId+":"+auth.userId:null} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} categories={bulkCategories} unitOptions={rwUnitOptions} openingEnabled={manage&&rwBranchStockEnabled&&!!rwUnitOptions&&process.env.RW_CSV_OPENING_STOCK_ENABLED==="true"&&process.env.RW_CATALOG_BATCH_ENABLED==="true"} canManage={manage} batchEnabled={manage&&rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
+      const bulkBranchOptions=allBranches.filter(branch=>delegatedIds.has(branch.id)||(membershipRows??[]).some(row=>row.branch_id===branch.id&&(row.role==="owner"||row.role==="manager")));
+      return <RwBulkCatalogEntry key={selectedBranchId} masterEnabled={manage&&rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"&&process.env.RW_CATALOG_MASTER_APPEND_ENABLED==="true"} recoveryScope={auth.tenantId&&auth.userId?auth.tenantId+":"+auth.userId:null} th={th} branchId={selectedBranchId} branchName={selectedBranchName} branchOptions={bulkBranchOptions.some(b=>b.id===selectedBranchId)?bulkBranchOptions:[{id:selectedBranchId,name:selectedBranchName,code:branchOptions.find(b=>b.id===selectedBranchId)?.code??null},...bulkBranchOptions]} canSelectBranch={canSelectBranch&&bulkBranchOptions.length>0} sessionBranchId={auth.branchId!} delegatedCatalogAccess={delegatedCatalogAccess} categories={bulkCategories} unitOptions={rwUnitOptions} openingEnabled={manage&&rwBranchStockEnabled&&!!rwUnitOptions&&process.env.RW_CSV_OPENING_STOCK_ENABLED==="true"&&process.env.RW_CATALOG_BATCH_ENABLED==="true"} canManage={manage} batchEnabled={manage&&rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"} enabled={manage&&rwCatalogEnabled&&process.env.RW_BULK_CATALOG_ENABLED==="true"}/>;
     }
     // The inactive warehouse workspace has no branch stock query or branch totals.
     let liveWarehouseGate:{stage:string;master_data_enabled:boolean;purchasing_enabled:boolean;goods_receipt_enabled:boolean;transfer_draft_enabled:boolean}|null=null;
@@ -713,7 +718,7 @@ export default async function PosStockPage({
               </div>}
 
             {!warehouseView&&retailWholesale&&canManageCatalog&&<Link data-rw-key="W" aria-keyshortcuts="W" href={`/preview/pos/stock?branch_id=${encodeURIComponent(selectedBranchId)}&view=bulk-add`} className="inline-flex min-h-10 items-center rounded-xl border border-blue-300 bg-white px-4 text-sm font-bold text-blue-800 hover:bg-blue-50">{th?"+ เพิ่มสินค้าหลายรายการ":"+ Add multiple products"}<kbd aria-hidden="true" className="ml-1.5 rounded border border-current px-1 text-xs">W</kbd></Link>}
-            {!warehouseView ? retailWholesale ? <RwProductPopup referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
+            {!warehouseView ? retailWholesale ? <RwProductPopup key={selectedBranchId} delegatedCatalogAccess={delegatedCatalogAccess} referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} th={th} branchId={selectedBranchId} categories={categoryList} unitOptions={rwUnitOptions} disabled={!canManageCatalog} enabled={rwCatalogEnabled} buttonLabel={th?`เพิ่มสินค้า (${selectedBranchName})`:`Add Product (${selectedBranchName})`}/> : <AddProductPopupButton
               th={th}
               categories={categoryList}
               ingredients={ingredientList}
@@ -740,6 +745,8 @@ export default async function PosStockPage({
         {rwDataWarning ? <p role="alert" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{rwDataWarning}</p>:null}
         <div id="stock-products-table-area" className="w-full min-w-0">
           <StockProductsTable
+            key={selectedBranchId}
+            delegatedCatalogAccess={delegatedCatalogAccess}
             th={th}
             products={productsForTable}
             categoryList={categoryList}
@@ -761,7 +768,7 @@ export default async function PosStockPage({
             rwDataIncomplete={!!rwDataWarning}
             rwBranchStockEnabled={rwBranchStockEnabled&&!rwDataWarning}
              rwReferenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"}
-             rwArchiveEnabled={rwCatalogEnabled&&rwBranchStockEnabled&&!rwDataWarning&&process.env.RW_CATALOG_ARCHIVE_ENABLED==="true"&&process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED==="true"}
+             rwArchiveEnabled={selectedBranchId===scope.session.branch_id&&rwCatalogEnabled&&rwBranchStockEnabled&&!rwDataWarning&&process.env.RW_CATALOG_ARCHIVE_ENABLED==="true"&&process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED==="true"}
           />
         </div>
       </div>}
