@@ -26,9 +26,60 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(e["PGUSER"], "postgres.deejlitaivfnsbwqdugy")
         self.assertEqual(e["PGPORT"], "5432")
         self.assertEqual(e["PGSSLMODE"], "verify-full")
-        self.assertEqual(e["PGSSLROOTCERT"], "system")
+        self.assertEqual(e["PGSSLROOTCERT"], str(Path("private-dir") / M.CA_NAME))
         self.assertIn("default_transaction_read_only=on", e["PGOPTIONS"])
         self.assertEqual(e["PGPASSWORD"], "synthetic")
+
+    def test_supabase_ca_fixed_download_and_rejects_tampering(self):
+        import io
+        self.assertEqual(
+            M.CA_URL,
+            "https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt",
+        )
+        self.assertEqual(
+            M.CA_SHA256,
+            "700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7",
+        )
+        synthetic = (
+            b"-----BEGIN CERTIFICATE-----\n"
+            b"synthetic-reviewed-fixture\n"
+            b"-----END CERTIFICATE-----\n"
+        )
+
+        class Response(io.BytesIO):
+            status = 200
+
+            def __init__(self, payload, url):
+                super().__init__(payload)
+                self.url = url
+
+            def geturl(self):
+                return self.url
+
+        class Opener:
+            def __init__(self, payload, url=M.CA_URL):
+                self.payload = payload
+                self.url = url
+
+            def open(self, request, timeout):
+                self.request = request
+                self.timeout = timeout
+                return Response(self.payload, self.url)
+
+        with tempfile.TemporaryDirectory() as directory:
+            opener = Opener(synthetic)
+            with patch.object(M, "CA_SHA256", hashlib.sha256(synthetic).hexdigest()):
+                path = M.obtain_supabase_ca(Path(directory), opener)
+            self.assertEqual(path.read_bytes(), synthetic)
+            self.assertEqual(opener.request.full_url, M.CA_URL)
+            self.assertEqual(opener.request.get_method(), "GET")
+            self.assertEqual(opener.timeout, 20)
+        for payload, url in ((synthetic + b"tampered", M.CA_URL),
+                             (synthetic, "https://example.invalid/changed")):
+            with tempfile.TemporaryDirectory() as directory:
+                with self.assertRaises(RuntimeError):
+                    M.obtain_supabase_ca(Path(directory), Opener(payload, url))
+                self.assertFalse((Path(directory) / M.CA_NAME).exists())
 
     def test_capture_is_schema_only_and_credentials_not_in_args_or_restore_env(self):
         with tempfile.TemporaryDirectory() as directory:
