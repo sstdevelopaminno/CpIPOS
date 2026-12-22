@@ -934,6 +934,7 @@ select 'POS118 canonical legacy-session/table lock contention, safe retry, cash 
 -- generated fixture zones/recipes. No configuration or write against PRIMARY.
 \ir pos118-canonical-kitchen-fixture.sql
 \ir ../../ops/pos118-kitchen-schema-candidate.sql
+\ir ../../ops/pos118-unpaid-recovery-schema-candidate.sql
 do $$ begin
  if has_function_privilege('authenticated','public.pos118_create_kitchen_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
  or has_function_privilege('anon','app.pos118_cancel_kitchen_v1(uuid)','EXECUTE')
@@ -942,6 +943,10 @@ do $$ begin
  or has_table_privilege('authenticated','app.pos118_kitchen_line_v1','SELECT,INSERT,UPDATE')
  or has_table_privilege('service_role','app.pos118_kitchen_line_v1','UPDATE')
  or has_table_privilege('anon','app.pos118_kitchen_event_permits_v1','INSERT')
+ or has_function_privilege('authenticated','public.pos118_recover_unpaid_void_v1(uuid,uuid,uuid,bigint,text,boolean,text)','EXECUTE')
+ or has_function_privilege('anon','public.pos118_list_orphaned_unpaid_v1(uuid)','EXECUTE')
+ or has_table_privilege('service_role','app.pos118_unpaid_recovery_audit_v1','UPDATE,DELETE')
+ or has_table_privilege('authenticated','app.pos118_unpaid_recovery_audit_v1','SELECT,INSERT')
  then raise exception 'POS118 kitchen ACL bypass'; end if;
 end $$;
 begin;
@@ -955,6 +960,8 @@ declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4
  mixed jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000032","price_kind":"regular","quantity":2,"policy_revision":5,"selection":{"choices":[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1},{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":2}],"expected_unit_satang":9400}},{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":3,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
  result jsonb; oid uuid; old_ticket uuid; old_qty numeric; before_orders bigint; before_movements bigint;
  no_dispatch uuid; paid_id uuid; legacy uuid:=gen_random_uuid(); pay_req uuid:=gen_random_uuid(); takeaway uuid; paid_create uuid:=gen_random_uuid(); replay_session uuid:=gen_random_uuid();
+ orphan_takeaway uuid; orphan_dine uuid; orphan_paid uuid; recovery_request uuid:=gen_random_uuid(); recovery_dine_request uuid:=gen_random_uuid();
+ before_recovery_stock numeric; after_recovery_count bigint; recovery_result jsonb;
 begin
  update public.ingredients set quantity_on_hand=100 where tenant_id=t and branch_id=b;
  select quantity_on_hand into old_qty from ingredients where id=ing;
@@ -1079,6 +1086,71 @@ begin
  result:=public.pos118_recover_kitchen_create_v1(s,req,tbl,mixed,0,26300);
  if result->>'status'<>'cancelled' or (result->>'order_id')::uuid<>oid
  then raise exception 'Cancelled recovery returned incorrect history'; end if;
+ -- Explicit cross-session manager recovery: only after expiry, no money,
+ -- preserve original session, restore stock and kitchen/table exactly once.
+ orphan_paid:=(public.pos118_create_order_v1(replay_session,gen_random_uuid(),'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
+ perform public.pos118_cash_pay_v1(replay_session,orphan_paid,gen_random_uuid(),26300,26300);
+ before_recovery_stock:=(select quantity_on_hand from ingredients where id=ing);
+ orphan_takeaway:=(public.pos118_create_order_v1(replay_session,gen_random_uuid(),'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
+ orphan_dine:=(public.pos118_create_kitchen_order_v1(replay_session,gen_random_uuid(),'dine_in',tbl,mixed,0,26300)->>'order_id')::uuid;
+ if exists(select 1 from jsonb_array_elements(public.pos118_list_orphaned_unpaid_v1(s)) x where x->>'order_id'=orphan_takeaway::text)
+ then raise exception 'Active original session listed for recovery'; end if;
+ begin
+  perform public.pos118_recover_unpaid_void_v1(s,orphan_takeaway,recovery_request,26300,'Synthetic recovery',true,'529104');
+  raise exception 'Active original session cancellation accepted';
+ exception when others then if sqlerrm<>'POS118_RECOVERY_SESSION_ACTIVE' then raise; end if; end;
+ update pos_sessions set expires_at=statement_timestamp()-interval '1 minute' where id=replay_session;
+ if (select count(*) from jsonb_array_elements(public.pos118_list_orphaned_unpaid_v1(s)) x
+     where x->>'order_id' in (orphan_takeaway::text,orphan_dine::text))<>2
+ then raise exception 'Expired session orders missing from manager recovery'; end if;
+ if exists(select 1 from jsonb_array_elements(public.pos118_list_orphaned_unpaid_v1(s)) x where x->>'order_id'=orphan_paid::text)
+ then raise exception 'Paid order listed for recovery'; end if;
+ begin
+  perform public.pos118_recover_unpaid_void_v1(s,orphan_paid,gen_random_uuid(),26300,'Synthetic paid recovery',true,'529104');
+  raise exception 'Paid order cancellation accepted';
+ exception when others then if sqlerrm<>'POS118_RECOVERY_UNPAID_REQUIRED' then raise; end if; end;
+ begin
+  perform public.pos118_list_orphaned_unpaid_v1(replay_session);
+  raise exception 'Expired caller allowed to list recovery';
+ exception when others then if sqlerrm<>'POS118_RECOVERY_SCOPE_DENIED' then raise; end if; end;
+ begin
+  perform public.pos118_recover_unpaid_void_v1(s,orphan_takeaway,recovery_request,26300,'Synthetic recovery',false,'529104');
+  raise exception 'Cancellation without no-cash confirmation accepted';
+ exception when others then if sqlerrm<>'POS118_RECOVERY_INVALID' then raise; end if; end;
+ begin
+  perform public.pos118_recover_unpaid_void_v1(s,orphan_takeaway,recovery_request,26299,'Synthetic recovery',true,'529104');
+  raise exception 'Stale total accepted';
+ exception when others then if sqlerrm<>'POS118_RECOVERY_UNPAID_REQUIRED' then raise; end if; end;
+ -- Reset synthetic PIN window (earlier refund fixture exercises throttling).
+ update app.pos118_refund_pin_limits_v1 set window_started_at=statement_timestamp()-interval '2 minutes';
+ recovery_result:=public.pos118_recover_unpaid_void_v1(s,orphan_takeaway,recovery_request,26300,'Synthetic recovery',true,'000000');
+ if recovery_result->>'status'<>'pin_rejected' or (select status from orders where id=orphan_takeaway)<>'queued'
+ or exists(select 1 from app.pos118_unpaid_recovery_audit_v1 where order_id=orphan_takeaway)
+ then raise exception 'Bad PIN mutated orphaned order'; end if;
+ recovery_result:=public.pos118_recover_unpaid_void_v1(s,orphan_takeaway,recovery_request,26300,'Synthetic recovery',true,'529104');
+ if recovery_result->>'status'<>'cancelled' or (recovery_result->>'duplicate_request')::boolean
+ or (select pos_session_id from orders where id=orphan_takeaway)<>replay_session
+ or not exists(select 1 from app.pos118_unpaid_recovery_audit_v1 where order_id=orphan_takeaway
+  and original_session_id=replay_session and manager_session_id=s and request_id=recovery_request and no_cash_confirmed)
+ then raise exception 'Manager recovery changed original identity or omitted audit'; end if;
+ select count(*) into after_recovery_count from stock_movements where ref_id=orphan_takeaway;
+ recovery_result:=public.pos118_recover_unpaid_void_v1(s,orphan_takeaway,recovery_request,26300,'Synthetic recovery',true,'529104');
+ if not (recovery_result->>'duplicate_request')::boolean
+ or (select count(*) from stock_movements where ref_id=orphan_takeaway)<>after_recovery_count
+ then raise exception 'Recovery replay duplicated stock'; end if;
+ begin
+  perform public.pos118_recover_unpaid_void_v1(s,orphan_takeaway,recovery_request,26300,'Changed reason',true,'529104');
+  raise exception 'Changed recovery terms accepted';
+ exception when others then if sqlerrm<>'POS118_RECOVERY_RETRY_CONFLICT' then raise; end if; end;
+ recovery_result:=public.pos118_recover_unpaid_void_v1(s,orphan_dine,recovery_dine_request,26300,'Synthetic table recovery',true,'529104');
+ if recovery_result->>'status'<>'cancelled' or (select status from dining_tables where id=tbl)<>'available'
+ or (select count(*) from kitchen_tickets where order_id=orphan_dine and event_type='cancel')<>(select count(distinct zone_id) from app.pos118_kitchen_line_v1 where order_id=orphan_dine)
+ or (select quantity_on_hand from ingredients where id=ing)<>before_recovery_stock
+ or exists(select 1 from payments where order_id in (orphan_takeaway,orphan_dine))
+ then raise exception 'Orphaned dine-in recovery failed stock/table/kitchen reconciliation'; end if;
+ if exists(select 1 from jsonb_array_elements(public.pos118_list_orphaned_unpaid_v1(s)) x
+   where x->>'order_id' in (orphan_takeaway::text,orphan_dine::text))
+ then raise exception 'Recovered cancellations remain in pending list'; end if;
  -- Previously unsubmitted checkout must not emit phantom kitchen cancellations.
  no_dispatch:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
  perform public.pos118_unpaid_void_v1(s,no_dispatch);

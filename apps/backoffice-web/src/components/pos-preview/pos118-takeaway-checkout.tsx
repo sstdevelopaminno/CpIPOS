@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState} from "react";
 import {useRouter} from "next/navigation";
 import {Pos118ManagerRefund} from "./pos118-manager-refund";
+import {Pos118UnpaidRecovery} from "./pos118-unpaid-recovery";
 import {Pos118CashierMenuPicker} from "./pos118-cashier-menu-picker";
 import {cashConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,parseRecovery,parseVoided,quoteLine,readCashInput,type AvailableTable,type CartLine,type Pending,type Product,type Recovery} from "@/lib/pos118/checkout-contract";
 
@@ -13,7 +14,7 @@ type Receipt=ReturnType<typeof cashConfirmation>;
  * Only an explicitly enabled, server-authorized POS118 page may mount this component.
  * The first-table candidate remains separately gated; transfer, kitchen edits
  * and physical printer acceptance are not released here. */
-export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund,dineInCandidate,tables}:{products:Product[];recoveryKey:string;canRevise:boolean;canRefund:boolean;dineInCandidate:boolean;tables:AvailableTable[]}){
+export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund,canRecover,dineInCandidate,tables}:{products:Product[];recoveryKey:string;canRevise:boolean;canRefund:boolean;canRecover:boolean;dineInCandidate:boolean;tables:AvailableTable[]}){
  const router=useRouter();
  const [tableId,setTableId]=useState("");
  const [editing,setEditing]=useState(false);
@@ -189,6 +190,7 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
     <button type="button" disabled={blocked||busy} onClick={()=>void execute({kind:"cash",request:recovery.request})}>ตรวจสอบใบเสร็จเดิม (ไม่รับเงินซ้ำ)</button>
    </>}
   </div>}
+  {canRecover&&canRevise&&hydrated&&!blocked&&!recovery&&<Pos118UnpaidRecovery recoveryKey={recoveryKey}/>}
   {canRefund&&hydrated&&!blocked&&!recovery&&<Pos118ManagerRefund recoveryKey={recoveryKey}/>}
   {recovery?.kind==="check_history"&&<div className="rounded border p-4">
    <p role="alert">มีบิลเดิมที่ต้องตรวจสอบในรายการขาย: {recovery.order_id} กรุณาให้ผู้จัดการตรวจสอบก่อนดำเนินการต่อ</p>

@@ -47,5 +47,6 @@ export async function loadPos118TakeawayCashier(scope:PosSessionScope){
  const tables=tableResult?parseAvailableTables(tableResult.data):[];
  return {products:parseTakeawayProducts(r.data),dineInCandidate,tables,
   recoveryKey:pos118RecoveryKey(scope),canRevise:["owner","manager"].includes(s.role),
+  canRecover:process.env.POS118_UNPAID_RECOVERY_ENABLED==="true"&&["owner","manager"].includes(s.role),
   canRefund:process.env.POS118_FULL_CASH_REFUND_ENABLED==="true"&&["owner","manager"].includes(s.role)};
 }
