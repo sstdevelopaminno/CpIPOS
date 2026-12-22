@@ -1,8 +1,9 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-const m=vi.hoisted(()=>({auth:vi.fn(),feature:vi.fn(),mode:vi.fn(),pin:vi.fn(),rate:vi.fn(),rpc:vi.fn(),from:vi.fn(),select:vi.fn(),eq:vi.fn(),maybeSingle:vi.fn()}));
+const m=vi.hoisted(()=>({auth:vi.fn(),feature:vi.fn(),targetFeature:vi.fn(),mode:vi.fn(),pin:vi.fn(),rate:vi.fn(),rpc:vi.fn(),from:vi.fn(),select:vi.fn(),eq:vi.fn(),maybeSingle:vi.fn()}));
 vi.mock("@/lib/pos-api-auth",()=>({getPosApiAuthContext:m.auth}));
 vi.mock("@/lib/pos-session-guard",()=>({PosGuardError:class extends Error{code="forbidden";status=403;}}));
 vi.mock("@/lib/pos-api-feature-guard",()=>({requirePosApiFeature:m.feature,featureGateFail:()=>null}));
+vi.mock("@/lib/feature-gate",()=>({hasBranchFeature:m.targetFeature}));
 vi.mock("@/lib/server/custom-stock-ui-policy",()=>({getCustomPosStockUiMode:m.mode}));
 vi.mock("@/lib/pin-approval",()=>({validateManagerPin:m.pin}));
 vi.mock("@/lib/server/rate-limit",()=>({enforceRateLimit:m.rate}));
@@ -22,7 +23,7 @@ beforeEach(()=>{
  vi.stubEnv("RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED","false");
  for(const [key,value] of Object.entries({VERCEL_ENV:"production",NEXT_PUBLIC_SUPABASE_URL:"https://deejlitaivfnsbwqdugy.supabase.co",RW_LIVE_READINESS_ENABLED:"true",RW_CATALOG_ENABLED:"true",RW_LIVE_BRANCH_STOCK_ENABLED:"true",RATE_LIMIT_BACKEND:"upstash",UPSTASH_REDIS_REST_URL:"https://mock.invalid",UPSTASH_REDIS_REST_TOKEN:"synthetic"}))vi.stubEnv(key,value);
  m.auth.mockResolvedValue({tenantId,branchId,userId,branchRole:"owner"});
- m.feature.mockResolvedValue(undefined);m.mode.mockResolvedValue("retail_wholesale");
+ m.feature.mockResolvedValue(undefined);m.targetFeature.mockResolvedValue(true);m.mode.mockResolvedValue("retail_wholesale");
  m.pin.mockResolvedValue({approved:true,approverUserId:userId,approverRole:"owner"});
  m.rate.mockResolvedValue({ok:true,source:"upstash"});
  const builder={select:m.select,eq:m.eq,maybeSingle:m.maybeSingle};
@@ -141,7 +142,14 @@ describe("RW session-authorized stock count",()=>{
   expect((await sessionStock(req({branchId:target}))).status).toBe(200);
   expect(m.rpc).toHaveBeenCalledWith("rw_live_branch_stock_adjust_v1",expect.objectContaining({p_tenant:tenant,p_branch:target,p_actor:userId,p_approver:userId}));
   expect(m.eq).toHaveBeenCalledWith("branch_id",target);
+  expect(m.targetFeature).toHaveBeenCalledWith(tenant,target,"stock_management");
   m.rpc.mockClear();
+  m.targetFeature.mockResolvedValueOnce(false);
+  expect((await sessionStock(req({branchId:target}))).status).toBe(403);
+  expect(m.rpc.mock.calls.some(([name])=>name==="rw_live_branch_stock_adjust_v1")).toBe(false);
+  m.targetFeature.mockRejectedValueOnce(new Error("feature lookup unavailable"));
+  expect((await sessionStock(req({branchId:target}))).status).toBe(403);
+  expect(m.rpc.mock.calls.some(([name])=>name==="rw_live_branch_stock_adjust_v1")).toBe(false);
   m.maybeSingle.mockResolvedValue({data:{stage:"readiness",catalog_enabled:true,branch_stock_adjustment_enabled:false},error:null});
   expect((await sessionStock(req({branchId:target}))).status).toBe(503);
   expect(m.rpc.mock.calls.some(([name])=>name==="rw_live_branch_stock_adjust_v1")).toBe(false);
