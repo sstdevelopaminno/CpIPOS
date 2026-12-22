@@ -614,3 +614,136 @@ BEGIN
   RETURN NEXT;
 END;
 $function$;
+
+-- Actual PRIMARY table lifecycle trigger bodies, captured read-only 2026-12-22.
+-- Only disposable fixture; never install or replace on PRIMARY.
+CREATE OR REPLACE FUNCTION app.bind_dine_in_order_to_table_session()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'app'
+AS $function$
+declare v_session public.table_bill_sessions%rowtype;
+begin
+  if new.order_type <> 'dine_in' or new.table_id is null or new.status <> 'queued' then return new; end if;
+  select * into v_session from public.table_bill_sessions s
+  where s.tenant_id=new.tenant_id and s.branch_id=new.branch_id and s.table_id=new.table_id
+    and s.status in ('open','ordering') and s.closed_at is null
+  order by s.opened_at desc limit 1 for update;
+  if not found then raise exception 'TABLE_BILL_NOT_OPEN'; end if;
+  if v_session.order_id is not null and v_session.order_id <> new.id then raise exception 'TABLE_BILL_ORDER_CONFLICT'; end if;
+  update public.table_bill_sessions s set order_id=coalesce(s.order_id,new.id), status='ordering',
+    metadata=coalesce(s.metadata,'{}'::jsonb)||jsonb_build_object('last_order_id',new.id,'last_order_no',new.order_no), updated_at=now()
+  where s.id=v_session.id and s.tenant_id=new.tenant_id and s.branch_id=new.branch_id and (s.order_id is null or s.order_id=new.id);
+  update public.dining_tables t set status='ordering',updated_at=now()
+  where t.id=new.table_id and t.tenant_id=new.tenant_id and t.branch_id=new.branch_id;
+  return new;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION app.guard_initial_dine_in_autosend()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+AS $function$
+begin
+  if new.order_type = 'dine_in'
+     and new.table_id is not null
+     and coalesce(new.request_id, '') like 'pos-dine-kitchen-%'
+     and not exists (
+       select 1
+       from public.table_bill_sessions s
+       where s.tenant_id = new.tenant_id
+         and s.branch_id = new.branch_id
+         and s.table_id = new.table_id
+         and s.status in ('open', 'ordering')
+         and s.closed_at is null
+         and s.order_id is not null
+     ) then
+    raise exception 'DINE_IN_AUTOSEND_REQUIRES_EXISTING_ORDER';
+  end if;
+
+  return new;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION app.guard_table_bill_terminal_transition()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+AS $function$
+declare
+  v_order_status text;
+  v_due numeric(12,2);
+  v_paid numeric(12,2);
+begin
+  if old.status in ('open', 'ordering', 'pending_payment')
+     and new.status in ('closed', 'cancelled')
+     and old.order_id is not null then
+
+    select o.status::text,
+           round(coalesce(o.grand_total, o.total_amount, 0), 2),
+           round(coalesce(o.paid_total, 0), 2)
+      into v_order_status, v_due, v_paid
+    from public.orders o
+    where o.id = old.order_id
+      and o.tenant_id = old.tenant_id
+      and o.branch_id = old.branch_id
+    for update;
+
+    if not found then
+      raise exception 'TABLE_BILL_LINKED_ORDER_NOT_FOUND';
+    end if;
+
+    if new.status = 'closed' then
+      if v_order_status <> 'completed' then
+        raise exception 'TABLE_BILL_ORDER_NOT_COMPLETED';
+      end if;
+      if abs(v_paid - v_due) > 0.01 then
+        raise exception 'TABLE_BILL_PAYMENT_MISMATCH';
+      end if;
+    elsif new.status = 'cancelled' and v_order_status <> 'cancelled' then
+      raise exception 'TABLE_BILL_ORDER_NOT_CANCELLED';
+    end if;
+  end if;
+
+  return new;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION app.lock_dine_in_order_table_session_before_insert()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+ SET lock_timeout TO '5s'
+AS $function$
+declare
+  v_session public.table_bill_sessions%rowtype;
+begin
+  if new.order_type <> 'dine_in' or new.status <> 'queued' or new.table_id is null then
+    return new;
+  end if;
+
+  select *
+  into v_session
+  from public.table_bill_sessions s
+  where s.tenant_id = new.tenant_id
+    and s.branch_id = new.branch_id
+    and s.table_id = new.table_id
+    and s.status in ('open', 'ordering')
+    and s.closed_at is null
+  order by s.opened_at desc
+  limit 1
+  for update;
+
+  if not found then
+    raise exception 'TABLE_BILL_NOT_OPEN';
+  end if;
+  if v_session.order_id is not null and v_session.order_id <> new.id then
+    raise exception 'TABLE_BILL_ORDER_CONFLICT';
+  end if;
+  return new;
+end;
+$function$;

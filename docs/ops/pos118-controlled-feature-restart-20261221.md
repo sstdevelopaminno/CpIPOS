@@ -621,3 +621,31 @@ zero new staff sessions/orders/print jobs since #814 READY).
   removed or weakened gate. Preserve prior baseline commit and rollback plan.
 - Physical Core/CUSTOM/Android UAT and independent review are still required.
   No merge, live migration, flags or deployment.
+
+### Increment 28 — canonical dine-in table lifecycle rehearsal (not enabled)
+- Exact prior 8e3fca69: CI, isolated Auth, Recycling and POS118 SQL 4/4 PASS;
+  automated review no major findings. Production remains baseline #814.
+- Read-only PRIMARY inspection confirmed the existing BEFORE order/session lock,
+  initial autosend guard, AFTER order/session binding and terminal table guard,
+  plus the partial unique active-session index. Previously the synthetic fixture
+  did not execute these actual existing bodies. Captured those four verbatim
+  in the disposable fixture (no PRIMARY replacement).
+- Extend candidate order transaction only for a previously available table with
+  no active bill or QR session: create exact session, bind via the canonical
+  triggers, verify linkage, immutable order metadata and stock in one transaction.
+  If attachment, stock or price fails the whole order/table transaction rolls back.
+- Terminal cash/void closes only that exact linked table session within the
+  canonical transaction, then releases the table. Old request retries verify
+  historical terminal state rather than freeing a subsequent customer's table.
+  New guard fences legacy changes to candidate session identity/state and blocks
+  active QR only on candidate sessions until QR delta integration is reviewed.
+- Added synthetic tests for table attachment, occupied table rejection, guarded
+  legacy session mutation, QR rejection, cancellation/release, cash settlement,
+  bill retry after reuse and stale-table rollback. Local Node source suite 54/54
+  (staff harness requiring TypeScript not installed in local partial checkout).
+  PG17 and full exact-head CI/review still required.
+- The existing API/UI is still explicitly takeaway-only and flags remain OFF.
+  Need canonical kitchen dispatch and delta/cancel, table bill revision/UI,
+  concurrency/full-schema rehearsal (including remaining live trigger bodies),
+  transfer policy, real hardware and Android/Core/CUSTOM UAT. No SQL migration,
+  Production deployment, flags, native update or live transactions.

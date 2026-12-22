@@ -10,6 +10,15 @@ alter table products add column name text not null default 'Synthetic menu';
 alter table ingredients add column updated_at timestamptz;
 alter table shifts add column opening_cash numeric;
 create table public.dining_tables(id uuid primary key,tenant_id uuid,branch_id uuid,is_active boolean,status text);
+alter table public.dining_tables add column updated_at timestamptz default now();
+create table public.table_bill_sessions(id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null,
+ table_id uuid not null,order_id uuid,opened_by uuid not null,closed_by uuid,status text not null default 'open',
+ opened_at timestamptz not null default now(),closed_at timestamptz,metadata jsonb not null default '{}',updated_at timestamptz default now());
+create unique index idx_table_bill_sessions_table_active on public.table_bill_sessions(table_id)
+ where status in ('open','ordering','pending_payment');
+create table public.table_qr_sessions(id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null,
+ table_id uuid not null,table_session_id uuid not null,status text not null default 'active');
+
 create table public.tenant_tax_settings(tenant_id uuid,branch_id uuid,is_enabled boolean,primary key(tenant_id,branch_id));
 create table public.branch_inventory_settings(tenant_id uuid,branch_id uuid,allow_negative_stock boolean,primary key(tenant_id,branch_id));
 create table public.orders(
@@ -33,6 +42,14 @@ create table app.suphalak_wholesale_permit_v1(tx_id bigint,request_id text,line_
 grant select,insert,update,delete on all tables in schema public to service_role;
 grant select,delete on app.suphalak_wholesale_permit_v1 to service_role;
 \ir pos118-canonical-finance-fixture.sql
+create trigger trg_lock_dine_in_order_table_session_before_insert before insert on public.orders
+for each row execute function app.lock_dine_in_order_table_session_before_insert();
+create trigger trg_guard_initial_dine_in_autosend before insert on public.orders
+for each row execute function app.guard_initial_dine_in_autosend();
+create trigger trg_bind_dine_in_order_to_table_session after insert on public.orders
+for each row execute function app.bind_dine_in_order_to_table_session();
+create trigger trg_table_bill_terminal_guard before update of status on public.table_bill_sessions
+for each row execute function app.guard_table_bill_terminal_transition();
 create trigger trg_order_items_enforce_catalog_price before insert or update of order_id,product_id,quantity,unit_price,line_total on public.order_items for each row execute function app.enforce_non_delivery_catalog_unit_price();
 create trigger trg_sync_orders_financial_pair before insert or update of subtotal,discount_amount,gp_amount,tax_total,total_amount,grand_total on public.orders for each row execute function app.sync_orders_financial_pair();
 \ir ../../ops/pos118-order-tx-schema-candidate.sql
@@ -44,12 +61,14 @@ do $$ begin
  or has_table_privilege('authenticated','app.pos118_takeaway_replacements_v1','SELECT,INSERT')
  or has_function_privilege('authenticated','app.pos118_lock_order_scope_v1(uuid,boolean)','EXECUTE')
  or has_function_privilege('authenticated','app.pos118_paid_receipt_v1(uuid)','EXECUTE')
+ or has_function_privilege('authenticated','app.pos118_finish_table_v1(uuid,boolean)','EXECUTE')
+ or has_function_privilege('anon','app.pos118_guard_table_session_v1()','EXECUTE')
  or has_function_privilege('anon','app.pos118_order_session_scope_v1(uuid,boolean)','EXECUTE')
  or has_table_privilege('anon','app.pos118_order_line_permits_v1','SELECT,INSERT,DELETE')
  or has_table_privilege('authenticated','app.pos118_lifecycle_permits_v1','SELECT,INSERT,DELETE')
  or has_table_privilege('anon','app.pos118_lifecycle_permits_v1','SELECT,INSERT,DELETE') then raise exception 'POS118 TX ACL bypass'; end if;
 end $$;
-insert into dining_tables values('00000000-0000-0000-0000-000000000040','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',true,'available');
+insert into dining_tables(id,tenant_id,branch_id,is_active,status) values('00000000-0000-0000-0000-000000000040','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',true,'available');
 update public.products set price=50 where id='00000000-0000-0000-0000-000000000022';
 set role service_role;
 do $$
@@ -85,6 +104,22 @@ begin
    or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>n then raise exception 'Zero order mutated data'; end if;
  a:=public.pos118_create_order_v1(s,rid,'dine_in','00000000-0000-0000-0000-000000000040',request,300,18500);
  oid:=(a->>'order_id')::uuid;
+ if not exists(select 1 from table_bill_sessions q join orders o on q.id=(o.metadata->>'pos118_table_session_v1')::uuid
+    where o.id=oid and q.order_id=oid and q.status='ordering' and q.metadata->>'pos118_table_order_v1'=oid::text)
+    or (select status from dining_tables where id='00000000-0000-0000-0000-000000000040')<>'ordering'
+ then raise exception 'Canonical table bind missing'; end if;
+ begin
+   perform public.pos118_create_order_v1(s,gen_random_uuid(),'dine_in','00000000-0000-0000-0000-000000000040',request,300,18500);
+   raise exception 'Second order accepted for occupied table';
+ exception when others then if sqlerrm<>'POS118_TABLE_UNAVAILABLE' then raise; end if; end;
+ begin
+   update table_bill_sessions set status='pending_payment' where order_id=oid; raise exception 'Legacy table lock accepted';
+ exception when others then if sqlerrm<>'POS118_TABLE_SESSION_IMMUTABLE' then raise; end if; end;
+ begin
+   insert into table_qr_sessions(tenant_id,branch_id,table_id,table_session_id,status)
+   select t,b,table_id,id,'active' from table_bill_sessions where order_id=oid;
+   raise exception 'Candidate QR session accepted';
+ exception when others then if sqlerrm<>'POS118_TABLE_QR_INTEGRATION_REQUIRED' then raise; end if; end;
  if (a->>'total_satang')::bigint<>18500 or (select unit_price from order_items where order_id=oid)<>94
   or (select line_total from order_items where order_id=oid)<>188 or (select subtotal from orders where id=oid)<>188
   or (select grand_total from orders where id=oid)<>185 or (select count(*) from stock_movements where ref_id=oid)<>3
@@ -127,6 +162,9 @@ begin
  update shifts set status='open' where id='00000000-0000-0000-0000-000000000031';
  out_json:=public.pos118_unpaid_void_v1(s,oid);
  if (out_json->>'restored_ingredient_count')::integer<>3 then raise exception 'Canonical restore mismatch'; end if;
+ if not exists(select 1 from table_bill_sessions where order_id=oid and status='cancelled' and closed_by=actor and closed_at is not null)
+    or (select status from dining_tables where id='00000000-0000-0000-0000-000000000040')<>'available'
+ then raise exception 'Table cancellation failed to release'; end if;
  out_json:=public.pos118_unpaid_void_v1(s,oid);
  if (out_json->>'restored_ingredient_count')::integer<>0 or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000007')<>100
   or (select quantity_on_hand from ingredients where id='00000000-0000-0000-0000-000000000012')<>100 then raise exception 'Double restore'; end if;
@@ -790,3 +828,49 @@ begin
 end $$;
 rollback;
 select 'POS118 authoritative close snapshot, prior refund, stale quote, pending payout, cash count, post-close lock and other device isolation PASS' as result;
+
+
+-- Actual table trigger rehearsal: reuse of the same physical table after paid
+-- or voided orders must not be affected by the original request retry.
+begin;
+set local role service_role;
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ tbl uuid:='00000000-0000-0000-0000-000000000040'; p uuid:=gen_random_uuid();
+ a uuid; next_bill uuid; third_bill uuid; v jsonb;
+ line jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":1,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
+begin
+ -- Failed quote must not leave an occupied table or unattached session.
+ begin
+  perform public.pos118_create_order_v1(s,gen_random_uuid(),'dine_in',tbl,line,0,2499);
+  raise exception 'Stale table quote accepted';
+ exception when others then if sqlerrm<>'POS118_ORDER_TOTAL_CHANGED' then raise; end if; end;
+ if exists(select 1 from table_bill_sessions where table_id=tbl and status in ('open','ordering','pending_payment'))
+ or (select status from dining_tables where id=tbl)<>'available' then raise exception 'Stale quote left a table occupied'; end if;
+ a:=(public.pos118_create_order_v1(s,gen_random_uuid(),'dine_in',tbl,line,0,2500)->>'order_id')::uuid;
+ v:=public.pos118_cash_pay_v1(s,a,p,2500,3000);
+ if v->>'status'<>'completed' or not exists(select 1 from table_bill_sessions where order_id=a and status='closed')
+ or (select status from dining_tables where id=tbl)<>'available' then raise exception 'Paid table not released'; end if;
+ next_bill:=(public.pos118_create_order_v1(s,gen_random_uuid(),'dine_in',tbl,line,0,2500)->>'order_id')::uuid;
+ v:=public.pos118_cash_pay_v1(s,a,p,2500,3000);
+ if not (v->>'duplicate_request')::boolean or (select status from dining_tables where id=tbl)<>'ordering'
+  or not exists(select 1 from table_bill_sessions where order_id=next_bill and status='ordering')
+  or (select count(*) from payments where order_id=a)<>1 then raise exception 'Paid retry disturbed later table'; end if;
+ perform public.pos118_unpaid_void_v1(s,next_bill);
+ third_bill:=(public.pos118_create_order_v1(s,gen_random_uuid(),'dine_in',tbl,line,0,2500)->>'order_id')::uuid;
+ v:=public.pos118_unpaid_void_v1(s,next_bill);
+ if not (v->>'already_cancelled')::boolean or (select status from dining_tables where id=tbl)<>'ordering'
+  or not exists(select 1 from table_bill_sessions where order_id=third_bill and status='ordering')
+ then raise exception 'Void retry disturbed later table'; end if;
+ -- Legacy table state changed: entire settlement rolls back; no hidden payment.
+ update dining_tables set status='disabled' where id=tbl;
+ begin
+  perform public.pos118_cash_pay_v1(s,third_bill,gen_random_uuid(),2500,2500);
+  raise exception 'Paid with stale table state';
+ exception when others then if sqlerrm<>'POS118_TABLE_STATE_CHANGED' then raise; end if; end;
+ if (select status from orders where id=third_bill)<>'queued'
+  or exists(select 1 from payments where order_id=third_bill)
+ then raise exception 'Table state error committed a payment'; end if;
+end $$;
+rollback;
+select 'POS118 canonical table triggers, atomic release, stale state rollback and historical retry PASS' as result;

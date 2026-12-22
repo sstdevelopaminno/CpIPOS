@@ -168,9 +168,9 @@ begin
    and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid and old.metadata ? 'pos118_order_v1' then
    if tg_op='DELETE' then raise exception 'POS118_ATOMIC_REVISION_REQUIRED'; end if;
    if row(new.id,new.tenant_id,new.branch_id,new.shift_id,new.order_type,new.table_id,new.pos_session_id,new.request_id,
-     new.subtotal,new.discount_amount,new.gp_amount,new.tax_total,new.total_amount,new.grand_total,new.device_code,new.channel,new.cashier_user_id,new.created_by,new.metadata->'pos118_order_v1')
+     new.subtotal,new.discount_amount,new.gp_amount,new.tax_total,new.total_amount,new.grand_total,new.device_code,new.channel,new.cashier_user_id,new.created_by,new.metadata->'pos118_order_v1',new.metadata->'pos118_table_session_v1')
     is distinct from row(old.id,old.tenant_id,old.branch_id,old.shift_id,old.order_type,old.table_id,old.pos_session_id,old.request_id,
-     old.subtotal,old.discount_amount,old.gp_amount,old.tax_total,old.total_amount,old.grand_total,old.device_code,old.channel,old.cashier_user_id,old.created_by,old.metadata->'pos118_order_v1') then
+     old.subtotal,old.discount_amount,old.gp_amount,old.tax_total,old.total_amount,old.grand_total,old.device_code,old.channel,old.cashier_user_id,old.created_by,old.metadata->'pos118_order_v1',old.metadata->'pos118_table_session_v1') then
       raise exception 'POS118_ATOMIC_REVISION_REQUIRED'; end if;
  end if;
  if tg_op='DELETE' then return old; end if;
@@ -350,7 +350,7 @@ returns jsonb language plpgsql volatile security invoker set search_path=pg_cata
 set lock_timeout='5s' as $fn$
 declare
  e record; existing record; line jsonb; plan jsonb; plans jsonb:='[]'; rec record;
- p_id uuid; v_order uuid:=gen_random_uuid(); v_item uuid; v_request text;
+ p_id uuid; v_order uuid:=gen_random_uuid(); v_item uuid; v_request text; v_table_session uuid;
  v_subtotal bigint:=0; v_total bigint; v_payload jsonb; v_note text;
  v_allow_negative boolean:=false; v_expected numeric; v_qty numeric; v_rev numeric;
 begin
@@ -392,9 +392,22 @@ begin
    return jsonb_build_object('order_id',existing.id,'status',existing.status,'total_satang',round(existing.total_amount*100)::bigint,'duplicate_request',true);
  end if;
  if p_table is not null then
+   -- Only an unused, available table. Never attach to a legacy or QR bill.
+   -- The existing partial unique index arbitrates concurrent session insertion;
+   -- the existing canonical order triggers bind the new order to this session.
    perform 1 from public.dining_tables t where t.id=p_table and t.tenant_id=e.tenant_id and t.branch_id=e.branch_id
-    and t.is_active is true and t.status not in ('disabled','reserved') for update;
-   if not found then raise exception 'POS118_TABLE_UNAVAILABLE'; end if;
+    and t.is_active is true and t.status='available' for update;
+   if not found or exists(select 1 from public.table_bill_sessions q
+      where q.tenant_id=e.tenant_id and q.branch_id=e.branch_id and q.table_id=p_table
+      and q.status in ('open','ordering','pending_payment'))
+      or exists(select 1 from public.table_qr_sessions q where q.tenant_id=e.tenant_id
+        and q.branch_id=e.branch_id and q.table_id=p_table and q.status='active')
+   then raise exception 'POS118_TABLE_UNAVAILABLE'; end if;
+   v_table_session:=gen_random_uuid();
+   insert into public.table_bill_sessions(id,tenant_id,branch_id,table_id,opened_by,status,metadata)
+   values(v_table_session,e.tenant_id,e.branch_id,p_table,e.user_id,'open',
+     jsonb_build_object('pos118_table_order_v1',v_order));
+
  end if;
  perform 1 from public.tenant_tax_settings t where t.tenant_id=e.tenant_id and t.branch_id=e.branch_id for share;
  perform 1 from public.branch_inventory_settings t where t.tenant_id=e.tenant_id and t.branch_id=e.branch_id for share;
@@ -434,7 +447,17 @@ begin
    tax_total,total_amount,grand_total,status,created_by,request_id,device_code,cashier_user_id,pos_session_id,metadata)
  values(v_order,e.tenant_id,e.branch_id,e.shift_id,'POS118-'||v_order::text,p_type::public.order_type,'walk_home',p_table,
    v_subtotal/100.0,p_discount_satang/100.0,0,0,v_total/100.0,v_total/100.0,'queued',e.user_id,v_request,'POS-118',e.user_id,p_session,
-   jsonb_build_object('pos118_order_v1',v_payload));
+   jsonb_build_object('pos118_order_v1',v_payload)
+   ||case when v_table_session is null then '{}'::jsonb else jsonb_build_object('pos118_table_session_v1',v_table_session) end);
+ -- Production has BEFORE lock + AFTER bind triggers. A missing/drifted
+ -- canonical attachment must roll back the whole sale, not leave an orphan.
+ if v_table_session is not null and (
+    not exists(select 1 from public.table_bill_sessions q where q.id=v_table_session
+      and q.tenant_id=e.tenant_id and q.branch_id=e.branch_id and q.table_id=p_table
+      and q.order_id=v_order and q.status='ordering' and q.metadata->>'pos118_table_order_v1'=v_order::text)
+    or not exists(select 1 from public.dining_tables t where t.id=p_table
+      and t.tenant_id=e.tenant_id and t.branch_id=e.branch_id and t.status='ordering'))
+ then raise exception 'POS118_TABLE_BIND_REQUIRED'; end if;
  for plan in select value from jsonb_array_elements(plans) loop
    v_item:=gen_random_uuid(); p_id:=(plan->>'product_id')::uuid;
    select string_agg((x->>'name')||case when (x->>'quantity')::integer>1 then ' x'||(x->>'quantity') else '' end,', ' order by ord)
@@ -511,6 +534,116 @@ $fn$;
 revoke all on function app.pos118_paid_receipt_v1(uuid) from public,anon,authenticated,service_role;
 grant execute on function app.pos118_paid_receipt_v1(uuid) to service_role;
 
+-- Prevent a legacy table move/payment-lock/clear (including a second POS)
+-- from mutating the candidate-owned association. Ordinary sessions continue
+-- unchanged. SECURITY DEFINER is trigger-only, to inspect the private permit
+-- even when the original caller is an authenticated legacy route.
+create function app.pos118_guard_table_session_v1() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public,app as $fn$
+declare permit record; order_key uuid;
+begin
+ if old.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'
+   and old.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' and old.metadata ? 'pos118_table_order_v1' then
+   if tg_op='DELETE' then raise exception 'POS118_TABLE_SESSION_IMMUTABLE'; end if;
+   if row(new.id,new.tenant_id,new.branch_id,new.table_id,new.opened_by,new.opened_at,new.metadata->'pos118_table_order_v1')
+      is distinct from row(old.id,old.tenant_id,old.branch_id,old.table_id,old.opened_by,old.opened_at,old.metadata->'pos118_table_order_v1')
+   then raise exception 'POS118_TABLE_SESSION_IMMUTABLE'; end if;
+   if row(new.order_id,new.status,new.closed_at,new.closed_by)
+      is not distinct from row(old.order_id,old.status,old.closed_at,old.closed_by) then return new; end if;
+   order_key:=(old.metadata->>'pos118_table_order_v1')::uuid;
+   -- Existing canonical AFTER INSERT binding, exactly once.
+   if old.order_id is null and old.status='open' and new.order_id=order_key and new.status='ordering'
+    and new.closed_at is null and new.closed_by is null
+    and exists(select 1 from public.orders o where o.id=order_key and o.tenant_id=old.tenant_id
+      and o.branch_id=old.branch_id and o.table_id=old.table_id and o.device_code='POS-118'
+      and o.metadata->>'pos118_table_session_v1'=old.id::text and o.status='queued')
+   then return new; end if;
+   select * into permit from app.pos118_lifecycle_permits_v1 x where x.tx_id=txid_current() and x.order_id=order_key;
+   if not found or old.order_id is distinct from order_key or new.order_id is distinct from order_key
+     or old.status<>'ordering' or new.closed_at is null or old.closed_at is not null or new.closed_by is distinct from permit.actor_id
+     or not ((permit.action='cash' and new.status='closed') or (permit.action='void' and new.status='cancelled'))
+   then raise exception 'POS118_TABLE_SESSION_IMMUTABLE'; end if;
+ elsif tg_op='UPDATE' and new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'
+   and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' and new.metadata ? 'pos118_table_order_v1' then
+   raise exception 'POS118_TABLE_SESSION_IMMUTABLE';
+ end if;
+ if tg_op='DELETE' then return old; end if; return new;
+end;
+$fn$;
+revoke all on function app.pos118_guard_table_session_v1() from public,anon,authenticated,service_role;
+create trigger trg_pos118_guard_table_session_v1 before update or delete on public.table_bill_sessions
+for each row execute function app.pos118_guard_table_session_v1();
+
+-- No customer QR mutations until QR delta/stock integration is reviewed.
+-- Exact candidate session only; the existing QR behavior elsewhere survives.
+create function app.pos118_guard_candidate_table_qr_v1() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public as $fn$
+begin
+ if new.status='active' and new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'
+   and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'
+   and exists(select 1 from public.table_bill_sessions q where q.id=new.table_session_id
+     and q.tenant_id=new.tenant_id and q.branch_id=new.branch_id and q.metadata ? 'pos118_table_order_v1')
+ then raise exception 'POS118_TABLE_QR_INTEGRATION_REQUIRED'; end if;
+ return new;
+end;
+$fn$;
+revoke all on function app.pos118_guard_candidate_table_qr_v1() from public,anon,authenticated,service_role;
+create trigger trg_pos118_guard_candidate_table_qr_v1 before insert or update of status,table_session_id,tenant_id,branch_id on public.table_qr_sessions
+for each row execute function app.pos118_guard_candidate_table_qr_v1();
+
+-- Close only the exact canonical session belonging to this immutable order.
+-- All writes occur inside the same financial/stock transaction. QR/kitchen
+-- integration is not released by this candidate; refuse an active QR session.
+create function app.pos118_finish_table_v1(p_order uuid,p_replayed boolean)
+returns void language plpgsql security invoker set search_path=pg_catalog,public,app as $fn$
+declare o record; q record; permit record; terminal text;
+begin
+ if current_user<>'service_role' or p_replayed is null then raise exception 'POS118_TABLE_SCOPE_DENIED'; end if;
+ select * into o from public.orders x where x.id=p_order and x.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'
+  and x.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' and x.device_code='POS-118'
+  and x.metadata ? 'pos118_order_v1' for update;
+ if not found then raise exception 'POS118_TABLE_SCOPE_DENIED'; end if;
+ if o.order_type='takeaway' and o.table_id is null then return; end if;
+ if o.order_type<>'dine_in' or o.table_id is null or not (o.metadata ? 'pos118_table_session_v1')
+ then raise exception 'POS118_TABLE_SCOPE_DENIED'; end if;
+ select * into permit from app.pos118_lifecycle_permits_v1 x where x.tx_id=txid_current() and x.order_id=o.id;
+ if not found then raise exception 'POS118_TABLE_SCOPE_DENIED'; end if;
+ if permit.action='cash' and o.status='completed' and o.paid_total=o.grand_total then terminal:='closed';
+ elsif permit.action='void' and o.status='cancelled' and coalesce(o.paid_total,0)=0 then terminal:='cancelled';
+ else raise exception 'POS118_TABLE_TERMINAL_MISMATCH'; end if;
+ -- On replay, inspect only the historical session; a later customer may
+ -- already occupy the same table. Never release the later customer's table.
+ if not p_replayed then
+   perform 1 from public.dining_tables t where t.id=o.table_id and t.tenant_id=o.tenant_id
+     and t.branch_id=o.branch_id and t.is_active is true and t.status='ordering' for update;
+   if not found then raise exception 'POS118_TABLE_STATE_CHANGED'; end if;
+ end if;
+ select * into q from public.table_bill_sessions x where x.id=(o.metadata->>'pos118_table_session_v1')::uuid
+   and x.tenant_id=o.tenant_id and x.branch_id=o.branch_id and x.table_id=o.table_id
+   and x.order_id=o.id and x.metadata->>'pos118_table_order_v1'=o.id::text for update;
+ if not found then raise exception 'POS118_TABLE_BIND_REQUIRED'; end if;
+ if p_replayed then
+   if q.status is distinct from terminal or q.closed_at is null then raise exception 'POS118_TABLE_TERMINAL_MISMATCH'; end if;
+   return;
+ end if;
+ if q.status<>'ordering' or q.closed_at is not null
+   or exists(select 1 from public.table_qr_sessions r where r.tenant_id=o.tenant_id and r.branch_id=o.branch_id
+      and r.table_session_id=q.id and r.status='active')
+ then raise exception 'POS118_TABLE_STATE_CHANGED'; end if;
+ update public.table_bill_sessions x set status=terminal,closed_by=permit.actor_id,closed_at=now()
+ where x.id=q.id and x.tenant_id=o.tenant_id and x.branch_id=o.branch_id and x.order_id=o.id and x.status='ordering';
+ if not found then raise exception 'POS118_TABLE_STATE_CHANGED'; end if;
+ if exists(select 1 from public.table_bill_sessions x where x.tenant_id=o.tenant_id and x.branch_id=o.branch_id
+     and x.table_id=o.table_id and x.status in ('open','ordering','pending_payment'))
+ then raise exception 'POS118_TABLE_STATE_CHANGED'; end if;
+ update public.dining_tables t set status='available' where t.id=o.table_id and t.tenant_id=o.tenant_id
+  and t.branch_id=o.branch_id and t.status='ordering';
+ if not found then raise exception 'POS118_TABLE_STATE_CHANGED'; end if;
+end;
+$fn$;
+revoke all on function app.pos118_finish_table_v1(uuid,boolean) from public,anon,authenticated,service_role;
+grant execute on function app.pos118_finish_table_v1(uuid,boolean) to service_role;
+
 -- Candidate adapter for one exact cash tender. Actual cash received is a
 -- distinct amount; change is calculated on the server. No transfer/refund/
 -- printing path or external money collection is added here.
@@ -549,6 +682,7 @@ begin
      change_amount=(p_cash_received_satang-expected)/100.0
    where x.id=o.id and x.tenant_id=o.tenant_id and x.branch_id=o.branch_id;
  end if;
+ perform app.pos118_finish_table_v1(o.id,v.duplicate_request);
  delete from app.pos118_lifecycle_permits_v1 q where q.tx_id=txid_current() and q.order_id=o.id;
  receipt:=app.pos118_paid_receipt_v1(o.id);
  return jsonb_build_object('order_id',o.id,'total_satang',expected,'paid_satang',round(v.total_paid*100)::bigint,
@@ -576,6 +710,7 @@ begin
  insert into app.pos118_lifecycle_permits_v1(tx_id,order_id,action,actor_id)
  values(txid_current(),o.id,'void',e.user_id);
  select * into v from app.void_order_and_restore_stock_tx(o.tenant_id,o.branch_id,o.id,e.user_id,'POS118 unpaid bill cancellation',false);
+ perform app.pos118_finish_table_v1(o.id,v.already_cancelled);
  delete from app.pos118_lifecycle_permits_v1 q where q.tx_id=txid_current() and q.order_id=o.id;
  return jsonb_build_object('order_id',o.id,'already_cancelled',v.already_cancelled,'restored_ingredient_count',v.restored_ingredient_count,'restored_quantity',v.restored_quantity);
 end;
