@@ -801,7 +801,7 @@ export default async function PosStockPage({
                 </div>}
               </div>
             </details>
-            {!warehouseView&&retailWholesale&&!delegatedCatalogAccess&&!rwAtomicUat&&canManageCatalog&&mobileEnabled&&selectedBranchId&&
+            {!warehouseView&&retailWholesale&&!rwAtomicUat&&canManageCatalog&&mobileEnabled&&selectedBranchId&&!delegatedCatalogAccess&&
               <div className="flex flex-wrap items-center gap-2">
 
                 <RwMobileCountQrDialog th={th} branchName={selectedBranchName} phoneStock qrImage={await QRCode.toDataURL("https://pos.cuttingpointinnovation.com/mobile/stock?branch_id="+encodeURIComponent(selectedBranchId),{width:280,margin:4,errorCorrectionLevel:"M"})} url={"https://pos.cuttingpointinnovation.com/mobile/stock?branch_id="+encodeURIComponent(selectedBranchId)}/>
