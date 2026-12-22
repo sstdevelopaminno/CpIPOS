@@ -4,6 +4,7 @@ import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { normalizeVerifiedRwStockQuantity } from "@/lib/retail-wholesale/stock-advanced-filters";
+import { isSuphalakCatalogSearchScope } from "@/lib/retail-wholesale/suphalak-catalog-search";
 import { isSuphalakBranch002PhotoScope } from "@/lib/retail-wholesale/suphalak-product-photo-scope";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { RwBulkCatalogEntry } from "@/components/pos-preview/rw-bulk-catalog-entry";
@@ -742,6 +743,7 @@ export default async function PosStockPage({
     }));
   }
 
+  const suphalakCatalogSearchEnabled=retailWholesale&&!rwAtomicUat&&isSuphalakCatalogSearchScope(scope.session.tenant_id,selectedBranchId);
   const suphalakBranch002PhotoPicker=retailWholesale&&rwCatalogEnabled&&canManageCatalog&&!rwDataWarning&&
     (selectedBranchId===scope.session.branch_id||delegatedCatalogAccess)&&isSuphalakBranch002PhotoScope({tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,userId:scope.session.user_id,branchRole:scope.session.role},selectedBranchId);
 
@@ -752,7 +754,7 @@ export default async function PosStockPage({
       return <main className="p-5" role="alert">{rwDataWarning || (th?"สาขานี้ยังไม่พร้อมใช้งานสต๊อกมือถือ หรือบัญชีไม่มีสิทธิ์จัดการสินค้า":"Mobile inventory unavailable for this branch or account.")}</main>;
     }
     return <MobileStock key={selectedBranchId} th={th} branchId={selectedBranchId} branchName={selectedBranchName}
-      catalog={rwCatalogEnabled} stock={rwBranchStockEnabled} suphalakBranch002PhotoPicker={suphalakBranch002PhotoPicker} referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} categories={categoryList} units={rwUnitOptions}
+      catalog={rwCatalogEnabled} stock={rwBranchStockEnabled} suphalakCatalogSearchEnabled={suphalakCatalogSearchEnabled} suphalakBranch002PhotoPicker={suphalakBranch002PhotoPicker} referenceCostEnabled={rwCatalogEnabled&&!rwDataWarning&&process.env.RW_REFERENCE_COST_ENABLED==="true"} categories={categoryList} units={rwUnitOptions}
       products={productsForTable.map(({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost,rw_reference_cost,category,price,updated_at,special_price,rw_online_price,rw_wholesale_price,is_recommended,rw_thumbnail})=>
         ({id,sku,name,is_active,sell_unit,stock_on_hand_units,rw_cost,rw_reference_cost,category,price,updated_at,special_price,rw_online_price,rw_wholesale_price,is_recommended,rw_thumbnail}))}/>;
   }
@@ -862,6 +864,7 @@ export default async function PosStockPage({
             rwAtomicUat={rwAtomicUat}
             rwCatalogEnabled={rwCatalogEnabled}
             suphalakBranch002PhotoPicker={suphalakBranch002PhotoPicker}
+            suphalakCatalogSearchEnabled={suphalakCatalogSearchEnabled}
             rwUnitOptions={rwUnitOptions}
             rwBatchEnabled={rwCatalogEnabled&&process.env.RW_CATALOG_BATCH_ENABLED==="true"}
             rwDataIncomplete={!!rwDataWarning}

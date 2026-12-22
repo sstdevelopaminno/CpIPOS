@@ -6,6 +6,7 @@ import Image from "next/image";
 import { RwProductPopup, type RwCatalogEditorItem } from "./rw-product-popup";
 import { RwMobileBarcodeCamera } from "./rw-mobile-barcode-camera";
 import { RwBranchStockAdjustment, type RwStockChoice } from "./rw-branch-stock-adjustment";
+import { buildSuphalakCatalogSearchIndex, searchSuphalakCatalog } from "@/lib/retail-wholesale/suphalak-catalog-search";
 import { rwStockSearch } from "@/lib/retail-wholesale/stock-toolbar";
 import { normalizeProductSku, isValidProductSku } from "@/lib/product-sku";
 
@@ -13,10 +14,11 @@ type Product = RwStockChoice & RwCatalogEditorItem;
 type Props = {
   th:boolean; branchId:string; branchName:string; catalog:boolean; stock:boolean; referenceCostEnabled?:boolean;
   suphalakBranch002PhotoPicker?:boolean;
+  suphalakCatalogSearchEnabled?:boolean;
   categories:{name:string;productCount:number}[]; units:string[]|null; products:Product[];
 };
 
-export function MobileStock({th,branchId,branchName,catalog,stock,referenceCostEnabled=false,suphalakBranch002PhotoPicker=false,categories,units,products:serverProducts}:Props) {
+export function MobileStock({th,branchId,branchName,catalog,stock,referenceCostEnabled=false,suphalakBranch002PhotoPicker=false,suphalakCatalogSearchEnabled=false,categories,units,products:serverProducts}:Props) {
   const t = (thai:string,en:string) => th ? thai : en;
   const router = useRouter();
   const [refreshing,refresh] = useTransition();
@@ -27,7 +29,12 @@ export function MobileStock({th,branchId,branchName,catalog,stock,referenceCostE
   const [overrides,setOverrides]=useState<Record<string,{quantity:number;cost:number|null}>>({});
   useEffect(()=>{setOverrides({});},[serverProducts,branchId]);
   const products=useMemo(()=>serverProducts.map(p=>overrides[p.id]?{...p,stock_on_hand_units:overrides[p.id].quantity,rw_cost:overrides[p.id].cost??p.rw_cost}:p),[serverProducts,overrides]);
-  const matches = useMemo(()=>rwStockSearch(products,query),[products,query]);
+  const catalogSearchIndex = useMemo(()=>suphalakCatalogSearchEnabled?buildSuphalakCatalogSearchIndex(serverProducts):null,[serverProducts,suphalakCatalogSearchEnabled]);
+  const matches = useMemo(()=>{
+    if(!catalogSearchIndex || !query.trim()) return rwStockSearch(products,query);
+    const result=searchSuphalakCatalog(products.filter(p=>p.is_active),catalogSearchIndex,query);
+    return {exact:result.exact,items:result.items.slice(0,30)};
+  },[products,query,catalogSearchIndex]);
   const selected = products.find(p=>p.id===picked) ?? matches.exact;
   const items = selected ? [selected] : matches.items;
   const initialSku = !selected && isValidProductSku(scan) ? scan : "";
