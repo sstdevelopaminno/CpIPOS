@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import urllib.request
 
-COMMIT = "6186524e9d8d72f4d73bd55a018ff9848efa5b90"
+COMMIT = "c44eaf52388935fc0fe9a29b5d132cd653536925"
 REPO = "sstdevelopaminno/CpIPOS"
 FRAGMENTS = (
     ("docs/ops/pos118-ingredient-price-schema-candidate.sql", "fec45c6cc51f1fabd57394ad66fd452973ad37bc2f5caed68a139c3b7a82a770"),
@@ -20,13 +20,13 @@ FRAGMENTS = (
     ("docs/ops/pos118-kitchen-schema-candidate.sql", "ca638b7a5c126f2b1555ce91469816d63546a6b06d2db1804d5d79e81a1502ec"),
     ("docs/ops/pos118-unpaid-recovery-schema-candidate.sql", "1b4c5d2ba5f5f004758d41e9571368ea1998831c671c1d7c8266b450a82bb150"),
     ("docs/ops/pos118-canonical-bypass-guard-schema-candidate.sql", "5b858c09ed8c43ca2be8045ddc6a93c024fbde6313aa57b7b19d6d5017953ddb"),
-    ("docs/ops/pos118-direct-food-schema-candidate.sql", "38adc49b802c2e3802403f7a118a350ff98c104b6f89c2213d6b2cd15686e5e8"),
+    ("docs/ops/pos118-direct-food-schema-candidate.sql", "965cae65ed6c354242d885cea963e0c6444a317b4b64eb19837b154f44fc7dca"),
     ("docs/ops/pos118-direct-food-cancel-schema-candidate.sql", "51beea939958a3e6e8c62f6d2f7eff21cec517862875624c60af3c8972b24e8c"),
     ("docs/ops/pos118-manual-transfer-schema-candidate.sql", "1067cd43b627a13afbd1e2875f8e2732b425a6b7d7a7d91b918b9c59d3492e4f"),
 )
 MAX_FRAGMENT = 100_000
 MAX_BUNDLE = 300_000
-EXPECTED_BUNDLE = "05f2bf6becbec32a1103561552485a4902e8f2086b7d8d1ec9cb8a8cbbfe2637"
+EXPECTED_BUNDLE = "7eb923a9311c21bd6c46fc1ddab987dbc9089dc6c5212658021f15aecb179d4a"
 
 def verified_fragment(path, raw, expected):
     if len(raw)>MAX_FRAGMENT or hashlib.sha256(raw).hexdigest()!=expected:

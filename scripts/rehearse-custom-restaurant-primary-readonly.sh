@@ -9,7 +9,7 @@ candidate_profile="${2:-restaurant}"
 case "$candidate_profile" in
   restaurant) candidate_sha256='831c358d8749b506e9529c8afa75d66e89473048f80626542455b1fdd989f754' ;;
   pos118) candidate_sha256='b89630dcd37ecb083cdecbe2724e44f7548b7203ef933507269e38dfe001332f' ;;
-  pos118-direct-v2) candidate_sha256='05f2bf6becbec32a1103561552485a4902e8f2086b7d8d1ec9cb8a8cbbfe2637' ;;
+  pos118-direct-v2) candidate_sha256='7eb923a9311c21bd6c46fc1ddab987dbc9089dc6c5212658021f15aecb179d4a' ;;
   *) echo 'UNKNOWN_REVIEWED_CANDIDATE'; exit 1 ;;
 esac
 # The helper accepts synthetic URLs in the disconnected smoke job, or reads
@@ -419,6 +419,7 @@ begin
   foreach fn in array array[
     'public.pos118_create_direct_food_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)',
     'public.pos118_recover_direct_food_create_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)',
+    'public.pos118_recover_legacy_order_v1(uuid,uuid,uuid,text,uuid,jsonb,bigint,bigint)',
     'public.pos118_cash_pay_for_order_v1(uuid,uuid,uuid,bigint,bigint)',
     'public.pos118_direct_cash_pay_v1(uuid,uuid,uuid,bigint,bigint)',
     'public.pos118_cancel_direct_food_order_v1(uuid,uuid,uuid,bigint,text,boolean,boolean,text)',
