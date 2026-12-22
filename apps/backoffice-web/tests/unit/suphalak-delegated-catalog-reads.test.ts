@@ -5,7 +5,13 @@ describe("delegated catalog read boundary",()=>{
  const page=readFileSync("src/app/preview/pos/stock/page.tsx","utf8");
  const loader=page.slice(page.indexOf("async function loadDelegatedCatalog("),page.indexOf("export default async function PosStockPage("));
  it("checks target catalog release before any delegated catalog or category read",()=>{
-  const denied=page.indexOf("if(delegatedCatalogAccess&&!rwCatalogEnabled)");
+  const featureGate=page.indexOf("const delegatedCatalogFeatureAllowed=");
+  const release=page.indexOf('const release=await supabase.from("rw_live_branch_release")');
+  expect(featureGate).toBeGreaterThan(0);
+  expect(featureGate).toBeLessThan(release);
+  expect(page.slice(featureGate,release)).toContain("await delegatedCatalogTargetFeatureEnabled(auth,selectedBranchId)");
+  expect(page.slice(featureGate,release)).toContain("catalogTargetAuthorized && delegatedCatalogFeatureAllowed &&");
+  const denied=page.indexOf("if(!delegatedCatalogFeatureAllowed||(delegatedCatalogAccess&&!rwCatalogEnabled))");
   expect(denied).toBeGreaterThan(0);
   expect(denied).toBeLessThan(page.indexOf("if (rwCatalogEnabled && process.env.RW_PRODUCT_UNITS_ENABLED"));
   expect(denied).toBeLessThan(page.indexOf("if(bulkView)"));

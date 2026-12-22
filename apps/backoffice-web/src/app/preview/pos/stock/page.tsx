@@ -1,4 +1,4 @@
-import {delegatedCatalogBranches} from "@/lib/retail-wholesale/catalog-branch-scope";
+import {delegatedCatalogBranches,delegatedCatalogTargetFeatureEnabled,isSuphalakCatalogManager} from "@/lib/retail-wholesale/catalog-branch-scope";
 import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { AddProductPopupButton } from "@/components/pos-preview/add-product-popup-button";
@@ -359,7 +359,11 @@ export default async function PosStockPage({
 
     delegatedCatalogAccess=selectedBranchId!==auth.branchId&&delegatedIds.has(selectedBranchId);
     const catalogTargetAuthorized=selectedBranchId===auth.branchId||delegatedCatalogAccess;
-    if (retailWholesale && canManageCatalog && catalogTargetAuthorized && (!requestedBranchId||requestedBranchId===selectedBranchId) && process.env.RW_CATALOG_ENABLED==="true") {
+    // Target is already constrained to an active, same-tenant delegated or member branch.
+    // Check its own stock feature even if a direct membership also exists.
+    const crossBranchCatalog=retailWholesale&&!warehouseView&&!mobileCount&&initialParams.view!=="phone-stock"&&selectedBranchId!==auth.branchId&&isSuphalakCatalogManager(auth);
+    const delegatedCatalogFeatureAllowed=!crossBranchCatalog||await delegatedCatalogTargetFeatureEnabled(auth,selectedBranchId);
+    if (retailWholesale && canManageCatalog && catalogTargetAuthorized && delegatedCatalogFeatureAllowed && (!requestedBranchId||requestedBranchId===selectedBranchId) && process.env.RW_CATALOG_ENABLED==="true") {
       const release=await supabase.from("rw_live_branch_release").select("stage,catalog_enabled").eq("tenant_id",auth.tenantId!).eq("branch_id",selectedBranchId).maybeSingle();
       rwCatalogEnabled=!release.error&&release.data?.stage==="readiness"&&release.data.catalog_enabled===true;
       if(rwCatalogEnabled&&rwBranchStockEnvironmentAllowed({VERCEL_ENV:process.env.VERCEL_ENV,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL,RW_LIVE_READINESS_ENABLED:process.env.RW_LIVE_READINESS_ENABLED,RW_CATALOG_ENABLED:process.env.RW_CATALOG_ENABLED,RW_LIVE_BRANCH_STOCK_ENABLED:process.env.RW_LIVE_BRANCH_STOCK_ENABLED,RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED:process.env.RW_BRANCH_STOCK_DB_RATE_LIMIT_ENABLED,RATE_LIMIT_BACKEND:process.env.RATE_LIMIT_BACKEND,rateLimitConfigured:!!(process.env.UPSTASH_REDIS_REST_URL?.trim()&&process.env.UPSTASH_REDIS_REST_TOKEN?.trim())})){
@@ -367,7 +371,7 @@ export default async function PosStockPage({
         rwBranchStockEnabled=!adjustmentGate.error&&rwBranchStockReleaseAllowed(adjustmentGate.data);
       }
     }
-    if(delegatedCatalogAccess&&!rwCatalogEnabled) {
+    if(!delegatedCatalogFeatureAllowed||(delegatedCatalogAccess&&!rwCatalogEnabled)) {
       return <section className="p-4 space-y-3">
         <PosBackButton lang={lang} href="/preview/pos/more" label={th?"กลับเมนูเพิ่มเติม":"Back to More"}/>
         <StockBranchSelector th={th} canManageCatalog={canSelectBranch} branchOptions={branchOptions} selectedBranchId={selectedBranchId}/>

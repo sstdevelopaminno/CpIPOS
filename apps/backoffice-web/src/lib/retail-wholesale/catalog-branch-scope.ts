@@ -1,3 +1,4 @@
+import {hasBranchFeature} from "@/lib/feature-gate";
 import {getPrimarySupabaseServiceClient} from "@/lib/supabase-admin";
 
 /** Catalog-only delegated access. Never use this policy for POS login, shift, warehouse, PIN or archive. */
@@ -13,9 +14,14 @@ export async function delegatedCatalogBranches(auth: CatalogSession): Promise<st
  try { const result=await getPrimarySupabaseServiceClient().rpc("rw_catalog_delegate_branches_v1",{p_tenant:auth.tenantId,p_source:auth.branchId,p_actor:auth.userId});
  return !result.error&&Array.isArray(result.data)&&result.data.every((v:unknown)=>typeof v==="string"&&UUID.test(v))?result.data:[]; } catch { return []; }
 }
+/** Call only after establishing target membership or catalog delegation. Fail closed on feature lookup errors. */
+export async function delegatedCatalogTargetFeatureEnabled(auth: CatalogSession,target: string): Promise<boolean> {
+ if(!isSuphalakCatalogManager(auth)||!UUID.test(target)||target===auth.branchId)return false;
+ try { return await hasBranchFeature(auth.tenantId!,target,"stock_management") === true; } catch { return false; }
+}
 export async function catalogTargetAllowed(auth: CatalogSession,target: unknown): Promise<boolean> {
  if(typeof target!=="string"||!auth.branchId||!auth.tenantId||!auth.userId||!["owner","manager"].includes(auth.branchRole??""))return false;
  if(target===auth.branchId)return true;
  if(!UUID.test(target)||!isSuphalakCatalogManager(auth))return false;
- return (await delegatedCatalogBranches(auth)).includes(target);
+ return (await delegatedCatalogBranches(auth)).includes(target)&&await delegatedCatalogTargetFeatureEnabled(auth,target);
 }
