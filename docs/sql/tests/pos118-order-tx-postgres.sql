@@ -929,3 +929,127 @@ end $$;
 select dblink_disconnect('legacy_table_lock');
 select dblink_disconnect('table_cashier');
 select 'POS118 canonical legacy-session/table lock contention, safe retry, cash and void PASS' as result;
+
+-- Actual PRIMARY kitchen dispatch/cancel/terminal trigger rehearsal, using only
+-- generated fixture zones/recipes. No configuration or write against PRIMARY.
+\ir pos118-canonical-kitchen-fixture.sql
+\ir ../../ops/pos118-kitchen-schema-candidate.sql
+do $$ begin
+ if has_function_privilege('authenticated','public.pos118_create_kitchen_order_v1(uuid,uuid,text,uuid,jsonb,bigint,bigint)','EXECUTE')
+ or has_function_privilege('anon','app.pos118_cancel_kitchen_v1(uuid)','EXECUTE')
+ or has_table_privilege('authenticated','app.pos118_kitchen_line_v1','SELECT,INSERT,UPDATE')
+ or has_table_privilege('service_role','app.pos118_kitchen_line_v1','UPDATE')
+ or has_table_privilege('anon','app.pos118_kitchen_event_permits_v1','INSERT')
+ then raise exception 'POS118 kitchen ACL bypass'; end if;
+end $$;
+begin;
+set local role service_role;
+do $$
+declare s uuid:='00000000-0000-0000-0000-000000000004'; t uuid:='81c69db0-930a-4312-9319-80fcf61b4449';
+ b uuid:='98845064-c288-42ad-bf7c-80185e40c90b'; tbl uuid:='00000000-0000-0000-0000-000000000040';
+ p1 uuid:='00000000-0000-0000-0000-000000000032'; p2 uuid:='00000000-0000-0000-0000-000000000033';
+ ing uuid:='00000000-0000-0000-0000-000000000007';
+ z1 uuid:=gen_random_uuid(); z2 uuid:=gen_random_uuid(); z3 uuid:=gen_random_uuid(); req uuid:=gen_random_uuid();
+ mixed jsonb:='[{"product_id":"00000000-0000-0000-0000-000000000032","price_kind":"regular","quantity":2,"policy_revision":5,"selection":{"choices":[{"ingredient_id":"00000000-0000-0000-0000-000000000012","quantity":1},{"ingredient_id":"00000000-0000-0000-0000-000000000007","quantity":2}],"expected_unit_satang":9400}},{"product_id":"00000000-0000-0000-0000-000000000033","price_kind":"regular","quantity":3,"policy_revision":0,"selection":{"choices":[],"expected_unit_satang":2500}}]';
+ result jsonb; oid uuid; old_ticket uuid; old_qty numeric; before_orders bigint; before_movements bigint;
+ no_dispatch uuid; paid_id uuid; legacy uuid:=gen_random_uuid(); pay_req uuid:=gen_random_uuid(); takeaway uuid;
+begin
+ update public.ingredients set quantity_on_hand=100 where tenant_id=t and branch_id=b;
+ select quantity_on_hand into old_qty from ingredients where id=ing;
+ select count(*) into before_orders from orders; select count(*) into before_movements from stock_movements;
+ -- Zero actual routes must fail atomically. No silent success or occupied table.
+ begin
+  perform public.pos118_create_kitchen_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
+  raise exception 'Missing kitchen configuration accepted';
+ exception when others then if sqlerrm<>'POS118_KITCHEN_ROUTE_REQUIRED' then raise; end if; end;
+ if (select count(*) from orders)<>before_orders or (select count(*) from stock_movements)<>before_movements
+ or (select quantity_on_hand from ingredients where id=ing)<>old_qty
+ or (select status from dining_tables where id=tbl)<>'available' or exists(select 1 from kitchen_tickets)
+ then raise exception 'Kitchen preflight rollback failed'; end if;
+ insert into kitchen_zones(id,tenant_id,branch_id,zone_code,zone_name) values
+  (z1,t,b,'TEST-A','Synthetic A'),(z2,t,b,'TEST-B','Synthetic B'),(z3,t,b,'TEST-C','Synthetic C');
+ insert into kitchen_routing_rules(tenant_id,branch_id,zone_id,product_id) values(t,b,z1,p1);
+ begin
+  perform public.pos118_create_kitchen_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
+  raise exception 'Partial kitchen route accepted';
+ exception when others then if sqlerrm<>'POS118_KITCHEN_ROUTE_REQUIRED' then raise; end if; end;
+ if exists(select 1 from kitchen_tickets) or exists(select 1 from kitchen_queue_counters)
+ or (select count(*) from orders)<>before_orders then raise exception 'Partial kitchen route left data'; end if;
+ insert into kitchen_routing_rules(tenant_id,branch_id,zone_id,product_id) values(t,b,z2,p2);
+ result:=public.pos118_create_kitchen_order_v1(s,req,'dine_in',tbl,mixed,0,26300);oid:=(result->>'order_id')::uuid;
+ if result->>'kitchen_status'<>'tickets_created'
+ or (select count(*) from kitchen_tickets where order_id=oid)<>2
+ or (select count(distinct queue_no) from kitchen_tickets where order_id=oid)<>1
+ or (select count(*) from app.pos118_kitchen_line_v1 where order_id=oid)<>2
+ or not exists(select 1 from app.pos118_kitchen_line_v1 where order_id=oid and zone_id=z1 and product_id=p1 and notes is not null and quantity=2)
+ or not exists(select 1 from app.pos118_kitchen_line_v1 where order_id=oid and zone_id=z2 and product_id=p2 and quantity=3)
+ then raise exception 'Kitchen initial immutable line snapshot mismatch'; end if;
+ -- Direct legacy routes cannot create another ticket against the candidate.
+ begin
+  perform * from app.enqueue_kitchen_order(t,b,oid,'legacy-second-dispatch','new',null);
+  raise exception 'Duplicate legacy kitchen dispatch accepted';
+ exception when others then if sqlerrm<>'POS118_KITCHEN_EVENT_PERMIT_REQUIRED' then raise; end if; end;
+ -- Re-routing while food is being prepared must not re-dispatch on retry.
+ update kitchen_routing_rules set zone_id=z3 where tenant_id=t and branch_id=b;
+ result:=public.pos118_create_kitchen_order_v1(s,req,'dine_in',tbl,mixed,0,26300);
+ if result->>'kitchen_status'<>'check_existing' or (result->>'order_id')::uuid<>oid
+ or (select count(*) from kitchen_tickets where order_id=oid)<>2
+ then raise exception 'Kitchen retry re-created routing'; end if;
+ -- Original pending kitchen print work is terminalized by the actual canonical trigger.
+ select id into old_ticket from kitchen_tickets where order_id=oid and zone_id=z1;
+ insert into print_jobs(tenant_id,branch_id,order_id,kitchen_ticket_id,status) values(t,b,oid,old_ticket,'pending');
+ perform public.pos118_unpaid_void_v1(s,oid);
+ if (select count(*) from kitchen_tickets where order_id=oid and event_type='cancel')<>2
+ or exists(select 1 from kitchen_tickets where order_id=oid and zone_id=z3)
+ or exists(select 1 from app.pos118_kitchen_line_v1 x where x.order_id=oid and not exists(
+   select 1 from kitchen_tickets h join kitchen_ticket_items k on k.kitchen_ticket_id=h.id
+   where h.order_id=x.order_id and h.tenant_id=x.tenant_id and h.branch_id=x.branch_id and h.zone_id=x.zone_id
+     and h.event_type='cancel' and h.queue_no=x.queue_no and k.order_item_id=x.order_item_id and k.quantity=x.quantity
+     and k.notes is not distinct from x.notes and k.action='cancel'))
+ or (select status from print_jobs where kitchen_ticket_id=old_ticket)<>'failed'
+ or (select quantity_on_hand from ingredients where id=ing)<>old_qty
+ or (select status from dining_tables where id=tbl)<>'available'
+ then raise exception 'Cancellation did not preserve original zone, quantity, table, or stock'; end if;
+ perform public.pos118_unpaid_void_v1(s,oid);
+ if (select count(*) from kitchen_tickets where order_id=oid and event_type='cancel')<>2
+ then raise exception 'Cancellation replay created duplicate kitchen events'; end if;
+ -- Previously unsubmitted checkout must not emit phantom kitchen cancellations.
+ no_dispatch:=(public.pos118_create_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
+ perform public.pos118_unpaid_void_v1(s,no_dispatch);
+ if exists(select 1 from kitchen_tickets where order_id=no_dispatch) then raise exception 'Ghost kitchen cancellation'; end if;
+ -- Kitchen-dispatched takeaway revisions remain blocked until reviewed deltas.
+ takeaway:=(public.pos118_create_kitchen_order_v1(s,gen_random_uuid(),'takeaway',null,mixed,0,26300)->>'order_id')::uuid;
+ begin
+  perform public.pos118_replace_unpaid_takeaway_v1(s,takeaway,gen_random_uuid(),mixed,0,26300);
+  raise exception 'Kitchen-dispatched replacement accepted';
+ exception when others then if sqlerrm<>'POS118_KITCHEN_REVISION_REQUIRED' then raise; end if; end;
+ if (select status from orders where id=takeaway)<>'queued'
+ or exists(select 1 from kitchen_tickets where order_id=takeaway and event_type='cancel')
+ then raise exception 'Blocked kitchen revision mutated original'; end if;
+ perform public.pos118_unpaid_void_v1(s,takeaway);
+ -- Provisional candidate-only safeguard against canonical terminalization of
+ -- undelivered dine-in work. A failed tender cannot move money or close table.
+ paid_id:=(public.pos118_create_kitchen_order_v1(s,gen_random_uuid(),'dine_in',tbl,mixed,0,26300)->>'order_id')::uuid;
+ begin
+  perform public.pos118_cash_pay_v1(s,paid_id,pay_req,26300,30000);
+  raise exception 'Unfinished kitchen settlement accepted';
+ exception when others then if sqlerrm<>'POS118_KITCHEN_NOT_READY' then raise; end if; end;
+ if exists(select 1 from payments where order_id=paid_id) or (select status from orders where id=paid_id)<>'queued'
+ or (select status from dining_tables where id=tbl)<>'ordering' then raise exception 'Failed kitchen tender mutated state'; end if;
+ update kitchen_ticket_items set status='ready' where kitchen_ticket_id in(select id from kitchen_tickets where order_id=paid_id);
+ perform public.pos118_cash_pay_v1(s,paid_id,pay_req,26300,30000);
+ if (select count(*) from payments where order_id=paid_id)<>1 or (select status from dining_tables where id=tbl)<>'available'
+ then raise exception 'Ready kitchen settlement mismatch'; end if;
+ -- Ordinary same-branch POS order still uses unmodified canonical route.
+ insert into orders(id,tenant_id,branch_id,shift_id,order_no,order_type,channel,subtotal,total_amount,grand_total,created_by,status,device_code)
+ select legacy,t,b,shift_id,'synthetic-ordinary-kitchen','takeaway','walk_home',25,25,25,user_id,'queued','POS-OTHER'
+ from pos_sessions where id=s;
+ insert into order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,name)
+ values(t,b,legacy,p2,1,25,25,'Legacy menu');
+ update orders set status='cancelled' where id=legacy;
+ if not exists(select 1 from kitchen_tickets where order_id=legacy and event_type='cancel'
+   and event_key='order:'||legacy::text||':cancel' and zone_id=z3) then raise exception 'Ordinary cancellation route changed'; end if;
+ if exists(select 1 from app.pos118_kitchen_event_permits_v1) then raise exception 'Kitchen permit leaked'; end if;
+end $$;
+rollback;
+select 'POS118 canonical kitchen coverage, immutable zone cancellation, ghost/retry fencing, stock rollback and ready dine-in settlement PASS' as result;

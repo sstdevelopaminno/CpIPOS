@@ -665,3 +665,37 @@ zero new staff sessions/orders/print jobs since #814 READY).
   in the target branch. Existing enabled receipt profile does not prove actual
   printer availability. Kitchen destination and transfer confirmation require
   operational decisions; no database migration or production activation.
+
+### Increment 30 — canonical kitchen event / original route cancellation rehearsal
+- Exact prior 4e4b7c56: CI 50954125742, PG17 50954125633, Auth
+  50954125712 and Recycling 50954125755 PASS. The two-connection table
+  lock fix is verified; automated review receipt for this exact head was
+  not yet available when this increment began.
+- Read-only PRIMARY audit found both the order-cancellation routing and
+  terminal-dine-in kitchen/print triggers. The earlier synthetic schema
+  did not include them. Existing cancellation re-routes using current
+  config even when the order was never sent to kitchen; terminalization
+  supersedes pending kitchen print on completion/cancellation.
+- Add a **separate rehearsal-only kitchen candidate**: deterministic first
+  event, canonical enqueue, exact full line coverage, atomic rollback if
+  any route missing, immutable private original zone/quantity/name/note
+  evidence, scoped ticket-insert permit, full void using original
+  ticket/zone/quantity, no ghost cancel for orders never dispatched.
+- Fingerprint-check and patch only the candidate branch inside the existing
+  order-cancel trigger; preserve the ordinary trigger byte-for-byte outside
+  that branch. Capture exact canonical kitchen functions/triggers in the
+  disposable fixture. No applied migration. No runtime flag/API change.
+- Provisional fail-closed dine-in settlement until all dispatched lines are
+  ready because earlier payment would cancel pending kitchen work through
+  existing terminalization. Needs owner/operations decision before release.
+  Kitchen-backed takeaway replacement rejects atomically until delta/round
+  integration is ready. No kitchen print queue or physical replay added.
+- Tests: missing/partial route rollback, two-zone mixed order, legacy new
+  insertion fence, deterministic replay after route edits, original-zone
+  full cancel incl. existing terminal trigger on pending jobs, duplicate
+  cancel, ghost suppression, blocked revision, unfinished/ready settlement,
+  ordinary same-branch cancellation path, no accessible private ledger.
+- Kitchen destination and actual printer remain unconfirmed, no active
+  kitchen config in the scoped branch. Need safe exact job creation and
+  reprint boundary, table/delta UI, bank-transfer decision, concurrency,
+  full schema and physical Android/Core/CUSTOM UAT before activation.
