@@ -4,6 +4,7 @@ import { agentAuthFail, requirePrintAgent } from "@/lib/printing/print-agent-ser
 import { claimPrintJobsStabilized, PRINT_AGENT_CLAIM_TIMEOUT_MS } from "@/lib/printing/print-agent-claim-stabilized";
 import { BoundedTimeoutError, withAbortableTimeout } from "@/lib/server/bounded-timeout";
 import { loadPosSubscriptionLifecycleGuard } from "@/lib/services/pos-subscription-lifecycle-guard-service";
+import { isPos118Qa62ClaimAgent, POS118_QA62_CLAIM_PATH, POS118_QA62_CLAIM_SCOPE } from "@/lib/printing/pos118-qa62-claim-scope";
 
 type ClaimPayload = {
   limit?: number | null;
@@ -128,6 +129,11 @@ export async function POST(req: Request) {
   try {
     return await withAbortableTimeout(async (signal) => {
       const agent = await requirePrintAgent(req, { signal });
+      // Dedicated URL is required by QA62: an older deployment returns 404, never a broad lease.
+      const scopedQa62 = new URL(req.url).pathname === POS118_QA62_CLAIM_PATH;
+      if (scopedQa62 && !isPos118Qa62ClaimAgent(agent)) {
+        return fail("qa62_scope_denied", "This isolated print agent is not authorized.", 403);
+      }
       // Print-agent keys can outlive a POS UI session. Re-check the same
       // tenant subscription lifecycle used by POS so an expired/suspended
       // tenant cannot continue claiming physical print jobs with an old key.
@@ -152,6 +158,7 @@ export async function POST(req: Request) {
         limit: body?.limit,
         lease_seconds: body?.lease_seconds,
         app_version: body?.app_version ?? null,
+        ...(scopedQa62 ? { scope: POS118_QA62_CLAIM_SCOPE } : {}),
         signal
       });
       const jobsWithConfiguredPaperWidth = jobs.map((job) => {
@@ -206,6 +213,7 @@ export async function POST(req: Request) {
         tenant_id: agent.tenant_id,
         branch_id: agent.branch_id,
         device_code: agent.device_code,
+        ...(scopedQa62 ? { claim_scope: POS118_QA62_CLAIM_SCOPE } : {}),
         jobs: jobsWithConfiguredPaperWidth
       });
     }, PRINT_AGENT_CLAIM_TIMEOUT_MS, "print_agent_claim_timeout");

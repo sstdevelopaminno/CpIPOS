@@ -1,5 +1,6 @@
 ﻿import { agentRuntimeMatchesPrinter } from "@/lib/printing/agent-runtime-routing";
 import "server-only";
+import { isPos118Qa62ClaimAgent, isPos118Qa62ClaimPrinter, POS118_QA62_PRINTER_ID, POS118_QA62_CLAIM_SCOPE } from "@/lib/printing/pos118-qa62-claim-scope";
 
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { BoundedTimeoutError, readBoundedTimeoutMs, withAbortableTimeout } from "@/lib/server/bounded-timeout";
@@ -111,41 +112,47 @@ function claimLimit(value: unknown) {
   return Math.min(10, Math.max(1, Math.trunc(parsed)));
 }
 
-async function eligiblePrinterIds(agent: PrintAgentForClaim, signal: AbortSignal) {
+async function eligiblePrinterIds(agent: PrintAgentForClaim, signal: AbortSignal, scopedQa62: boolean) {
+  if (scopedQa62 && !isPos118Qa62ClaimAgent(agent)) return [];
   const key = `${agent.tenant_id}:${agent.branch_id}:${agent.id}:${agent.device_code.toUpperCase()}`;
   const now = Date.now();
   const cached = printerIdCache.get(key);
-  if (cached && cached.expiresAt > now) return cached.printerIds;
+  if (!scopedQa62 && cached && cached.expiresAt > now) return cached.printerIds;
 
   const { client } = await getPrintExecutionDataPlaneClient(agent.tenant_id, { signal });
-  const { data, error } = await client
+  const profileQuery = client
     .from("printer_profiles")
     .select(PRINTER_SELECT)
     .eq("tenant_id", agent.tenant_id)
     .eq("branch_id", agent.branch_id)
-    .eq("enabled", true)
-    .abortSignal(signal);
+    .eq("enabled", true);
+  // QA62 never trusts cached wider eligibility or a client-provided printer ID.
+  const { data, error } = await (scopedQa62 ? profileQuery.eq("id", POS118_QA62_PRINTER_ID) : profileQuery).abortSignal(signal);
   if (error) {
     if (signal.aborted) throw new BoundedTimeoutError("print_agent_claim_timeout", PRINT_AGENT_CLAIM_TIMEOUT_MS);
     throw new Error(error.message);
   }
 
   const printerIds = ((data ?? []) as PrinterProfileRow[])
-    .filter((printer) => printerMatchesAgent(printer, agent))
+    .filter((printer) => printerMatchesAgent(printer, agent) && (!scopedQa62 || isPos118Qa62ClaimPrinter(printer)))
     .map((printer) => printer.id);
-  printerIdCache.set(key, { expiresAt: now + PRINTER_CONFIG_CACHE_MS, printerIds });
+  if (!scopedQa62) printerIdCache.set(key, { expiresAt: now + PRINTER_CONFIG_CACHE_MS, printerIds });
   return printerIds;
 }
 
 export async function claimPrintJobsStabilized(
   agent: PrintAgentForClaim,
-  input: { limit?: unknown; lease_seconds?: unknown; app_version?: string | null; signal?: AbortSignal }
+  input: { limit?: unknown; lease_seconds?: unknown; app_version?: string | null; signal?: AbortSignal; scope?: typeof POS118_QA62_CLAIM_SCOPE }
 ): Promise<ClaimedAgentJobRow[]> {
   const run = async (signal: AbortSignal) => {
-    const printerIds = await eligiblePrinterIds(agent, signal);
+    const scopedQa62 = input.scope === POS118_QA62_CLAIM_SCOPE;
+    if (scopedQa62 && !isPos118Qa62ClaimAgent(agent)) return [];
+    const printerIds = await eligiblePrinterIds(agent, signal, scopedQa62);
+    // Defense in depth immediately before leasing: no cross-profile claims.
+    if (scopedQa62 && (printerIds.length !== 1 || printerIds[0] !== POS118_QA62_PRINTER_ID)) return [];
     if (printerIds.length === 0) return [];
 
-    const backoffKey = `${agent.tenant_id}:${agent.branch_id}:${agent.id}`;
+    const backoffKey = `${agent.tenant_id}:${agent.branch_id}:${agent.id}${scopedQa62 ? ":qa62" : ""}`;
     if ((emptyClaimBackoff.get(backoffKey) ?? 0) > Date.now()) return [];
 
     const { client } = await getPrintExecutionDataPlaneClient(agent.tenant_id, { signal });
@@ -155,7 +162,7 @@ export async function claimPrintJobsStabilized(
         p_branch_id: agent.branch_id,
         p_agent_id: agent.id,
         p_printer_ids: printerIds,
-        p_limit: claimLimit(input.limit),
+        p_limit: scopedQa62 ? 1 : claimLimit(input.limit),
         p_lease_seconds: leaseSeconds(input.lease_seconds)
       })
       .abortSignal(signal);
