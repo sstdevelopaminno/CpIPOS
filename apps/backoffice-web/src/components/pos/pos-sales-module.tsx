@@ -9704,7 +9704,7 @@ export function PosSalesModule({
 
   function renderCartContent() {
     const groceryRetail = !opticalRetailActive && startupRetailKind === "general_sale" && quickMode === "home";
-    // Migration-free, read-only food review. Reuse the existing exact HUA pilot gate.
+    // Migration-free current-cart food review. Reuse the exact HUA pilot gate and existing cart actions.
     const showPos118FoodReview = canPreviewPos118FoodReview({
       enabled: pos118CheckoutPrintEnabled && !deviceSalesBlocked && !opticalRetailActive && startupRetailKind === null,
       online: isOnline,
@@ -9727,7 +9727,7 @@ export function PosSalesModule({
           </div>
         ) : showPos118FoodReview ? (
           <Pos118FoodReview key={`${shift?.id}:${orderType}:${selectedTable?.id ?? "takeaway"}:${selectedTable?.active_session_id ?? ""}`}
-            items={cart} lang={lang} tableCode={orderType === "dine_in" ? selectedTable?.table_code ?? null : null}>
+            items={cart} lang={lang} tableCode={orderType === "dine_in" ? selectedTable?.table_code ?? null : null} onRemove={removeFromCart}>
             {renderCartList()}
           </Pos118FoodReview>
         ) : renderCartList()}

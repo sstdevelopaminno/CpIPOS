@@ -19,15 +19,28 @@ test("scope fails closed for wrong tenant, branch or terminal", () => {
     assert.equal(canPreviewPos118FoodReview({...base,enabled:isPos118PrintScope({...POS118_PRINT_SCOPE,...update})}), false);
   }
 });
-test("read-only review is inserted in cart content shared by landscape and portrait, with existing checkout untouched", () => {
+test("review delegates removal to existing cart controller shared by landscape and portrait, with checkout untouched", () => {
   const sales = read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
   const component = read("apps/backoffice-web/src/components/pos/pos118-food-review.tsx");
   assert.match(sales, /const showPos118FoodReview = canPreviewPos118FoodReview\(\{\s*enabled: pos118CheckoutPrintEnabled && !deviceSalesBlocked && !opticalRetailActive && startupRetailKind === null/);
   assert.match(sales, /<Pos118FoodReview key=\{`\$\{shift\?\.id\}:\$\{orderType\}:\$\{selectedTable\?\.id/);
   assert.equal((sales.match(/\{renderCartContent\(\)\}/g) ?? []).length, 2);
   assert.match(sales, /<PosPaymentPanel[\s\S]*?onCheckout=\{handleCheckout\}/);
+  assert.match(sales, /onRemove=\{removeFromCart\}/);
+  assert.match(component, /onClick=\{\(\) => onRemove\(item.cart_line_id \?\? item.product_id\)\}/);
   assert.match(component, /parsePosItemNotes\(item.notes\)/);
   assert.match(component, /setOpen\(current => !current\)/);
   assert.match(component, /Current cart only\. This view does not confirm, print or dispatch food/);
   assert.doesNotMatch(component, /\bfetch\s*\(|localStorage|sessionStorage|\/api\/|window\.print|onCheckout|onConfirm|dispatchEvent/);
+});
+
+ test("exact HUA kitchen prewarms only the public sales bundle, leaving session and mode gates intact", () => {
+  const page = read("apps/backoffice-web/src/app/preview/pos/kitchen/page.tsx");
+  const kitchen = read("apps/backoffice-web/src/components/pos-preview/pos-kitchen-screen.tsx");
+  assert.match(page, /await assertPosMenuPageAllowed\(scope.session.tenant_id, "\/preview\/pos\/kitchen"\)/);
+  assert.match(page, /preloadSales=\{isPos118PrintScope\(scope.session\)\}/);
+  assert.match(kitchen, /if \(!preloadSales\) return/);
+  assert.match(kitchen, /import\("@\/components\/pos\/pos-sales-module"\)\.catch/);
+  assert.match(kitchen, /cancelIdleCallback/);
+  assert.doesNotMatch(kitchen, /\bfetch\s*\(|\/api\/pos\/session|\/api\/pos\/features/);
 });
