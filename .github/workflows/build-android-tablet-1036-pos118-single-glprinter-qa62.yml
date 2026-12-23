@@ -37,6 +37,9 @@ jobs:
       - name: Verify print-critical source lock
         run: node --test scripts/tests/print-critical-baseline.test.mjs
 
+      - name: Verify stable package source locks
+        run: node --test scripts/tests/stable-package-baseline.test.mjs
+
       - name: Verify isolated server claim scope
         run: node --test scripts/tests/pos118-qa62-claim-scope.test.mjs
 
