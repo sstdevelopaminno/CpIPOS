@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canonicalPos118Notice, POS118_NOTICE_ITEM_LIMIT } from "../../apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice.ts";
+import { activePos118NoticeLineQuery, canonicalPos118Notice, POS118_NOTICE_ITEM_LIMIT } from "../../apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice.ts";
 
 const id=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
 const context={tenantId:id(1),branchId:id(2),shiftId:id(3),orderId:id(4)};
@@ -42,6 +42,24 @@ test("invalid, zero, or fractional satang monetary values reject; no coercion fr
  for(const unit_price of [null,"",-1,"2.001",NaN]) denied({...base,items:[{...item,unit_price}]});
  denied({...base,items:[{...item,quantity:0}]});
 });
+test("retained cancelled and inactive lines are excluded before the limit; active and legacy lines remain",()=>{
+ const active={...item,metadata:{bill_line_state:"active"}};
+ const legacy={...item,id:id(7),metadata:{}};
+ const history=Array.from({length:POS118_NOTICE_ITEM_LIMIT+1},(_,i)=>({...item,id:id(100+i),quantity:0,line_total:0,metadata:{bill_line_state:"cancelled"}}));
+ const cancelledPositive={...item,id:id(999),metadata:{bill_line_state:"cancelled"}};
+ const inactive={...item,id:id(998),quantity:0,metadata:{}};
+ const rows=[...history,cancelledPositive,inactive,active,legacy];
+ const calls=[];
+ const query={
+  rows,
+  gt(column,value){ calls.push(["gt",column,value]); this.rows=this.rows.filter(row=>Number(row[column])>value); return this; },
+  or(filters){ calls.push(["or",filters]); this.rows=this.rows.filter(row=>row.metadata.bill_line_state==null||row.metadata.bill_line_state!=="cancelled"); return this; }
+ };
+ const filtered=activePos118NoticeLineQuery(query).rows.slice(0,POS118_NOTICE_ITEM_LIMIT+1);
+ assert.deepEqual(calls,[["gt","quantity",0],["or","metadata->>bill_line_state.is.null,metadata->>bill_line_state.neq.cancelled"]]);
+ assert.deepEqual(filtered,[active,legacy]);
+ assert.equal(canonicalPos118Notice({...base,items:filtered}).items.length,2);
+});
 test("empty, duplicate, oversized, or source-mismatched item sets reject",()=>{
  denied({...base,items:[]});
  denied({...base,items:[item,item]});
@@ -67,7 +85,7 @@ test("unmounted source has exact authenticated station, shift and tenant/branch/
  assert.match(source,/\.eq\("shift_id",session\.shift_id!\)\.eq\("id",orderId\)/);
  assert.match(source,/\.from\("order_items"\)[\s\S]+?\.eq\("tenant_id",session\.tenant_id\)\.eq\("branch_id",session\.branch_id\)\.eq\("order_id",orderId\)/);
  assert.match(source,/\.from\("payments"\)\.select\("id"\)\.eq\("tenant_id",session\.tenant_id\)\.eq\("branch_id",session\.branch_id\)\.eq\("order_id",orderId\)\.limit\(1\)/);
- assert.match(source,/\.limit\(POS118_NOTICE_ITEM_LIMIT\+1\)/);
+ assert.match(source,/activePos118NoticeLineQuery\(db\.from\("order_items"\)[\s\S]+?\.order\("created_at"\)\.order\("id"\)\.limit\(POS118_NOTICE_ITEM_LIMIT\+1\)/);
  assert.match(source,/readOrder\(\)\.eq\("updated_at",order\.updated_at\)/);
  assert.doesNotMatch(source,/\.(?:insert|update|upsert|delete|rpc)\(|enqueuePrintJob|processPrintJob/);
 });

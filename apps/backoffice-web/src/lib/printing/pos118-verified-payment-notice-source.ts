@@ -7,7 +7,7 @@ import { requirePosSession } from "@/lib/pos-session-guard";
 import { filterBillingDocumentItems } from "@/lib/billing-document-policy";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { isPos118PrintScope, POS118_DEVICE_ID, POS118_UUID } from "./pos118-checkout-print-status";
-import { canonicalPos118Notice, POS118_NOTICE_ITEM_LIMIT, type NoticeOrderRow, type NoticeItemRow } from "./pos118-verified-payment-notice";
+import { activePos118NoticeLineQuery, canonicalPos118Notice, POS118_NOTICE_ITEM_LIMIT, type NoticeOrderRow, type NoticeItemRow } from "./pos118-verified-payment-notice";
 
 /**
  * Unmounted candidate: read a canonical unpaid bill from the exact registered
@@ -47,8 +47,8 @@ export async function loadPos118VerifiedPaymentNotice(orderId: string) {
   const order=first.data;
 
   const [lines,payments,table]=await Promise.all([
-    db.from("order_items").select("id,tenant_id,branch_id,order_id,name,quantity,unit_price,line_total,notes")
-      .eq("tenant_id",session.tenant_id).eq("branch_id",session.branch_id).eq("order_id",orderId)
+    activePos118NoticeLineQuery(db.from("order_items").select("id,tenant_id,branch_id,order_id,name,quantity,unit_price,line_total,notes")
+      .eq("tenant_id",session.tenant_id).eq("branch_id",session.branch_id).eq("order_id",orderId))
       .order("created_at").order("id").limit(POS118_NOTICE_ITEM_LIMIT+1).returns<NoticeItemRow[]>(),
     db.from("payments").select("id").eq("tenant_id",session.tenant_id).eq("branch_id",session.branch_id).eq("order_id",orderId).limit(1),
     order.table_id?db.from("dining_tables").select("table_code,is_active")

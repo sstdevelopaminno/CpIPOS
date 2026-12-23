@@ -7,6 +7,17 @@ export const POS118_NOTICE_SOURCE = "pos118_verified_payment_notice";
 export const POS118_NOTICE_DOCUMENT = "payment_notice";
 export const POS118_NOTICE_ITEM_LIMIT = 200;
 
+// Match the existing dine-in replacement transaction: cancelled history
+// is retained with quantity zero; legacy active rows may lack the state key.
+// Apply both filters in the database BEFORE ordering/limiting the bill.
+export function activePos118NoticeLineQuery<T extends {
+  gt(column: string, value: number): T;
+  or(filters: string): T;
+}>(query: T): T {
+  return query.gt("quantity", 0)
+    .or("metadata->>bill_line_state.is.null,metadata->>bill_line_state.neq.cancelled");
+}
+
 type Money = number | string | null;
 export type NoticeOrderRow = {
   id: string; tenant_id: string; branch_id: string; shift_id: string | null;
