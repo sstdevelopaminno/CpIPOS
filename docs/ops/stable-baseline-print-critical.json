@@ -644,6 +644,14 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/hua-pos118-shift-open-scope.ts",
       "blob": "22f932f19dd335634808145b927115c0181dbebb"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice-source.ts",
+      "blob": "a7e5aa400af46366b8028a539a46e58ab311e7d4"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice.ts",
+      "blob": "e553bfd682102658962fa6a5ea175d8b8c62c234"
     }
   ]
 }
