@@ -1,7 +1,7 @@
 name: POS-118 verified payment notice PostgreSQL QA
 on:
   push:
-    branches: [agent/pos118-verified-notice-foundation-20261223]
+    branches: [agent/pos118-verified-notice-foundation-20261223, agent/pos118-qa61-integrated-print-server-20261223]
     paths:
       - 'docs/sql/candidates/pos118_verified_payment_notice_enqueue.sql'
       - 'docs/sql/tests/*pos118-verified-notice*'
