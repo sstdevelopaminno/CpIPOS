@@ -38,3 +38,30 @@ wait "$pay"
 grep -q 'pos118_notice_snapshot_changed' "$tmp/notice"
 [[ "$(psql -X -Atc "select count(*) from public.print_jobs where order_id='10000000-0000-4000-8000-000000000012'")" == "0" ]]
 echo "PASS: committed payment wins against locked notice enqueue"
+
+# Same disposable DB: QR lifecycle and native version guard.
+psql -X -v ON_ERROR_STOP=1 -f docs/sql/candidates/pos118_table_qr_enqueue.sql
+psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/pos118-table-qr-checks.sql
+psql -X -v ON_ERROR_STOP=1 -Atc 'set role service_role; select job_id,reused from public.fixture_qr_call(4)' > "$tmp/qr-a" &
+a=$!
+psql -X -v ON_ERROR_STOP=1 -Atc 'set role service_role; select job_id,reused from public.fixture_qr_call(4)' > "$tmp/qr-b" &
+b=$!
+wait "$a"; wait "$b"
+[[ "$(grep -Eh '^[0-9a-f-]+\|[tf]$' "$tmp/qr-a" "$tmp/qr-b" | cut -d'|' -f1 | sort -u | wc -l)" == "1" ]]
+[[ "$(grep -Eh '^[0-9a-f-]+\|[tf]$' "$tmp/qr-a" "$tmp/qr-b" | cut -d'|' -f2 | sort | paste -sd, -)" == "f,t" ]]
+echo "PASS: concurrent QR requests created one durable job"
+PGAPPNAME=pos118-fixture-close psql -X -v ON_ERROR_STOP=1 -c "begin; select id from public.table_bill_sessions where id='31000000-0000-4000-8000-000000000005' for update; select pg_sleep(1.0); update public.table_bill_sessions set status='closed',closed_at=now() where id='31000000-0000-4000-8000-000000000005'; commit;" > "$tmp/close" &
+close_pid=$!
+ready=false
+for _ in {1..40}; do
+  if [[ "$(psql -X -Atc "select count(*) from pg_stat_activity where application_name='pos118-fixture-close' and wait_event='PgSleep'")" == "1" ]]; then ready=true; break; fi
+  sleep .05
+done
+[[ "$ready" == true ]] || { wait "$close_pid"; exit 1; }
+if psql -X -v ON_ERROR_STOP=1 -c 'set role service_role; select * from public.fixture_qr_call(5)' > "$tmp/qr-close" 2>&1; then
+  echo "QR accepted after close"; wait "$close_pid"; exit 1
+fi
+wait "$close_pid"
+grep -q 'pos118_qr_table_not_open' "$tmp/qr-close"
+[[ "$(psql -X -Atc "select count(*) from public.print_jobs where idempotency_key='pos118-table-qr:32000000-0000-4000-8000-000000000005'")" == "0" ]]
+echo "PASS: committed table closure wins against locked QR enqueue"

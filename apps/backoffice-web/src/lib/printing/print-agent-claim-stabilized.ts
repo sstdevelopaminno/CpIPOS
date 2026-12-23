@@ -1,6 +1,6 @@
 ﻿import { agentRuntimeMatchesPrinter } from "@/lib/printing/agent-runtime-routing";
 import "server-only";
-import { canClaimPos118PrivateProfile, canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile, isCurrentPos118PrivateAgent } from "./pos118-private-printer-claim";
+import { canClaimPos118PrivateProfile, canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile, isCurrentPos118PrivateAgent, isCurrentPos118PrivateQrJob } from "./pos118-private-printer-claim";
 
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { BoundedTimeoutError, readBoundedTimeoutMs, withAbortableTimeout } from "@/lib/server/bounded-timeout";
@@ -246,12 +246,15 @@ export async function claimPrintJobsStabilized(
     const byId = new Map(((jobs ?? []) as unknown as AgentJobRow[]).map((job) => [job.id, job]));
     const privateAuthorized = !Array.from(byId.values()).some(job => isPos118PrivateProfile(job.printer_id)) ||
       await isCurrentPos118PrivateAgent(agent, signal);
-    return claimedRows
+    const deliverable = claimedRows
       .map((row) => {
         const job = byId.get(row.job_id);
-        return job && canDeliverPos118PrivateProfile(job.printer_id, job.printer_profiles, agent) && (!isPos118PrivateProfile(job.printer_id) || privateAuthorized) ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
+        return job && canDeliverPos118PrivateProfile(job.printer_id, job.printer_profiles, agent, job.metadata) && (!isPos118PrivateProfile(job.printer_id) || privateAuthorized) ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
       })
       .filter((job): job is ClaimedAgentJobRow => Boolean(job));
+    if (!deliverable.some(job => isPos118PrivateProfile(job.printer_id))) return deliverable;
+    const result = await Promise.all(deliverable.map(async job => await isCurrentPos118PrivateQrJob(job, signal) ? job : null));
+    return result.filter((job): job is ClaimedAgentJobRow => Boolean(job));
   };
 
   if (input.signal) return run(input.signal);

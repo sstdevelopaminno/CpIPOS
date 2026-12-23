@@ -1,5 +1,5 @@
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
-import { POS118_PRINT_SCOPE, POS118_PRINT_PROFILE_IDS } from "./pos118-checkout-print-status";
+import { POS118_PRINT_SCOPE, POS118_PRINT_PROFILE_IDS, POS118_DEVICE_ID } from "./pos118-checkout-print-status";
 
 // The private 49:AE profile is never eligible for any other agent. Apply this
 // even to cached printer IDs; reassignment cannot expose a signed table QR to
@@ -36,8 +36,11 @@ export function canUsePos118PrivateProfile(profile: PrivateClaimProfile, agent: 
 // Use the fresh profile joined into the job read after the claim. If access
 // was removed while claiming, withhold the private payload (no automatic
 // replay or ACK). An unknown/missing profile also fails closed.
-export function canDeliverPos118PrivateProfile(profileId: string | null, joined: PrivateClaimProfile | PrivateClaimProfile[] | null, agent: PrivateClaimAgent): boolean {
+export function canDeliverPos118PrivateProfile(profileId: string | null, joined: PrivateClaimProfile | PrivateClaimProfile[] | null, agent: PrivateClaimAgent, jobMetadata: unknown): boolean {
   if (!isPos118PrivateProfile(profileId)) return true;
+  if (!jobMetadata || typeof jobMetadata !== "object" || Array.isArray(jobMetadata)) return false;
+  const m = jobMetadata as Record<string,unknown>;
+  if (m.request_source === "pos_payment_notice" || ((m.document_type === "payment_notice" || m.routing_purpose === "payment_slip") && m.request_source !== "pos118_verified_payment_notice")) return false;
   const profile = Array.isArray(joined) ? (joined.length === 1 ? joined[0] : null) : joined;
   return !!profile && profile.id === profileId && canUsePos118PrivateProfile(profile, agent);
 }
@@ -55,16 +58,35 @@ export async function isCurrentPos118PrivateAgent(
   try {
     const primary = getPrimarySupabaseServiceClient();
     const query = primary.from("print_agents")
-      .select("id,status")
+      .select("id,status,app_version,metadata,last_seen_at")
       .eq("id", agent.id)
       .eq("tenant_id", agent.tenant_id)
       .eq("branch_id", agent.branch_id)
       .eq("device_code", agent.device_code)
+      .eq("device_id", POS118_DEVICE_ID)
       .eq("api_key_hash", agent.api_key_hash)
       .eq("status", "active");
     const { data, error } = await (signal ? query.abortSignal(signal) : query).maybeSingle();
-    return !error && data?.id === agent.id && data.status === "active" && !signal?.aborted;
+    const age = data ? Date.now()-Date.parse(data.last_seen_at ?? "") : NaN;
+    return !error && data?.id === agent.id && data.status === "active" &&
+      data.app_version === "1.0.36" && String(data.metadata?.app_version_code) === "61" &&
+      data.metadata?.runtime === "android_native_print_agent" && data.metadata?.qa55_receipt_ready === true &&
+      Number.isFinite(age) && age >= 0 && age <= 120_000 && !signal?.aborted;
   } catch {
     return false;
   }
+}
+
+// An admitted QR can become invalid while waiting in the queue. Never deliver
+// it on an unavailable lifecycle check. This only reads the one private job.
+export async function isCurrentPos118PrivateQrJob(job: {id:string;printer_id:string|null;metadata:unknown}, signal?: AbortSignal) {
+  if (!isPos118PrivateProfile(job.printer_id)) return true;
+  const m = job.metadata as Record<string,unknown> | null;
+  if (!m || (m.request_source !== "pos_table_qr_print" && m.document_type !== "table_qr")) return true;
+  if (m.request_source !== "pos_table_qr_print" || m.document_type !== "table_qr") return false;
+  try {
+    const query = getPrimarySupabaseServiceClient().rpc("is_pos118_table_qr_job_live",{p_job_id:job.id});
+    const {data,error} = await (signal ? query.abortSignal(signal) : query);
+    return !error && data === true && !signal?.aborted;
+  } catch { return false; }
 }

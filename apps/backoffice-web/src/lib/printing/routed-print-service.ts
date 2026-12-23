@@ -1,4 +1,5 @@
 import "server-only";
+import { isPos118PrivateProfile } from "./pos118-private-printer-claim";
 
 import type { PaymentMethod } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
@@ -355,6 +356,9 @@ export async function queueRoutedPaymentNotice(args: {
     routes=mapCoreWindowsKitchenRoutes(routes,windowsCore,receiptRoutes);
     if(routes.length>1)throw new Error("windows_core_payment_notice_route_ambiguous");
   }
+  // Never send browser-authored legacy notices to the fixed private 49:AE profile.
+  // Other profiles and shops are unaffected, including before QA61 activation.
+  routes = routes.filter(route => !isPos118PrivateProfile(route.printer.id));
   if (routes.length === 0) return [];
 
   // Only a device-bound Windows printer in the server-authorized RW profile

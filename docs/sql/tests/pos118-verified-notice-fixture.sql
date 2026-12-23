@@ -18,7 +18,9 @@ create table public.payments (
  id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null,
  order_id uuid not null references public.orders(id)
 );
-create table public.dining_tables (id uuid primary key,tenant_id uuid,branch_id uuid,table_code text,is_active boolean);
+create table public.dining_tables (id uuid primary key,tenant_id uuid,branch_id uuid,table_code text,is_active boolean,status text);
+create table public.table_bill_sessions(id uuid primary key,tenant_id uuid,branch_id uuid,table_id uuid,order_id uuid,status text,closed_at timestamptz);
+create table public.table_qr_sessions(id uuid primary key,tenant_id uuid,branch_id uuid,table_id uuid,table_session_id uuid,status text,expires_at timestamptz);
 create table public.pos_sessions (
  id uuid primary key,tenant_id uuid,branch_id uuid,device_id uuid,device_code text,user_id uuid,
  shift_id uuid,status text,role text,revoked_at timestamptz,expires_at timestamptz
@@ -92,3 +94,17 @@ select o.id,o.order_no,o.updated_at, jsonb_agg(jsonb_build_object('id',i.id,'nam
  'quantity',i.quantity,'unit_price',i.unit_price,'line_total',i.line_total,'notes',i.notes) order by i.id) as items
 from public.orders o join public.order_items i on i.order_id=o.id group by o.id,o.order_no,o.updated_at;
 grant select on public.fixture_notice_snapshots to service_role;
+
+-- Isolated synthetic table QR scenarios.
+insert into public.dining_tables(id,tenant_id,branch_id,table_code,is_active,status)
+select ('30000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
+ '81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','TABLE-'||n,true,'occupied'
+from generate_series(1,6) n;
+insert into public.table_bill_sessions(id,tenant_id,branch_id,table_id,status)
+select ('31000000-0000-4000-8000-'||right(id::text,12))::uuid,tenant_id,branch_id,id,'open' from public.dining_tables where left(id::text,8)='30000000';
+insert into public.table_qr_sessions(id,tenant_id,branch_id,table_id,table_session_id,status,expires_at)
+select ('32000000-0000-4000-8000-'||right(id::text,12))::uuid,tenant_id,branch_id,table_id,id,'active',now()+interval '1 hour' from public.table_bill_sessions;
+update public.printer_profiles set metadata=metadata||'{"qa59_table_qr_enabled":true}'::jsonb;
+insert into public.printer_device_assignments(tenant_id,branch_id,printer_device_id,purpose,is_enabled,copies,zone_key)
+values('81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',
+ 'b9833c1f-9c4d-4563-9f55-bd8122e4831a','receipt',true,1,'');

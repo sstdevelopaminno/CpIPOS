@@ -5,8 +5,7 @@ import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-gua
 import { loadPosRuntimeDevicePolicyForSession } from "@/lib/pos-device-status";
 import { PosGuardError, requireActiveShift, requirePosSession } from "@/lib/pos-session-guard";
 import { isPos118PrintScope, POS118_DEVICE_ID, POS118_UUID } from "@/lib/printing/pos118-checkout-print-status";
-import { enqueuePrintJob } from "@/lib/printing/print-service";
-import { getReadyPos118Qa59QrRoute, POS118_QA59_QR_PROFILE as PROFILE, POS118_QA59_QR_PRINTER_DEVICE as PRINTER_DEVICE } from "@/lib/printing/pos118-qa59-qr-readiness";
+import { getReadyPos118Qa59QrRoute, POS118_QA59_QR_PROFILE as PROFILE } from "@/lib/printing/pos118-qa59-qr-readiness";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { buildTableQrToken } from "@/lib/table-qr-ordering";
 
@@ -16,7 +15,7 @@ const JOB_KEY = (qrId: string) => "pos118-table-qr:" + qrId;
 class QrPrintError extends Error {
   constructor(public code: string, public status: number, message: string) { super(message); }
 }
-const unavailable = () => new QrPrintError("pos118_qr_printer_unavailable", 409, "เครื่องพิมพ์ QR ของ POS-118 ยังไม่พร้อม (ต้องใช้ QA59 และโปรไฟล์ที่อนุมัติ)");
+const unavailable = () => new QrPrintError("pos118_qr_printer_unavailable", 409, "เครื่องพิมพ์ QR ของ POS-118 ยังไม่พร้อม (ต้องใช้ QA61 และโปรไฟล์ที่อนุมัติ)");
 const notOpen = () => new QrPrintError("pos118_qr_table_not_open", 409, "QR หมดอายุหรือโต๊ะไม่ได้เปิดอยู่");
 function esc(value: string) {
   const entities: Record<string,string> = {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"};
@@ -74,11 +73,23 @@ export async function POST(request: Request, context:{params:Promise<{tableId:st
     // Canonical signed active-table link and 80mm HTML. No caller HTML, URL, order ID, price, drawer command or printer ID.
     const url="https://pos.cuttingpointinnovation.com/table-order/"+encodeURIComponent(buildTableQrToken(qrId));
     const png=await QRCode.toDataURL(url,{errorCorrectionLevel:"M",margin:4,width:480,color:{dark:"#000000",light:"#ffffff"}});
-    const job=await enqueuePrintJob({auth,printer:r.printer,orderId:null,printerRole:"receipt",payloadText:"[HTML80] TABLE-QR",maxRetryCount:1,
-      idempotencyKey:JOB_KEY(qrId),metadata:{document_type:"table_qr",request_source:SOURCE,table_id:tableId,table_qr_session_id:qrId,
-        routing_source:"assignment",routing_purpose:"receipt",routing_printer_device_id:PRINTER_DEVICE,routing_runtime_device_code:"POS-118",
-        copy_count:1,copy_number:1,html_paper_width_mm:80,print_format:"html_80mm",payload_html:canonicalHtml(String(table.data.table_code),png)}});
-    return ok({job_id:job.id,status:job.status},202);
+    // The RPC repeats the exact session, shift, profile and assignment checks
+    // while holding the bill/QR/table locks. Rendering can never race closure
+    // into a new job; duplicate requests return the one existing job.
+    const {data,error}=await db.rpc("enqueue_pos118_table_qr_tx",{
+      p_session_id:session.id,p_user_id:session.user_id,p_shift_id:session.shift_id,
+      p_table_id:tableId,p_bill_id:qr.data.table_session_id,p_qr_id:qrId,
+      p_table_code:String(table.data.table_code),p_payload_html:canonicalHtml(String(table.data.table_code),png)
+    });
+    if(error){
+      if(error.message==="pos118_qr_table_not_open") throw notOpen();
+      if(error.message==="pos118_qr_printer_unavailable") throw unavailable();
+      throw new Error("scoped_qr_enqueue_failed");
+    }
+    const rows=data as {job_id:string;job_status:string;reused:boolean}[]|null;
+    const job=rows?.[0];
+    if(rows?.length!==1||!job||!POS118_UUID.test(job.job_id)) throw new Error("scoped_qr_enqueue_failed");
+    return ok({job_id:job.job_id,status:job.job_status},202);
   }catch(error){return handleError(error);}
 }
 export async function GET(request:Request,context:{params:Promise<{tableId:string}>}) {
