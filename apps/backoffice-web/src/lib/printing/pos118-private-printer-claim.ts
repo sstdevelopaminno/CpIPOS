@@ -12,3 +12,31 @@ export function canClaimPos118PrivateProfile(profileId: string | null, agent: {
     agent.branch_id === POS118_PRINT_SCOPE.branch_id &&
     agent.device_code === POS118_PRINT_SCOPE.device_code;
 }
+
+type PrivateClaimAgent = Parameters<typeof canClaimPos118PrivateProfile>[1];
+type PrivateClaimProfile = { id: string; enabled: boolean; metadata: Record<string, unknown> | null };
+
+export function isPos118PrivateProfile(profileId: string | null): boolean {
+  return profileId === POS118_PRINT_PROFILE_IDS[1];
+}
+
+// Unlike ordinary profiles, the private QA printer requires an explicit,
+// exclusive assignment on the current row. Removing that assignment is a
+// revocation, not a reason to fall back to branch-wide/device matching.
+export function canUsePos118PrivateProfile(profile: PrivateClaimProfile, agent: PrivateClaimAgent): boolean {
+  if (!isPos118PrivateProfile(profile.id)) return true;
+  if (!canClaimPos118PrivateProfile(profile.id, agent) || !profile.enabled) return false;
+  const metadata = profile.metadata ?? {};
+  const assigned = metadata.assigned_agent_id ?? metadata.assigned_agent_ids ?? metadata.agent_id ?? metadata.agent_ids;
+  const ids = typeof assigned === "string" ? [assigned.trim()] : Array.isArray(assigned) ? assigned.map(value => typeof value === "string" ? value.trim() : "") : [];
+  return ids.length === 1 && ids[0] === agent.id && metadata.agent_device_code === POS118_PRINT_SCOPE.device_code;
+}
+
+// Use the fresh profile joined into the job read after the claim. If access
+// was removed while claiming, withhold the private payload (no automatic
+// replay or ACK). An unknown/missing profile also fails closed.
+export function canDeliverPos118PrivateProfile(profileId: string | null, joined: PrivateClaimProfile | PrivateClaimProfile[] | null, agent: PrivateClaimAgent): boolean {
+  if (!isPos118PrivateProfile(profileId)) return true;
+  const profile = Array.isArray(joined) ? (joined.length === 1 ? joined[0] : null) : joined;
+  return !!profile && profile.id === profileId && canUsePos118PrivateProfile(profile, agent);
+}

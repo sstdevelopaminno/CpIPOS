@@ -1,4 +1,5 @@
 import test from "node:test";
+import {stripTypeScriptTypes} from "node:module";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const read = path => readFileSync(new URL("../../"+path,import.meta.url),"utf8");
@@ -103,22 +104,49 @@ test("reopen hydrates the submitted native job before any print action, includin
  assert.match(modal,/const checking=Boolean\(scopedJobId\)/);
 });
 
-test("private 49:AE claim is guarded even against stale cached eligible printer IDs",()=>{
+test("private 49:AE claims revalidate cached assignment and joined delivery profile",async()=>{
  const source=read("apps/backoffice-web/src/lib/printing/pos118-private-printer-claim.ts");
  const stable=read("apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts");
  const legacy=read("apps/backoffice-web/src/lib/printing/print-agent-service.ts");
- const compiled=source.slice(source.indexOf("export function")).replace("export function","function").replace(/profileId: string \| null, agent: \{[\s\S]*?\}\): boolean/,"profileId, agent)");
+ const compiled=stripTypeScriptTypes(source.replace(/^import .*;\n/m,"")).replaceAll("export function","function");
  const scope={tenant_id:"81c69db0-930a-4312-9319-80fcf61b4449",branch_id:"98845064-c288-42ad-bf7c-80185e40c90b",device_code:"POS-118"};
  const designated={...scope,id:"70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"};
- const canClaim=new Function("POS118_PRINT_SCOPE","POS118_PRINT_PROFILE_IDS",compiled+";return canClaimPos118PrivateProfile;")(scope,["main","private"]);
- assert.equal(canClaim("private",designated),true);
+ const {canClaimPos118PrivateProfile,canUsePos118PrivateProfile,canDeliverPos118PrivateProfile,isPos118PrivateProfile}=
+   new Function("POS118_PRINT_SCOPE","POS118_PRINT_PROFILE_IDS",compiled+";return {canClaimPos118PrivateProfile,canUsePos118PrivateProfile,canDeliverPos118PrivateProfile,isPos118PrivateProfile};")(scope,["main","private"]);
+ const profile={id:"private",enabled:true,metadata:{assigned_agent_id:designated.id,agent_device_code:"POS-118"}};
+ assert.equal(canClaimPos118PrivateProfile("private",designated),true);
+ assert.equal(canUsePos118PrivateProfile(profile,designated),true);
+ assert.equal(canDeliverPos118PrivateProfile("private",profile,designated),true);
  for (const override of [{id:"old-agent"},{tenant_id:"foreign"},{branch_id:"foreign"},{device_code:"POS-119"}]) {
-   assert.equal(canClaim("private",{...designated,...override}),false);
-   assert.equal(canClaim("main",{...designated,...override}),true);
+   assert.equal(canClaimPos118PrivateProfile("private",{...designated,...override}),false);
+   assert.equal(canDeliverPos118PrivateProfile("private",profile,{...designated,...override}),false);
+   assert.equal(canClaimPos118PrivateProfile("main",{...designated,...override}),true);
  }
- assert.match(stable,/cached.printerIds.filter\(id => canClaimPos118PrivateProfile\(id, agent\)\)/);
+ const revoked=[{...profile,enabled:false},{...profile,metadata:{}},{...profile,metadata:{...profile.metadata,assigned_agent_id:"other"}},{...profile,metadata:{...profile.metadata,assigned_agent_id:[designated.id,"other"]}},{...profile,metadata:{...profile.metadata,agent_device_code:"POS-119"}}];
+ for (const p of revoked) {
+   assert.equal(canUsePos118PrivateProfile(p,designated),false);
+   assert.equal(canDeliverPos118PrivateProfile("private",p,designated),false);
+ }
+ for(const joined of [null,[],[profile,profile],{...profile,id:"other"}]) assert.equal(canDeliverPos118PrivateProfile("private",joined,designated),false);
+ assert.equal(canDeliverPos118PrivateProfile("main",null,designated),true);
+
+ const cached=stable.slice(stable.indexOf("async function eligiblePrinterIds("),stable.indexOf("export async function claimPrintJobsStabilized("));
+ const js=stripTypeScriptTypes(cached);
+ const cache=new Map();
+ let current=profile, error=null,reads=0,filters=[];
+ const client={from(name){assert.equal(name,"printer_profiles");reads++;return this},select(){return this},eq(k,v){filters.push([k,v]);return this},abortSignal(){return this},async maybeSingle(){return {data:current,error}}};
+ const eligible=new Function("printerIdCache","getPrintExecutionDataPlaneClient","PRINTER_SELECT","canClaimPos118PrivateProfile","canUsePos118PrivateProfile","isPos118PrivateProfile","printerMatchesAgent",js+";return eligiblePrinterIds;")(cache,async()=>({client}),"profile",canClaimPos118PrivateProfile,canUsePos118PrivateProfile,isPos118PrivateProfile,()=>true);
+ const setCache=(agent,ids)=>cache.set(`${agent.tenant_id}:${agent.branch_id}:${agent.id}:${agent.device_code}`,{expiresAt:Date.now()+45000,printerIds:ids});
+ const signal=new AbortController().signal;
+ setCache(designated,["main","private"]);
+ assert.deepEqual(await eligible(designated,signal),["main","private"]);
+ assert.deepEqual(filters,[["id","private"],["tenant_id",scope.tenant_id],["branch_id",scope.branch_id],["enabled",true]]);
+ for(const p of [...revoked,null]) {current=p;assert.deepEqual(await eligible(designated,signal),["main"]);}
+ current=profile;error={message:"unavailable"};assert.deepEqual(await eligible(designated,signal),["main"]);
+ const oldAgent={...designated,id:"old-agent"};setCache(oldAgent,["main","private"]);const before=reads;
+ assert.deepEqual(await eligible(oldAgent,signal),["main"]);assert.equal(reads,before);
  for (const claim of [stable,legacy]) {
-   assert.match(claim,/canClaimPos118PrivateProfile\(printer.id, agent\) && printerMatchesAgent/);
-   assert.match(claim,/job && canClaimPos118PrivateProfile\(job.printer_id, agent\)/);
+   assert.match(claim,/canUsePos118PrivateProfile\(printer, agent\) && printerMatchesAgent/);
+   assert.match(claim,/job && canDeliverPos118PrivateProfile\(job.printer_id, job.printer_profiles, agent\)/);
  }
 });

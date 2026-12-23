@@ -49,11 +49,11 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts",
-      "blob": "3b05b78dac19d3dc0b2d005b2b96cc035dd3d4c2"
+      "blob": "41ad01c0b5a9b0107fec10bb900774831c1d4757"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-service.ts",
-      "blob": "7fae385bed209ce1c3ae643443281fac98841b01"
+      "blob": "36b2f67618166aa26e6fd400eba20438cd650603"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/printer-routing-service.ts",
