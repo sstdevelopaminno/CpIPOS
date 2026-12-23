@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  getPos118PrintStatus, getPos118ProfilePrintStatus, isPos118PrintScope, POS118_PRINT_SCOPE, POS118_PRINT_PROFILE_IDS
+  getPos118PrintStatus, getPos118ProfilePrintStatus, getPos118DrawerCommandStatus, isPos118PrintScope, POS118_PRINT_SCOPE, POS118_PRINT_PROFILE_IDS
 } from "../../apps/backoffice-web/src/lib/printing/pos118-checkout-print-status.ts";
 
 const job = (id, status, copy_count = 1) => ({ id, status, copy_count });
@@ -36,12 +36,12 @@ test("read-only document monitor enforces authenticated pilot and exact job scop
   const src = read("apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts");
   assert.match(src, /requirePosSession\(\)/);
   assert.match(src, /if \(!isPos118PrintScope\(session\) \|\| session\.device_id !== POS118_DEVICE_ID\)/);
-  for (const field of ["tenant_id", "branch_id", "order_id", "printer_role", "connection_type", "metadata->>routing_runtime_device_code", "metadata->>request_source"]) {
+  for (const field of ["tenant_id", "branch_id", "order_id", "printer_role", "connection_type", "metadata->>routing_runtime_device_code"]) {
     assert.ok(src.includes('.eq("' + field + '"'), field);
   }
   assert.match(src, /\.in\("printer_id", \[\.\.\.POS118_PRINT_PROFILE_IDS\]\)/);
   assert.match(src, /query\.in\("id", ids\)/);
-  assert.match(src, /"pos_payment" : "pos_payment_notice"/);
+  assert.match(src, /\.in\("metadata->>request_source", document === "receipt" \? \["pos_payment"\] : \["pos_payment_notice","pos118_verified_payment_notice"\]\)/);
   assert.match(src, /\.limit\(POS118_MAX_JOBS \+ 1\)/);
   assert.doesNotMatch(src, /\.insert\(|\.update\(|\.delete\(|\.rpc\(|payload_html|payload_text|payload_json/);
 });
@@ -55,7 +55,7 @@ test("cash, transfer and notice observe committed requests, no new print or sale
   assert.match(sales, /status === "waiting" \|\| status === "pending" \|\| status === "printing"\) return/);
   const ui = read("apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx");
   assert.match(ui, /if \(!enabled \|\| !attempt\) return/);
-  assert.match(ui, /status === "pending" && wakes < MAX_WAKES/);
+  assert.match(ui, /\(status === "pending" \|\| lastDrawerStatus === "pending"\) && wakes < MAX_WAKES/);
   assert.match(ui, /const MAX_WAKES = 5/);
   assert.match(ui, /const WAKE_GAP_MS = 2500/);
   assert.match(ui, /now - lastWakeAt >= WAKE_GAP_MS/);
@@ -80,4 +80,80 @@ test("both fixed POS-118 profiles individually report queued/ACK, mixed or forei
   assert.equal(getPos118ProfilePrintStatus([j("one", "printed", "foreign")], null), "unknown");
   assert.equal(getPos118ProfilePrintStatus([j("one", "pending", null)], null), "unknown");
   assert.equal(getPos118ProfilePrintStatus([], null), "waiting");
+});
+
+
+test("drawer status is a scoped command-only acknowledgement, not evidence that it opened", () => {
+  assert.equal(getPos118DrawerCommandStatus([]), "waiting");
+  assert.equal(getPos118DrawerCommandStatus([{command_status:"queued"}]), "pending");
+  assert.equal(getPos118DrawerCommandStatus([{command_status:"sent"}]), "sent");
+  assert.equal(getPos118DrawerCommandStatus([{command_status:"failed"}]), "failed");
+  assert.equal(getPos118DrawerCommandStatus([{command_status:"other"}]), "unknown");
+  assert.equal(getPos118DrawerCommandStatus([{command_status:"sent"},{command_status:"sent"}]), "unknown");
+  const api = read("apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts");
+  assert.match(api, /if \(includeDrawer\)/);
+  assert.match(api, /\(includeDrawer && document !== "receipt"\)/);
+  const scoped = api.slice(api.indexOf('client.from("cash_drawer_events")'));
+  for (const field of ["tenant_id","branch_id","session_id","user_id","shift_id","pos_device_id","order_id","trigger_source"]) {
+    assert.ok(scoped.includes('.eq("' + field + '"'), field);
+  }
+  assert.match(scoped, /\.in\("printer_profile_id", \[\.\.\.POS118_PRINT_PROFILE_IDS\]\)/);
+  assert.match(scoped, /\.limit\(2\)/);
+  assert.doesNotMatch(scoped, /physical_status|payload_html|payload_json|\.insert\(|\.update\(/);
+});
+
+test("notice progress stays visible in active transfer modal before and after queue response; receipt and drawer are distinct", () => {
+  const sales=read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
+  const modal=read("apps/backoffice-web/src/components/pos/pos-payment-modals.tsx");
+  const ui=read("apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx");
+  assert.match(sales,/pos118NoticeStatus=\{pos118CheckoutPrintEnabled && transferReviewOrder/);
+  assert.match(sales,/preparingOrderNo=\{paymentNoticeSubmitting \? transferReviewOrder.order_no : null\}/);
+  assert.match(sales,/current=\{pos118NoticePrint.visible\?\.attempt.orderId === transferReviewOrder.order_id \? pos118NoticePrint.visible : null\}/);
+  assert.match(modal,/\{pos118NoticeStatus\}/);
+  assert.match(ui,/return inline \? card : createPortal/);
+  assert.match(ui,/6000/);
+  assert.match(ui,/drawerExpected.*"receipt"/);
+  assert.match(ui,/TERMINAL.has\(status\) && \(!lastDrawerStatus \|\| TERMINAL.has\(lastDrawerStatus\)\)/);
+  assert.match(sales,/pos118ReceiptPrint.begin\(cashReviewOrder.order_id, cashReviewOrder.order_no, undefined, cashDrawerConfigured\)/);
+  assert.match(sales,/command_queued === true/);
+  assert.match(sales,/cashDrawerAttemptRef.current === drawerAttempt/);
+  assert.match(ui,/กรุณาตรวจว่ากระดาษออกครบ/);
+});
+
+test("drawer illustration shows closed and sliding states only in the POS-118 scoped UI; no physical claim", () => {
+  const sales = read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
+  const panel = read("apps/backoffice-web/src/components/pos-ui/pos-payment-panel.tsx");
+  const ui = read("apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx");
+  assert.match(ui, /export function Pos118DrawerIllustration/);
+  assert.match(ui, /data-pos118-drawer-illustration=\{phase\}/);
+  assert.match(ui, /phase === "sending" \|\| phase === "sent"/);
+  assert.match(ui, /prefers-reduced-motion: no-preference/);
+  assert.match(ui, /pos118DrawerSlide/);
+  assert.match(sales, /cashDrawerIcon=\{pos118CheckoutPrintEnabled \? <Pos118DrawerIllustration/);
+  assert.match(sales, /serverCashDrawerOnly=\{pos118CheckoutPrintEnabled\}/);
+  assert.match(panel, /serverCashDrawerOnly = false/);
+  assert.match(panel, /if \(!serverCashDrawerOnly\) \{\s*const openedViaLocalBridge/);
+  assert.match(sales, /cashDrawerModal.status === "opening" && !pos118CheckoutPrintEnabled/);
+  assert.match(sales, /โปรดตรวจเก๊ะจริง/);
+  assert.match(ui, /โปรดตรวจว่าเก๊ะเปิดจริง/);
+});
+
+test("manual drawer polling observes only the authenticated event and does not replay", () => {
+  const api = read("apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts");
+  const sales = read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
+  const start = api.indexOf('if (document === "drawer")');
+  const end = api.indexOf('const ids = params.getAll', start);
+  assert.ok(start >= 0 && end > start);
+  const manual = api.slice(start,end);
+  for (const field of ["id","tenant_id","branch_id","session_id","user_id","shift_id","pos_device_id","trigger_source"]) assert.ok(manual.includes('.eq("' + field + '"'), field);
+  assert.match(manual,/POS118_UUID.test\(eventId\)/);
+  assert.match(manual,/\.eq\("trigger_source", "manual"\)/);
+  assert.match(manual,/\.in\("printer_profile_id", \[\.\.\.POS118_PRINT_PROFILE_IDS\]\)/);
+  assert.doesNotMatch(manual,/physical_status|payload_html|\.insert\(|\.update\(/);
+  assert.match(sales,/observeQueued.*POS118_UUID.test\(eventId\)/);
+  const observer = sales.slice(sales.indexOf("// Observe only the command returned by this manual POST."),sales.indexOf("const refreshCashDrawerReadiness"));
+  assert.match(observer,/document: "drawer", event_id: eventId/);
+  assert.match(observer,/cashDrawerAttemptRef.current !== attempt/);
+  assert.match(observer,/Date.now\(\) \+ 24000/);
+  assert.doesNotMatch(observer,/method: "POST"|openCashDrawerManually\(/);
 });

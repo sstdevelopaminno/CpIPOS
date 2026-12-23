@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import * as pos118PrintScope from "../../apps/backoffice-web/src/lib/printing/pos118-checkout-print-status.ts";
 
 const read = path => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
 const root = "apps/backoffice-web/src/";
@@ -150,7 +151,7 @@ test("QR issuance preserves owner and manager table management permissions uncha
   }
 });
 
-function qrRouteFor(authModule,{featureEnabled=true,issueError=null}={}){
+function qrRouteFor(authModule,{featureEnabled=true,issueError=null,sessionScope=base,ready=true,readinessError=false,existingJob=null,jobLookupError=false}={}){
   const module={exports:{}};
   const calls=[];
   class PosTimeoutError extends Error {}
@@ -158,6 +159,10 @@ function qrRouteFor(authModule,{featureEnabled=true,issueError=null}={}){
     "@/lib/audit-log":{appendAuditLog:async args=>{calls.push(["audit",args]);}},
     "@/lib/http":{fail:(code,message,status)=>({code,status,headers:new Headers()}),ok:(data,status)=>({data,status,headers:new Headers()})},
     "@/lib/pos-api-auth":authModule,
+    "@/lib/pos-session-guard":{requirePosSession:async()=>sessionScope},
+    "@/lib/printing/pos118-checkout-print-status":pos118PrintScope,
+    "@/lib/supabase-admin":{getSupabaseServiceClient:()=>({from:name=>{assert.equal(name,"print_jobs"); const filters=[]; return {select(value){assert.equal(value,"id,status");return this;},eq(key,value){filters.push([key,value]);return this;},async maybeSingle(){assert.deepEqual(filters,[["tenant_id",tenant],["branch_id",branch],["printer_id","qa-profile"],["idempotency_key","pos118-table-qr:qr-test"],["metadata->>table_id","table-test"],["metadata->>table_qr_session_id","qr-test"],["metadata->>request_source","pos_table_qr_print"],["metadata->>document_type","table_qr"]]);return {data:existingJob,error:jobLookupError?{message:"fixture job lookup error"}:null};}};}})},
+    "@/lib/printing/pos118-qa59-qr-readiness":{POS118_QA59_QR_PROFILE:"qa-profile",getReadyPos118Qa59QrRoute:async()=>{if(readinessError) throw Error("fixture readiness failed");return ready?{printer:{id:"qa-profile"}}:null;}},
     "@/lib/pos-api-feature-guard":{
       requirePosApiFeature:async(auth,feature)=>{
         calls.push(["feature",auth,feature]);
@@ -181,7 +186,9 @@ function qrRouteFor(authModule,{featureEnabled=true,issueError=null}={}){
 }
 test("QR POST authorizes before feature gate and issue; audit remains scoped",async()=>{
   const r=qrRouteFor(moduleFor());
-  assert.equal((await r.post("table-test")).status,201);
+  const response=await r.post("table-test");
+  assert.equal(response.status,201);
+  assert.equal(response.data.pos118_native_qr_print,true);
   assert.equal(r.calls.map(c=>c[0]).join(","),"feature,issue,audit");
   assert.equal(r.calls[0][2],"qr_table_ordering");
   assert.equal(r.calls[1][1].auth.tenantId,tenant);
@@ -204,4 +211,39 @@ test("QR POST never invokes issuance on auth or feature denial; closed bill neve
     assert.equal((await closed.post("table-test")).status,409);
     assert.equal(closed.calls.map(c=>c[0]).join(","),"feature,issue");
   }
+});
+
+test("QR issue selects the dedicated printer only for the same authenticated exact POS-118",async()=>{
+  for(const session of [{...base.session,device_id:"other"},{...base.session,user_id:"other"},{...base.session,branch_id:"other"},{...base.session,tenant_id:"other"},{...base.session,device_code:"POS-119"}]){
+    const result=await qrRouteFor(moduleFor(),{sessionScope:{...base,session}}).post("table-test");
+    assert.equal(result.status,201);
+    assert.equal(result.data.pos118_native_qr_print,undefined);
+  }
+});
+
+
+test("QR issuance preserves legacy printing before QA59 activation or on readiness-read failure",async()=>{
+  for(const opts of [{ready:false},{readinessError:true}]){
+    const result=await qrRouteFor(moduleFor(),opts).post("table-test");
+    assert.equal(result.status,201);
+    assert.equal(result.data.pos118_native_qr_print,undefined);
+  }
+});
+
+
+test("reopening a submitted native QR remains status-only when readiness is stale or unavailable",async()=>{
+  for(const status of ["pending","printing","printed","failed"]){
+    for(const opts of [{ready:false},{readinessError:true}]){
+      const result=await qrRouteFor(moduleFor(),{...opts,existingJob:{id:"submitted-qr-job",status}}).post("table-test");
+      assert.equal(result.status,201);
+      assert.equal(result.data.pos118_native_qr_print,true);
+      assert.equal(result.data.pos118_native_qr_existing_job.job_id,"submitted-qr-job");
+      assert.equal(result.data.pos118_native_qr_existing_job.status,status);
+    }
+  }
+});
+test("unknown existing QR job lookup fails closed instead of advertising legacy print",async()=>{
+  const r=await qrRouteFor(moduleFor(),{ready:false,jobLookupError:true}).post("table-test");
+  assert.equal(r.status,503);
+  assert.equal(r.code,"pos118_qr_job_status_unavailable");
 });

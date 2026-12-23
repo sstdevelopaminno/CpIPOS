@@ -4,16 +4,8 @@
   "baseline": "32a4361f1d9e178b99a4f8cfa9267dbadc873c64",
   "files": [
     {
-      "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "c7a5b95467ceaab167daf0c8b0302879b4ceea54"
-    },
-    {
-      "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
-      "blob": "11e4d8bf70c5658e7d1870fdc5f024765f0ed5c5"
-    },
-    {
-      "path": "apps/backoffice-web/src/components/printing/windows-native-print-agent.tsx",
-      "blob": "eb16b5132a5df1b10dc308866969b6fac374d455"
+      "path": "apps/backoffice-web/src/app/api/pos/windows-print/agent/route.ts",
+      "blob": "8a4947d573650c5b86e9d45204981b9a8e6272c6"
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
@@ -24,44 +16,52 @@
       "blob": "6a3fb3fd40c0df850f2f59d409a4afcaaa984249"
     },
     {
-      "path": "apps/backoffice-web/src/components/pos/table-qr-order-modal.tsx",
-      "blob": "99ddfaea555927db0236ef55c3a5cd7914418639"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/windows-core-print-scope.ts",
-      "blob": "d08a3c7c7a8065b094110aad1e0a960f0a6e6d78"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/windows-thermal-profile.ts",
-      "blob": "840f696bec76074752a25f81ce252c83b691f1a7"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/windows-thermal-profile-service.ts",
-      "blob": "b1179ebf7ab3c3e63a291313462fae50348c861d"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/windows-local-printer-test.ts",
-      "blob": "1d13e76bf81eccb1528e5bda23d8b7c0297945c1"
-    },
-    {
-      "path": "apps/backoffice-web/src/app/api/pos/windows-print/agent/route.ts",
-      "blob": "8a4947d573650c5b86e9d45204981b9a8e6272c6"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/windows-print-job-policy.ts",
-      "blob": "90086ea216c812a1e108e6c8eab85b5e36b5c9a4"
-    },
-    {
       "path": "apps/backoffice-web/src/components/pos/features/checkout-flow.ts",
       "blob": "6d5e22ab0ae20e9111d55f7c883fe12b753774a9"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
+      "blob": "734c06d09071609982b5ab7064bffb622f6e825f"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-product-catalog.tsx",
+      "blob": "2ec6342c2bb1ba69139019f8c2d6194264fb5473"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
+      "blob": "455e3eee845bd2dd2d0263d670a14a89fa47ad03"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/services/pos-sales-service-module.ts",
       "blob": "c56bb0b65f26cd55fd48423413100c7d751b1b4f"
     },
     {
-      "path": "apps/backoffice-web/src/components/pos/pos-product-catalog.tsx",
-      "blob": "2ec6342c2bb1ba69139019f8c2d6194264fb5473"
+      "path": "apps/backoffice-web/src/components/pos/table-qr-order-modal.tsx",
+      "blob": "eb876bfc415883b2353a53739020ea1febc97b1e"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/printing/windows-native-print-agent.tsx",
+      "blob": "eb16b5132a5df1b10dc308866969b6fac374d455"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-core-print-scope.ts",
+      "blob": "d08a3c7c7a8065b094110aad1e0a960f0a6e6d78"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-local-printer-test.ts",
+      "blob": "1d13e76bf81eccb1528e5bda23d8b7c0297945c1"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-print-job-policy.ts",
+      "blob": "90086ea216c812a1e108e6c8eab85b5e36b5c9a4"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-thermal-profile-service.ts",
+      "blob": "b1179ebf7ab3c3e63a291313462fae50348c861d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/windows-thermal-profile.ts",
+      "blob": "840f696bec76074752a25f81ce252c83b691f1a7"
     }
   ]
 }

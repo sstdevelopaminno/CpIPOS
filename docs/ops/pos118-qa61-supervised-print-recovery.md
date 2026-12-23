@@ -1,0 +1,22 @@
+# POS-118 QA61 post-UAT recovery – supervised pilot only
+
+23 December 2026, Asia/Bangkok. Failed physical UAT: corrupt/incomplete Thai raster, feed/cutter, delay, transfer receipt, payment notice, status indicator, drawer. Transport ACK is not physical print or drawer confirmation.
+
+## Target assignments (not deployed by this document)
+- 49:AE: receipt, payment_slip (verified notice), cash_drawer; also reprint and shift_report if those existing functions are needed. No kitchen assignment.
+- 2E:6D: kitchen zone 002 only. Remove other routes only as part of the supervised, atomic switchover after verification.
+- Do not modify another POS, tenant, branch, printer, order or accounting record. Do not replay previously acknowledged, uncertain or paid-order print jobs.
+- 49:AE is paired by the operator but the last server observation shows its device inactive/disconnected. Pairing is not proof of transport readiness. Never fabricate online, calibrated or physical success.
+
+## Exact ordered gates
+1. Review and CI for the exact updated integrated PR head. Isolated code only. No general production rollout.
+2. Before any live changes, record the scope, old assignments/profile metadata, no active print leases or pending orders to be printed, current agent heartbeat and app build 61. Confirm the operator has actually paused POS-118. Keep all other stores open.
+3. Verify existing SQL candidate checks in isolated Postgres and restrictive grants. Controlled install of the candidate functions, then deploy compatible server with feature flags off. Verify fresh private-profile guard, exact agent assignment, no leakage, and no stale queue replay. Enable guarded claim only after verified functions exist.
+4. Test 2E:6D with a non-financial ticket containing Thai, bounded framed raster (`android_centered_raster=true`, `android_thermal_compatibility=true` on the verified exact profile; verify actual profile and transport code before applying), expected top/bottom markers, and complete feed. It is not a validated cutter dialect: do not guess or override the Bluetooth name. Compare corruption and elapsed latency with real paper.
+5. Physically verify 49:AE Bluetooth endpoint connectivity and exact receipt pilot allowlist and raster path. The USB cutter test was passed by the operator; it does not establish a Bluetooth command dialect. Calibrate exact documented cut variant with a local non-financial ticket, measure feed, Thai characters and cut; explicitly confirm before setting `qa60_cutter_calibrated=true`. If Build61 offers no applicable local test, use the supported manufacturer Bluetooth utility or implement a separately reviewed test-only path, not a live bill or guessed cut bytes.
+6. Confirm RJ11/RJ12 drawer attached to 49:AE, verify one controlled pulse through exact profile and supported pin/timing. Do not mark physically opened using a command ACK. No retries for uncertain results without checking the hardware.
+7. When both devices are physically ready and all server guard/SQL gates are satisfied, use one bounded transaction with exact tenant+branch+device+profile predicates and expected-old-value checks. Enable intended safe flags only after verifying their preconditions; keep 49:AE inaccessible to other agents. Confirm six purpose assignments match target, no dual destination, no unrelated mutation. Verify actual current heartbeat and assignments after commit.
+8. Supervised tests: Thai receipt cash + automatic drawer, manual drawer, transfer receipt (not a second settlement), unpaid payment notice and scannable QR, kitchen ticket and table QR, reprint/shift report as applicable, rapid mixed jobs without corruption/duplicates. Check complete paper, cutter, timings, queue/attempt logs, distinct UI states and actual drawer response. Stop on first failure; recheck jobs, restore exact prior values only after no in-flight jobs, no automatic retries.
+9. APK native source unchanged by this UI patch. Reuse already installed signed QA61 only if compatible with the exact deployed server and hardware paths. If native changes required, review/test/sign new APK only after integrated verification, and repeat physical UAT. No Production readiness until all checks pass.
+
+The UI change is limited to the existing authenticated POS-118 gate. Manual drawer calls the audited server route rather than a stale Windows local bridge; receipt, notice and drawer command states are separate. The closed/sliding illustration depicts the requested operation, never confirms physical opening.

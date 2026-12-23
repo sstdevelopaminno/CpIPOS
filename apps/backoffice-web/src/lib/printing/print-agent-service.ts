@@ -1,5 +1,6 @@
 ﻿import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { agentRuntimeMatchesPrinter } from "@/lib/printing/agent-runtime-routing";
+import { canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile, isCurrentPos118PrivateAgent, isCurrentPos118PrivateQrJob, shouldUsePos118GuardedClaim } from "./pos118-private-printer-claim";
 import type { AuthContext } from "@/lib/auth-context";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail } from "@/lib/http";
@@ -441,19 +442,25 @@ export async function claimPrintJobs(
     .eq("enabled", true);
   if (printerError) throw new Error(printerError.message);
 
-  const printerIds = ((printerData ?? []) as PrinterProfileRow[])
-    .filter((printer) => printerMatchesAgent(printer, agent))
+  let printerIds = ((printerData ?? []) as PrinterProfileRow[])
+    .filter((printer) => canUsePos118PrivateProfile(printer, agent) && printerMatchesAgent(printer, agent))
     .map((printer) => printer.id);
+  if (printerIds.some(isPos118PrivateProfile) && !(await isCurrentPos118PrivateAgent(agent))) {
+    printerIds = printerIds.filter(id => !isPos118PrivateProfile(id));
+  }
   if (printerIds.length === 0) return [];
 
-  const { data: claimedData, error: claimError } = await client.rpc("claim_print_jobs_v2", {
+  const claimParams = {
     p_tenant_id: agent.tenant_id,
     p_branch_id: agent.branch_id,
     p_agent_id: agent.id,
     p_printer_ids: printerIds,
     p_limit: claimLimit(input.limit),
     p_lease_seconds: leaseSeconds(input.lease_seconds)
-  });
+  };
+  const { data: claimedData, error: claimError } = await (shouldUsePos118GuardedClaim(printerIds)
+    ? client.rpc("claim_pos118_guarded_print_jobs_v2", claimParams)
+    : client.rpc("claim_print_jobs_v2", claimParams));
   if (claimError) throw new Error(claimError.message);
 
   const claimedRows = (claimedData ?? []) as Array<{ job_id: string; agent_attempt_id: string }>;
@@ -469,12 +476,17 @@ export async function claimPrintJobs(
   if (jobsError) throw new Error(jobsError.message);
 
   const byId = new Map(((jobs ?? []) as unknown as AgentJobRow[]).map((job) => [job.id, job]));
-  return claimedRows
+  const privateAuthorized = !Array.from(byId.values()).some(job => isPos118PrivateProfile(job.printer_id)) ||
+    await isCurrentPos118PrivateAgent(agent);
+  const deliverable = claimedRows
     .map((row) => {
       const job = byId.get(row.job_id);
-      return job ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
+      return job && canDeliverPos118PrivateProfile(job.printer_id, job.printer_profiles, agent, job.metadata) && (!isPos118PrivateProfile(job.printer_id) || privateAuthorized) ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
     })
     .filter((job): job is ClaimedAgentJobRow => Boolean(job));
+  if (!deliverable.some(job => isPos118PrivateProfile(job.printer_id))) return deliverable;
+  const result = await Promise.all(deliverable.map(async job => await isCurrentPos118PrivateQrJob(job) ? job : null));
+  return result.filter((job): job is ClaimedAgentJobRow => Boolean(job));
 }
 
 export async function acknowledgePrintJob(
@@ -549,3 +561,4 @@ export async function failPrintJob(
   if (fetchError) throw new Error(fetchError.message);
   return data as unknown as AgentJobRow;
 }
+

@@ -1,0 +1,41 @@
+name: POS-118 verified payment notice PostgreSQL QA
+on:
+  push:
+    branches: [agent/pos118-verified-notice-foundation-20261223, agent/pos118-qa61-integrated-print-server-20261223]
+    paths:
+      - 'docs/sql/candidates/pos118_verified_payment_notice_enqueue.sql'
+      - 'docs/sql/candidates/pos118_table_qr_enqueue.sql'
+      - 'docs/sql/tests/pos118-table-qr-checks.sql'
+      - 'docs/sql/tests/*pos118-verified-notice*'
+      - '.github/workflows/pos118-verified-notice-postgres-qa.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-pos118-notice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: pos118_notice_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pos118_notice_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: pos118_notice_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run candidate only on disposable synthetic database
+        shell: bash
+        run: bash docs/sql/tests/run-pos118-verified-notice-postgres.sh

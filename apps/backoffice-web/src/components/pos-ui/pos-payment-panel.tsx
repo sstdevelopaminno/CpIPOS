@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {PosOpticalDepositDialog, type OpticalBankVerification} from "@/components/pos/pos-optical-deposit-dialog";
 import type {OpticalDepositMethod} from "@/lib/optical-deposit-amount";
 
@@ -46,6 +46,8 @@ type Props = {
   onTableQrOrder?: () => void;
   onPromotion?: () => void;
   onOpenCashDrawer?: () => void;
+  cashDrawerIcon?: ReactNode;
+  serverCashDrawerOnly?: boolean;
   onOpenWholesaleScan?: () => void;
   wholesaleScanDisabled?: boolean;
   showHoldBill?: boolean;
@@ -281,6 +283,8 @@ export function PosPaymentPanel({
   onTableQrOrder,
   onPromotion,
   onOpenCashDrawer,
+  cashDrawerIcon,
+  serverCashDrawerOnly = false,
   onOpenWholesaleScan,
   wholesaleScanDisabled = false,
   showHoldBill = true,
@@ -349,8 +353,11 @@ export function PosPaymentPanel({
     if (!onOpenCashDrawer || openCashDrawerDisabled || cashDrawerBusy || submitting) return;
     setLocalCashDrawerOpening(true);
     try {
-      const openedViaLocalBridge = await tryOpenLocalBridgeCashDrawer();
-      if (openedViaLocalBridge) return;
+      // Pilot drawer must use the scoped, auditable server route, not a stale Windows bridge.
+      if (!serverCashDrawerOnly) {
+        const openedViaLocalBridge = await tryOpenLocalBridgeCashDrawer();
+        if (openedViaLocalBridge) return;
+      }
       onOpenCashDrawer();
     } finally {
       setLocalCashDrawerOpening(false);
@@ -632,7 +639,7 @@ export function PosPaymentPanel({
             disabled={openCashDrawerDisabled || cashDrawerBusy || submitting}
             className="posui-btn posui-btn--cash-drawer"
           >
-            {cashDrawerBusy ? openingCashDrawerLabel : openCashDrawerLabel}
+            {cashDrawerIcon ? <span className="inline-flex items-center justify-center gap-2">{cashDrawerIcon}<span>{cashDrawerBusy ? openingCashDrawerLabel : openCashDrawerLabel}</span></span> : cashDrawerBusy ? openingCashDrawerLabel : openCashDrawerLabel}
           </button>
         ) : null}
         <button

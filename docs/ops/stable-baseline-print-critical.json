@@ -6,8 +6,24 @@
   "status": "candidate-source-lock-not-physical-certification",
   "files": [
     {
+      "path": "apps/backoffice-web/src/app/(backoffice)/backoffice/settings/printers/session-setup/page.tsx",
+      "blob": "b4b2bcbe2c294d40abe3fa4d6aa1e8cc2e2422e0"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/android-pos/print-agent/session-bootstrap/route.ts",
+      "blob": "dca78b3a3eb9882d7c9fbdb4fdc4acb4c8f5b437"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/backoffice/printers/devices/session-setup/route.ts",
+      "blob": "a7ce7eefa2fdce8612eca88f5f2c9defce130517"
+    },
+    {
       "path": "apps/backoffice-web/src/app/api/pos/billing/receipts/[receiptId]/route.ts",
       "blob": "c6a789c5dff0f557d3dc10ce8be0e8c8c05c3940"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts",
+      "blob": "8c2d7cb487c8f2754432cc585248d45895d33c47"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/optical/work-orders/[workOrderId]/payments/route.ts",
@@ -27,7 +43,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payment-notice/route.ts",
-      "blob": "1d535747b36ced536fd2c70805fd37b20fa1e3f4"
+      "blob": "b43969ea27e3123f7ebc964177e397dd5abe2c6b"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/inet/qr/route.ts",
@@ -138,6 +154,14 @@
       "blob": "74fe4b740fc1a0941e45978f99748e2c3fe2785e"
     },
     {
+      "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/print-order-qr/route.ts",
+      "blob": "0bf470758d31ebc425a73a93004fe4601526c36b"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-order/route.ts",
+      "blob": "b506bf77ed6a5947f9767c77b575dd808cc14b37"
+    },
+    {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
       "blob": "213ae66f772c148811a332a7d88395aef9b76701"
     },
@@ -156,6 +180,10 @@
     {
       "path": "apps/backoffice-web/src/app/preview/pos/shift/page.tsx",
       "blob": "31c9ae5c59e8db4bee02da251f0fbd832edd8d42"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/backoffice/printer-connection-manager-session-setup.tsx",
+      "blob": "335e2e63375ed334ee99373db839a96e1789ec95"
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
@@ -179,11 +207,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
-      "blob": "11e4d8bf70c5658e7d1870fdc5f024765f0ed5c5"
+      "blob": "734c06d09071609982b5ab7064bffb622f6e825f"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "c7a5b95467ceaab167daf0c8b0302879b4ceea54"
+      "blob": "455e3eee845bd2dd2d0263d670a14a89fa47ad03"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -192,6 +220,10 @@
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
       "blob": "662db7c4f7a96aa7ad0e5343f70cd3c93fe06604"
+    },
+    {
+      "path": "apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx",
+      "blob": "55225bde3b71197629c94777aa97893a17d36bcd"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/recycling-batch-print.tsx",
@@ -227,7 +259,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/table-qr-order-modal.tsx",
-      "blob": "99ddfaea555927db0236ef55c3a5cd7914418639"
+      "blob": "eb876bfc415883b2353a53739020ea1febc97b1e"
     },
     {
       "path": "apps/backoffice-web/src/components/printing/browser-bluetooth-print-agent.tsx",
@@ -354,8 +386,16 @@
       "blob": "83aeae3a0e7431ded76f66ac262d28b49b9a6b1a"
     },
     {
+      "path": "apps/backoffice-web/src/lib/printing/hua-pos118-shift-open-scope.ts",
+      "blob": "22f932f19dd335634808145b927115c0181dbebb"
+    },
+    {
       "path": "apps/backoffice-web/src/lib/printing/kitchen-ticket-html-template.ts",
       "blob": "1071485040a5b6af69af4f28f45638ec0e253bb4"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/native-printer-test-wake.ts",
+      "blob": "3822d160e1e3c809991774c7dedda112c37eb8ac"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/office-document-html.ts",
@@ -386,8 +426,40 @@
       "blob": "317f90afe5ce073cf6bc86b776e2189f966eef9a"
     },
     {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-checkout-print-status.ts",
+      "blob": "609bc1d904f4c26e3396a9472df47b4aa7c74a83"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-private-printer-claim.ts",
+      "blob": "c6309476b3c0b026ddf231d942da76d4aa9f1d3b"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-qa59-qr-readiness.ts",
+      "blob": "3ceaaa6e833659bc4c9b02d5431be1d1cba967a0"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-verified-notice-qr.ts",
+      "blob": "e944bd8c1671c935f7d50c5947ef1d55878e55db"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-verified-notice-queue.ts",
+      "blob": "8e2b35519f9ec30c590256ed5441e11b7931fe56"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice-readiness.ts",
+      "blob": "881c824116210cd72ecafdf0d19873efb0968d7d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice-source.ts",
+      "blob": "ea801bf012f5ea325ac2bbc47f83ddc9f98db586"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice.ts",
+      "blob": "d0a9bd1ad46addfc7c41a7739ddcc43482f9aecf"
+    },
+    {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts",
-      "blob": "3b05b78dac19d3dc0b2d005b2b96cc035dd3d4c2"
+      "blob": "e9f2cc1228f1c7ccd0b95ab25a0f2b7a4208657b"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-heartbeat-metadata.ts",
@@ -395,7 +467,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-service.ts",
-      "blob": "7fae385bed209ce1c3ae643443281fac98841b01"
+      "blob": "3b957414c37800f1129c00c58451704d8747d643"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-api-errors.ts",
@@ -471,7 +543,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
-      "blob": "707a1a20649e8119f438fabd085e064e17db5aee"
+      "blob": "2ecc055cdeb62b72643ddadda7ef88cc2eaa4b5d"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/rw-checkout-print-progress.ts",
@@ -542,6 +614,14 @@
       "blob": "c18649e0bd38fdff5919b68608f450a6059c1c52"
     },
     {
+      "path": "apps/backoffice-web/src/lib/server/android-print-setup-pilot.ts",
+      "blob": "ad7bd00a0dff0141e931b0a62de2f535c4a32fb0"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/server/android-print-setup-registry.ts",
+      "blob": "3ad421e7eb754fa5026f6b123b11e1f7f1f523cf"
+    },
+    {
       "path": "apps/backoffice-web/src/lib/server/custom-stock-ui-policy.ts",
       "blob": "820ca805ed430fd8b7a1d5c023f5557d924a30c8"
     },
@@ -600,50 +680,6 @@
     {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/WarmHtmlReceiptPrinter.cs",
       "blob": "960ba3b469f8a9ba182ce3bfe689186687d5d0ba"
-    },
-    {
-      "path": "apps/backoffice-web/src/app/(backoffice)/backoffice/settings/printers/session-setup/page.tsx",
-      "blob": "b4b2bcbe2c294d40abe3fa4d6aa1e8cc2e2422e0"
-    },
-    {
-      "path": "apps/backoffice-web/src/app/api/android-pos/print-agent/session-bootstrap/route.ts",
-      "blob": "dca78b3a3eb9882d7c9fbdb4fdc4acb4c8f5b437"
-    },
-    {
-      "path": "apps/backoffice-web/src/app/api/backoffice/printers/devices/session-setup/route.ts",
-      "blob": "a7ce7eefa2fdce8612eca88f5f2c9defce130517"
-    },
-    {
-      "path": "apps/backoffice-web/src/components/backoffice/printer-connection-manager-session-setup.tsx",
-      "blob": "335e2e63375ed334ee99373db839a96e1789ec95"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/server/android-print-setup-pilot.ts",
-      "blob": "ad7bd00a0dff0141e931b0a62de2f535c4a32fb0"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/server/android-print-setup-registry.ts",
-      "blob": "3ad421e7eb754fa5026f6b123b11e1f7f1f523cf"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/native-printer-test-wake.ts",
-      "blob": "3822d160e1e3c809991774c7dedda112c37eb8ac"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/pos118-checkout-print-status.ts",
-      "blob": "863574c37aac2bbae0a8940d46738e4e91428578"
-    },
-    {
-      "path": "apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts",
-      "blob": "c384b40dd26c20c0bb8d3e6104c464d8a1fadc51"
-    },
-    {
-      "path": "apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx",
-      "blob": "be04dcf8b7df06b317780c26b10748fb4a2315cc"
-    },
-    {
-      "path": "apps/backoffice-web/src/lib/printing/hua-pos118-shift-open-scope.ts",
-      "blob": "22f932f19dd335634808145b927115c0181dbebb"
     }
   ]
 }
