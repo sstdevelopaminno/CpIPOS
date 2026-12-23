@@ -239,3 +239,96 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 240px);
   }
 }
+
+/* HUA 002 / registered POS-118, both orientations. CSS only; no print media or
+ * changes to access policy, navigation handlers, cart/payment state or queues. */
+@media screen {
+  .pos-app-root[data-hua-pos118-ui="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) .pos-shell-sidebar__horizontal-menu-scroll {
+    min-width: 0;
+    flex: 1 1 0%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+  }
+  .pos-app-root[data-hua-pos118-ui="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) .pos-shell-sidebar__horizontal-menu-scroll > div {
+    width: max-content;
+    min-width: 100%;
+    flex-wrap: nowrap;
+  }
+  .pos-app-root[data-hua-pos118-ui="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) .pos-shell-sidebar__horizontal-menu-scroll nav {
+    width: max-content;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    overflow: visible;
+  }
+  .pos-app-root[data-hua-pos118-ui="true"] :is(.pos-shell-sidebar--top,.pos-shell-sidebar--bottom) .pos-shell-sidebar__horizontal-menu-scroll :is(a,button) {
+    flex-shrink: 0;
+    min-height: 44px;
+    min-width: 44px;
+    white-space: nowrap;
+  }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer-backdrop {
+    box-sizing: border-box;
+    align-items: center;
+    justify-items: center;
+    padding: 12px;
+    overflow: hidden;
+  }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer-backdrop .posui-cart-drawer {
+    box-sizing: border-box;
+    width: min(760px, 100%);
+    max-width: 100%;
+    height: min(84vh, 860px);
+    height: min(84dvh, 860px);
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    border-radius: 20px;
+    box-shadow: 0 20px 50px rgba(15,23,42,.23);
+  }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer__header {
+    flex-shrink: 0;
+    padding: 10px 14px;
+  }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer__header h3 { font-size: 22px; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 10px;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-cart-panel {
+    box-shadow: none;
+    border-radius: 12px;
+  }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-cart-panel__header h3 { font-size: 19px; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-inline-action { font-size: 15px; min-height: 44px; padding-inline: 6px; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-cart-item__info p { font-size: 16px; line-height: 1.35; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-cart-item__info small { font-size: 13px; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-bill-summary-card p { font-size: 15px; gap: 8px; overflow-wrap: anywhere; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-bill-summary-card .is-total { font-size: 19px; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-bill-summary-card .is-total strong { font-size: 24px; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer :is(.posui-bill-actions,.posui-payment-actions) .posui-btn {
+    font-size: 15px;
+    min-height: 48px;
+    height: auto;
+    padding-block: 7px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-btn--checkout { font-size: 18px; }
+}
+/* On short landscape / keyboard viewports keep payment controls reachable by
+ * scrolling the drawer body rather than clipping it inside a fixed-height panel. */
+@media screen and (max-height: 640px) {
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-cart-panel { height: auto; min-height: 100%; overflow: visible; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-cart-panel__body { overflow: visible; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-cart-items { flex: 0 0 auto; overflow: visible; }
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-cart-empty { min-height: 90px; }
+}
+@media screen and (max-width: 500px) {
+  .pos-app-root[data-hua-pos118-ui="true"] .posui-cart-drawer .posui-bill-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

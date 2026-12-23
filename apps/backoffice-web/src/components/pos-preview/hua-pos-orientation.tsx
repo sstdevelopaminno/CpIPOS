@@ -19,6 +19,9 @@ type OrientationContextValue = {
   enabled: boolean; mode: PosOrientation; portraitActive: boolean; legacyLocked: boolean; error: boolean;
   setMode: (mode: PosOrientation) => void;
 };
+// Exact server-issued Custom scope key for the registered HUA 002 POS-118 station.
+// Presentation only: no entitlement, transaction, printer, or session changes.
+const POS118_CUSTOM_UI_SCOPE_KEY = "cpipos:hua-orientation:v1:81c69db0-930a-4312-9319-80fcf61b4449:98845064-c288-42ad-bf7c-80185e40c90b:03af6b52-18e3-4a55-a480-8d10ba51d354";
 const OrientationContext = createContext<OrientationContextValue>({ enabled: false, mode: "landscape", portraitActive: false, legacyLocked: false, error: false, setMode: () => {} });
 export function useHuaOrientation() { return useContext(OrientationContext); }
 
@@ -62,7 +65,7 @@ export function HuaOrientationRoot({ scopeKey, children }: { scopeKey: string | 
   const portraitActive = enabled && mode === "portrait" && supportsPortrait(viewport.width, viewport.height, physicalPortrait);
   return (
     <OrientationContext.Provider value={{ enabled, mode, portraitActive, legacyLocked, error, setMode: select }}>
-      <main className="pos-app-root flex h-screen w-screen overflow-hidden bg-slate-50" data-hua-portrait-active={portraitActive ? "true" : undefined}>
+      <main className="pos-app-root flex h-screen w-screen overflow-hidden bg-slate-50" data-hua-portrait-active={portraitActive ? "true" : undefined} data-hua-pos118-ui={scopeKey === POS118_CUSTOM_UI_SCOPE_KEY ? "true" : undefined}>
         {children}
       </main>
     </OrientationContext.Provider>
