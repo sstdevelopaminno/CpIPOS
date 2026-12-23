@@ -118,16 +118,21 @@ export async function POST(req:Request) {
         return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
       orderType=order.data.order_type;
       if(request.action==="cash"){
-        // Legacy QR and OCR routes cannot create payment evidence for a candidate
-        // order. Historical/unexpected intents or slip verifications still need
-        // reconciliation, including failed/error results: they do not prove no funds.
+        // Legacy QR, OCR and notice routes cannot solicit payment for a candidate
+        // order. Historical evidence still needs reconciliation, including
+        // failed/error/unknown print results: they do not prove no funds.
         const intent=await db.from("pos_payment_intents").select("id")
           .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("order_id",request.order_id).limit(1).maybeSingle();
         if(intent.error)return privateResponse(fail("pos118_checkout_unconfirmed","ตรวจสอบรายการรับเงินเดิมไม่ได้ ห้ามรับเงินซ้ำ",503));
         const verification=await db.from("transfer_payment_verifications").select("id")
           .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("order_id",request.order_id).limit(1).maybeSingle();
         if(verification.error)return privateResponse(fail("pos118_checkout_unconfirmed","ตรวจสอบรายการรับเงินเดิมไม่ได้ ห้ามรับเงินซ้ำ",503));
-        if(intent.data||verification.data){
+        const notice=await db.from("print_jobs").select("id")
+          .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("order_id",request.order_id)
+          .or("metadata->>document_type.eq.payment_notice,payload_json->>document_type.eq.payment_notice,metadata->>request_source.eq.pos_payment_notice")
+          .limit(1).maybeSingle();
+        if(notice.error)return privateResponse(fail("pos118_checkout_unconfirmed","ตรวจสอบใบแจ้งชำระเดิมไม่ได้ ห้ามรับเงินซ้ำ",503));
+        if(intent.data||verification.data||notice.data){
           // Preserve only an exact already-completed cash receipt replay.
           // The canonical RPC independently validates immutable payment terms.
           if(order.data.status!=="completed")return privateResponse(fail("pos118_provider_reconciliation_required","พบรายการรับเงินที่ต้องกระทบยอด ห้ามรับเงินซ้ำ",409));

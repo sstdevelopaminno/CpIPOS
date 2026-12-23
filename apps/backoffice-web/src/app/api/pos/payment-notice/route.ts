@@ -4,6 +4,9 @@ import { filterBillingDocumentItems } from "@/lib/billing-document-policy";
 import { fail, ok } from "@/lib/http";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { queueRoutedPaymentNotice } from "@/lib/printing/routed-print-service";
+import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { POS118_INGREDIENT_PRICE_SCOPE } from "@/lib/pos118/ingredient-price-scope";
+import { isPos118ProviderTargetScope, hasPos118CandidateOrderMarker } from "@/lib/pos118/provider-order-policy";
 
 type PaymentNoticePayload = {
   order_id?: string | null;
@@ -55,6 +58,20 @@ export async function POST(req: Request) {
     const items = Array.isArray(body.items) ? body.items : [];
     const billingItems = filterBillingDocumentItems(items, { tenantCode: scope.tenant?.code, tenantMetadata: scope.tenant?.metadata }, (item) => item.unit_price);
     if (billingItems.length === 0) return fail("payment_notice_items_required", "Payment notice requires at least one payable item.", 422);
+
+    // The legacy notice can solicit payment through a client-supplied QR or
+    // account label. POS-118 candidate orders use verified manual tender, never
+    // this document. Scope the trusted target order even from another terminal.
+    if (isPos118ProviderTargetScope(scope.session.tenant_id, scope.session.branch_id, POS118_INGREDIENT_PRICE_SCOPE)) {
+      const targetOrder = await getSupabaseServiceClient().from("orders").select("id,metadata")
+        .eq("tenant_id", scope.session.tenant_id).eq("branch_id", scope.session.branch_id).eq("id", orderId).maybeSingle();
+      if (targetOrder.error || !targetOrder.data) {
+        return fail("pos118_checkout_unconfirmed", "ตรวจสอบบิลไม่ได้ ห้ามพิมพ์ใบแจ้งชำระซ้ำ", 503);
+      }
+      if (hasPos118CandidateOrderMarker(targetOrder.data.metadata)) {
+        return fail("pos118_provider_reconciliation_required", "บิลนี้ไม่ใช้ใบแจ้งชำระ QR เดิม กรุณาตรวจยอดจริง ห้ามรับเงินซ้ำ", 409);
+      }
+    }
 
     const jobs = await queueRoutedPaymentNotice({
       auth: authFromScope(scope),session:scope.session,

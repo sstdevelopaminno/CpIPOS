@@ -9,6 +9,7 @@ import {isPos118ProviderTargetScope,hasPos118CandidateOrderMarker} from "../../a
 const read=p=>readFileSync(new URL("../../apps/backoffice-web/src/"+p,import.meta.url),"utf8");
 const qrPath="app/api/pos/payments/inet/qr/route.ts",callbackPath="app/api/payments/inet/callback/route.ts",cashPath="app/api/pos/pos118-checkout/route.ts";
 const slipPath="app/api/pos/payments/slip-verify/route.ts";
+const noticePath="app/api/pos/payment-notice/route.ts";
 const marker={pos118_order_v1:{lines:[]}};
 const baseOrder={id:"fixture-order",order_no:"SYNTH",status:"queued",total_amount:25,shift_id:"fixture-shift",order_type:"takeaway"};
 const baseIntent={id:"fixture-intent",tenant_id:target.tenant_id,branch_id:target.branch_id,order_id:baseOrder.id,provider_order_id:"fixture-provider",merchant_id:"fixture-merchant",amount:25,status:"pending",request_group_id:"fixture-group",created_by:"fixture-user"};
@@ -25,7 +26,7 @@ function database(handler){
    const op={table,kind:"select",filters:[]};
    const execute=()=>{calls.push(op);return Promise.resolve(handler(op));};
    const q={select(fields){op.fields=fields;return q},eq(k,v){op.filters.push([k,v]);return q},is(k,v){op.filters.push([k,v]);return q},
-    limit(n){op.limit=n;return q},insert(value){op.kind="insert";op.value=value;return q},update(value){op.kind="update";op.value=value;return q},
+    or(value){op.or=value;return q},limit(n){op.limit=n;return q},insert(value){op.kind="insert";op.value=value;return q},update(value){op.kind="update";op.value=value;return q},
     maybeSingle:execute,single:execute,then(resolve,reject){return execute().then(resolve,reject)}};
    return q;
   }};
@@ -115,11 +116,12 @@ test("actual callback leaves same-branch normal, other tenant/branch and already
  const paid=await callback({intent:{...baseIntent,status:"paid"}});assert.equal(paid.body.data.status,"duplicate");assert.equal(paid.finalized,0);assert.ok(!paid.calls.some(x=>x.table==="orders"));
 });
 
-async function cash({intent=true,status="queued",proof=false,lookupError=false,verification=null,verificationError=false}={}){
+async function cash({intent=true,status="queued",proof=false,lookupError=false,verification=null,verificationError=false,notice=null,noticeError=false}={}){
  const {db,calls}=database(op=>{
   if(op.table==="orders")return data({...baseOrder,status,metadata:marker});
   if(op.table==="pos_payment_intents")return lookupError?{data:null,error:{message:"fixture unavailable"}}:data(intent?{id:"fixture-intent"}:null);
   if(op.table==="transfer_payment_verifications")return verificationError?{data:null,error:{message:"fixture unavailable"}}:data(verification?{id:"fixture-slip",verification_status:verification}:null);
+  if(op.table==="print_jobs")return noticeError?{data:null,error:{message:"fixture unavailable"}}:data(notice?{id:"fixture-notice",status:notice}:null);
   if(op.table==="payments")return data(proof?{id:"committed-cash"}:null);
   throw Error("unexpected "+op.table);
  });
@@ -190,4 +192,43 @@ test("cash preflight refuses every historical slip status and unreadable verific
  const notProven=await cash({intent:false,verification:"passed",status:"completed"});assert.equal(notProven.status,409);assert.equal(notProven.rpcs.length,0);
  const replay=await cash({intent:false,verification:"passed",status:"completed",proof:true});assert.equal(replay.rpcs.length,1);
  const both=await cash({intent:true,verification:"passed"});assert.equal(both.status,409);assert.equal(both.rpcs.length,0);
+});
+
+async function paymentNotice({tenant=target.tenant_id,branch=target.branch_id,metadata=marker,missing=false,lookupError=false,qr=true}={}){
+ const orderId="f1d090da-7a98-4a7e-bc2a-4f7ac67a43b2";
+ let queued=0;
+ const {db,calls}=database(op=>{
+  if(op.table==="orders")return lookupError?{data:null,error:{message:"fixture unavailable"}}:data(missing?null:{id:orderId,metadata});
+  throw Error("unexpected "+op.table);
+ });
+ const post=route(noticePath,{getSupabaseServiceClient:()=>db,requirePosSession:async()=>({session:{...target,tenant_id:tenant,branch_id:branch,device_id:"other-terminal",device_code:"POS-119",role:"staff",user_id:"fixture-user"}}),
+  assertPos118LegacySalesWriteAllowed:s=>assert.equal(s.device_code,"POS-119"),filterBillingDocumentItems:x=>x,
+  queueRoutedPaymentNotice:async()=>{queued++;return [{id:"synthetic-job"}]},pos118LegacySalesFenceResponse:()=>null});
+ const resp=await post(request(noticePath,{order_id:orderId,order_no:"SYNTH-1",total_amount:25,items:[{name:"Fixture",quantity:1,unit_price:25,line_total:25}],qr_data_uri:qr?"data:image/png;base64,QUJD":null,account_label:"fixture-account"}));
+ return {status:resp.status,body:await resp.json(),calls,queued,orderId};
+}
+test("actual generic payment-notice route refuses candidate target before any queue including client QR or account-label only",async()=>{
+ for(const qr of [true,false]){
+  const r=await paymentNotice({qr});assert.equal(r.status,409);assert.equal(r.body.error.code,"pos118_provider_reconciliation_required");assert.equal(r.queued,0);assert.equal(r.calls.length,1);
+  assert.deepEqual(r.calls[0].filters,[["tenant_id",target.tenant_id],["branch_id",target.branch_id],["id",r.orderId]]);
+ }
+ for(const opts of [{lookupError:true},{missing:true},{metadata:{pos118_order_v1:null}}]){
+  const r=await paymentNotice(opts);assert.equal(r.status,opts.metadata?409:503);assert.equal(r.queued,0);assert.equal(r.calls.length,1);
+ }
+});
+test("ordinary payment notices retain behavior with no new order lookup outside HUA 002",async()=>{
+ for(const opts of [{metadata:{}},{tenant:"other-tenant"},{branch:"other-branch"}]){
+  const r=await paymentNotice(opts);assert.equal(r.status,200);assert.equal(r.queued,1);assert.equal(r.body.data.print_jobs_queued,1);
+  if(opts.tenant||opts.branch)assert.equal(r.calls.length,0);
+ }
+});
+test("cash refuses historical payment notices of any print status and lookup errors; only exact completed replay remains",async()=>{
+ for(const notice of ["pending","failed","printed"]){
+  const r=await cash({intent:false,notice});assert.equal(r.status,409);assert.equal(r.body.error.code,"pos118_provider_reconciliation_required");assert.equal(r.rpcs.length,0);
+  const query=r.calls.find(x=>x.table==="print_jobs");assert.deepEqual(query.filters,[["tenant_id",target.tenant_id],["branch_id",target.branch_id],["order_id",baseOrder.id]]);
+  assert.equal(query.or,"metadata->>document_type.eq.payment_notice,payload_json->>document_type.eq.payment_notice,metadata->>request_source.eq.pos_payment_notice");assert.equal(query.limit,1);
+ }
+ const unavailable=await cash({intent:false,noticeError:true});assert.equal(unavailable.status,503);assert.equal(unavailable.rpcs.length,0);
+ const noProof=await cash({intent:false,notice:"failed",status:"completed"});assert.equal(noProof.status,409);assert.equal(noProof.rpcs.length,0);
+ const replay=await cash({intent:false,notice:"printed",status:"completed",proof:true});assert.equal(replay.rpcs.length,1);
 });
