@@ -1,6 +1,6 @@
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
-import { getPosApiAuthContext } from "@/lib/pos-api-auth";
+import { getPosTableCashierQrIssueAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { PosTimeoutError, withTimeout } from "@/lib/pos-resilience";
 import { issueTableQrSessionWithPolicy } from "@/lib/table-qr-issuance";
@@ -10,7 +10,7 @@ const TABLE_QR_ISSUE_TIMEOUT_MS = 45000;
 export async function POST(request: Request, context: { params: Promise<{ tableId: string }> }) {
   const startedAt = Date.now();
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "tables:manage" });
+    const auth = await getPosTableCashierQrIssueAuthContext();
     await requirePosApiFeature(auth, "qr_table_ordering");
     const { tableId } = await context.params;
     if (!tableId) return fail("invalid_table_id", "tableId is required.", 422);

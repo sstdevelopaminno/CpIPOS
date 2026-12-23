@@ -128,8 +128,8 @@ export async function getPosApiAuthContext(input: PosApiAuthInput = {}): Promise
 }
 
 /**
- * Only the open-bill route uses this restricted cashier operation guard.
- * Empty cancellation and all other table mutations retain tables:manage.
+ * Restricted cashier operation guard shared by open-bill and the QR-issue wrapper.
+ * Empty cancellation, moving bills and QR-order review retain tables:manage.
  */
 export async function getPosTableCashierOpenAuthContext(): Promise<{ auth: AuthContext; staffShiftId: string | null }> {
   const scope = await requirePosSessionSingleFlight();
@@ -154,6 +154,16 @@ export async function getPosTableCashierOpenAuthContext(): Promise<{ auth: AuthC
     throw new PosGuardError("shift_scope_mismatch", "Assigned shift is not open on this device.", 409);
   }
   return { auth: toAuthContext(scope), staffShiftId: shift.id };
+}
+
+/**
+ * Only the table QR issuance POST opts into the existing POS-118 cashier guard.
+ * The issuer independently requires an active table and open bill in the authenticated branch.
+ * Never grant tables:manage or reuse this for QR-order review or other mutations.
+ */
+export async function getPosTableCashierQrIssueAuthContext(): Promise<AuthContext> {
+  const { auth } = await getPosTableCashierOpenAuthContext();
+  return auth;
 }
 
 export async function getKitchenApiAuthContext(input: KitchenApiAuthInput = {}): Promise<AuthContext> {
