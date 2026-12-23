@@ -1,7 +1,7 @@
 import { fail, ok } from "@/lib/http";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
-import { getPos118ProfilePrintStatus, isPos118PrintScope, POS118_MAX_JOBS, POS118_PRINT_PROFILE_IDS, POS118_DEVICE_ID, POS118_UUID } from "@/lib/printing/pos118-checkout-print-status";
+import { getPos118DrawerCommandStatus, getPos118ProfilePrintStatus, isPos118PrintScope, POS118_MAX_JOBS, POS118_PRINT_PROFILE_IDS, POS118_DEVICE_ID, POS118_UUID } from "@/lib/printing/pos118-checkout-print-status";
 
 export const dynamic = "force-dynamic";
 
@@ -14,8 +14,9 @@ export async function GET(req: Request) {
     const orderId = params.get("order_id") ?? "";
     const document = params.get("document");
     const ids = params.getAll("job_id");
+    const includeDrawer = params.get("include_drawer") === "1";
     if (!POS118_UUID.test(orderId) || (document !== "receipt" && document !== "notice") ||
-      (document === "receipt" && ids.length !== 0) ||
+      (document === "receipt" && ids.length !== 0) || (includeDrawer && document !== "receipt") ||
       (document === "notice" && (ids.length === 0 || ids.length > POS118_MAX_JOBS || new Set(ids).size !== ids.length || ids.some(id => !POS118_UUID.test(id))))) {
       return fail("checkout_print_status_invalid", "Invalid print-status request.", 422);
     }
@@ -35,7 +36,28 @@ export async function GET(req: Request) {
     if (error) return fail("checkout_print_status_unavailable", "Unable to check print queue.", 503);
     const jobs = data ?? [];
     const status = jobs.length > POS118_MAX_JOBS ? "unknown" : getPos118ProfilePrintStatus(jobs, document === "notice" ? ids : null);
-    const response = ok({ status });
+    // Optional automatic drawer observation only. Exact same cashier/session,
+    // shift/device and order; no yet-unidentified event is called opened.
+    let drawerStatus: ReturnType<typeof getPos118DrawerCommandStatus> | undefined;
+    if (includeDrawer) {
+      if (!session.shift_id) drawerStatus = "unknown";
+      else {
+        const { data: drawerEvents, error: drawerError } = await client.from("cash_drawer_events")
+          .select("command_status")
+          .eq("tenant_id", session.tenant_id)
+          .eq("branch_id", session.branch_id)
+          .eq("session_id", session.id)
+          .eq("user_id", session.user_id)
+          .eq("shift_id", session.shift_id)
+          .eq("pos_device_id", POS118_DEVICE_ID)
+          .eq("order_id", orderId)
+          .eq("trigger_source", "cash_payment")
+          .in("printer_profile_id", [...POS118_PRINT_PROFILE_IDS])
+          .limit(2);
+        drawerStatus = drawerError ? "unknown" : getPos118DrawerCommandStatus(drawerEvents ?? []);
+      }
+    }
+    const response = ok({ status, ...(includeDrawer ? { drawer_status: drawerStatus } : {}) });
     response.headers.set("Cache-Control", "private, no-store");
     return response;
   } catch {

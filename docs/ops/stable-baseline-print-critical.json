@@ -23,7 +23,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts",
-      "blob": "b98edf32d7a3c1fc09d4640f0965c6edd87ca38e"
+      "blob": "f545b91c5c6297d985393f2b4d60f11a5161313c"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/optical/work-orders/[workOrderId]/payments/route.ts",
@@ -207,11 +207,11 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
-      "blob": "11e4d8bf70c5658e7d1870fdc5f024765f0ed5c5"
+      "blob": "734c06d09071609982b5ab7064bffb622f6e825f"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "c7a5b95467ceaab167daf0c8b0302879b4ceea54"
+      "blob": "9ac7074b3917ae7e9af3b7d5bfd5d17102362110"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -223,7 +223,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx",
-      "blob": "be04dcf8b7df06b317780c26b10748fb4a2315cc"
+      "blob": "55225bde3b71197629c94777aa97893a17d36bcd"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/recycling-batch-print.tsx",
@@ -427,7 +427,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-checkout-print-status.ts",
-      "blob": "863574c37aac2bbae0a8940d46738e4e91428578"
+      "blob": "609bc1d904f4c26e3396a9472df47b4aa7c74a83"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-private-printer-claim.ts",

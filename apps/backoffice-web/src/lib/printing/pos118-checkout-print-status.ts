@@ -50,3 +50,15 @@ export function getPos118ProfilePrintStatus(
   if (profiles.size > 1 || jobs.some(job => !POS118_PRINT_PROFILE_IDS.some(id => id === job.printer_id))) return "unknown";
   return getPos118PrintStatus(jobs, expectedIds);
 }
+
+// Command acknowledgement only, not a sensor or proof of physical opening.
+export function getPos118DrawerCommandStatus(events: Array<{ command_status: string | null }>): Pos118PrintStatus {
+  if (events.length === 0) return "waiting";
+  if (events.length !== 1) return "unknown";
+  switch (events[0].command_status) {
+    case "queued": return "pending";
+    case "sent": return "sent";
+    case "failed": return "failed";
+    default: return "unknown";
+  }
+}

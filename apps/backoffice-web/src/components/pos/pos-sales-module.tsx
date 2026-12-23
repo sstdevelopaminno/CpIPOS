@@ -66,7 +66,7 @@ import { naturalCompareTableCode } from "@/lib/table-management";
 import { cachePosSalesOfflineCatalogSnapshot } from "@/lib/pos-offline-catalog-snapshot";
 import { wakeNativePrintAgent } from "@/lib/native-print-wake";
 import { isPos118PrintScope } from "@/lib/printing/pos118-checkout-print-status";
-import { hasPos118NativePrintBridge, Pos118CheckoutPrintProgress, usePos118CheckoutPrint } from "./pos118-checkout-print-progress";
+import { hasPos118NativePrintBridge, Pos118CheckoutPrintProgress, Pos118DrawerIllustration, usePos118CheckoutPrint } from "./pos118-checkout-print-progress";
 import type { RwReceiptAttempt, RwNoticeAttempt } from "@/lib/printing/rw-checkout-print-progress";
 import { isCashBillConflict, canRecoverCashBill } from "./features/cash-payment-recovery";
 import {requestOpticalWorkOrderPrint} from "@/lib/printing/optical-work-order-print-client";
@@ -2436,11 +2436,12 @@ export function PosSalesModule({
   const [cashSubmitting, setCashSubmitting] = useState(false);
   const pos118CashConfirmInFlight = useRef(false);
   const [cashError, setCashError] = useState<string | null>(null);
+  const cashDrawerAttemptRef = useRef(0);
   const [cashDrawerOpening, setCashDrawerOpening] = useState(false);
   const [cashDrawerCoolingDown, setCashDrawerCoolingDown] = useState(false);
   const [cashDrawerConfigured, setCashDrawerConfigured] = useState(false);
   const [cashDrawerReady, setCashDrawerReady] = useState(false);
-  const [cashDrawerModal, setCashDrawerModal] = useState<{ open: boolean; status: "opening" | "success" | "error"; message: string }>({ open: false, status: "opening", message: "" });
+  const [cashDrawerModal, setCashDrawerModal] = useState<{ open: boolean; status: "opening" | "success" | "error"; message: string; command?: "queued" | "sent" | "unknown" }>({ open: false, status: "opening", message: "" });
   const [paymentNoticeSubmitting, setPaymentNoticeSubmitting] = useState(false);
   const [rwReceiptAttempt,setRwReceiptAttempt]=useState<RwReceiptAttempt|null>(null);
   const [rwNoticeAttempt,setRwNoticeAttempt]=useState<RwNoticeAttempt|null>(null);
@@ -4366,11 +4367,12 @@ export function PosSalesModule({
       return;
     }
     const normalizedReason = text.cashDrawerReasonDefault;
+    const drawerAttempt = ++cashDrawerAttemptRef.current;
 
     setCashDrawerOpening(true);
     setCashDrawerModal({ open: true, status: "opening", message: text.openingCashDrawer });
     try {
-      const { response, body } = await fetchJsonWithTimeout<ApiErrorBody & { data?: { physical_status?: string } }>(
+      const { response, body } = await fetchJsonWithTimeout<ApiErrorBody & { data?: { physical_status?: string; command_queued?: boolean; command_sent?: boolean } }>(
         "/api/pos/cash-drawer/open",
         {
           method: "POST",
@@ -4384,12 +4386,20 @@ export function PosSalesModule({
         throw new Error(mapCashDrawerError(body, text.cashDrawerOpenFailed));
       }
       const suffix = body.data?.physical_status === "unsupported" ? ` (${text.cashDrawerUnsupportedStatus})` : "";
-      const message = `${text.cashDrawerCommandSent}${suffix}`;
+      const message = pos118CheckoutPrintEnabled
+        ? body.data?.command_queued === true
+          ? localSaleLabel("ส่งคำสั่งเปิดเก๊ะเข้าคิวแล้ว · โปรดตรวจเก๊ะจริง", "Drawer command queued · inspect the drawer")
+          : body.data?.command_sent === true
+            ? localSaleLabel("ส่งคำสั่งเปิดเก๊ะแล้ว · โปรดตรวจเก๊ะจริง", "Drawer command sent · inspect the drawer")
+            : localSaleLabel("ยังยืนยันผลเก๊ะไม่ได้ · โปรดตรวจเก๊ะจริง", "Drawer outcome unconfirmed · inspect the drawer")
+        : `${text.cashDrawerCommandSent}${suffix}`;
       pushSubmitMessage(message);
-      setCashDrawerModal({ open: true, status: "success", message });
+      setCashDrawerModal({ open: true, status: "success", message, command: body.data?.command_queued === true ? "queued" : body.data?.command_sent === true ? "sent" : "unknown" });
       setCashDrawerCoolingDown(true);
       window.setTimeout(() => setCashDrawerCoolingDown(false), 3100);
-      window.setTimeout(() => setCashDrawerModal((current) => current.status === "success" ? { ...current, open: false } : current), 400);
+      window.setTimeout(() => {
+        if (!pos118CheckoutPrintEnabled || cashDrawerAttemptRef.current === drawerAttempt) setCashDrawerModal((current) => current.status === "success" ? { ...current, open: false } : current);
+      }, pos118CheckoutPrintEnabled ? 6000 : 400);
     } catch (error) {
       const message = error instanceof Error ? error.message : text.cashDrawerOpenFailed;
       pushSubmitMessage(message);
@@ -8557,7 +8567,7 @@ export function PosSalesModule({
       const printWarning = windowsManualReceipt ? null : (body.data?.print_warning ?? (printQueued ? null : "receipt_print_not_queued"));
       console.info("[pos-payment] payment_saved", { order_id: cashReviewOrder.order_id, order_no: cashReviewOrder.order_no, payment_method: "cash", print_deferred: body.data?.print_jobs_deferred === true, print_jobs_queued: body.data?.print_jobs_queued ?? 0 });
       setReceiptSaved(true);
-      if (pos118CheckoutPrintEnabled) pos118ReceiptPrint.begin(cashReviewOrder.order_id, cashReviewOrder.order_no);
+      if (pos118CheckoutPrintEnabled) pos118ReceiptPrint.begin(cashReviewOrder.order_id, cashReviewOrder.order_no, undefined, cashDrawerConfigured);
       setReceiptAutoPrinted(windowsManualReceipt ? false : printQueued);
       receiptErrorRef.current = printWarning;
       setReceiptError(printWarning);
@@ -9766,6 +9776,8 @@ export function PosSalesModule({
           onTableQrOrder={() => setTableQrModalOpen(true)}
           onPromotion={openDiscountPopup}
           onOpenCashDrawer={cashDrawerReady ? openCashDrawerManually : undefined}
+          cashDrawerIcon={pos118CheckoutPrintEnabled ? <Pos118DrawerIllustration phase={cashDrawerOpening ? "sending" : "ready"} className="h-9 w-12"/> : undefined}
+          serverCashDrawerOnly={pos118CheckoutPrintEnabled}
           onOpenWholesaleScan={groceryRetail && retailWholesale && orderType === "takeaway" &&
             enabledFeatures?.suphalak_wholesale_checkout === true &&
             isSuphalakCounterScope(posScope.tenantId, posScope.branchId)
@@ -10639,10 +10651,11 @@ export function PosSalesModule({
                 </button>
               )}
             </header>
+            {pos118CheckoutPrintEnabled ? <div className="flex justify-center p-3"><Pos118DrawerIllustration phase={cashDrawerModal.status === "opening" || cashDrawerModal.command === "queued" ? "sending" : cashDrawerModal.command === "sent" ? "sent" : "unknown"} className="h-28 w-44"/></div> : null}
             <p className="posui-payment-modal__hint">
-              {cashDrawerModal.status === "opening" ? text.openingCashDrawer : cashDrawerModal.message}
+              {cashDrawerModal.status === "opening" ? (pos118CheckoutPrintEnabled ? localSaleLabel("กำลังเปิดลิ้นชัก… กำลังส่งคำสั่งไปยังอุปกรณ์", "Opening drawer… sending command to the device") : text.openingCashDrawer) : cashDrawerModal.message}
             </p>
-            {cashDrawerModal.status === "opening" ? <div className="posui-loading-strip" aria-hidden="true" /> : null}
+            {cashDrawerModal.status === "opening" && !pos118CheckoutPrintEnabled ? <div className="posui-loading-strip" aria-hidden="true" /> : null}
             {cashDrawerModal.status === "error" ? (
               <div className="posui-payment-modal__actions posui-payment-modal__actions--cash">
                 <button type="button" className="posui-btn posui-btn--primary" onClick={() => void openCashDrawerManually()} disabled={cashDrawerOpening || cashDrawerCoolingDown}>
@@ -10752,6 +10765,12 @@ export function PosSalesModule({
           onPrintPaymentNotice={printTransferPaymentNotice}
           paymentNoticeSubmitting={paymentNoticeSubmitting || Boolean(pos118CheckoutPrintEnabled && transferReviewOrder && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id && ["waiting", "pending", "printing"].includes(pos118NoticePrint.current.status))}
           paymentNoticeError={paymentNoticeError}
+          pos118NoticeStatus={pos118CheckoutPrintEnabled && transferReviewOrder && (paymentNoticeSubmitting || pos118NoticePrint.visible?.attempt.orderId === transferReviewOrder.order_id)
+            ? <Pos118CheckoutPrintProgress document="notice" inline
+                preparingOrderNo={paymentNoticeSubmitting ? transferReviewOrder.order_no : null}
+                current={pos118NoticePrint.visible?.attempt.orderId === transferReviewOrder.order_id ? pos118NoticePrint.visible : null}
+                onDismiss={pos118NoticePrint.dismiss} />
+            : null}
           onCloseReceipt={closeReceiptPopup}
           onOpenOfficeReceipt={() => {
             // Cashier quick action only opens the existing manager-PIN-audited

@@ -21,7 +21,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
-      "blob": "11e4d8bf70c5658e7d1870fdc5f024765f0ed5c5"
+      "blob": "734c06d09071609982b5ab7064bffb622f6e825f"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-product-catalog.tsx",
@@ -29,7 +29,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "c7a5b95467ceaab167daf0c8b0302879b4ceea54"
+      "blob": "9ac7074b3917ae7e9af3b7d5bfd5d17102362110"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/services/pos-sales-service-module.ts",

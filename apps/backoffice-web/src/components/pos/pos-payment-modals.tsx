@@ -207,6 +207,7 @@ type Props = {
   onPrintPaymentNotice?: () => Promise<void> | void;
   paymentNoticeSubmitting?: boolean;
   paymentNoticeError?: string | null;
+  pos118NoticeStatus?: ReactNode;
   onCloseReceipt: () => void;
   onOpenOfficeReceipt?: () => void;
 };
@@ -276,6 +277,7 @@ export function PosPaymentModals({
   onPrintPaymentNotice,
   paymentNoticeSubmitting = false,
   paymentNoticeError = null,
+  pos118NoticeStatus,
   onCloseReceipt,
   onOpenOfficeReceipt
 }: Props) {
@@ -659,6 +661,7 @@ export function PosPaymentModals({
                 ) : null}
                 {transferError ? <p className="posui-payment-modal__error posui-payment-modal__error--transfer">{transferError}</p> : null}
                 {paymentNoticeError ? <p className="posui-payment-modal__error posui-payment-modal__error--transfer">{paymentNoticeError}</p> : null}
+                {pos118NoticeStatus}
                 {noticeProgress==="failed"||noticeProgress==="unknown"?<p className="posui-payment-modal__error posui-payment-modal__error--transfer" role="alert">{printUnconfirmed}</p>:null}
                 <div className="posui-payment-modal__actions posui-payment-modal__actions--transfer">
                   {onPrintPaymentNotice ? (
