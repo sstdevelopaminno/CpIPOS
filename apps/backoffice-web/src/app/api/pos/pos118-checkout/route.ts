@@ -118,13 +118,16 @@ export async function POST(req:Request) {
         return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
       orderType=order.data.order_type;
       if(request.action==="cash"){
-        // The QR route cannot create a provider intent for a candidate order.
-        // A historical/unexpected intent still requires reconciliation; never
-        // collect again or assume a failed/expired provider status proves no funds.
+        // Legacy QR and OCR routes cannot create payment evidence for a candidate
+        // order. Historical/unexpected intents or slip verifications still need
+        // reconciliation, including failed/error results: they do not prove no funds.
         const intent=await db.from("pos_payment_intents").select("id")
           .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("order_id",request.order_id).limit(1).maybeSingle();
         if(intent.error)return privateResponse(fail("pos118_checkout_unconfirmed","ตรวจสอบรายการรับเงินเดิมไม่ได้ ห้ามรับเงินซ้ำ",503));
-        if(intent.data){
+        const verification=await db.from("transfer_payment_verifications").select("id")
+          .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("order_id",request.order_id).limit(1).maybeSingle();
+        if(verification.error)return privateResponse(fail("pos118_checkout_unconfirmed","ตรวจสอบรายการรับเงินเดิมไม่ได้ ห้ามรับเงินซ้ำ",503));
+        if(intent.data||verification.data){
           // Preserve only an exact already-completed cash receipt replay.
           // The canonical RPC independently validates immutable payment terms.
           if(order.data.status!=="completed")return privateResponse(fail("pos118_provider_reconciliation_required","พบรายการรับเงินที่ต้องกระทบยอด ห้ามรับเงินซ้ำ",409));
