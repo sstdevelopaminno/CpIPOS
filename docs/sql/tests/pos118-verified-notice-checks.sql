@@ -1,10 +1,11 @@
 create function public.fixture_notice_call(p_n integer,p_amount numeric default 100.25,p_user uuid default '20000000-0000-4000-8000-000000000003')
 returns table(job_id uuid,job_status text,reused boolean) language sql security invoker as $$
- select * from public.enqueue_pos118_verified_notice_tx(
+ select n.* from public.fixture_notice_snapshots s
+ cross join lateral public.enqueue_pos118_verified_notice_tx(
  '20000000-0000-4000-8000-000000000002',p_user,'20000000-0000-4000-8000-000000000001',
  s.id,s.updated_at,s.order_no,p_amount,0,0,null,null,s.items,'20000000-0000-4000-8000-000000000004',
- '2026-01-01T00:00:00Z',repeat('TEST ONLY NO PAYMENT ',15))
- from public.fixture_notice_snapshots s where s.id=('10000000-0000-4000-8000-'||lpad(p_n::text,12,'0'))::uuid
+ '2026-01-01T00:00:00Z',repeat('TEST ONLY NO PAYMENT ',15)) n
+ where s.id=('10000000-0000-4000-8000-'||lpad(p_n::text,12,'0'))::uuid
 $$;
 -- Verify grants before invoking; no browser-callable RPC.
 do $test$
