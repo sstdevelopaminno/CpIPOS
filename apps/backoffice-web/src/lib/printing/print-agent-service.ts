@@ -1,6 +1,6 @@
 ﻿import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { agentRuntimeMatchesPrinter } from "@/lib/printing/agent-runtime-routing";
-import { canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile, isCurrentPos118PrivateAgent, isCurrentPos118PrivateQrJob } from "./pos118-private-printer-claim";
+import { canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile, isCurrentPos118PrivateAgent, isCurrentPos118PrivateQrJob, shouldUsePos118GuardedClaim } from "./pos118-private-printer-claim";
 import type { AuthContext } from "@/lib/auth-context";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail } from "@/lib/http";
@@ -458,7 +458,7 @@ export async function claimPrintJobs(
     p_limit: claimLimit(input.limit),
     p_lease_seconds: leaseSeconds(input.lease_seconds)
   };
-  const { data: claimedData, error: claimError } = await (printerIds.some(isPos118PrivateProfile)
+  const { data: claimedData, error: claimError } = await (shouldUsePos118GuardedClaim(printerIds)
     ? client.rpc("claim_pos118_guarded_print_jobs_v2", claimParams)
     : client.rpc("claim_print_jobs_v2", claimParams));
   if (claimError) throw new Error(claimError.message);

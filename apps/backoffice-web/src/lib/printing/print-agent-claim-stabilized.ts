@@ -1,6 +1,6 @@
 ﻿import { agentRuntimeMatchesPrinter } from "@/lib/printing/agent-runtime-routing";
 import "server-only";
-import { canClaimPos118PrivateProfile, canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile, isCurrentPos118PrivateAgent, isCurrentPos118PrivateQrJob } from "./pos118-private-printer-claim";
+import { canClaimPos118PrivateProfile, canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile, isCurrentPos118PrivateAgent, isCurrentPos118PrivateQrJob, shouldUsePos118GuardedClaim } from "./pos118-private-printer-claim";
 
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { BoundedTimeoutError, readBoundedTimeoutMs, withAbortableTimeout } from "@/lib/server/bounded-timeout";
@@ -181,7 +181,7 @@ export async function claimPrintJobsStabilized(
       p_limit: claimLimit(input.limit),
       p_lease_seconds: leaseSeconds(input.lease_seconds)
     };
-    const claimQuery = printerIds.some(isPos118PrivateProfile)
+    const claimQuery = shouldUsePos118GuardedClaim(printerIds)
       ? client.rpc("claim_pos118_guarded_print_jobs_v2", claimParams)
       : client.rpc("claim_print_jobs_v2", claimParams);
     const { data: claimedData, error: claimError } = await claimQuery.abortSignal(signal);

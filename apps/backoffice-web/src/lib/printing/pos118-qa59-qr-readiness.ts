@@ -1,3 +1,4 @@
+import { isPos118GuardedClaimEnabled } from "./pos118-private-printer-claim";
 import { POS118_DEVICE_ID, POS118_PRINT_PROFILE_IDS, POS118_PRINT_SCOPE } from "@/lib/printing/pos118-checkout-print-status";
 import { resolvePrinterRoutes } from "@/lib/printing/printer-routing-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
@@ -24,6 +25,7 @@ type Auth = Parameters<typeof resolvePrinterRoutes>[0]["auth"];
 // Shared read-only capability check. Issuance never advertises the native path
 // until this exact agent and assignment are ready; enqueue rechecks it afresh.
 export async function getReadyPos118Qa59QrRoute(auth: Auth) {
+  if (!isPos118GuardedClaimEnabled()) return null;
   if (auth.tenantId !== POS118_PRINT_SCOPE.tenant_id || auth.branchId !== POS118_PRINT_SCOPE.branch_id) return null;
   const db = getSupabaseServiceClient();
   const [agent, device, routes] = await Promise.all([

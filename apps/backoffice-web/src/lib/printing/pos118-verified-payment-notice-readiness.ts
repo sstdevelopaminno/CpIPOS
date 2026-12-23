@@ -1,3 +1,4 @@
+import { isPos118GuardedClaimEnabled } from "./pos118-private-printer-claim";
 import "server-only";
 
 import type { requirePosSession } from "@/lib/pos-session-guard";
@@ -26,6 +27,7 @@ function exclusiveAgent(metadata: Record<string,unknown>) {
  * Missing or ambiguous readiness MUST NOT generate a legacy print job.
  */
 export async function getReadyPos118VerifiedNoticeRoute(auth:Auth,session:Session) {
+  if (!isPos118GuardedClaimEnabled()) return null;
   if (!isPos118PrintScope(session) || session.device_id!==POS118_DEVICE_ID ||
     session.status!=="active" || !session.shift_id ||
     !["owner","manager","staff"].includes(session.role) ||
@@ -69,3 +71,4 @@ export async function getReadyPos118VerifiedNoticeRoute(auth:Auth,session:Sessio
     !["feed","legacy"].includes(String(m.cut_command_variant))) return null;
   return r;
 }
+

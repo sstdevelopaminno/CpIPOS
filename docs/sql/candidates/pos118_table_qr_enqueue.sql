@@ -155,20 +155,25 @@ grant execute on function public.enqueue_pos118_table_qr_tx(uuid,uuid,uuid,uuid,
 -- Withhold a QR already queued before closure. This is a read-only delivery
 -- check on the exact private job; no lease/ACK/retry or table state mutation.
 create or replace function public.is_pos118_table_qr_job_live(p_job_id uuid)
-returns boolean language sql stable security invoker
+returns boolean language plpgsql stable security invoker
 set search_path=pg_catalog,public
 as $function$
- select exists(
+begin
+ return exists(
    select 1 from public.print_jobs j
    join public.table_qr_sessions q on q.id=(j.metadata->>'table_qr_session_id')::uuid
      and q.tenant_id=j.tenant_id and q.branch_id=j.branch_id and q.table_id=(j.metadata->>'table_id')::uuid
    join public.table_bill_sessions b on b.id=q.table_session_id
      and b.tenant_id=q.tenant_id and b.branch_id=q.branch_id and b.table_id=q.table_id
    join public.dining_tables t on t.id=q.table_id and t.tenant_id=q.tenant_id and t.branch_id=q.branch_id
+   join public.printer_profiles pp on pp.id=j.printer_id and pp.tenant_id=j.tenant_id and pp.branch_id=j.branch_id
    where j.id=p_job_id and j.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'
      and j.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'
      and j.printer_id='02ee72c8-083f-4c6c-a101-2acddd6b5a5a' and j.order_id is null
      and j.metadata->>'request_source'='pos_table_qr_print' and j.metadata->>'document_type'='table_qr'
+     and pp.enabled and pp.metadata->'qa59_table_qr_enabled'='true'::jsonb
+     and pp.metadata->'qa55_live_receipt_enabled'='true'::jsonb
+     and pp.metadata->'qa60_cutter_calibrated'='true'::jsonb
      and q.status='active' and q.expires_at>statement_timestamp()
      and b.closed_at is null and b.status in ('open','ordering','pending_payment')
      and t.is_active and t.status in ('occupied','ordering','pending_payment')
@@ -176,6 +181,8 @@ as $function$
        and o.tenant_id=b.tenant_id and o.branch_id=b.branch_id and o.table_id=b.table_id
        and o.status::text in ('draft','queued','preparing') and o.payment_completed_at is null and o.paid_total=0))
  );
+ exception when invalid_text_representation then return false;
+end;
 $function$;
 revoke all on function public.is_pos118_table_qr_job_live(uuid) from public,anon,authenticated;
 grant execute on function public.is_pos118_table_qr_job_live(uuid) to service_role;

@@ -17,6 +17,16 @@ export function canClaimPos118PrivateProfile(profileId: string | null, agent: {
 type PrivateClaimAgent = Parameters<typeof canClaimPos118PrivateProfile>[1];
 type PrivateClaimProfile = { id: string; enabled: boolean; metadata: Record<string, unknown> | null };
 
+// Deployment interlock: install and verify both candidate SQL functions first.
+// Explicit server-only configuration, default off; never a client flag.
+export function isPos118GuardedClaimEnabled(): boolean {
+  return process.env.CPIPOS_POS118_GUARDED_CLAIM_ENABLED === "true";
+}
+
+export function shouldUsePos118GuardedClaim(printerIds: readonly string[]): boolean {
+  return printerIds.some(isPos118PrivateProfile) && isPos118GuardedClaimEnabled();
+}
+
 export function isPos118PrivateProfile(profileId: string | null): boolean {
   return profileId === POS118_PRINT_PROFILE_IDS[1];
 }
@@ -86,6 +96,7 @@ export async function isCurrentPos118PrivateQrJob(job: {id:string;printer_id:str
   const notice = m.request_source === "pos118_verified_payment_notice" || m.request_source === "pos_payment_notice" || m.document_type === "payment_notice" || m.routing_purpose === "payment_slip";
   const qr = m.request_source === "pos_table_qr_print" || m.document_type === "table_qr";
   if (!notice && !qr) return true;
+  if (!isPos118GuardedClaimEnabled()) return false;
   if (notice && (qr || m.request_source !== "pos118_verified_payment_notice" || m.document_type !== "payment_notice")) return false;
   if (qr && (m.request_source !== "pos_table_qr_print" || m.document_type !== "table_qr")) return false;
   try {

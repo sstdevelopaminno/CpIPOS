@@ -102,13 +102,13 @@ test("private QA61 notice readiness accepts only live, calibrated exact payment-
  const printer={id:printerDevice,printer_profile_id:profileId,status:"online",is_active:true,runtime_device_code:"POS-118"};
  const meta={bluetooth_address:"AB:0A:01:6C:49:AE",transport_mode:"bluetooth",agent_device_code:"POS-118",assigned_agent_id:agentId,qa_only:true,qa55_live_receipt_enabled:true,qa61_verified_payment_notice_enabled:true,auto_cut:true,qa55_raster_mode:"group192-8ms-qa55",qa60_cutter_calibrated:true,cut_mode:"full",cut_command_variant:"legacy"};
  const route={source:"assignment",purpose:"payment_slip",printerDeviceId:printerDevice,runtimeDeviceCode:"POS-118",copies:1,printer:{id:profileId,tenant_id:tenant,branch_id:branch,enabled:true,printer_role:"receipt",connection_type:"BLUETOOTH_BRIDGE",paper_width_mm:80,metadata:meta}};
- async function run({a=agent,d=printer,routes=[route],s=session,u=auth,error=null}={}){
+ async function run({a=agent,d=printer,routes=[route],s=session,u=auth,error=null,enabled=true}={}){
    const seen={};
    const db={from(name){const filters=[];seen[name]=filters;return {select(){return this},eq(key,value){filters.push([key,value]);return this},async maybeSingle(){return {data:name==="print_agents"?a:d,error}}}}};
    const resolve=async args=>{assert.deepEqual(args,{auth:u,purpose:"payment_slip",runtimeDeviceCode:"POS-118",legacyRole:"receipt"});seen.route=true;return routes};
-   const fn=new Function("getSupabaseServiceClient","resolvePrinterRoutes","isPos118PrintScope","POS118_DEVICE_ID","POS118_PRINT_PROFILE_IDS",code+";return getReadyPos118VerifiedNoticeRoute;")(()=>db,resolve,v=>v.tenant_id===tenant&&v.branch_id===branch&&v.device_code==="POS-118",device,["other",profileId]);
+   const fn=new Function("getSupabaseServiceClient","resolvePrinterRoutes","isPos118PrintScope","POS118_DEVICE_ID","POS118_PRINT_PROFILE_IDS","isPos118GuardedClaimEnabled",code+";return getReadyPos118VerifiedNoticeRoute;")(()=>db,resolve,v=>v.tenant_id===tenant&&v.branch_id===branch&&v.device_code==="POS-118",device,["other",profileId],()=>enabled);
    const result=await fn(u,s);
-   if(s===session&&u===auth){
+   if(s===session&&u===auth&&enabled){
       assert.deepEqual(seen.print_agents,[["id",agentId],["tenant_id",tenant],["branch_id",branch],["device_id",device],["device_code","POS-118"],["status","active"]]);
       assert.deepEqual(seen.printer_devices,[["id",printerDevice],["tenant_id",tenant],["branch_id",branch],["printer_profile_id",profileId],["runtime_device_code","POS-118"],["is_active",true]]);
       assert.equal(seen.route,true);
@@ -116,6 +116,7 @@ test("private QA61 notice readiness accepts only live, calibrated exact payment-
    return result;
  }
  assert.equal(await run(),route);
+ assert.equal(await run({enabled:false}),null);
  for(const s of [{...session,device_id:"other"},{...session,tenant_id:"foreign"},{...session,branch_id:"foreign"},{...session,device_code:"POS-119"},{...session,status:"inactive"},{...session,shift_id:null},{...session,role:"accountant"}]) assert.equal(await run({s}),null);
  for(const u of [{...auth,userId:"foreign"},{...auth,branchRole:"manager"},{...auth,branchId:"foreign"}]) assert.equal(await run({u}),null);
  for(const a of [null,{...agent,metadata:{...agent.metadata,app_version_code:58}},{...agent,metadata:{...agent.metadata,app_version_code:60}},{...agent,metadata:{...agent.metadata,qa55_receipt_ready:false}},{...agent,last_seen_at:new Date(Date.now()-121000).toISOString()}]) assert.equal(await run({a}),null);

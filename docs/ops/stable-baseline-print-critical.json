@@ -431,11 +431,11 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-private-printer-claim.ts",
-      "blob": "8a9bf3c69d49ce6b3113fb38bf91e63f52d39220"
+      "blob": "c6309476b3c0b026ddf231d942da76d4aa9f1d3b"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-qa59-qr-readiness.ts",
-      "blob": "9a033bf1ddc829c2f9729484cfbff3135b131eed"
+      "blob": "3ceaaa6e833659bc4c9b02d5431be1d1cba967a0"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-verified-notice-qr.ts",
@@ -447,7 +447,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice-readiness.ts",
-      "blob": "6b98aa58eb2d36c0b74cbb264f7122d72510b123"
+      "blob": "881c824116210cd72ecafdf0d19873efb0968d7d"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice-source.ts",
@@ -459,7 +459,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts",
-      "blob": "66ec6594c5fb31330ef8d1be0a74c3cb79534af3"
+      "blob": "e9f2cc1228f1c7ccd0b95ab25a0f2b7a4208657b"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-heartbeat-metadata.ts",
@@ -467,7 +467,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-service.ts",
-      "blob": "2376997600034b2f347c7c0b4a52ae7b8bfae4de"
+      "blob": "3b957414c37800f1129c00c58451704d8747d643"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-api-errors.ts",

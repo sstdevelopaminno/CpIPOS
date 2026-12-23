@@ -350,7 +350,9 @@ begin
        or (j.metadata->>'retry_after_epoch_ms')::numeric<=floor(extract(epoch from v_now)*1000))
      and (case when coalesce(j.metadata->>'request_source','') in ('pos_payment_notice','pos118_verified_payment_notice')
        or coalesce(j.metadata->>'document_type','')='payment_notice' or coalesce(j.metadata->>'routing_purpose','')='payment_slip'
-       then public.is_pos118_verified_notice_job_live(j.id) else true end)
+       then public.is_pos118_verified_notice_job_live(j.id)
+       when coalesce(j.metadata->>'request_source','')='pos_table_qr_print' or coalesce(j.metadata->>'document_type','')='table_qr'
+       then public.is_pos118_table_qr_job_live(j.id) else true end)
      and (j.order_id is null or not exists(select 1 from public.orders o where o.id=j.order_id
        and o.tenant_id=j.tenant_id and o.branch_id=j.branch_id and o.status::text='cancelled'))
    order by case when j.metadata->>'command'='open_cash_drawer' then 0 else 1 end,j.created_at,j.id

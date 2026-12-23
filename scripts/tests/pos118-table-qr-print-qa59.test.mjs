@@ -76,19 +76,20 @@ test("readiness uses exact live build, profile, MAC, assignment and flag; inacti
  const printer={id:profile,tenant_id:scope.tenant_id,branch_id:scope.branch_id,enabled:true,printer_role:"receipt",connection_type:"BLUETOOTH_BRIDGE",paper_width_mm:80,
    metadata:{bluetooth_address:mac,transport_mode:"bluetooth",agent_device_code:"POS-118",assigned_agent_id:agentId,qa_only:true,qa55_live_receipt_enabled:true,qa59_table_qr_enabled:true,auto_cut:true,qa55_raster_mode:"group192-8ms-qa55",qa60_cutter_calibrated:true,cut_mode:"full",cut_command_variant:"legacy"}};
  const route={source:"assignment",purpose:"receipt",printerDeviceId:printerDevice,runtimeDeviceCode:"POS-118",copies:1,printer};
- const run=async ({agentRow=agent,d=deviceRow,routes=[route],user=auth,error=null}={})=>{
+ const run=async ({agentRow=agent,d=deviceRow,routes=[route],user=auth,error=null,enabled=true}={})=>{
    const filters={},db={from(name){const f=[];filters[name]=f;return {select(){return this},eq(key,value){f.push([key,value]);return this},async maybeSingle(){return {data:name==="print_agents"?agentRow:d,error}}}}};
-   const readRoute=new Function("POS118_PRINT_SCOPE","POS118_DEVICE_ID","PROFILE","PRINTER_DEVICE","PRINT_AGENT","MAC","getSupabaseServiceClient","resolvePrinterRoutes",init+body+"; return getReadyPos118Qa59QrRoute;")(
+   const readRoute=new Function("POS118_PRINT_SCOPE","POS118_DEVICE_ID","PROFILE","PRINTER_DEVICE","PRINT_AGENT","MAC","getSupabaseServiceClient","resolvePrinterRoutes","isPos118GuardedClaimEnabled",init+body+"; return getReadyPos118Qa59QrRoute;")(
      scope,device,profile,printerDevice,agentId,mac,()=>db,
-     async args=>{assert.equal(args.runtimeDeviceCode,"POS-118");assert.equal(args.purpose,"receipt");return routes});
+     async args=>{assert.equal(args.runtimeDeviceCode,"POS-118");assert.equal(args.purpose,"receipt");return routes},()=>enabled);
    const result=await readRoute(user);
-   if(user===auth) {
+   if(user===auth && enabled) {
      assert.deepEqual(filters.print_agents,[["id",agentId],["tenant_id",scope.tenant_id],["branch_id",scope.branch_id],["device_id",device],["device_code","POS-118"],["status","active"]]);
      assert.deepEqual(filters.printer_devices,[["id",printerDevice],["tenant_id",scope.tenant_id],["branch_id",scope.branch_id],["printer_profile_id",profile],["runtime_device_code","POS-118"],["is_active",true]]);
    } else assert.deepEqual(filters,{});
    return result;
  };
  assert.equal(await run(),route);
+ assert.equal(await run({enabled:false}),null);
  assert.equal(await run({user:{...auth,tenantId:"foreign"}}),null);
  for(const d of [null,{...deviceRow,status:"disconnected"},{...deviceRow,is_active:false},{...deviceRow,runtime_device_code:"POS-119"}]) assert.equal(await run({d}),null);
  for(const agentRow of [null,{...agent,metadata:{...agent.metadata,app_version_code:58}},{...agent,metadata:{...agent.metadata,app_version_code:59}},{...agent,metadata:{...agent.metadata,app_version_code:60}},
@@ -191,7 +192,7 @@ test("private claim and delivery reread authoritative agent status and key after
    const claim=read("apps/backoffice-web/src/lib/printing/"+path);
    const pre=claim.indexOf("if (printerIds.some(isPos118PrivateProfile) && !(await isCurrentPos118PrivateAgent");
    const rpc=claim.indexOf('rpc("claim_pos118_guarded_print_jobs_v2"');
-   assert.match(claim,/client\.rpc\("claim_print_jobs_v2", claimParams\)/);
+   assert.match(claim,/shouldUsePos118GuardedClaim\(printerIds\)[\s\S]*?client\.rpc\("claim_pos118_guarded_print_jobs_v2", claimParams\)[\s\S]*?client\.rpc\("claim_print_jobs_v2", claimParams\)/);
    const post=claim.indexOf("const privateAuthorized =");
    assert.ok(pre>=0 && pre<rpc && post>rpc);
    assert.match(claim,/await isCurrentPos118PrivateAgent\(agent(?:, signal)?\);/);
@@ -204,9 +205,16 @@ test("private QR delivery is withheld after table closure or lookup failure, non
  const compiled=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,"")).replaceAll("export function","function").replaceAll("export async function","async function");
  let response={data:true,error:null},reads=0;
  const client={rpc(name,args){assert.equal(name,"is_pos118_table_qr_job_live");assert.deepEqual(args,{p_job_id:"job"});reads++; return {then(resolve){resolve(response)},abortSignal(){return this}}}};
- const check=new Function("POS118_PRINT_PROFILE_IDS","getPrimarySupabaseServiceClient",compiled+";return isCurrentPos118PrivateQrJob;")(["main","private"],()=>client);
+ const env={CPIPOS_POS118_GUARDED_CLAIM_ENABLED:"true"};
+ const check=new Function("POS118_PRINT_PROFILE_IDS","getPrimarySupabaseServiceClient","process",compiled+";return isCurrentPos118PrivateQrJob;")(["main","private"],()=>client,{env});
  const qr={id:"job",printer_id:"private",metadata:{document_type:"table_qr",request_source:"pos_table_qr_print"}};
  assert.equal(await check(qr),true);
+ delete env.CPIPOS_POS118_GUARDED_CLAIM_ENABLED;
+ const inactiveReads=reads;
+ assert.equal(await check(qr),false);
+ assert.equal(await check({...qr,metadata:{request_source:"pos_payment"}}),true);
+ assert.equal(reads,inactiveReads);
+ env.CPIPOS_POS118_GUARDED_CLAIM_ENABLED="true";
  response={data:false,error:null}; assert.equal(await check(qr),false);
  response={data:null,error:{message:"unavailable"}}; assert.equal(await check(qr),false);
  const before=reads;
@@ -221,9 +229,15 @@ test("verified payment notice delivery is revalidated; stale or legacy payload f
  const compiled=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,"")).replaceAll("export function","function").replaceAll("export async function","async function");
  let response={data:true,error:null},reads=0;
  const client={rpc(name,args){assert.equal(name,"is_pos118_verified_notice_job_live");assert.deepEqual(args,{p_job_id:"notice"});reads++;return {then(resolve){resolve(response)},abortSignal(){return this}}}};
- const check=new Function("POS118_PRINT_PROFILE_IDS","getPrimarySupabaseServiceClient",compiled+";return isCurrentPos118PrivateQrJob;")(["main","private"],()=>client);
+ const env={CPIPOS_POS118_GUARDED_CLAIM_ENABLED:"true"};
+ const check=new Function("POS118_PRINT_PROFILE_IDS","getPrimarySupabaseServiceClient","process",compiled+";return isCurrentPos118PrivateQrJob;")(["main","private"],()=>client,{env});
  const notice={id:"notice",printer_id:"private",metadata:{document_type:"payment_notice",request_source:"pos118_verified_payment_notice",routing_purpose:"payment_slip"}};
  assert.equal(await check(notice),true);
+ delete env.CPIPOS_POS118_GUARDED_CLAIM_ENABLED;
+ const inactiveReads=reads;
+ assert.equal(await check(notice),false);
+ assert.equal(reads,inactiveReads);
+ env.CPIPOS_POS118_GUARDED_CLAIM_ENABLED="true";
  response={data:false,error:null};assert.equal(await check(notice),false);
  response={data:null,error:{message:"unavailable"}};assert.equal(await check(notice),false);
  const before=reads;
@@ -231,4 +245,16 @@ test("verified payment notice delivery is revalidated; stale or legacy payload f
  assert.equal(await check({...notice,metadata:{...notice.metadata,request_source:"pos_payment_notice"}}),false);
  assert.equal(await check({...notice,metadata:null}),false);
  assert.equal(reads,before);
+});
+
+test("deployment interlock defaults to legacy claim; guarded RPC only after explicit enable on private profile",()=>{
+ const source=read("apps/backoffice-web/src/lib/printing/pos118-private-printer-claim.ts");
+ const compiled=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,"")).replaceAll("export function","function").replaceAll("export async function","async function");
+ for(const value of [undefined,"false","TRUE","1","true"]){
+   const env={CPIPOS_POS118_GUARDED_CLAIM_ENABLED:value};
+   const use=new Function("POS118_PRINT_PROFILE_IDS","process",compiled+";return shouldUsePos118GuardedClaim;")(["main","private"],{env});
+   assert.equal(use(["private","main"]),value==="true");
+   assert.equal(use(["main"]),false);
+   assert.equal(use([]),false);
+ }
 });
