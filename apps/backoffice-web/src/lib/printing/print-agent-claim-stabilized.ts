@@ -1,6 +1,6 @@
 ﻿import { agentRuntimeMatchesPrinter } from "@/lib/printing/agent-runtime-routing";
 import "server-only";
-import { canClaimPos118PrivateProfile, canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile } from "./pos118-private-printer-claim";
+import { canClaimPos118PrivateProfile, canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile, isCurrentPos118PrivateAgent } from "./pos118-private-printer-claim";
 
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { BoundedTimeoutError, readBoundedTimeoutMs, withAbortableTimeout } from "@/lib/server/bounded-timeout";
@@ -14,6 +14,7 @@ type PrintAgentForClaim = {
   branch_id: string;
   device_code: string;
   app_version: string | null;
+  api_key_hash?: string;
   metadata?: JsonRecord | null;
 };
 
@@ -162,7 +163,10 @@ export async function claimPrintJobsStabilized(
   input: { limit?: unknown; lease_seconds?: unknown; app_version?: string | null; signal?: AbortSignal }
 ): Promise<ClaimedAgentJobRow[]> {
   const run = async (signal: AbortSignal) => {
-    const printerIds = await eligiblePrinterIds(agent, signal);
+    let printerIds = await eligiblePrinterIds(agent, signal);
+    if (printerIds.some(isPos118PrivateProfile) && !(await isCurrentPos118PrivateAgent(agent, signal))) {
+      printerIds = printerIds.filter(id => !isPos118PrivateProfile(id));
+    }
     if (printerIds.length === 0) return [];
 
     const backoffKey = `${agent.tenant_id}:${agent.branch_id}:${agent.id}`;
@@ -240,10 +244,12 @@ export async function claimPrintJobsStabilized(
     }
 
     const byId = new Map(((jobs ?? []) as unknown as AgentJobRow[]).map((job) => [job.id, job]));
+    const privateAuthorized = !Array.from(byId.values()).some(job => isPos118PrivateProfile(job.printer_id)) ||
+      await isCurrentPos118PrivateAgent(agent, signal);
     return claimedRows
       .map((row) => {
         const job = byId.get(row.job_id);
-        return job && canDeliverPos118PrivateProfile(job.printer_id, job.printer_profiles, agent) ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
+        return job && canDeliverPos118PrivateProfile(job.printer_id, job.printer_profiles, agent) && (!isPos118PrivateProfile(job.printer_id) || privateAuthorized) ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
       })
       .filter((job): job is ClaimedAgentJobRow => Boolean(job));
   };

@@ -1,6 +1,6 @@
 ﻿import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { agentRuntimeMatchesPrinter } from "@/lib/printing/agent-runtime-routing";
-import { canUsePos118PrivateProfile, canDeliverPos118PrivateProfile } from "./pos118-private-printer-claim";
+import { canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile, isCurrentPos118PrivateAgent } from "./pos118-private-printer-claim";
 import type { AuthContext } from "@/lib/auth-context";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail } from "@/lib/http";
@@ -442,9 +442,12 @@ export async function claimPrintJobs(
     .eq("enabled", true);
   if (printerError) throw new Error(printerError.message);
 
-  const printerIds = ((printerData ?? []) as PrinterProfileRow[])
+  let printerIds = ((printerData ?? []) as PrinterProfileRow[])
     .filter((printer) => canUsePos118PrivateProfile(printer, agent) && printerMatchesAgent(printer, agent))
     .map((printer) => printer.id);
+  if (printerIds.some(isPos118PrivateProfile) && !(await isCurrentPos118PrivateAgent(agent))) {
+    printerIds = printerIds.filter(id => !isPos118PrivateProfile(id));
+  }
   if (printerIds.length === 0) return [];
 
   const { data: claimedData, error: claimError } = await client.rpc("claim_print_jobs_v2", {
@@ -470,10 +473,12 @@ export async function claimPrintJobs(
   if (jobsError) throw new Error(jobsError.message);
 
   const byId = new Map(((jobs ?? []) as unknown as AgentJobRow[]).map((job) => [job.id, job]));
+  const privateAuthorized = !Array.from(byId.values()).some(job => isPos118PrivateProfile(job.printer_id)) ||
+    await isCurrentPos118PrivateAgent(agent);
   return claimedRows
     .map((row) => {
       const job = byId.get(row.job_id);
-      return job && canDeliverPos118PrivateProfile(job.printer_id, job.printer_profiles, agent) ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
+      return job && canDeliverPos118PrivateProfile(job.printer_id, job.printer_profiles, agent) && (!isPos118PrivateProfile(job.printer_id) || privateAuthorized) ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
     })
     .filter((job): job is ClaimedAgentJobRow => Boolean(job));
 }
@@ -550,3 +555,4 @@ export async function failPrintJob(
   if (fetchError) throw new Error(fetchError.message);
   return data as unknown as AgentJobRow;
 }
+

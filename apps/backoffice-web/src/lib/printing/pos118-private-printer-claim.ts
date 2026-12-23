@@ -1,3 +1,4 @@
+import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { POS118_PRINT_SCOPE, POS118_PRINT_PROFILE_IDS } from "./pos118-checkout-print-status";
 
 // The private 49:AE profile is never eligible for any other agent. Apply this
@@ -39,4 +40,31 @@ export function canDeliverPos118PrivateProfile(profileId: string | null, joined:
   if (!isPos118PrivateProfile(profileId)) return true;
   const profile = Array.isArray(joined) ? (joined.length === 1 ? joined[0] : null) : joined;
   return !!profile && profile.id === profileId && canUsePos118PrivateProfile(profile, agent);
+}
+
+
+// The process-local authentication cache is not a revocation boundary. Read
+// the authoritative primary row for the nominated private printer only, both
+// before leasing and immediately before delivery. A rotated key, blocked agent,
+// missing row, timeout or lookup failure withholds the private QR payload.
+export async function isCurrentPos118PrivateAgent(
+  agent: PrivateClaimAgent & { api_key_hash?: string },
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (!canClaimPos118PrivateProfile(POS118_PRINT_PROFILE_IDS[1], agent) || !agent.api_key_hash) return false;
+  try {
+    const primary = getPrimarySupabaseServiceClient();
+    const query = primary.from("print_agents")
+      .select("id,status")
+      .eq("id", agent.id)
+      .eq("tenant_id", agent.tenant_id)
+      .eq("branch_id", agent.branch_id)
+      .eq("device_code", agent.device_code)
+      .eq("api_key_hash", agent.api_key_hash)
+      .eq("status", "active");
+    const { data, error } = await (signal ? query.abortSignal(signal) : query).maybeSingle();
+    return !error && data?.id === agent.id && data.status === "active" && !signal?.aborted;
+  } catch {
+    return false;
+  }
 }

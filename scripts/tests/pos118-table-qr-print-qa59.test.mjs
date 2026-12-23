@@ -108,7 +108,7 @@ test("private 49:AE claims revalidate cached assignment and joined delivery prof
  const source=read("apps/backoffice-web/src/lib/printing/pos118-private-printer-claim.ts");
  const stable=read("apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts");
  const legacy=read("apps/backoffice-web/src/lib/printing/print-agent-service.ts");
- const compiled=stripTypeScriptTypes(source.replace(/^import .*;\n/m,"")).replaceAll("export function","function");
+ const compiled=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,"")).replaceAll("export function","function").replaceAll("export async function","async function");
  const scope={tenant_id:"81c69db0-930a-4312-9319-80fcf61b4449",branch_id:"98845064-c288-42ad-bf7c-80185e40c90b",device_code:"POS-118"};
  const designated={...scope,id:"70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"};
  const {canClaimPos118PrivateProfile,canUsePos118PrivateProfile,canDeliverPos118PrivateProfile,isPos118PrivateProfile}=
@@ -148,5 +148,37 @@ test("private 49:AE claims revalidate cached assignment and joined delivery prof
  for (const claim of [stable,legacy]) {
    assert.match(claim,/canUsePos118PrivateProfile\(printer, agent\) && printerMatchesAgent/);
    assert.match(claim,/job && canDeliverPos118PrivateProfile\(job.printer_id, job.printer_profiles, agent\)/);
+ }
+});
+
+
+test("private claim and delivery reread authoritative agent status and key after auth-cache hits",async()=>{
+ const source=read("apps/backoffice-web/src/lib/printing/pos118-private-printer-claim.ts");
+ const code=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,"")).replaceAll("export function","function").replaceAll("export async function","async function");
+ const scope={tenant_id:"81c69db0-930a-4312-9319-80fcf61b4449",branch_id:"98845064-c288-42ad-bf7c-80185e40c90b",device_code:"POS-118"};
+ const agent={...scope,id:"70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd",api_key_hash:"test-key-hash"};
+ let current={id:agent.id,status:"active"},error=null,throwRead=false,filters=[],reads=0;
+ const client={from(name){assert.equal(name,"print_agents");reads++;return this},select(fields){assert.equal(fields,"id,status");return this},eq(k,v){filters.push([k,v]);return this},abortSignal(){return this},async maybeSingle(){if(throwRead) throw Error("fixture");return {data:current,error}}};
+ const check=new Function("POS118_PRINT_SCOPE","POS118_PRINT_PROFILE_IDS","getPrimarySupabaseServiceClient",code+";return isCurrentPos118PrivateAgent;")(scope,["main","private"],()=>client);
+ const controller=new AbortController();
+ assert.equal(await check(agent,controller.signal),true);
+ assert.deepEqual(filters,[["id",agent.id],["tenant_id",scope.tenant_id],["branch_id",scope.branch_id],["device_code","POS-118"],["api_key_hash","test-key-hash"],["status","active"]]);
+ for(const row of [null,{id:agent.id,status:"blocked"},{id:agent.id,status:"inactive"},{id:"other",status:"active"}]){
+   current=row;assert.equal(await check(agent),false);
+ }
+ current={id:agent.id,status:"active"};error={message:"fixture"};assert.equal(await check(agent),false);
+ error=null;throwRead=true;assert.equal(await check(agent),false);throwRead=false;
+ controller.abort();assert.equal(await check(agent,controller.signal),false);
+ const before=reads;
+ for(const invalid of [{...agent,api_key_hash:undefined},{...agent,id:"other"},{...agent,device_code:"POS-119"}])assert.equal(await check(invalid),false);
+ assert.equal(reads,before);
+ for(const path of ["print-agent-claim-stabilized.ts","print-agent-service.ts"]){
+   const claim=read("apps/backoffice-web/src/lib/printing/"+path);
+   const pre=claim.indexOf("if (printerIds.some(isPos118PrivateProfile) && !(await isCurrentPos118PrivateAgent");
+   const rpc=claim.indexOf('rpc("claim_print_jobs_v2"');
+   const post=claim.indexOf("const privateAuthorized =");
+   assert.ok(pre>=0 && pre<rpc && post>rpc);
+   assert.match(claim,/await isCurrentPos118PrivateAgent\(agent(?:, signal)?\);/);
+   assert.match(claim,/\(!isPos118PrivateProfile\(job.printer_id\) \|\| privateAuthorized\)/);
  }
 });
