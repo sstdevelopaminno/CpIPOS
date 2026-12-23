@@ -468,11 +468,11 @@ class PosPrintAgent(
                     orderPresent = !row.isNull("order_id") && row.optString("order_id").isNotBlank(),
                     drawer = jm.optString("command").trim().equals("open_cash_drawer", true) ||
                         parsed.payloadText.trim() == "OPEN_CASH_DRAWER",
-                    foodOrderEnabled = BuildConfig.VERSION_CODE in setOf(56, 57, 58, 59, 60) && pm.optBoolean("qa56_food_order_enabled", false),
+                    foodOrderEnabled = BuildConfig.VERSION_CODE in setOf(56, 57, 58, 59, 60, 61) && pm.optBoolean("qa56_food_order_enabled", false),
                     documentType = jm.optString("document_type"),
-                    shiftReportEnabled = BuildConfig.VERSION_CODE in setOf(57, 58, 59, 60) && pm.optBoolean("qa57_shift_report_enabled", false),
+                    shiftReportEnabled = BuildConfig.VERSION_CODE in setOf(57, 58, 59, 60, 61) && pm.optBoolean("qa57_shift_report_enabled", false),
                     routingSource = jm.optString("routing_source"),
-                    drawerEnabled = BuildConfig.VERSION_CODE in setOf(57, 58, 59, 60) && pm.optBoolean("qa57_cash_drawer_enabled", false) &&
+                    drawerEnabled = BuildConfig.VERSION_CODE in setOf(57, 58, 59, 60, 61) && pm.optBoolean("qa57_cash_drawer_enabled", false) &&
                         pm.optBoolean("cash_drawer_enabled", false),
                     exactDrawerCommand = jm.optString("command") == "open_cash_drawer" && parsed.payloadText == "OPEN_CASH_DRAWER",
                     drawerEventId = jm.optString("cash_drawer_event_id"),
@@ -480,11 +480,17 @@ class PosPrintAgent(
                     drawerPin = jm.optInt("drawer_kick_pin", -1),
                     drawerOnMs = jm.optInt("drawer_pulse_on_ms", -1),
                     drawerOffMs = jm.optInt("drawer_pulse_off_ms", -1),
-                    qa59TableQrEnabled = BuildConfig.VERSION_CODE in setOf(59, 60) && pm.optBoolean("qa59_table_qr_enabled", false),
-                    tableQrSessionId = jm.optString("table_qr_session_id")
+                    qa59TableQrEnabled = BuildConfig.VERSION_CODE in setOf(59, 60, 61) && pm.optBoolean("qa59_table_qr_enabled", false),
+                    tableQrSessionId = jm.optString("table_qr_session_id"),
+                    qa61NoticeEnabled = BuildConfig.VERSION_CODE == 61 && pm.optBoolean("qa61_verified_payment_notice_enabled", false),
+                    noticeOrderId = row.optString("order_id"),
+                    noticePayloadOrderId = row.optJSONObject("payload_json")?.optString("order_id"),
+                    noticePaymentStatus = jm.optString("payment_status"),
+                    noticePayloadFormat = jm.optString("payload_format"),
+                    noticeCopyNumber = jm.optInt("copy_number", -1), noticeCopyCount = jm.optInt("copy_count", -1)
                 )
             qa55ReceiptAuthorized = Qa51LocalTestPolicy.allowsLiveReceipt(scope)
-            qa57DrawerAuthorized = BuildConfig.VERSION_CODE in setOf(57, 58, 59, 60) && Qa51LocalTestPolicy.allowsQa57Drawer(scope)
+            qa57DrawerAuthorized = BuildConfig.VERSION_CODE in setOf(57, 58, 59, 60, 61) && Qa51LocalTestPolicy.allowsQa57Drawer(scope)
             qa58ReuseAuthorized = Qa51LocalTestPolicy.allowsQa58ReceiptReuse(BuildConfig.VERSION_NAME,BuildConfig.VERSION_CODE,scope,pm.optBoolean("qa58_receipt_connection_reuse_enabled",false))
             if (!qa55ReceiptAuthorized && !qa57DrawerAuthorized) {
                 reportFailure(agentKey, jobId, attemptId, "qa55_receipt_route_blocked",
