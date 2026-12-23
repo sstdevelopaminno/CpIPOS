@@ -4387,12 +4387,14 @@ export function PosSalesModule({
         throw new Error(mapCashDrawerError(body, text.cashDrawerOpenFailed));
       }
       const suffix = body.data?.physical_status === "unsupported" ? ` (${text.cashDrawerUnsupportedStatus})` : "";
-      const message = `${text.cashDrawerCommandSent}${suffix}`;
+      const message = pos118CheckoutPrintEnabled
+        ? localSaleLabel("ส่งคำสั่งแล้ว กรุณาตรวจสอบว่าลิ้นชักเปิดจริง", "Command sent. Please verify the drawer physically opened.")
+        : `${text.cashDrawerCommandSent}${suffix}`;
       pushSubmitMessage(message);
       setCashDrawerModal({ open: true, status: "success", message });
       setCashDrawerCoolingDown(true);
       window.setTimeout(() => setCashDrawerCoolingDown(false), 3100);
-      window.setTimeout(() => setCashDrawerModal((current) => current.status === "success" ? { ...current, open: false } : current), 400);
+      if (!pos118CheckoutPrintEnabled) window.setTimeout(() => setCashDrawerModal((current) => current.status === "success" ? { ...current, open: false } : current), 400);
     } catch (error) {
       const message = error instanceof Error ? error.message : text.cashDrawerOpenFailed;
       pushSubmitMessage(message);
@@ -10657,7 +10659,19 @@ export function PosSalesModule({
                 </button>
               )}
             </header>
-            <p className="posui-payment-modal__hint">
+            {pos118CheckoutPrintEnabled ? (
+              <div aria-hidden="true" className="flex justify-center py-3 text-slate-700">
+                <svg viewBox="0 0 100 78" width="92" height="72" fill="none" stroke="currentColor" strokeWidth="3" strokeLinejoin="round">
+                  <rect x="10" y="8" width="80" height="35" rx="5" fill="#e2e8f0" />
+                  <path d="M15 38h70l10 13v20H5V51z" fill="#f8fafc" />
+                  <path d="M9 51h82M11 63h78M37 57h26" strokeLinecap="round" />
+                  <rect x="18" y="41" width="19" height="10" rx="2" fill="#bbf7d0" />
+                  <rect x="41" y="41" width="19" height="10" rx="2" fill="#bbf7d0" />
+                  <rect x="64" y="41" width="19" height="10" rx="2" fill="#bbf7d0" />
+                </svg>
+              </div>
+            ) : null}
+            <p className="posui-payment-modal__hint" role={pos118CheckoutPrintEnabled ? "status" : undefined} aria-live={pos118CheckoutPrintEnabled ? "polite" : undefined}>
               {cashDrawerModal.status === "opening" ? text.openingCashDrawer : cashDrawerModal.message}
             </p>
             {cashDrawerModal.status === "opening" ? <div className="posui-loading-strip" aria-hidden="true" /> : null}
@@ -10769,6 +10783,7 @@ export function PosSalesModule({
           onConfirmTransfer={confirmTransferPayment}
           onPrintPaymentNotice={printTransferPaymentNotice}
           paymentNoticeSubmitting={paymentNoticeSubmitting || Boolean(pos118CheckoutPrintEnabled && transferReviewOrder && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id && ["waiting", "pending", "printing"].includes(pos118NoticePrint.current.status))}
+          pos118NoticeStatus={pos118CheckoutPrintEnabled && transferReviewOrder && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id ? pos118NoticePrint.current.status : null}
           paymentNoticeError={paymentNoticeError}
           onCloseReceipt={closeReceiptPopup}
           onOpenOfficeReceipt={() => {

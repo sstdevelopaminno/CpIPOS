@@ -7,6 +7,7 @@ import { rwNoticeProgress, rwReceiptProgress, type RwReceiptAttempt, type RwNoti
 import type { ReactNode, RefObject } from "react";
 import { parsePosItemNotes } from "@/lib/pos-item-notes";
 import type { CheckoutCreatingPreview } from "./pos118-checkout-pending-preview";
+import type { Pos118PrintStatus } from "@/lib/printing/pos118-checkout-print-status";
 
 type QuickMode = "home" | "dine_in" | "delivery";
 
@@ -206,6 +207,7 @@ type Props = {
   onConfirmTransfer: () => Promise<void> | void;
   onPrintPaymentNotice?: () => Promise<void> | void;
   paymentNoticeSubmitting?: boolean;
+  pos118NoticeStatus?: Pos118PrintStatus | null;
   paymentNoticeError?: string | null;
   onCloseReceipt: () => void;
   onOpenOfficeReceipt?: () => void;
@@ -275,6 +277,7 @@ export function PosPaymentModals({
   onConfirmTransfer,
   onPrintPaymentNotice,
   paymentNoticeSubmitting = false,
+  pos118NoticeStatus = null,
   paymentNoticeError = null,
   onCloseReceipt,
   onOpenOfficeReceipt
@@ -659,11 +662,21 @@ export function PosPaymentModals({
                 ) : null}
                 {transferError ? <p className="posui-payment-modal__error posui-payment-modal__error--transfer">{transferError}</p> : null}
                 {paymentNoticeError ? <p className="posui-payment-modal__error posui-payment-modal__error--transfer">{paymentNoticeError}</p> : null}
+                {pos118ExactCash && !paymentNoticeError && (paymentNoticeSubmitting || pos118NoticeStatus) ? (
+                  <div role="status" aria-live="polite" className="posui-transfer-mobile-hint">
+                    {paymentNoticeSubmitting
+                      ? (lang === "th" ? "กำลังพิมพ์ใบแจ้งชำระเงิน… กรุณารอเครื่องตอบรับ" : lang === "lo" ? "ກຳລັງພິມໃບແຈ້ງຊຳລະ… ກະລຸນາລໍຖ້າ" : "Payment notice printing… waiting for printer response")
+                      : pos118NoticeStatus === "sent"
+                        ? (lang === "th" ? "เครื่องตอบรับแล้ว กรุณาตรวจสอบกระดาษจริง" : lang === "lo" ? "ເຄື່ອງຕອບຮັບແລ້ວ ກະລຸນາກວດເຈ້ຍ" : "Printer acknowledged. Verify the paper.")
+                        : (lang === "th" ? "ยังไม่ยืนยันผลการพิมพ์ กรุณาตรวจเครื่องก่อนกดพิมพ์ซ้ำ" : printUnconfirmed)}
+                    {paymentNoticeSubmitting ? <div className="posui-loading-strip" aria-hidden="true" /> : null}
+                  </div>
+                ) : null}
                 {noticeProgress==="failed"||noticeProgress==="unknown"?<p className="posui-payment-modal__error posui-payment-modal__error--transfer" role="alert">{printUnconfirmed}</p>:null}
                 <div className="posui-payment-modal__actions posui-payment-modal__actions--transfer">
                   {onPrintPaymentNotice ? (
                     <button type="button" className="posui-btn posui-btn--payment-notice" onClick={() => {if((noticeProgress==="failed"||noticeProgress==="unknown")&&!window.confirm(printUnconfirmed))return;void onPrintPaymentNotice();}} disabled={transferSubmitting || paymentNoticeSubmitting || noticeWaiting}>
-                      {paymentNoticeSubmitting ? text.submitting : (text.printPaymentNotice ?? "พิมพ์ใบแจ้งชำระเงิน")}
+                      {paymentNoticeSubmitting ? (pos118ExactCash && lang === "th" ? "กำลังพิมพ์…" : text.submitting) : (text.printPaymentNotice ?? "พิมพ์ใบแจ้งชำระเงิน")}
                     </button>
                   ) : null}
                   {transferPaymentMode === "inet_nops" ? (
