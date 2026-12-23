@@ -17,21 +17,23 @@ export async function GET(req: Request) {
     // No event record, order detail, payload or physical status is disclosed.
     if (document === "drawer") {
       const eventId = params.get("event_id") ?? "";
-      if (!POS118_UUID.test(eventId) || !session.shift_id || params.has("order_id") || params.has("job_id") || params.has("include_drawer")) {
+      if (!POS118_UUID.test(eventId) || params.has("order_id") || params.has("job_id") || params.has("include_drawer")) {
         return fail("checkout_print_status_invalid", "Invalid drawer-status request.", 422);
       }
-      const { data, error } = await getSupabaseServiceClient().from("cash_drawer_events")
+      const manualQuery = getSupabaseServiceClient().from("cash_drawer_events")
         .select("command_status")
         .eq("id", eventId)
         .eq("tenant_id", session.tenant_id)
         .eq("branch_id", session.branch_id)
         .eq("session_id", session.id)
         .eq("user_id", session.user_id)
-        .eq("shift_id", session.shift_id)
         .eq("pos_device_id", POS118_DEVICE_ID)
         .eq("trigger_source", "manual")
-        .in("printer_profile_id", [...POS118_PRINT_PROFILE_IDS])
-        .limit(2);
+        .in("printer_profile_id", [...POS118_PRINT_PROFILE_IDS]);
+      // Manual commands can be authorized before a shift starts; match SQL NULL explicitly.
+      const { data, error } = await (session.shift_id
+        ? manualQuery.eq("shift_id", session.shift_id)
+        : manualQuery.is("shift_id", null)).limit(2);
       if (error) return fail("checkout_print_status_unavailable", "Unable to check drawer command.", 503);
       const response = ok({ status: getPos118DrawerCommandStatus(data ?? []) });
       response.headers.set("Cache-Control", "private, no-store");

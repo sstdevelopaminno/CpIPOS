@@ -146,6 +146,8 @@ test("manual drawer polling observes only the authenticated event and does not r
   const manual = api.slice(start,end);
   for (const field of ["id","tenant_id","branch_id","session_id","user_id","shift_id","pos_device_id","trigger_source"]) assert.ok(manual.includes('.eq("' + field + '"'), field);
   assert.match(manual,/POS118_UUID.test\(eventId\)/);
+  assert.doesNotMatch(manual,/\|\| !session\.shift_id/);
+  assert.match(manual,/session\.shift_id\s*\? manualQuery\.eq\("shift_id", session\.shift_id\)\s*:\s*manualQuery\.is\("shift_id", null\)/);
   assert.match(manual,/\.eq\("trigger_source", "manual"\)/);
   assert.match(manual,/\.in\("printer_profile_id", \[\.\.\.POS118_PRINT_PROFILE_IDS\]\)/);
   assert.doesNotMatch(manual,/physical_status|payload_html|\.insert\(|\.update\(/);
