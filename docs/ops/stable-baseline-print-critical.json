@@ -571,7 +571,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt",
-      "blob": "0609feff6be345488817aa9679868afbebdbf671"
+      "blob": "1e55456703bb5038f0ffd693ff96f353e26855c6"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosMdmAgent.kt",
@@ -579,7 +579,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosPrintAgent.kt",
-      "blob": "e47e93b804a064535af0b57a6e1ba4635a8a2820"
+      "blob": "53637b9a8a1bc8ead6dea498069086f83dc826b6"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",
