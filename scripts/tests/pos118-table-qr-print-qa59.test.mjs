@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 const read = path => readFileSync(new URL("../../"+path,import.meta.url),"utf8");
 const route=read("apps/backoffice-web/src/app/api/pos/tables/[tableId]/print-order-qr/route.ts");
 const issue=read("apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-order/route.ts");
+const ready=read("apps/backoffice-web/src/lib/printing/pos118-qa59-qr-readiness.ts");
 const modal=read("apps/backoffice-web/src/components/pos/table-qr-order-modal.tsx");
 
 test("dedicated table QR print is scoped by verified session, station, permissions, device and shift",()=>{
@@ -13,7 +14,9 @@ test("dedicated table QR print is scoped by verified session, station, permissio
  assert.match(route,/requirePosApiFeature\(auth,"qr_table_ordering"\)/);
  assert.match(route,/active.data\?\.status !== "active" \|\| policy.status !== "active" \|\| policy.block_sales/);
  assert.match(route,/shift.id !== session.shift_id/);
- assert.match(issue,/pos118NativeQrPrint = isPos118PrintScope\(session\) && session.device_id === POS118_DEVICE_ID && session.user_id === auth.userId/);
+ assert.match(issue,/if \(isPos118PrintScope\(session\) && session.device_id === POS118_DEVICE_ID && session.user_id === auth.userId\)/);
+ assert.match(issue,/getReadyPos118Qa59QrRoute\(auth\), 1500, "pos118_qr_readiness_timeout"/);
+ assert.match(route,/getReadyPos118Qa59QrRoute\(auth\)/);
 });
 test("checks active scoped QR and table bill, builds signed canonical QR, never accepts client HTML or fake order",()=>{
  assert.match(route,/\.from\("table_qr_sessions"\)[^\n]*\.eq\("tenant_id",session.tenant_id\)[^\n]*\.eq\("branch_id",session.branch_id\)[^\n]*\.eq\("status","active"\)/);
@@ -27,15 +30,15 @@ test("checks active scoped QR and table bill, builds signed canonical QR, never 
  assert.match(route,/document_type:"table_qr",request_source:SOURCE/);
 });
 test("no fallback or fan-out; exact QA59 ready agent, profile and enabled receipt assignment",()=>{
- assert.match(route,/String\(a.metadata\?\.app_version_code\)!=="59"/);
- assert.match(route,/routes.length!==1\|\|r.source!=="assignment"/);
- assert.match(route,/r.printerDeviceId!==PRINTER_DEVICE\|\|r.runtimeDeviceCode!=="POS-118"\|\|r.copies!==1/);
- assert.match(route,/r.printer.id!==PROFILE/);
- assert.match(route,/m.bluetooth_address!==MAC/);
- assert.match(route,/m.qa59_table_qr_enabled!==true/);
- assert.match(route,/metadata.assigned_agent_id \?\? metadata.assigned_agent_ids \?\? metadata.agent_id \?\? metadata.agent_ids/);
- assert.match(route,/return ids.length === 1 && ids\[0\] === PRINT_AGENT/);
- assert.match(route,/!isExclusiveQa59Agent\(m\)/);
+ assert.match(ready,/String\(a.metadata\?\.app_version_code\)!=="59"/);
+ assert.match(ready,/routes.length!==1\|\|r.source!=="assignment"/);
+ assert.match(ready,/r.printerDeviceId!==PRINTER_DEVICE\|\|r.runtimeDeviceCode!=="POS-118"\|\|r.copies!==1/);
+ assert.match(ready,/r.printer.id!==PROFILE/);
+ assert.match(ready,/m.bluetooth_address!==MAC/);
+ assert.match(ready,/m.qa59_table_qr_enabled!==true/);
+ assert.match(ready,/metadata.assigned_agent_id \?\? metadata.assigned_agent_ids \?\? metadata.agent_id \?\? metadata.agent_ids/);
+ assert.match(ready,/return ids.length === 1 && ids\[0\] === PRINT_AGENT/);
+ assert.match(ready,/!isExclusiveQa59Agent\(m\)/);
  assert.match(route,/maxRetryCount:1/);
 });
 test("one deterministic QR job per session; status is read-only and no secret payload returned",()=>{
@@ -55,4 +58,37 @@ test("other devices preserve existing QR 58mm route",()=>{
  assert.match(modal,/@page\{size:58mm auto/);
  assert.match(modal,/receipt_html: html/);
  assert.match(issue,/pos118NativeQrPrint \? \{\.\.\.data,pos118_native_qr_print:true\} : data/);
+});
+
+test("readiness uses exact live build, profile, MAC, assignment and flag; inactive installations retain legacy QR", async () => {
+ const init=ready.slice(ready.indexOf("const modes ="),ready.indexOf("type Auth ="))
+   .replace("metadata: Record<string, unknown>","metadata");
+ const body=ready.slice(ready.indexOf("export async function getReadyPos118Qa59QrRoute"))
+   .replace("export async function getReadyPos118Qa59QrRoute(auth: Auth)","async function getReadyPos118Qa59QrRoute(auth)");
+ const scope={tenant_id:"tenant-a",branch_id:"branch-a"},device="POS-118-id",profile="qa-profile",printerDevice="qa-device",agentId="qa-agent",mac="AB:0A:01:6C:49:AE";
+ const auth={tenantId:scope.tenant_id,branchId:scope.branch_id};
+ const agent={app_version:"1.0.36",last_seen_at:new Date().toISOString(),metadata:{app_version_code:59,qa55_receipt_ready:true}};
+ const printer={id:profile,enabled:true,printer_role:"receipt",connection_type:"BLUETOOTH_BRIDGE",paper_width_mm:80,
+   metadata:{bluetooth_address:mac,transport_mode:"bluetooth",agent_device_code:"POS-118",assigned_agent_id:agentId,qa_only:true,qa55_live_receipt_enabled:true,qa59_table_qr_enabled:true,auto_cut:true,qa55_raster_mode:"group192-8ms-qa55"}};
+ const route={source:"assignment",purpose:"receipt",printerDeviceId:printerDevice,runtimeDeviceCode:"POS-118",copies:1,printer};
+ const run=async ({agentRow=agent,routes=[route],user=auth,error=null}={})=>{
+   const filters=[];
+   const q={select(){return this},eq(key,value){filters.push([key,value]);return this},async maybeSingle(){return {data:agentRow,error}}};
+   const readRoute=new Function("POS118_PRINT_SCOPE","POS118_DEVICE_ID","PROFILE","PRINTER_DEVICE","PRINT_AGENT","MAC","getSupabaseServiceClient","resolvePrinterRoutes",init+body+"; return getReadyPos118Qa59QrRoute;")(
+     scope,device,profile,printerDevice,agentId,mac,()=>({from:name=>{assert.equal(name,"print_agents");return q}}),
+     async args=>{assert.equal(args.runtimeDeviceCode,"POS-118");assert.equal(args.purpose,"receipt");return routes});
+   const result=await readRoute(user);
+   if(user===auth) assert.deepEqual(filters,[["id",agentId],["tenant_id",scope.tenant_id],["branch_id",scope.branch_id],["device_id",device],["device_code","POS-118"],["status","active"]]);
+   else assert.equal(filters.length,0);
+   return result;
+ };
+ assert.equal(await run(),route);
+ assert.equal(await run({user:{...auth,tenantId:"foreign"}}),null);
+ for(const agentRow of [null,{...agent,metadata:{...agent.metadata,app_version_code:58}},
+   {...agent,last_seen_at:new Date(Date.now()-121000).toISOString()},{...agent,metadata:{...agent.metadata,qa55_receipt_ready:false}}])
+   assert.equal(await run({agentRow}),null);
+ for(const routes of [[],[route,route],[{...route,copies:2}],[{...route,source:"legacy"}],[{...route,printer:{...printer,enabled:false}}],
+   ...[{qa59_table_qr_enabled:false},{qa59_table_qr_enabled:undefined},{bluetooth_address:"AB:0A:8B:7E:2E:6D"},{assigned_agent_id:["qa-agent","foreign"]},{auto_cut:false}].map(meta=>[{...route,printer:{...printer,metadata:{...printer.metadata,...meta}}}])])
+   assert.equal(await run({routes}),null);
+ await assert.rejects(run({error:{message:"fixture"}}),/scoped_agent_lookup_failed/);
 });

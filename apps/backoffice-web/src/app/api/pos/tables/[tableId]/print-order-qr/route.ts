@@ -4,27 +4,14 @@ import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { loadPosRuntimeDevicePolicyForSession } from "@/lib/pos-device-status";
 import { PosGuardError, requireActiveShift, requirePosSession } from "@/lib/pos-session-guard";
-import { isPos118PrintScope, POS118_DEVICE_ID, POS118_PRINT_PROFILE_IDS, POS118_UUID } from "@/lib/printing/pos118-checkout-print-status";
+import { isPos118PrintScope, POS118_DEVICE_ID, POS118_UUID } from "@/lib/printing/pos118-checkout-print-status";
 import { enqueuePrintJob } from "@/lib/printing/print-service";
-import { resolvePrinterRoutes } from "@/lib/printing/printer-routing-service";
+import { getReadyPos118Qa59QrRoute, POS118_QA59_QR_PROFILE as PROFILE, POS118_QA59_QR_PRINTER_DEVICE as PRINTER_DEVICE } from "@/lib/printing/pos118-qa59-qr-readiness";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { buildTableQrToken } from "@/lib/table-qr-ordering";
 
-const PROFILE = POS118_PRINT_PROFILE_IDS[1];
-const PRINTER_DEVICE = "b9833c1f-9c4d-4563-9f55-bd8122e4831a";
-const PRINT_AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd";
-const MAC = "AB:0A:01:6C:49:AE";
 const SOURCE = "pos_table_qr_print";
 const JOB_KEY = (qrId: string) => "pos118-table-qr:" + qrId;
-const modes = new Set(["group192-8ms-qa55", "group192-5ms-qa55", "group834-8ms-qa55"]);
-
-// Claim routing gives explicit agent IDs precedence over device codes. Require
-// the effective ID list to contain exactly the independently verified agent.
-function isExclusiveQa59Agent(metadata: Record<string, unknown>) {
-  const assigned = metadata.assigned_agent_id ?? metadata.assigned_agent_ids ?? metadata.agent_id ?? metadata.agent_ids;
-  const ids = typeof assigned === "string" ? [assigned.trim()] : Array.isArray(assigned) ? assigned.map(value => typeof value === "string" ? value.trim() : "") : [];
-  return ids.length === 1 && ids[0] === PRINT_AGENT;
-}
 
 class QrPrintError extends Error {
   constructor(public code: string, public status: number, message: string) { super(message); }
@@ -73,26 +60,17 @@ export async function POST(request: Request, context:{params:Promise<{tableId:st
     const body=await request.json().catch(()=>null) as {qr_session_id?:unknown}|null;
     const qrId=typeof body?.qr_session_id==="string"?body.qr_session_id:"";
     if(!POS118_UUID.test(tableId)||!POS118_UUID.test(qrId)) return fail("invalid_table_qr","ไม่พบ QR โต๊ะที่ถูกต้อง",422);
-    const [qr,table,agent,routes] = await Promise.all([
+    const [qr,table,r] = await Promise.all([
       db.from("table_qr_sessions").select("id,table_session_id,expires_at").eq("id",qrId).eq("tenant_id",session.tenant_id).eq("branch_id",session.branch_id).eq("table_id",tableId).eq("status","active").gt("expires_at",new Date().toISOString()).maybeSingle(),
       db.from("dining_tables").select("id,table_code,status,is_active").eq("id",tableId).eq("tenant_id",session.tenant_id).eq("branch_id",session.branch_id).maybeSingle(),
-      db.from("print_agents").select("id,app_version,last_seen_at,metadata").eq("id",PRINT_AGENT).eq("tenant_id",session.tenant_id).eq("branch_id",session.branch_id).eq("device_id",POS118_DEVICE_ID).eq("device_code","POS-118").eq("status","active").maybeSingle(),
-      resolvePrinterRoutes({auth,purpose:"receipt",runtimeDeviceCode:"POS-118",legacyRole:"receipt"})
+      getReadyPos118Qa59QrRoute(auth)
     ]);
-    if(qr.error||table.error||agent.error) throw new Error("scoped_lookup_failed");
+    if(qr.error||table.error) throw new Error("scoped_lookup_failed");
     if(!qr.data || !table.data?.is_active || !["occupied","ordering","pending_payment"].includes(table.data.status)) throw notOpen();
     const tableSession=await db.from("table_bill_sessions").select("id,status,closed_at").eq("id",qr.data.table_session_id).eq("tenant_id",session.tenant_id).eq("branch_id",session.branch_id).eq("table_id",tableId).maybeSingle();
     if(tableSession.error) throw new Error("table_session_lookup_failed");
     if(!tableSession.data || tableSession.data.closed_at || !["open","ordering","pending_payment"].includes(tableSession.data.status)) throw notOpen();
-    const a=agent.data;
-    const age=a?Date.now()-Date.parse(a.last_seen_at??""):NaN;
-    if(!a||a.app_version!=="1.0.36"||String(a.metadata?.app_version_code)!=="59"||a.metadata?.qa55_receipt_ready!==true||!Number.isFinite(age)||age<0||age>120_000) throw unavailable();
-    const r=routes[0];
-    const m=r?.printer.metadata??{};
-    if(!r||routes.length!==1||r.source!=="assignment"||r.purpose!=="receipt"||r.printerDeviceId!==PRINTER_DEVICE||r.runtimeDeviceCode!=="POS-118"||r.copies!==1||
-       r.printer.id!==PROFILE||!r.printer.enabled||r.printer.printer_role!=="receipt"||r.printer.connection_type!=="BLUETOOTH_BRIDGE"||r.printer.paper_width_mm!==80||
-       m.bluetooth_address!==MAC||(m.bluetooth_mac!=null&&m.bluetooth_mac!==""&&m.bluetooth_mac!==MAC)||m.transport_mode!=="bluetooth"||
-       m.agent_device_code!=="POS-118"||!isExclusiveQa59Agent(m)||m.qa_only!==true||m.qa55_live_receipt_enabled!==true||m.qa59_table_qr_enabled!==true||m.auto_cut!==true||!modes.has(String(m.qa55_raster_mode))) throw unavailable();
+    if(!r) throw unavailable();
     // Canonical signed active-table link and 80mm HTML. No caller HTML, URL, order ID, price, drawer command or printer ID.
     const url="https://pos.cuttingpointinnovation.com/table-order/"+encodeURIComponent(buildTableQrToken(qrId));
     const png=await QRCode.toDataURL(url,{errorCorrectionLevel:"M",margin:4,width:480,color:{dark:"#000000",light:"#ffffff"}});

@@ -1,4 +1,5 @@
 import { requirePosSession } from "@/lib/pos-session-guard";
+import { getReadyPos118Qa59QrRoute } from "@/lib/printing/pos118-qa59-qr-readiness";
 import { isPos118PrintScope, POS118_DEVICE_ID, POS118_PRINT_SCOPE } from "@/lib/printing/pos118-checkout-print-status";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
@@ -21,7 +22,13 @@ export async function POST(request: Request, context: { params: Promise<{ tableI
     // Only the authenticated exact terminal receives the dedicated print selector.
     if (auth.tenantId === POS118_PRINT_SCOPE.tenant_id && auth.branchId === POS118_PRINT_SCOPE.branch_id) {
       const {session} = await requirePosSession();
-      pos118NativeQrPrint = isPos118PrintScope(session) && session.device_id === POS118_DEVICE_ID && session.user_id === auth.userId;
+      if (isPos118PrintScope(session) && session.device_id === POS118_DEVICE_ID && session.user_id === auth.userId) {
+        // Preserve existing QR printing before activation or on readiness-read failure.
+        // Once a native job is submitted, the modal must not fall back or replay.
+        pos118NativeQrPrint = Boolean(await withTimeout(
+          getReadyPos118Qa59QrRoute(auth), 1500, "pos118_qr_readiness_timeout"
+        ).catch(() => null));
+      }
     }
 
     const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();

@@ -151,7 +151,7 @@ test("QR issuance preserves owner and manager table management permissions uncha
   }
 });
 
-function qrRouteFor(authModule,{featureEnabled=true,issueError=null,sessionScope=base}={}){
+function qrRouteFor(authModule,{featureEnabled=true,issueError=null,sessionScope=base,ready=true,readinessError=false}={}){
   const module={exports:{}};
   const calls=[];
   class PosTimeoutError extends Error {}
@@ -161,6 +161,7 @@ function qrRouteFor(authModule,{featureEnabled=true,issueError=null,sessionScope
     "@/lib/pos-api-auth":authModule,
     "@/lib/pos-session-guard":{requirePosSession:async()=>sessionScope},
     "@/lib/printing/pos118-checkout-print-status":pos118PrintScope,
+    "@/lib/printing/pos118-qa59-qr-readiness":{getReadyPos118Qa59QrRoute:async()=>{if(readinessError) throw Error("fixture readiness failed");return ready?{printer:{id:"qa-profile"}}:null;}},
     "@/lib/pos-api-feature-guard":{
       requirePosApiFeature:async(auth,feature)=>{
         calls.push(["feature",auth,feature]);
@@ -219,3 +220,11 @@ test("QR issue selects the dedicated printer only for the same authenticated exa
   }
 });
 
+
+test("QR issuance preserves legacy printing before QA59 activation or on readiness-read failure",async()=>{
+  for(const opts of [{ready:false},{readinessError:true}]){
+    const result=await qrRouteFor(moduleFor(),opts).post("table-test");
+    assert.equal(result.status,201);
+    assert.equal(result.data.pos118_native_qr_print,undefined);
+  }
+});
