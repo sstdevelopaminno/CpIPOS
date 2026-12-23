@@ -22,7 +22,8 @@ class Qa51LocalTestPolicyTest {
         assertTrue(policy.isBuild("1.0.36", 56))
         assertTrue(policy.isBuild("1.0.36", 57))
         assertTrue(policy.isBuild("1.0.36", 58))
-        assertFalse(policy.isBuild("1.0.36", 59))
+        assertTrue(policy.isBuild("1.0.36", 59))
+        assertFalse(policy.isBuild("1.0.36", 60))
         assertTrue(policy.showLocalTestControl("1.0.36", 55))
         assertFalse(policy.showLocalTestControl("1.0.36", 56))
         assertTrue(allowed())
@@ -63,6 +64,19 @@ class Qa51LocalTestPolicyTest {
         assertFalse(policy.allowsQa58ReceiptReuse("1.0.36",57,reuse,true))
         assertFalse(policy.allowsQa58ReceiptReuse("1.0.36",58,reuse,false))
         listOf(reuse.copy(routingSource="legacy_role"),reuse.copy(branch="other"),reuse.copy(source="shift_open"),reuse.copy(drawer=true),reuse.copy(sessionCurrent=false),reuse.copy(testPrint=true),reuse.copy(routedDevice="other"),reuse.copy(address=policy.MAIN_MAC)).forEach { assertFalse(policy.allowsQa58ReceiptReuse("1.0.36",58,it,true)) }
+        assertTrue(policy.allowsQa58ReceiptReuse("1.0.36",59,reuse,true))
+        val tableQr = valid.copy(orderPresent=false, qa59TableQrEnabled=true, documentType="table_qr",
+            routingSource="assignment", source="pos_table_qr_print", tableQrSessionId="12345678-1234-1234-1234-123456789abc")
+        assertTrue(policy.allowsLiveReceipt(tableQr))
+        assertFalse(policy.allowsQa58ReceiptReuse("1.0.36",59,tableQr,true))
+        listOf(tableQr.copy(qa59TableQrEnabled=false), tableQr.copy(tableQrSessionId=null), tableQr.copy(tableQrSessionId="invalid"),
+            tableQr.copy(documentType="payment_qr"), tableQr.copy(source="pos_receipt_modal"), tableQr.copy(routingSource="legacy_role"),
+            tableQr.copy(routedDevice="other"), tableQr.copy(routedCode="POS-119"), tableQr.copy(orderPresent=true), tableQr.copy(orderPresent=true,source="pos_payment"),
+            tableQr.copy(testPrint=true), tableQr.copy(drawer=true), tableQr.copy(documentWidth=58),
+            tableQr.copy(branch="other"), tableQr.copy(printerProfile=policy.MAIN_PROFILE), tableQr.copy(address=policy.MAIN_MAC),
+            tableQr.copy(sessionCurrent=false), tableQr.copy(htmlPresent=false), tableQr.copy(liveEnabled=false)).forEach {
+            assertFalse(policy.allowsLiveReceipt(it))
+        }
         assertTrue(policy.allowsLiveReceipt(valid.copy(routingPurpose="reprint", source="receipt_history_reprint")))
         val food = valid.copy(source="pos_food_order_confirm", foodOrderEnabled=true, documentType="food_order")
         assertTrue(policy.allowsLiveReceipt(food))

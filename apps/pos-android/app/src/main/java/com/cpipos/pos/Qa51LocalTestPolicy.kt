@@ -12,7 +12,7 @@ internal object Qa51LocalTestPolicy {
     const val AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"
     const val DEVICE_CODE = "POS-118"
 
-    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58)
+    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59)
     fun showLocalTestControl(version: String, code: Int) = version == "1.0.36" && code == 55
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
@@ -39,7 +39,8 @@ internal object Qa51LocalTestPolicy {
         val shiftReportEnabled: Boolean = false, val routingSource: String? = null,
         val drawerEnabled: Boolean = false, val exactDrawerCommand: Boolean = false,
         val drawerEventId: String? = null, val drawerTrigger: String? = null,
-        val drawerPin: Int = -1, val drawerOnMs: Int = -1, val drawerOffMs: Int = -1
+        val drawerPin: Int = -1, val drawerOnMs: Int = -1, val drawerOffMs: Int = -1,
+        val qa59TableQrEnabled: Boolean = false, val tableQrSessionId: String? = null
     )
 
     // Server-authenticated claim + exact private printer and terminal; never accept aliases or arbitrary profiles.
@@ -53,8 +54,8 @@ internal object Qa51LocalTestPolicy {
         s.sessionCurrent && s.role == "receipt"
 
     fun allowsLiveReceipt(s: LiveReceiptScope): Boolean {
-        val explicitTest = s.testPrint && !s.orderPresent && s.documentType != "shift_report"
-        val routedReceipt = !s.testPrint && s.orderPresent &&
+        val explicitTest = s.testPrint && !s.orderPresent && s.documentType !in setOf("shift_report", "table_qr")
+        val routedReceipt = !s.testPrint && s.orderPresent && s.documentType != "table_qr" &&
             s.routedDevice == TEST_DEVICE && s.routedCode == DEVICE_CODE &&
             ((s.routingPurpose == "receipt" && s.source == "pos_payment") ||
                 (s.routingPurpose == "reprint" && s.source == "receipt_history_reprint") ||
@@ -64,13 +65,19 @@ internal object Qa51LocalTestPolicy {
             s.documentType == "shift_report" && s.routingSource == "assignment" &&
             s.routingPurpose == "shift_report" && s.routedDevice == TEST_DEVICE &&
             s.routedCode == DEVICE_CODE && s.source in setOf("shift_open", "shift_close")
+        // New private QA59 path: a server-generated active-table QR is a separate
+        // document, never a fake receipt, test print, payment QR or drawer pulse.
+        val qrSession = s.tableQrSessionId?.let { runCatching { java.util.UUID.fromString(it).toString() == it.lowercase() }.getOrDefault(false) } == true
+        val tableQr = s.qa59TableQrEnabled && qrSession && !s.testPrint && !s.orderPresent &&
+            s.documentType == "table_qr" && s.routingSource == "assignment" && s.routingPurpose == "receipt" &&
+            s.routedDevice == TEST_DEVICE && s.routedCode == DEVICE_CODE && s.source == "pos_table_qr_print"
         return exactProfile(s) && s.documentWidth == 80 && s.liveEnabled && s.autoCut &&
-            s.htmlPresent && !s.drawer && (explicitTest || routedReceipt || shiftReport)
+            s.htmlPresent && !s.drawer && (explicitTest || routedReceipt || shiftReport || tableQr)
     }
 
     /** Never share a socket unless the exact authenticated receipt route and explicit QA58 flag allow it. */
     fun allowsQa58ReceiptReuse(version:String,code:Int,s:LiveReceiptScope,reuseEnabled:Boolean):Boolean =
-        version=="1.0.36" && code==58 && reuseEnabled && allowsLiveReceipt(s) &&
+        version=="1.0.36" && code in setOf(58, 59) && reuseEnabled && allowsLiveReceipt(s) &&
         !s.testPrint && s.orderPresent && s.routingSource=="assignment" &&
         ((s.routingPurpose=="receipt" && s.source=="pos_payment") ||
          (s.routingPurpose=="reprint" && s.source=="receipt_history_reprint") ||
