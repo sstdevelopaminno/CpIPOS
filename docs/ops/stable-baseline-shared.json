@@ -49,7 +49,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts",
-      "blob": "3b05b78dac19d3dc0b2d005b2b96cc035dd3d4c2"
+      "blob": "2e420bc567b8cfd318a10eba08ba5fb7ae727b66"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-service.ts",
