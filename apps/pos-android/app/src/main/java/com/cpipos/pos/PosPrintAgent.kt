@@ -285,7 +285,9 @@ class PosPrintAgent(
         // This supervised pilot processes one job per lease to reserve time for raster, transport and ACK.
         val framedPilot = BuildConfig.VERSION_NAME == "1.0.31" || BuildConfig.VERSION_NAME == "1.0.32" || BuildConfig.VERSION_NAME == "1.0.33" || sessionBootstrapPilot
         val claim = postJson(
-            url = "${BuildConfig.CPIPOS_API_BASE_URL}/api/print-agent/v1/jobs/claim",
+            url = if (Qa51LocalTestPolicy.isSinglePrinterBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
+                "${BuildConfig.CPIPOS_API_BASE_URL}/api/print-agent/v1/jobs/claim-pos118-qa62"
+                else "${BuildConfig.CPIPOS_API_BASE_URL}/api/print-agent/v1/jobs/claim",
             body = JSONObject()
                 .put("limit", if (framedPilot) 1 else 3)
                 .put("lease_seconds", if (framedPilot) 90 else 60)
@@ -304,6 +306,11 @@ class PosPrintAgent(
         }
 
         val data = claim.body?.optJSONObject("data") ?: claim.body ?: return empty
+        if (Qa51LocalTestPolicy.isSinglePrinterBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
+            data.optString("claim_scope") != "pos118-single-glprinter-qa62") {
+            lastError = "qa62_scoped_claim_required"
+            return empty
+        }
         val jobs = data.optJSONArray("jobs") ?: return empty
         var canDrain = jobs.length() == 1
         val deviceCode = prefs.getString(PREF_DEVICE_CODE, null)
@@ -430,6 +437,16 @@ class PosPrintAgent(
         val attemptId = row.optString("agent_attempt_id", "").trim()
         if (jobId.isEmpty() || attemptId.isEmpty()) return false
 
+        if (Qa51LocalTestPolicy.isSinglePrinterBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
+            !Qa51LocalTestPolicy.allowsSinglePrinterClaim(prefs.getString(PREF_AGENT_ID, null),
+                row.optString("claimed_by_agent_id"), deviceCode, row.optString("tenant_id"),
+                row.optString("branch_id"), row.optString("printer_id"),
+                readBootstrapSession()?.fingerprint?.let { it == prefs.getString(PREF_SESSION_FINGERPRINT, null) } == true)) {
+            // No terminal failure or physical IO for a foreign/malformed scope; leave any lease to expire.
+            lastError = "qa62_scope_blocked"
+            return false
+        }
+
         lastJobId = jobId
         lastAckDurationMs = null
         val parsed = runCatching { parseJob(row) }.getOrElse { error ->
@@ -442,16 +459,6 @@ class PosPrintAgent(
                 false,
                 JSONObject().put("runtime", "android_native")
             )
-            return false
-        }
-
-        if (Qa51LocalTestPolicy.isSinglePrinterBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
-            !Qa51LocalTestPolicy.allowsSinglePrinterClaim(prefs.getString(PREF_AGENT_ID, null),
-                row.optString("claimed_by_agent_id"), deviceCode, row.optString("tenant_id"),
-                row.optString("branch_id"), row.optString("printer_id"),
-                readBootstrapSession()?.fingerprint?.let { it == prefs.getString(PREF_SESSION_FINGERPRINT, null) } == true)) {
-            reportFailure(agentKey, jobId, attemptId, "qa62_scope_blocked", "QA62 claim outside permitted scope", false,
-                JSONObject().put("runtime", "android_native"))
             return false
         }
 
