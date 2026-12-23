@@ -111,12 +111,31 @@ export async function POST(req:Request) {
       // Existing orders are authorized by exact session and immutable SQL marker,
       // not by the client-supplied type. Recover existing dine-in even if new
       // dine-in creation has been disabled to prevent stranded orders.
-      const order=await db.from("orders").select("id,order_type,metadata").eq("id",request.order_id)
+      const order=await db.from("orders").select("id,order_type,status,metadata").eq("id",request.order_id)
         .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("pos_session_id",s.id).eq("device_code",target.device_code).maybeSingle();
       if(order.error)return privateResponse(fail("pos118_checkout_unconfirmed","ตรวจสอบบิลไม่ได้",503));
       if(!order.data||(order.data.order_type!=="takeaway"&&order.data.order_type!=="dine_in")||!order.data.metadata||!Object.hasOwn(order.data.metadata,"pos118_order_v1"))
         return privateResponse(fail("pos118_checkout_scope","ไม่มีสิทธิ์",403));
       orderType=order.data.order_type;
+      if(request.action==="cash"){
+        // The QR route cannot create a provider intent for a candidate order.
+        // A historical/unexpected intent still requires reconciliation; never
+        // collect again or assume a failed/expired provider status proves no funds.
+        const intent=await db.from("pos_payment_intents").select("id")
+          .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("order_id",request.order_id).limit(1).maybeSingle();
+        if(intent.error)return privateResponse(fail("pos118_checkout_unconfirmed","ตรวจสอบรายการรับเงินเดิมไม่ได้ ห้ามรับเงินซ้ำ",503));
+        if(intent.data){
+          // Preserve only an exact already-completed cash receipt replay.
+          // The canonical RPC independently validates immutable payment terms.
+          if(order.data.status!=="completed")return privateResponse(fail("pos118_provider_reconciliation_required","พบรายการรับเงินที่ต้องกระทบยอด ห้ามรับเงินซ้ำ",409));
+          const committed=await db.from("payments").select("id")
+            .eq("tenant_id",s.tenant_id).eq("branch_id",s.branch_id).eq("order_id",request.order_id)
+            .eq("method","cash").eq("request_group_id","pos118-cash:"+request.request_id)
+            .eq("amount",request.paid_satang/100).limit(1).maybeSingle();
+          if(committed.error)return privateResponse(fail("pos118_checkout_unconfirmed","ตรวจสอบรายการรับเงินเดิมไม่ได้ ห้ามรับเงินซ้ำ",503));
+          if(!committed.data)return privateResponse(fail("pos118_provider_reconciliation_required","พบรายการรับเงินที่ต้องกระทบยอด ห้ามรับเงินซ้ำ",409));
+        }
+      }
       if(orderType==="dine_in"&&(!Object.hasOwn(order.data.metadata,"pos118_table_session_v1")||request.action==="replace"))
         return privateResponse(fail("pos118_dine_in_revision_required","ยังไม่รองรับแก้ไขบิลที่ส่งครัว",409));
     }

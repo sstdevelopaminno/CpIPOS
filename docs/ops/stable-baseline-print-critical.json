@@ -39,7 +39,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/inet/qr/route.ts",
-      "blob": "165a37d5d2f5c31c7ff4cab502e889e2dca559cc"
+      "blob": "dc5ee2e6fe5364e3742c6674a6b1f3c241b69231"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/inet/status/route.ts",

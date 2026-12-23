@@ -1,6 +1,8 @@
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import type { BranchRole, PlatformRole } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
+import { POS118_INGREDIENT_PRICE_SCOPE as target } from "@/lib/pos118/ingredient-price-scope";
+import { isPos118ProviderTargetScope, hasPos118CandidateOrderMarker } from "@/lib/pos118/provider-order-policy";
 import { appendAuditLog } from "@/lib/audit-log";
 import { ok } from "@/lib/http";
 import { allowsInetNopsUatWithoutMerchantId } from "@/lib/payments/inet-nops-client";
@@ -342,6 +344,26 @@ export async function POST(request: Request) {
       targetId: intent.id,
       metadata: { provider_order_id: providerOrderId, response_code: responseCode, receive_amount: receiveAmount }
     });
+
+    // Scope comes only from the stored intent after merchant/amount validation.
+    // A real provider payment may already exist. Keep its intent and callback
+    // evidence intact for reconciliation, not a second legacy settlement.
+    if (isPos118ProviderTargetScope(intent.tenant_id, intent.branch_id, target)) {
+      const {data: order, error: orderError} = await supabase.from("orders")
+        .select("id,metadata")
+        .eq("tenant_id", intent.tenant_id)
+        .eq("branch_id", intent.branch_id)
+        .eq("id", intent.order_id)
+        .maybeSingle<{id:string;metadata:unknown}>();
+      if (orderError || !order || order.metadata === undefined) {
+        await updateCallbackLog(logId, "error", "pos118_provider_order_unverified");
+        return Response.json({data:null,error:{code:"pos118_provider_order_unverified",message:"Cannot verify the target order."}},{status:503});
+      }
+      if (hasPos118CandidateOrderMarker(order.metadata)) {
+        await updateCallbackLog(logId, "error", "pos118_provider_reconciliation_required");
+        return Response.json({data:null,error:{code:"pos118_provider_reconciliation_required",message:"Provider payment requires reconciliation. Do not collect again."}},{status:503});
+      }
+    }
 
     if (responseCode === 1) {
       const { data: failedIntent, error: failedIntentError } = await supabase
