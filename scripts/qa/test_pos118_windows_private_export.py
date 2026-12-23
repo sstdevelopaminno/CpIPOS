@@ -128,6 +128,55 @@ class ExportTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             M.request_temp_credentials("not-a-token", opener)
 
+    def test_masked_dialog_replaces_terminal_input_and_cancel_is_fixed_code(self):
+        source = (ROOT / "ops" / "prepare-pos118-private-schema-export-windows.py").read_text(encoding="utf-8")
+        self.assertNotIn("getpass", source)
+        self.assertNotIn("sys.stdin", source)
+        self.assertIn('show="*"', source)
+        observed = []
+        value = M.prompt_masked_secret(
+            "synthetic prompt", "SYNTHETIC_CANCELLED",
+            dialog=lambda title, prompt: observed.append((title, prompt)) or "synthetic-secret")
+        self.assertEqual(value, "synthetic-secret")
+        self.assertEqual(observed, [("CpiPOS POS-118 schema-only export", "synthetic prompt")])
+        with self.assertRaisesRegex(RuntimeError, "^SYNTHETIC_CANCELLED$"):
+            M.prompt_masked_secret("synthetic prompt", "SYNTHETIC_CANCELLED",
+                                   dialog=lambda title, prompt: None)
+
+    def test_temp_token_format_reason_codes_never_echo_secret(self):
+        cases = (
+            (None, "TEMP_ROLE_TOKEN_TYPE_REJECTED"),
+            ("", "TEMP_ROLE_TOKEN_EMPTY"),
+            ("not-a-token-secret-value", "TEMP_ROLE_TOKEN_PREFIX_REJECTED"),
+            ("sbp_short", "TEMP_ROLE_TOKEN_LENGTH_REJECTED"),
+            ("sbp_synthetic-token ", "TEMP_ROLE_TOKEN_CHARACTER_REJECTED"),
+        )
+        for token, code in cases:
+            with self.subTest(code=code):
+                with self.assertRaises(RuntimeError) as raised:
+                    M.validate_temp_token(token)
+                self.assertEqual(str(raised.exception), code)
+                if token:
+                    self.assertNotIn(str(token), str(raised.exception))
+        self.assertEqual(M.validate_temp_token("sbp_synthetic-token"), "sbp_synthetic-token")
+
+    def test_format_only_mode_uses_masked_dialog_without_network(self):
+        with patch.object(M.urllib.request, "build_opener") as opener:
+            result = M.validate_temp_token_format(
+                dialog=lambda title, prompt: "sbp_synthetic-token")
+        self.assertEqual(result, "TEMP_ROLE_TOKEN_FORMAT_PASS")
+        opener.assert_not_called()
+
+    def test_database_password_format_reason_codes(self):
+        cases = ((None, "DATABASE_PASSWORD_TYPE_REJECTED"),
+                 ("", "EXISTING_DATABASE_PASSWORD_REQUIRED"),
+                 ("synthetic\x00password", "DATABASE_PASSWORD_CHARACTER_REJECTED"))
+        for password, code in cases:
+            with self.subTest(code=code):
+                with self.assertRaisesRegex(RuntimeError, "^" + code + "$"):
+                    M.validate_database_password(password)
+        self.assertEqual(M.validate_database_password("synthetic password"), "synthetic password")
+
     def test_temp_capture_never_uses_admin_or_logs_credentials(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
