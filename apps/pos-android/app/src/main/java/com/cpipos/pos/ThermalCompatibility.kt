@@ -222,6 +222,49 @@ internal object ThermalCompatibility {
         else QaReceiptTiming(rows, 16L, (rows * 2L).coerceIn(1500L, 4500L), 1000L, 2800L)
     }
 
+    // QA62 only: conservative finishing hypothesis for the one physically confirmed GLPrinter.
+    // Opt-in, exact scope, no replay, no second cutter opcode. ACK remains transport-only.
+    const val POS118_STABLE_EXTRA_FEED_LINES = 3
+    data class Pos118StableTiming(val rows: Int, val drainMs: Long, val feedWaitMs: Long, val cutWaitMs: Long)
+
+    fun pos118StableTiming(payload: ByteArray): Pos118StableTiming {
+        val ends = validateRasterBudget(payload, separateFinishing = true, fastPilot = false)
+        require(payload.copyOfRange(ends.last(), payload.size).contentEquals(
+            byteArrayOf(10, 10, 10) + separateFinishingSuffix(true, "full", "feed")))
+        val rows = (ends.last() - 5 - ends.size * 8) / WIDTH_BYTES
+        val timing = Pos118StableTiming(rows, (rows * 2L).coerceIn(1400L, 4500L),
+            if (rows <= 320) 1000L else 1500L, if (rows <= 320) 1600L else 2200L)
+        // Preserve a bounded reserve for the RFCOMM connection and unpredictable writes.
+        require(200L + 25L * ends.size + timing.drainMs + timing.feedWaitMs + timing.cutWaitMs <= 21000L)
+        return timing
+    }
+
+    fun writePos118StableRaster(output: OutputStream, payload: ByteArray, onRasterSent: (() -> Unit)? = null,
+        pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        val timing = pos118StableTiming(payload)
+        val ends = validateRasterBudget(payload, separateFinishing = true, fastPilot = false)
+        output.write(payload, 0, 5)
+        output.flush()
+        pause(200L)
+        var start = 5
+        for (end in ends) {
+            output.write(payload, start, end - start)
+            output.flush()
+            start = end
+            pause(25L)
+        }
+        onRasterSent?.invoke()
+        pause(timing.drainMs)
+        val feedEnd = start + 3 + SEPARATE_FEED.size
+        output.write(payload, start, feedEnd - start)
+        output.write(ByteArray(POS118_STABLE_EXTRA_FEED_LINES) { 10.toByte() })
+        output.flush()
+        pause(timing.feedWaitMs)
+        output.write(payload, feedEnd, payload.size - feedEnd)
+        output.flush()
+        pause(timing.cutWaitMs)
+    }
+
     // Preserve exact raster bytes and use separate paced finishing writes on the same connection.
     // Reset settle + slower framed writes reduce pressure; physical firmware acceptance is still required.
     // No retries, no duplicate cut, no second socket. Caller enforces the 30s transport timeout.

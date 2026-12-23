@@ -273,6 +273,13 @@ class PosPrintAgent(
         val empty = ThermalCompatibility.ActiveClaim(0, false)
         if (!started.get()) return empty
         val key = getOrBootstrapKey() ?: return empty
+        if (Qa51LocalTestPolicy.isSinglePrinterBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
+            (prefs.getString(PREF_AGENT_ID, null) != Qa51LocalTestPolicy.AGENT ||
+                prefs.getString(PREF_DEVICE_CODE, null) != Qa51LocalTestPolicy.DEVICE_CODE ||
+                readBootstrapSession()?.fingerprint?.let { it == prefs.getString(PREF_SESSION_FINGERPRINT, null) } != true)) {
+            lastError = "qa62_scope_blocked"
+            return empty
+        }
         sendHeartbeatIfDue(key)
 
         // This supervised pilot processes one job per lease to reserve time for raster, transport and ACK.
@@ -435,6 +442,16 @@ class PosPrintAgent(
                 false,
                 JSONObject().put("runtime", "android_native")
             )
+            return false
+        }
+
+        if (Qa51LocalTestPolicy.isSinglePrinterBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
+            !Qa51LocalTestPolicy.allowsSinglePrinterClaim(prefs.getString(PREF_AGENT_ID, null),
+                row.optString("claimed_by_agent_id"), deviceCode, row.optString("tenant_id"),
+                row.optString("branch_id"), row.optString("printer_id"),
+                readBootstrapSession()?.fingerprint?.let { it == prefs.getString(PREF_SESSION_FINGERPRINT, null) } == true)) {
+            reportFailure(agentKey, jobId, attemptId, "qa62_scope_blocked", "QA62 claim outside permitted scope", false,
+                JSONObject().put("runtime", "android_native"))
             return false
         }
 

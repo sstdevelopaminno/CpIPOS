@@ -13,6 +13,18 @@ internal object Qa51LocalTestPolicy {
     const val DEVICE_CODE = "POS-118"
 
     fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59, 60, 61)
+    // QA62 is an isolated successor for the actual single-printer branch, not the old private target.
+    fun isSinglePrinterBuild(version: String, code: Int) = version == "1.0.36" && code == 62
+    fun allowsSinglePrinter(deviceCode: String?, profile: String, address: String, alias: String,
+        connection: String, mode: String, enabled: Boolean, paperWidth: Int): Boolean =
+        deviceCode == DEVICE_CODE && profile == MAIN_PROFILE && address.trim().equals(MAIN_MAC, true) &&
+            (alias.isBlank() || alias.trim().equals(MAIN_MAC, true)) && connection == "BLUETOOTH_BRIDGE" &&
+            mode == "bluetooth" && enabled && paperWidth == 80
+    fun allowsSinglePrinterClaim(agent: String?, claimedBy: String?, deviceCode: String?,
+        tenant: String?, branch: String?, jobProfile: String?, sessionCurrent: Boolean): Boolean =
+        agent == AGENT && claimedBy == AGENT && deviceCode == DEVICE_CODE && tenant == TENANT &&
+            branch == BRANCH && jobProfile == MAIN_PROFILE && sessionCurrent
+
     fun showLocalTestControl(version: String, code: Int) = version == "1.0.36" && code == 55
     // Preserve the already bounded active-claim drain from QA60 on its exact
     // successor. The caller still requires an unchanged live session fingerprint.
