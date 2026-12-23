@@ -3,6 +3,7 @@ import { filterBillingDocumentItems } from "@/lib/billing-document-policy";
 import { fail, ok } from "@/lib/http";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { queueRoutedPaymentNotice } from "@/lib/printing/routed-print-service";
+import { maybeQueuePos118VerifiedNotice, Pos118NoticeQueueError } from "@/lib/printing/pos118-verified-notice-queue";
 
 type PaymentNoticePayload = {
   order_id?: string | null;
@@ -43,6 +44,17 @@ export async function POST(req: Request) {
   try {
     const scope = await requirePosSession();
     const body = (await req.json()) as PaymentNoticePayload;
+    // Only exact POS-118 with explicit QA61 activation (or a prior private
+    // submission) enters this server-owned path. Ignore all client payment
+    // content except the persisted order ID. Other stations keep their route.
+    try {
+      const scoped=await maybeQueuePos118VerifiedNotice(scope,clean(body.order_id));
+      if(scoped) return ok(scoped);
+    } catch(error) {
+      if(error instanceof Pos118NoticeQueueError)
+        return fail(error.code,"Unable to prepare or recover the verified payment notice.",error.status);
+      return fail("pos118_notice_enqueue_unavailable","Unable to prepare the verified payment notice.",503);
+    }
     const qrDataUri = clean(body.qr_data_uri);
     if (qrDataUri && !validQrDataUri(qrDataUri)) return fail("payment_notice_qr_invalid", "The payment notice QR image is invalid.", 422);
     const orderId = clean(body.order_id);
