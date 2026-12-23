@@ -1,9 +1,10 @@
 ﻿"use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
-import { PosInitialSalesModeController } from "@/components/pos/pos-initial-sales-mode-controller";
+import { beginPos118StartupReads, PosInitialSalesModeController, type Pos118StartupReads } from "@/components/pos/pos-initial-sales-mode-controller";
+import { isPos118PrintScope, POS118_DEVICE_ID } from "@/lib/printing/pos118-checkout-print-status";
 import { usePosShiftEntryLeader } from "@/lib/pos-shift-entry-singleton";
 
 type Lang = "th" | "en" | "lo";
@@ -200,7 +201,11 @@ function getDeviceStatusLabel(status: DeviceRuntimeStatus | undefined, lang: Lan
   return lang === "th" ? "ไม่ทราบสถานะ" : "Unknown";
 }
 
-export function PosEntryGate({ lang, initialScope }: { lang: Lang; initialScope?: {tenantId:string;branchId:string} }) {
+export function PosEntryGate({ lang, initialScope, overlapStartupChecks = false }: { lang: Lang; initialScope?: {tenantId:string;branchId:string}; overlapStartupChecks?: boolean }) {
+  const scopeTenantId = initialScope?.tenantId;
+  const scopeBranchId = initialScope?.branchId;
+  const loadGeneration = useRef(0);
+  const [startupReads, setStartupReads] = useState<Pos118StartupReads | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingSeconds, setLoadingSeconds] = useState(0);
   const [session, setSession] = useState<SessionCurrentResponse["data"]>(null);
@@ -311,7 +316,13 @@ export function PosEntryGate({ lang, initialScope }: { lang: Lang; initialScope?
     };
   }, [loading]);
 
+  useEffect(() => () => { loadGeneration.current += 1; }, []);
+
   const load = useCallback(async () => {
+    const generation = overlapStartupChecks ? ++loadGeneration.current : 0;
+    const isCancelled = () => overlapStartupChecks && loadGeneration.current !== generation;
+    let entryAccepted = false;
+    if (overlapStartupChecks) setStartupReads(null);
     const startedAt = performance.now();
     let sessionMs = 0;
     setLoading(true);
@@ -320,7 +331,14 @@ export function PosEntryGate({ lang, initialScope }: { lang: Lang; initialScope?
     setSubscriptionLocked(false);
     try {
       const sessionStartedAt = performance.now();
-      const { response: sessionRes, body: sessionBodyRaw } = await fetchJsonWithTimeout("/api/pos/session/current");
+      const sessionTask = fetchJsonWithTimeout("/api/pos/session/current");
+      // The server sales page already verified the exact POS-118 station. Overlap
+      // independent authenticated reads, but still wait for the session/shift gate.
+      const warm = overlapStartupChecks && scopeTenantId && scopeBranchId
+        ? beginPos118StartupReads({ tenantId: scopeTenantId, branchId: scopeBranchId }, isCancelled)
+        : null;
+      const { response: sessionRes, body: sessionBodyRaw } = await sessionTask;
+      if (isCancelled()) return;
       sessionMs = Math.round(performance.now() - sessionStartedAt);
       const sessionBody = sessionBodyRaw as SessionCurrentResponse | null;
       if (!sessionRes.ok || !sessionBody?.data) {
@@ -341,7 +359,20 @@ export function PosEntryGate({ lang, initialScope }: { lang: Lang; initialScope?
         throw new Error(sessionBody?.error?.message ?? "Cannot load POS session.");
       }
 
-      setSession(sessionBody.data);
+      const current = sessionBody.data;
+      const samePos118 = current.tenant.id === scopeTenantId && current.branch.id === scopeBranchId &&
+        isPos118PrintScope({ tenant_id: current.tenant.id, branch_id: current.branch.id, device_code: current.device.code }) &&
+        current.device.id === POS118_DEVICE_ID;
+      if (warm && !samePos118) {
+        setSession(null);
+        publishSessionRole(null);
+        setError(text.sessionExpiredHint);
+        return;
+      }
+      entryAccepted = Boolean(warm && samePos118 && current.device.status === "active" && !current.device.block_sales &&
+        current.has_active_shift && current.shift?.status === "open" && current.permissions.includes("sales:enter"));
+      if (entryAccepted) setStartupReads(warm);
+      setSession(current);
       publishSessionRole(sessionBody.data.role);
       window.dispatchEvent(new CustomEvent(POS_SESSION_EVENT_NAME, { detail: sessionBody.data }));
       const totalMs = Math.round(performance.now() - startedAt);
@@ -349,12 +380,17 @@ export function PosEntryGate({ lang, initialScope }: { lang: Lang; initialScope?
         console.info("[pos-entry-gate] load timing", { sessionMs, totalMs });
       }
     } catch (loadError) {
-      setSessionExpiredError(false);
-      setError(loadError instanceof Error ? loadError.message : "Unknown error.");
+      if (!isCancelled()) {
+        setSessionExpiredError(false);
+        setError(loadError instanceof Error ? loadError.message : "Unknown error.");
+      }
     } finally {
-      setLoading(false);
+      if (!isCancelled()) {
+        setLoading(false);
+        if (overlapStartupChecks && !entryAccepted) loadGeneration.current += 1;
+      }
     }
-  }, [text.sessionExpiredHint, text.subscriptionLockedBody]);
+  }, [text.sessionExpiredHint, text.subscriptionLockedBody, overlapStartupChecks, scopeTenantId, scopeBranchId]);
 
   useEffect(() => {
     void load();
@@ -639,7 +675,7 @@ export function PosEntryGate({ lang, initialScope }: { lang: Lang; initialScope?
   }
 
   if (hasActiveShift && canEnterSales) {
-    return <PosInitialSalesModeController initialScope={initialScope} lang={lang} SalesComponent={PosSalesModule} />;
+    return <PosInitialSalesModeController initialScope={initialScope} lang={lang} SalesComponent={PosSalesModule} startupReads={startupReads} />;
   }
 
   // A pending Next.js route tree must not render a duplicate shift dialog.

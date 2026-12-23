@@ -26,6 +26,8 @@ const FEATURE_RETRY_DELAYS_MS = [250, 650] as const;
 
 type PosFeaturesSnapshot = {
   data?: {
+    tenant_id?: string;
+    branch_id?: string;
     is_custom?: boolean;
     is_internal_test_full?: boolean;
     sales_modes?: unknown;
@@ -85,6 +87,18 @@ function parseModeOrder(payload: unknown): PosSalesMode[] | null {
   return normalizePosSalesModeOrder((data as { order?: unknown }).order);
 }
 
+// Single-use, per-entry requests only. Do not cache grants or reuse across sessions.
+export function beginPos118StartupReads(scope: PosScopeIdentity, isCancelled: () => boolean) {
+  return {
+    profileTask: fetchCurrentProductProfile(scope.tenantId).catch(() => null),
+    orderTask: boundedStartupFetch(SALES_MODE_ORDER_API, { method: "GET", credentials: "same-origin", cache: "no-store" })
+      .then(async response => response.ok ? parseModeOrder(await response.json().catch(() => null)) : null).catch(() => null),
+    featureTask: readFreshStartupFeatures(isCancelled).then(payload => ({ payload, completedAt: performance.now() }))
+  };
+}
+export type Pos118StartupReads = ReturnType<typeof beginPos118StartupReads>;
+const POS118_PREFETCH_MAX_AGE_MS = 5_000;
+
 /**
  * The authenticated POS session/shift gate mounts this controller before the
  * dynamic React sales module. Server entitlements choose ONE initial mode.
@@ -95,9 +109,11 @@ function parseModeOrder(payload: unknown): PosSalesMode[] | null {
 export function PosInitialSalesModeController({
   initialScope,
   lang,
-  SalesComponent
+  SalesComponent,
+  startupReads
 }: {
   initialScope?: PosScopeIdentity | null;
+  startupReads?: Pos118StartupReads | null;
   lang: "th" | "en" | "lo";
   SalesComponent: ComponentType<{lang?: "th" | "en" | "lo"; startupMode?: PosStartupSalesMode; retailWholesale?: boolean; onStartupModeReady?: (mode: PosStartupSalesMode) => void; onStartupModeBlocked?: (mode: PosStartupSalesMode) => void}>;
 }) {
@@ -151,9 +167,25 @@ export function PosInitialSalesModeController({
       if (!scope) return fail("POS-START-SCOPE");
 
       // Independent authenticated read-only startup requests overlap; features remain the only authorization gate.
-      const profileTask=fetchCurrentProductProfile(scope.tenantId).catch(()=>null);
-      const orderTask=boundedStartupFetch(SALES_MODE_ORDER_API,{method:"GET",credentials:"same-origin",cache:"no-store"}).then(async response=>response.ok?parseModeOrder(await response.json().catch(()=>null)):null).catch(()=>null);
-      const payload = await readFreshStartupFeatures(() => cancelled);
+      const warm = attempt === 0 ? startupReads : null;
+      const profileTask=warm?.profileTask ?? fetchCurrentProductProfile(scope.tenantId).catch(()=>null);
+      const orderTask=warm?.orderTask ?? boundedStartupFetch(SALES_MODE_ORDER_API,{method:"GET",credentials:"same-origin",cache:"no-store"}).then(async response=>response.ok?parseModeOrder(await response.json().catch(()=>null)):null).catch(()=>null);
+      let payload: PosFeaturesSnapshot | null;
+      if (warm) {
+        const result = await warm.featureTask;
+        if (cancelled) return;
+        // A preloaded response must match this entry's authenticated tenant and branch.
+        if (result.payload?.data && (result.payload.data.tenant_id !== scope.tenantId || result.payload.data.branch_id !== scope.branchId)) {
+          return fail("POS-START-SCOPE");
+        }
+        // No stale authorization, including after a long session request. A denied
+        // or missing response stays denied; an old success is fetched again.
+        payload = result.payload?.data && performance.now() - result.completedAt > POS118_PREFETCH_MAX_AGE_MS
+          ? await readFreshStartupFeatures(() => cancelled) : result.payload;
+        if (payload?.data && (payload.data.tenant_id !== scope.tenantId || payload.data.branch_id !== scope.branchId)) return fail("POS-START-SCOPE");
+      } else {
+        payload = await readFreshStartupFeatures(() => cancelled);
+      }
       if (cancelled) return;
       if (!payload?.data) return fail("POS-START-FEATURES");
       const customPolicy = payload.data.is_custom === true || payload.data.is_internal_test_full === true;
@@ -218,7 +250,7 @@ export function PosInitialSalesModeController({
       cancelled = true;
       activeModeRef.current = null;
     };
-  }, [attempt, initialScope?.tenantId, initialScope?.branchId]);
+  }, [attempt, initialScope?.tenantId, initialScope?.branchId, startupReads]);
 
   // The IT admin can revoke a mode while an existing POS tab is open. The
   // server-backed policy refresh event fails closed, including for Optical.
