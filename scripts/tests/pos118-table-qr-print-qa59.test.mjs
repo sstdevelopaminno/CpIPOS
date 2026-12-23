@@ -30,8 +30,8 @@ test("checks active scoped QR and table bill, builds signed canonical QR, never 
  assert.match(route,/orderId:null,printerRole:"receipt"/);
  assert.match(route,/document_type:"table_qr",request_source:SOURCE/);
 });
-test("no fallback or fan-out; exact QA59 ready agent, profile and enabled receipt assignment",()=>{
- assert.match(ready,/String\(a.metadata\?\.app_version_code\)!=="59"/);
+test("no fallback or fan-out; exact QA61 ready agent, profile and enabled receipt assignment",()=>{
+ assert.match(ready,/String\(a.metadata\?\.app_version_code\)!=="61"/);
  assert.match(ready,/routes.length!==1\|\|r.source!=="assignment"/);
  assert.match(ready,/r.printerDeviceId!==PRINTER_DEVICE\|\|r.runtimeDeviceCode!=="POS-118"\|\|r.copies!==1/);
  assert.match(ready,/r.printer.id!==PROFILE/);
@@ -68,28 +68,31 @@ test("readiness uses exact live build, profile, MAC, assignment and flag; inacti
    .replace("export async function getReadyPos118Qa59QrRoute(auth: Auth)","async function getReadyPos118Qa59QrRoute(auth)");
  const scope={tenant_id:"tenant-a",branch_id:"branch-a"},device="POS-118-id",profile="qa-profile",printerDevice="qa-device",agentId="qa-agent",mac="AB:0A:01:6C:49:AE";
  const auth={tenantId:scope.tenant_id,branchId:scope.branch_id};
- const agent={app_version:"1.0.36",last_seen_at:new Date().toISOString(),metadata:{app_version_code:59,qa55_receipt_ready:true}};
- const printer={id:profile,enabled:true,printer_role:"receipt",connection_type:"BLUETOOTH_BRIDGE",paper_width_mm:80,
-   metadata:{bluetooth_address:mac,transport_mode:"bluetooth",agent_device_code:"POS-118",assigned_agent_id:agentId,qa_only:true,qa55_live_receipt_enabled:true,qa59_table_qr_enabled:true,auto_cut:true,qa55_raster_mode:"group192-8ms-qa55"}};
+ const agent={id:agentId,app_version:"1.0.36",last_seen_at:new Date().toISOString(),metadata:{app_version_code:61,runtime:"android_native_print_agent",qa55_receipt_ready:true}};
+ const deviceRow={id:printerDevice,printer_profile_id:profile,status:"online",is_active:true,runtime_device_code:"POS-118"};
+ const printer={id:profile,tenant_id:scope.tenant_id,branch_id:scope.branch_id,enabled:true,printer_role:"receipt",connection_type:"BLUETOOTH_BRIDGE",paper_width_mm:80,
+   metadata:{bluetooth_address:mac,transport_mode:"bluetooth",agent_device_code:"POS-118",assigned_agent_id:agentId,qa_only:true,qa55_live_receipt_enabled:true,qa59_table_qr_enabled:true,auto_cut:true,qa55_raster_mode:"group192-8ms-qa55",qa60_cutter_calibrated:true,cut_mode:"full",cut_command_variant:"legacy"}};
  const route={source:"assignment",purpose:"receipt",printerDeviceId:printerDevice,runtimeDeviceCode:"POS-118",copies:1,printer};
- const run=async ({agentRow=agent,routes=[route],user=auth,error=null}={})=>{
-   const filters=[];
-   const q={select(){return this},eq(key,value){filters.push([key,value]);return this},async maybeSingle(){return {data:agentRow,error}}};
+ const run=async ({agentRow=agent,d=deviceRow,routes=[route],user=auth,error=null}={})=>{
+   const filters={},db={from(name){const f=[];filters[name]=f;return {select(){return this},eq(key,value){f.push([key,value]);return this},async maybeSingle(){return {data:name==="print_agents"?agentRow:d,error}}}}};
    const readRoute=new Function("POS118_PRINT_SCOPE","POS118_DEVICE_ID","PROFILE","PRINTER_DEVICE","PRINT_AGENT","MAC","getSupabaseServiceClient","resolvePrinterRoutes",init+body+"; return getReadyPos118Qa59QrRoute;")(
-     scope,device,profile,printerDevice,agentId,mac,()=>({from:name=>{assert.equal(name,"print_agents");return q}}),
+     scope,device,profile,printerDevice,agentId,mac,()=>db,
      async args=>{assert.equal(args.runtimeDeviceCode,"POS-118");assert.equal(args.purpose,"receipt");return routes});
    const result=await readRoute(user);
-   if(user===auth) assert.deepEqual(filters,[["id",agentId],["tenant_id",scope.tenant_id],["branch_id",scope.branch_id],["device_id",device],["device_code","POS-118"],["status","active"]]);
-   else assert.equal(filters.length,0);
+   if(user===auth) {
+     assert.deepEqual(filters.print_agents,[["id",agentId],["tenant_id",scope.tenant_id],["branch_id",scope.branch_id],["device_id",device],["device_code","POS-118"],["status","active"]]);
+     assert.deepEqual(filters.printer_devices,[["id",printerDevice],["tenant_id",scope.tenant_id],["branch_id",scope.branch_id],["printer_profile_id",profile],["runtime_device_code","POS-118"],["is_active",true]]);
+   } else assert.deepEqual(filters,{});
    return result;
  };
  assert.equal(await run(),route);
  assert.equal(await run({user:{...auth,tenantId:"foreign"}}),null);
- for(const agentRow of [null,{...agent,metadata:{...agent.metadata,app_version_code:58}},
+ for(const d of [null,{...deviceRow,status:"disconnected"},{...deviceRow,is_active:false},{...deviceRow,runtime_device_code:"POS-119"}]) assert.equal(await run({d}),null);
+ for(const agentRow of [null,{...agent,metadata:{...agent.metadata,app_version_code:58}},{...agent,metadata:{...agent.metadata,app_version_code:59}},{...agent,metadata:{...agent.metadata,app_version_code:60}},
    {...agent,last_seen_at:new Date(Date.now()-121000).toISOString()},{...agent,metadata:{...agent.metadata,qa55_receipt_ready:false}}])
    assert.equal(await run({agentRow}),null);
  for(const routes of [[],[route,route],[{...route,copies:2}],[{...route,source:"legacy"}],[{...route,printer:{...printer,enabled:false}}],
-   ...[{qa59_table_qr_enabled:false},{qa59_table_qr_enabled:undefined},{bluetooth_address:"AB:0A:8B:7E:2E:6D"},{assigned_agent_id:["qa-agent","foreign"]},{auto_cut:false}].map(meta=>[{...route,printer:{...printer,metadata:{...printer.metadata,...meta}}}])])
+   ...[{qa59_table_qr_enabled:false},{qa59_table_qr_enabled:undefined},{bluetooth_address:"AB:0A:8B:7E:2E:6D"},{assigned_agent_id:["qa-agent","foreign"]},{auto_cut:false},{qa60_cutter_calibrated:false},{cut_command_variant:"unknown"}].map(meta=>[{...route,printer:{...printer,metadata:{...printer.metadata,...meta}}}])])
    assert.equal(await run({routes}),null);
  await assert.rejects(run({error:{message:"fixture"}}),/scoped_agent_lookup_failed/);
 });

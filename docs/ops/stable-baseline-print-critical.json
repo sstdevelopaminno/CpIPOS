@@ -647,7 +647,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-qa59-qr-readiness.ts",
-      "blob": "01ccf3bb81ef50d136b9a03e4603e3a0b7d161fe"
+      "blob": "9a033bf1ddc829c2f9729484cfbff3135b131eed"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/print-order-qr/route.ts",

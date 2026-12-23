@@ -26,19 +26,27 @@ type Auth = Parameters<typeof resolvePrinterRoutes>[0]["auth"];
 export async function getReadyPos118Qa59QrRoute(auth: Auth) {
   if (auth.tenantId !== POS118_PRINT_SCOPE.tenant_id || auth.branchId !== POS118_PRINT_SCOPE.branch_id) return null;
   const db = getSupabaseServiceClient();
-  const [agent, routes] = await Promise.all([
+  const [agent, device, routes] = await Promise.all([
     db.from("print_agents").select("id,app_version,last_seen_at,metadata").eq("id",PRINT_AGENT).eq("tenant_id",auth.tenantId).eq("branch_id",auth.branchId).eq("device_id",POS118_DEVICE_ID).eq("device_code","POS-118").eq("status","active").maybeSingle(),
+    db.from("printer_devices").select("id,printer_profile_id,status,is_active,runtime_device_code")
+      .eq("id",PRINTER_DEVICE).eq("tenant_id",auth.tenantId).eq("branch_id",auth.branchId)
+      .eq("printer_profile_id",PROFILE).eq("runtime_device_code","POS-118").eq("is_active",true).maybeSingle(),
     resolvePrinterRoutes({auth,purpose:"receipt",runtimeDeviceCode:"POS-118",legacyRole:"receipt"})
   ]);
-  if (agent.error) throw new Error("scoped_agent_lookup_failed");
-    const a=agent.data;
+  if (agent.error || device.error) throw new Error("scoped_agent_lookup_failed");
+    const a=agent.data,d=device.data;
     const age=a?Date.now()-Date.parse(a.last_seen_at??""):NaN;
-    if(!a||a.app_version!=="1.0.36"||String(a.metadata?.app_version_code)!=="59"||a.metadata?.qa55_receipt_ready!==true||!Number.isFinite(age)||age<0||age>120_000) return null;
+    // QA61 supersedes the never-activated QA59 candidate. The native QA59
+    // document flag is retained, but no older or unverified build is admitted.
+    if(!a||a.id!==PRINT_AGENT||a.app_version!=="1.0.36"||String(a.metadata?.app_version_code)!=="61"||
+       a.metadata?.runtime!=="android_native_print_agent"||a.metadata?.qa55_receipt_ready!==true||!Number.isFinite(age)||age<0||age>120_000||
+       !d||d.id!==PRINTER_DEVICE||d.printer_profile_id!==PROFILE||d.status!=="online"||d.is_active!==true||d.runtime_device_code!=="POS-118") return null;
     const r=routes[0];
     const m=r?.printer.metadata??{};
     if(!r||routes.length!==1||r.source!=="assignment"||r.purpose!=="receipt"||r.printerDeviceId!==PRINTER_DEVICE||r.runtimeDeviceCode!=="POS-118"||r.copies!==1||
-       r.printer.id!==PROFILE||!r.printer.enabled||r.printer.printer_role!=="receipt"||r.printer.connection_type!=="BLUETOOTH_BRIDGE"||r.printer.paper_width_mm!==80||
+       r.printer.id!==PROFILE||r.printer.tenant_id!==auth.tenantId||r.printer.branch_id!==auth.branchId||!r.printer.enabled||r.printer.printer_role!=="receipt"||r.printer.connection_type!=="BLUETOOTH_BRIDGE"||r.printer.paper_width_mm!==80||
        m.bluetooth_address!==MAC||(m.bluetooth_mac!=null&&m.bluetooth_mac!==""&&m.bluetooth_mac!==MAC)||m.transport_mode!=="bluetooth"||
-       m.agent_device_code!=="POS-118"||!isExclusiveQa59Agent(m)||m.qa_only!==true||m.qa55_live_receipt_enabled!==true||m.qa59_table_qr_enabled!==true||m.auto_cut!==true||!modes.has(String(m.qa55_raster_mode))) return null;
+       m.agent_device_code!=="POS-118"||!isExclusiveQa59Agent(m)||m.qa_only!==true||m.qa55_live_receipt_enabled!==true||m.qa59_table_qr_enabled!==true||m.auto_cut!==true||!modes.has(String(m.qa55_raster_mode))||
+       m.qa60_cutter_calibrated!==true||m.cut_mode!=="full"||!["feed","legacy"].includes(String(m.cut_command_variant))) return null;
     return r;
 }
