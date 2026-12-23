@@ -34,6 +34,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 resolved in tested run
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up JDK 17
@@ -87,11 +88,12 @@ jobs:
           --no-daemon --stacktrace
 
 
-  # Never run signing on push. The owner must configure the protected environment
-  # with required reviewers and the exact private branch restriction before dispatch.
+  # The verified environment permits only this exact private branch and requires
+  # owner approval before the signing job starts. Push queues approval, not signing.
+  # Existing repository signing secrets are referenced only in this protected job.
   # No release publishing or updater action exists in this workflow.
   sign-android-pos118-private:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/android-pos118-isolated-qa59-20261223'
+    if: github.ref == 'refs/heads/fix/android-pos118-isolated-qa59-20261223' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: build-android-modern-runtime
     name: Sign private POS-118 APK after protected approval
     environment: cpipos-android-pos118-protected-signing
@@ -101,6 +103,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 resolved in tested run
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up JDK 17
@@ -118,14 +121,15 @@ jobs:
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4 resolved in tested run
         with:
           gradle-version: "8.9"
+          cache-disabled: true
 
       - name: Detect stable signing secrets
         id: signing
         env:
-          KEYSTORE_BASE64: ${{ secrets.POS118_PROTECTED_ANDROID_SIGNING_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.POS118_PROTECTED_ANDROID_SIGNING_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.POS118_PROTECTED_ANDROID_SIGNING_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.POS118_PROTECTED_ANDROID_SIGNING_KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -136,9 +140,9 @@ jobs:
       - name: Materialize and validate stable signing keystore
         if: steps.signing.outputs.ready == 'true'
         env:
-          KEYSTORE_BASE64: ${{ secrets.POS118_PROTECTED_ANDROID_SIGNING_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.POS118_PROTECTED_ANDROID_SIGNING_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.POS118_PROTECTED_ANDROID_SIGNING_KEY_ALIAS }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
         run: |
           signingDir="$RUNNER_TEMP/cpipos-android-signing"
           keystorePath="$signingDir/cpipos-android-release.jks"
@@ -154,9 +158,9 @@ jobs:
         working-directory: ${{ env.ANDROID_RUNTIME_MODULE }}
         env:
           CPIPOS_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/cpipos-android-signing/cpipos-android-release.jks
-          CPIPOS_ANDROID_STORE_PASSWORD: ${{ secrets.POS118_PROTECTED_ANDROID_SIGNING_STORE_PASSWORD }}
-          CPIPOS_ANDROID_KEY_ALIAS: ${{ secrets.POS118_PROTECTED_ANDROID_SIGNING_KEY_ALIAS }}
-          CPIPOS_ANDROID_KEY_PASSWORD: ${{ secrets.POS118_PROTECTED_ANDROID_SIGNING_KEY_PASSWORD }}
+          CPIPOS_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          CPIPOS_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          CPIPOS_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
         run: >-
           gradle :app:assembleRelease
           -PcpiposVersionName="${ANDROID_RUNTIME_VERSION}"
@@ -166,10 +170,10 @@ jobs:
           -PcpiposDualScreen=true
           --no-daemon --stacktrace
 
-      - name: Require signing secrets for manual release
+      - name: Require signing secrets for protected release
         if: steps.signing.outputs.ready != 'true'
         run: |
-          echo "Manual Modern release requires the protected Android signing secrets."
+          echo "Protected Modern release requires the existing Android signing secrets."
           exit 1
 
       - name: Verify and stage signed Modern APK + manifest
@@ -236,3 +240,8 @@ jobs:
             artifacts/${{ env.ANDROID_RUNTIME_APK_ASSET_NAME }}
             artifacts/${{ env.ANDROID_RUNTIME_MANIFEST_ASSET_NAME }}
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove temporary signing material
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/cpipos-android-signing"
