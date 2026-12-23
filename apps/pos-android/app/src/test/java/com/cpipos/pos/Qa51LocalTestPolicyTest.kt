@@ -24,7 +24,8 @@ class Qa51LocalTestPolicyTest {
         assertTrue(policy.isBuild("1.0.36", 58))
         assertTrue(policy.isBuild("1.0.36", 59))
         assertTrue(policy.isBuild("1.0.36", 60))
-        assertFalse(policy.isBuild("1.0.36", 61))
+        assertTrue(policy.isBuild("1.0.36", 61))
+        assertFalse(policy.isBuild("1.0.36", 62))
         assertTrue(policy.showLocalTestControl("1.0.36", 55))
         assertFalse(policy.showLocalTestControl("1.0.36", 56))
         assertTrue(allowed())
@@ -75,6 +76,26 @@ class Qa51LocalTestPolicyTest {
             "receipt", policy.TEST_DEVICE, policy.DEVICE_CODE, "pos_payment", false, true, false
         )
         assertTrue(policy.allowsLiveReceipt(valid))
+        val notice = valid.copy(qa61NoticeEnabled=true, documentType="payment_notice",
+            source="pos118_verified_payment_notice", routingSource="assignment", routingPurpose="payment_slip",
+            noticeOrderId="12345678-1234-1234-1234-123456789abc", noticePayloadOrderId="12345678-1234-1234-1234-123456789abc",
+            noticePaymentStatus="pending", noticePayloadFormat="payment_notice_html_v1", noticeCopyNumber=1, noticeCopyCount=1)
+        assertTrue(policy.allowsLiveReceipt(notice))
+        assertFalse(policy.allowsQa58ReceiptReuse("1.0.36",61,notice,true))
+        assertFalse(policy.allowsQa57Drawer(notice))
+        listOf(notice.copy(qa61NoticeEnabled=false), notice.copy(source="pos_payment_notice"),
+            notice.copy(source="pos_payment",routingPurpose="receipt"), notice.copy(documentType="receipt"),
+            notice.copy(routingSource="legacy_role"), notice.copy(routingPurpose="receipt"),
+            notice.copy(noticeOrderId="bad"), notice.copy(noticePayloadOrderId=null),
+            notice.copy(noticePaymentStatus="paid"), notice.copy(noticePayloadFormat="receipt_html_v1"),
+            notice.copy(noticeCopyCount=2), notice.copy(noticeCopyNumber=2),
+            notice.copy(orderPresent=false), notice.copy(testPrint=true), notice.copy(drawer=true),
+            notice.copy(tenant="other"), notice.copy(branch="other"), notice.copy(deviceCode="POS-119"),
+            notice.copy(claimedBy="other"), notice.copy(routedDevice="other"), notice.copy(printerProfile=policy.MAIN_PROFILE),
+            notice.copy(address=policy.MAIN_MAC), notice.copy(sessionCurrent=false), notice.copy(documentWidth=58),
+            notice.copy(htmlPresent=false), notice.copy(liveEnabled=false), notice.copy(autoCut=false)).forEach {
+            assertFalse(policy.allowsLiveReceipt(it))
+        }
         val reuse=valid.copy(routingSource="assignment")
         assertTrue(policy.allowsQa58ReceiptReuse("1.0.36",58,reuse,true))
         assertFalse(policy.allowsQa58ReceiptReuse("1.0.36",57,reuse,true))
