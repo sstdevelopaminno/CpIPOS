@@ -65,3 +65,19 @@ wait "$close_pid"
 grep -q 'pos118_qr_table_not_open' "$tmp/qr-close"
 [[ "$(psql -X -Atc "select count(*) from public.print_jobs where idempotency_key='pos118-table-qr:32000000-0000-4000-8000-000000000005'")" == "0" ]]
 echo "PASS: committed table closure wins against locked QR enqueue"
+
+psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/pos118-verified-notice-delivery-checks.sql
+# A payment transaction on a queued notice must prevent the guarded lease.
+PGAPPNAME=pos118-fixture-queued-payment psql -X -v ON_ERROR_STOP=1 -c "begin; select id from public.orders where id='10000000-0000-4000-8000-000000000019' for update; select pg_sleep(1.0); update public.orders set status='completed',paid_total=100.25,payment_completed_at=now() where id='10000000-0000-4000-8000-000000000019'; commit;" > "$tmp/queued-payment" &
+pay=$!
+ready=false
+for _ in {1..40}; do
+  if [[ "$(psql -X -Atc "select count(*) from pg_stat_activity where application_name='pos118-fixture-queued-payment' and wait_event='PgSleep'")" == "1" ]]; then ready=true; break; fi
+  sleep .05
+done
+[[ "$ready" == true ]] || { wait "$pay"; exit 1; }
+psql -X -v ON_ERROR_STOP=1 -Atc "set role service_role; select count(*) from public.claim_pos118_guarded_print_jobs_v2('81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd',array['02ee72c8-083f-4c6c-a101-2acddd6b5a5a'::uuid],10,45)" > "$tmp/guarded-claim"
+wait "$pay"
+[[ "$(tail -n1 "$tmp/guarded-claim")" == "0" ]]
+[[ "$(psql -X -Atc "select count(*) from public.print_job_attempts a join public.print_jobs j on j.id=a.print_job_id where j.order_id='10000000-0000-4000-8000-000000000019'")" == "0" ]]
+echo "PASS: payment in flight cannot lease queued notice"

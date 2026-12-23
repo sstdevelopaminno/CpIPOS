@@ -51,8 +51,10 @@ create table public.print_jobs (
  id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null,order_id uuid,
  idempotency_key text,printer_id uuid,printer_role text not null,connection_type text not null,status text not null,
  payload_text text not null,payload_json jsonb not null,retry_count int not null,max_retry_count int not null,
- created_by uuid,metadata jsonb not null
+ created_by uuid,metadata jsonb not null,created_at timestamptz not null default now(),updated_at timestamptz not null default now(),
+ claimed_by_agent_id uuid,claimed_at timestamptz,claim_expires_at timestamptz,agent_attempt_id text,agent_error_code text,failed_at timestamptz
 );
+create table public.print_job_attempts (tenant_id uuid,branch_id uuid,print_job_id uuid,agent_id uuid,agent_attempt_id text,attempt_no int,status text,lease_expires_at timestamptz,claimed_at timestamptz,metadata jsonb);
 create unique index fixture_scope_idempotency on public.print_jobs(tenant_id,branch_id,idempotency_key) where idempotency_key is not null;
 grant usage on schema public to service_role;
 grant select,insert,update on all tables in schema public to service_role;
@@ -63,7 +65,7 @@ insert into public.orders(id,tenant_id,branch_id,shift_id,status,updated_at,orde
 select ('10000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
  '81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',
  '20000000-0000-4000-8000-000000000001','queued','2026-01-01T00:00:00Z','FIXTURE-'||n,100.25,100.25
-from generate_series(1,14) n;
+from generate_series(1,20) n;
 insert into public.order_items(tenant_id,branch_id,order_id,name,quantity,unit_price,line_total)
 select tenant_id,branch_id,id,'TEST LINE',1,100.25,100.25 from public.orders;
 insert into public.pos_sessions values('20000000-0000-4000-8000-000000000002',
@@ -108,3 +110,15 @@ update public.printer_profiles set metadata=metadata||'{"qa59_table_qr_enabled":
 insert into public.printer_device_assignments(tenant_id,branch_id,printer_device_id,purpose,is_enabled,copies,zone_key)
 values('81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',
  'b9833c1f-9c4d-4563-9f55-bd8122e4831a','receipt',true,1,'');
+
+-- Disposable stand-in for the already deployed ordinary claim function.
+-- Refuse any private printer passed through the ordinary path.
+create function public.claim_print_jobs_v2(p_tenant_id uuid,p_branch_id uuid,p_agent_id uuid,p_printer_ids uuid[],p_limit int,p_lease_seconds int)
+returns table(job_id uuid,agent_attempt_id text,attempt_no int,claim_expires_at timestamptz) language plpgsql as $fixture$
+begin
+ if '02ee72c8-083f-4c6c-a101-2acddd6b5a5a'::uuid=any(p_printer_ids) then raise exception 'PRIVATE PROFILE SENT TO ORDINARY CLAIM'; end if;
+ return;
+end;
+$fixture$;
+revoke all on function public.claim_print_jobs_v2(uuid,uuid,uuid,uuid[],integer,integer) from public,anon,authenticated;
+grant execute on function public.claim_print_jobs_v2(uuid,uuid,uuid,uuid[],integer,integer) to service_role;

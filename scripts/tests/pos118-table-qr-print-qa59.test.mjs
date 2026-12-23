@@ -190,7 +190,8 @@ test("private claim and delivery reread authoritative agent status and key after
  for(const path of ["print-agent-claim-stabilized.ts","print-agent-service.ts"]){
    const claim=read("apps/backoffice-web/src/lib/printing/"+path);
    const pre=claim.indexOf("if (printerIds.some(isPos118PrivateProfile) && !(await isCurrentPos118PrivateAgent");
-   const rpc=claim.indexOf('rpc("claim_print_jobs_v2"');
+   const rpc=claim.indexOf('rpc("claim_pos118_guarded_print_jobs_v2"');
+   assert.match(claim,/client\.rpc\("claim_print_jobs_v2", claimParams\)/);
    const post=claim.indexOf("const privateAuthorized =");
    assert.ok(pre>=0 && pre<rpc && post>rpc);
    assert.match(claim,/await isCurrentPos118PrivateAgent\(agent(?:, signal)?\);/);
@@ -212,5 +213,22 @@ test("private QR delivery is withheld after table closure or lookup failure, non
  assert.equal(await check({...qr,printer_id:"main"}),true);
  assert.equal(await check({...qr,metadata:{request_source:"pos_payment"}}),true);
  assert.equal(await check({...qr,metadata:{document_type:"table_qr",request_source:"unverified"}}),false);
+ assert.equal(reads,before);
+});
+
+test("verified payment notice delivery is revalidated; stale or legacy payload fails closed",async()=>{
+ const source=read("apps/backoffice-web/src/lib/printing/pos118-private-printer-claim.ts");
+ const compiled=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,"")).replaceAll("export function","function").replaceAll("export async function","async function");
+ let response={data:true,error:null},reads=0;
+ const client={rpc(name,args){assert.equal(name,"is_pos118_verified_notice_job_live");assert.deepEqual(args,{p_job_id:"notice"});reads++;return {then(resolve){resolve(response)},abortSignal(){return this}}}};
+ const check=new Function("POS118_PRINT_PROFILE_IDS","getPrimarySupabaseServiceClient",compiled+";return isCurrentPos118PrivateQrJob;")(["main","private"],()=>client);
+ const notice={id:"notice",printer_id:"private",metadata:{document_type:"payment_notice",request_source:"pos118_verified_payment_notice",routing_purpose:"payment_slip"}};
+ assert.equal(await check(notice),true);
+ response={data:false,error:null};assert.equal(await check(notice),false);
+ response={data:null,error:{message:"unavailable"}};assert.equal(await check(notice),false);
+ const before=reads;
+ assert.equal(await check({...notice,printer_id:"main"}),true);
+ assert.equal(await check({...notice,metadata:{...notice.metadata,request_source:"pos_payment_notice"}}),false);
+ assert.equal(await check({...notice,metadata:null}),false);
  assert.equal(reads,before);
 });

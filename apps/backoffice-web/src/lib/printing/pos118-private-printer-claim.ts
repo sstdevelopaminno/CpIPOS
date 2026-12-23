@@ -77,15 +77,19 @@ export async function isCurrentPos118PrivateAgent(
   }
 }
 
-// An admitted QR can become invalid while waiting in the queue. Never deliver
-// it on an unavailable lifecycle check. This only reads the one private job.
+// A QR or verified notice can become invalid while waiting in the queue. Never
+// deliver it on an unavailable authoritative check. This reads one private job.
 export async function isCurrentPos118PrivateQrJob(job: {id:string;printer_id:string|null;metadata:unknown}, signal?: AbortSignal) {
   if (!isPos118PrivateProfile(job.printer_id)) return true;
   const m = job.metadata as Record<string,unknown> | null;
-  if (!m || (m.request_source !== "pos_table_qr_print" && m.document_type !== "table_qr")) return true;
-  if (m.request_source !== "pos_table_qr_print" || m.document_type !== "table_qr") return false;
+  if (!m) return false;
+  const notice = m.request_source === "pos118_verified_payment_notice" || m.request_source === "pos_payment_notice" || m.document_type === "payment_notice" || m.routing_purpose === "payment_slip";
+  const qr = m.request_source === "pos_table_qr_print" || m.document_type === "table_qr";
+  if (!notice && !qr) return true;
+  if (notice && (qr || m.request_source !== "pos118_verified_payment_notice" || m.document_type !== "payment_notice")) return false;
+  if (qr && (m.request_source !== "pos_table_qr_print" || m.document_type !== "table_qr")) return false;
   try {
-    const query = getPrimarySupabaseServiceClient().rpc("is_pos118_table_qr_job_live",{p_job_id:job.id});
+    const query = getPrimarySupabaseServiceClient().rpc(notice ? "is_pos118_verified_notice_job_live" : "is_pos118_table_qr_job_live",{p_job_id:job.id});
     const {data,error} = await (signal ? query.abortSignal(signal) : query);
     return !error && data === true && !signal?.aborted;
   } catch { return false; }

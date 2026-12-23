@@ -450,14 +450,17 @@ export async function claimPrintJobs(
   }
   if (printerIds.length === 0) return [];
 
-  const { data: claimedData, error: claimError } = await client.rpc("claim_print_jobs_v2", {
+  const claimParams = {
     p_tenant_id: agent.tenant_id,
     p_branch_id: agent.branch_id,
     p_agent_id: agent.id,
     p_printer_ids: printerIds,
     p_limit: claimLimit(input.limit),
     p_lease_seconds: leaseSeconds(input.lease_seconds)
-  });
+  };
+  const { data: claimedData, error: claimError } = await (printerIds.some(isPos118PrivateProfile)
+    ? client.rpc("claim_pos118_guarded_print_jobs_v2", claimParams)
+    : client.rpc("claim_print_jobs_v2", claimParams));
   if (claimError) throw new Error(claimError.message);
 
   const claimedRows = (claimedData ?? []) as Array<{ job_id: string; agent_attempt_id: string }>;

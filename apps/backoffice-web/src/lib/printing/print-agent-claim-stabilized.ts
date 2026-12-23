@@ -173,16 +173,18 @@ export async function claimPrintJobsStabilized(
     if ((emptyClaimBackoff.get(backoffKey) ?? 0) > Date.now()) return [];
 
     const { client } = await getPrintExecutionDataPlaneClient(agent.tenant_id, { signal });
-    const { data: claimedData, error: claimError } = await client
-      .rpc("claim_print_jobs_v2", {
-        p_tenant_id: agent.tenant_id,
-        p_branch_id: agent.branch_id,
-        p_agent_id: agent.id,
-        p_printer_ids: printerIds,
-        p_limit: claimLimit(input.limit),
-        p_lease_seconds: leaseSeconds(input.lease_seconds)
-      })
-      .abortSignal(signal);
+    const claimParams = {
+      p_tenant_id: agent.tenant_id,
+      p_branch_id: agent.branch_id,
+      p_agent_id: agent.id,
+      p_printer_ids: printerIds,
+      p_limit: claimLimit(input.limit),
+      p_lease_seconds: leaseSeconds(input.lease_seconds)
+    };
+    const claimQuery = printerIds.some(isPos118PrivateProfile)
+      ? client.rpc("claim_pos118_guarded_print_jobs_v2", claimParams)
+      : client.rpc("claim_print_jobs_v2", claimParams);
+    const { data: claimedData, error: claimError } = await claimQuery.abortSignal(signal);
     if (claimError) {
       if (signal.aborted) throw new BoundedTimeoutError("print_agent_claim_timeout", PRINT_AGENT_CLAIM_TIMEOUT_MS);
       throw new Error(claimError.message);
