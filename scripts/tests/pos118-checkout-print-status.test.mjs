@@ -137,3 +137,23 @@ test("drawer illustration shows closed and sliding states only in the POS-118 sc
   assert.match(sales, /โปรดตรวจเก๊ะจริง/);
   assert.match(ui, /โปรดตรวจว่าเก๊ะเปิดจริง/);
 });
+
+test("manual drawer polling observes only the authenticated event and does not replay", () => {
+  const api = read("apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts");
+  const sales = read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
+  const start = api.indexOf('if (document === "drawer")');
+  const end = api.indexOf('const ids = params.getAll', start);
+  assert.ok(start >= 0 && end > start);
+  const manual = api.slice(start,end);
+  for (const field of ["id","tenant_id","branch_id","session_id","user_id","shift_id","pos_device_id","trigger_source"]) assert.ok(manual.includes('.eq("' + field + '"'), field);
+  assert.match(manual,/POS118_UUID.test\(eventId\)/);
+  assert.match(manual,/\.eq\("trigger_source", "manual"\)/);
+  assert.match(manual,/\.in\("printer_profile_id", \[\.\.\.POS118_PRINT_PROFILE_IDS\]\)/);
+  assert.doesNotMatch(manual,/physical_status|payload_html|\.insert\(|\.update\(/);
+  assert.match(sales,/observeQueued.*POS118_UUID.test\(eventId\)/);
+  const observer = sales.slice(sales.indexOf("// Observe only the command returned by this manual POST."),sales.indexOf("const refreshCashDrawerReadiness"));
+  assert.match(observer,/document: "drawer", event_id: eventId/);
+  assert.match(observer,/cashDrawerAttemptRef.current !== attempt/);
+  assert.match(observer,/Date.now\(\) \+ 24000/);
+  assert.doesNotMatch(observer,/method: "POST"|openCashDrawerManually\(/);
+});

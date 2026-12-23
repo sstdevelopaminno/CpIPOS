@@ -29,7 +29,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "9ac7074b3917ae7e9af3b7d5bfd5d17102362110"
+      "blob": "455e3eee845bd2dd2d0263d670a14a89fa47ad03"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/services/pos-sales-service-module.ts",

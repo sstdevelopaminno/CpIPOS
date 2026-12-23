@@ -23,7 +23,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts",
-      "blob": "f545b91c5c6297d985393f2b4d60f11a5161313c"
+      "blob": "8c2d7cb487c8f2754432cc585248d45895d33c47"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/optical/work-orders/[workOrderId]/payments/route.ts",
@@ -211,7 +211,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "9ac7074b3917ae7e9af3b7d5bfd5d17102362110"
+      "blob": "455e3eee845bd2dd2d0263d670a14a89fa47ad03"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
