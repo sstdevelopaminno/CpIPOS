@@ -2,7 +2,6 @@
 """Trusted Windows administrator only. Fixed Primary session pooler; schema only."""
 import base64
 import csv
-import getpass
 import hashlib
 import json
 import os
@@ -11,7 +10,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import warnings
 import urllib.request
 import urllib.error
 
@@ -40,6 +38,63 @@ def require(condition, code):
 
 def clean_env():
     return {k: v for k, v in os.environ.items() if k.upper() in OS_ENV}
+
+
+def _tk_masked_input(title, prompt):
+    # Import lazily so synthetic non-Windows tests never need a display. There
+    # is deliberately no terminal fallback: secrets must stay in the masked
+    # owner-local dialog and in this process only.
+    root = None
+    try:
+        import tkinter as tk
+        from tkinter import simpledialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        return simpledialog.askstring(title, prompt, show="*", parent=root)
+    except Exception:
+        raise RuntimeError("MASKED_INPUT_DIALOG_UNAVAILABLE") from None
+    finally:
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+
+
+def prompt_masked_secret(prompt, cancel_code, dialog=None):
+    value = (dialog or _tk_masked_input)("CpiPOS POS-118 schema-only export", prompt)
+    require(value is not None, cancel_code)
+    return value
+
+
+def validate_temp_token(token):
+    require(isinstance(token, str), "TEMP_ROLE_TOKEN_TYPE_REJECTED")
+    require(bool(token), "TEMP_ROLE_TOKEN_EMPTY")
+    require(token.startswith("sbp_"), "TEMP_ROLE_TOKEN_PREFIX_REJECTED")
+    require(12 <= len(token) <= 1024, "TEMP_ROLE_TOKEN_LENGTH_REJECTED")
+    require(not any(ord(c) <= 32 or ord(c) == 127 for c in token),
+            "TEMP_ROLE_TOKEN_CHARACTER_REJECTED")
+    return token
+
+
+def validate_database_password(password):
+    require(isinstance(password, str), "DATABASE_PASSWORD_TYPE_REJECTED")
+    require(bool(password), "EXISTING_DATABASE_PASSWORD_REQUIRED")
+    require("\x00" not in password, "DATABASE_PASSWORD_CHARACTER_REJECTED")
+    return password
+
+
+def validate_temp_token_format(dialog=None):
+    token = prompt_masked_secret(
+        "Enter the project-scoped short-lived owner token. "
+        "This local check makes no Supabase API request.",
+        "TEMP_ROLE_TOKEN_INPUT_CANCELLED", dialog=dialog)
+    try:
+        validate_temp_token(token)
+    finally:
+        del token
+    return "TEMP_ROLE_TOKEN_FORMAT_PASS"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -94,8 +149,7 @@ def validate_temp_credentials(obj):
 def request_temp_credentials(token, opener=None):
     # Explicit owner-local experimental API, fixed project, read_only=true.
     # No redirect, proxy from ambient environment, token logging, retries or storage.
-    require(isinstance(token, str) and token.startswith("sbp_") and 12 <= len(token) <= 1024
-            and not any(ord(c)<=32 or ord(c)==127 for c in token), "TEMP_ROLE_TOKEN_REJECTED")
+    validate_temp_token(token)
     req = urllib.request.Request(LOGIN_ENDPOINT, data=b'{"read_only":true}', method="POST",
                                  headers={"Authorization": "Bearer "+token, "Content-Type": "application/json",
                                           "Accept": "application/json"})
@@ -243,8 +297,13 @@ def handoff(helper, version, work, gh):
 
 def main():
     require(os.name == "nt" and not (os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")), "TRUSTED_WINDOWS_ADMIN_REQUIRED")
-    require(sys.stdin.isatty() and sys.stderr.isatty(), "LOCAL_INTERACTIVE_CONSOLE_REQUIRED")
-    require(len(sys.argv) == 2 and sys.argv[1] in ("capture-and-upload","capture-and-upload-temp-readonly"), "EXPLICIT_CAPTURE_AND_UPLOAD_REQUIRED")
+    require(sys.stderr.isatty(), "LOCAL_INTERACTIVE_CONSOLE_REQUIRED")
+    require(len(sys.argv) == 2 and sys.argv[1] in (
+        "capture-and-upload", "capture-and-upload-temp-readonly",
+        "validate-temp-token-format"), "EXPLICIT_CAPTURE_AND_UPLOAD_REQUIRED")
+    if sys.argv[1] == "validate-temp-token-format":
+        print(validate_temp_token_format())
+        return
     helper = Path(__file__).resolve().parent.parent / "qa" / "pos118-private-schema-bundle.py"
     require(hashlib.sha256(helper.read_bytes()).hexdigest() == HELPER_SHA256, "PRIVATE_EXPORT_HELPER_HASH_FAILED")
     pg = Path(os.environ["USERPROFILE"]) / "Downloads" / "CPI-PG17" / "pgsql" / "bin"
@@ -257,18 +316,21 @@ def main():
         obtain_supabase_ca(work)
         run([gh, "auth", "status", "--hostname", "github.com"], env=clean_env(), work=work, timeout=20,
             code="EXISTING_GITHUB_AUTH_REQUIRED")
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            role = None
-            if sys.argv[1] == "capture-and-upload-temp-readonly":
-                token = getpass.getpass("CpiPOS-001 project-only short-lived owner token (local only): ")
-                try:
-                    role, password = request_temp_credentials(token)
-                finally:
-                    del token
-            else:
-                password = getpass.getpass("Existing CpiPOS-001 database password (local only): ")
-        require(bool(password), "EXISTING_DATABASE_PASSWORD_REQUIRED")
+        role = None
+        if sys.argv[1] == "capture-and-upload-temp-readonly":
+            token = prompt_masked_secret(
+                "Enter the CpiPOS-001 project-only short-lived owner token. "
+                "It is validated locally before any Supabase API request.",
+                "TEMP_ROLE_TOKEN_INPUT_CANCELLED")
+            try:
+                role, password = request_temp_credentials(token)
+            finally:
+                del token
+        else:
+            password = validate_database_password(prompt_masked_secret(
+                "Enter the existing CpiPOS-001 database password. "
+                "It stays in this local process.",
+                "DATABASE_PASSWORD_INPUT_CANCELLED"))
         try:
             version = capture(pg, password, work, role)
         finally:
