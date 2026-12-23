@@ -123,3 +123,44 @@ test("private QA61 notice readiness accepts only live, calibrated exact payment-
  for(const routes of [[],[route,route],[{...route,copies:2}],[{...route,source:"legacy"}],[{...route,purpose:"receipt"}],[{...route,printer:{...route.printer,enabled:false}}], ...[{qa61_verified_payment_notice_enabled:false},{qa60_cutter_calibrated:undefined},{cut_command_variant:"unknown"},{auto_cut:false},{bluetooth_address:"AB:0A:8B:7E:2E:6D"},{assigned_agent_id:[agentId,"foreign"]}].map(patch=>[{...route,printer:{...route.printer,metadata:{...meta,...patch}}}])]) assert.equal(await run({routes}),null);
  await assert.rejects(run({error:{message:"fixture"}}),/pos118_notice_readiness_lookup_failed/);
 });
+
+
+test("server-owned POS-118 PromptPay QR binds the unpaid total to one configured branch account",async()=>{
+ const source=readFileSync(new URL("../../apps/backoffice-web/src/lib/printing/pos118-verified-notice-qr.ts",import.meta.url),"utf8");
+ const code=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,"")).replaceAll("export async function","async function").replaceAll("export function","function");
+ const session={tenant_id:"tenant",branch_id:"branch",device_code:"POS-118",device_id:"device",role:"staff",user_id:"user",shift_id:"shift",status:"active"};
+ const auth={tenantId:"tenant",branchId:"branch",branchRole:"staff",userId:"user"};
+ const snapshot={order:{id:id(4),total_amount:100.25},orderVersion:"2026-01-01T00:00:00Z",qrDataUri:"caller",accountLabel:"caller"};
+ // Synthetic proxy only; no real account, scan, or payment.
+ const account={id:id(1),tenant_id:"tenant",branch_id:"branch",account_name:"TEST",promptpay_phone:"0890000000",
+   promptpay_payload:"https://promptpay.io/0890000000",qr_mode:"promptpay_link",applies_to_all_branches:false,is_active:true,updated_at:"2026-01-01T00:00:00Z"};
+ const UUID=/^[0-9a-f-]{36}$/;
+ let rows=[account],error=null,currency="THB",seen=[],render=[];
+ const db={from(name){seen.push(name);return this},select(){return this},eq(k,v){seen.push([k,v]);return this},limit(n){seen.push(["limit",n]);return this},async returns(){return {data:rows,error}}};
+ const f=new Function("QRCode","getSupabaseServiceClient","getTenantPosCurrencyCode","isPos118PrintScope","POS118_DEVICE_ID","POS118_UUID",
+  code+";return {pos118NoticeCrc,buildPos118NoticePromptPayPayload,verifiedPos118NoticeAccount,loadPos118VerifiedNoticeQr};")(
+  {async toDataURL(payload,opts){render.push([payload,opts]);return "data:image/png;base64,TESTONLY";}},()=>db,async ()=>currency,
+  s=>s.tenant_id==="tenant"&&s.branch_id==="branch"&&s.device_code==="POS-118","device",UUID);
+ assert.equal(f.pos118NoticeCrc("123456789"),"29B1");
+ // Validate the transmitted fields and independently compute CRC using Python's
+ // CRC-16/CCITT reference value for this synthetic payload.
+ const payload=f.buildPos118NoticePromptPayPayload("0890000000",100.25);
+ assert.equal(payload.slice(0,-4),"00020101021229370016A0000006770101110113006689000000053037645406100.255802TH6304");
+ assert.equal(payload.slice(-4),"CA86");
+ assert.deepEqual(await f.loadPos118VerifiedNoticeQr(auth,session,snapshot),{accountId:account.id,accountVersion:account.updated_at,
+   accountLabel:"TEST",promptPayLabel:"พร้อมเพย์",qrDataUri:"data:image/png;base64,TESTONLY",orderId:snapshot.order.id,orderVersion:snapshot.orderVersion});
+ assert.deepEqual(seen,["tenant_payment_accounts",["tenant_id","tenant"],["branch_id","branch"],["is_active",true],["limit",2]]);
+ assert.deepEqual(render,[[payload,{errorCorrectionLevel:"M",margin:4,width:480}]]);
+ for(const input of [[],[account,account],...[{tenant_id:"foreign"},{branch_id:"foreign"},{promptpay_payload:"https://promptpay.io/0890000001"},
+   {promptpay_payload:"https://example.com/0890000000"},{promptpay_phone:"1234567890"},{qr_mode:"qr_image"},{is_active:false},
+   {applies_to_all_branches:true},{account_name:""},{updated_at:"bad"}].map(patch=>[{...account,...patch}])]){
+   rows=input;await assert.rejects(f.loadPos118VerifiedNoticeQr(auth,session,snapshot),/pos118_notice_payment_account_unverified/);
+ }
+ rows=[account];currency="LAK";await assert.rejects(f.loadPos118VerifiedNoticeQr(auth,session,snapshot),/pos118_notice_payment_account_unverified/);
+ currency="THB";error={message:"fixture"};await assert.rejects(f.loadPos118VerifiedNoticeQr(auth,session,snapshot),/pos118_notice_payment_account_unverified/);
+ error=null;seen.length=0;
+ await assert.rejects(f.loadPos118VerifiedNoticeQr({...auth,branchId:"foreign"},session,snapshot),/pos118_notice_payment_account_unverified/);
+ assert.deepEqual(seen,[]);
+ for(const amount of [0,-1,1.001,NaN,Infinity,1e15])assert.throws(()=>f.buildPos118NoticePromptPayPayload("0890000000",amount),/pos118_notice_payment_account_unverified/);
+ assert.doesNotMatch(source,/\bfetch\(|\.(?:insert|update|upsert|delete|rpc)\(/);
+});
