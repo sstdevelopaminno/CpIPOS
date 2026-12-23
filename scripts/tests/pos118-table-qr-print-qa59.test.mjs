@@ -33,6 +33,9 @@ test("no fallback or fan-out; exact QA59 ready agent, profile and enabled receip
  assert.match(route,/r.printer.id!==PROFILE/);
  assert.match(route,/m.bluetooth_address!==MAC/);
  assert.match(route,/m.qa59_table_qr_enabled!==true/);
+ assert.match(route,/metadata.assigned_agent_id \?\? metadata.assigned_agent_ids \?\? metadata.agent_id \?\? metadata.agent_ids/);
+ assert.match(route,/return ids.length === 1 && ids\[0\] === PRINT_AGENT/);
+ assert.match(route,/!isExclusiveQa59Agent\(m\)/);
  assert.match(route,/maxRetryCount:1/);
 });
 test("one deterministic QR job per session; status is read-only and no secret payload returned",()=>{

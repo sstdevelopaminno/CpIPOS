@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import * as pos118PrintScope from "../../apps/backoffice-web/src/lib/printing/pos118-checkout-print-status.ts";
 
 const read = path => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
 const root = "apps/backoffice-web/src/";
@@ -150,7 +151,7 @@ test("QR issuance preserves owner and manager table management permissions uncha
   }
 });
 
-function qrRouteFor(authModule,{featureEnabled=true,issueError=null}={}){
+function qrRouteFor(authModule,{featureEnabled=true,issueError=null,sessionScope=base}={}){
   const module={exports:{}};
   const calls=[];
   class PosTimeoutError extends Error {}
@@ -158,6 +159,8 @@ function qrRouteFor(authModule,{featureEnabled=true,issueError=null}={}){
     "@/lib/audit-log":{appendAuditLog:async args=>{calls.push(["audit",args]);}},
     "@/lib/http":{fail:(code,message,status)=>({code,status,headers:new Headers()}),ok:(data,status)=>({data,status,headers:new Headers()})},
     "@/lib/pos-api-auth":authModule,
+    "@/lib/pos-session-guard":{requirePosSession:async()=>sessionScope},
+    "@/lib/printing/pos118-checkout-print-status":pos118PrintScope,
     "@/lib/pos-api-feature-guard":{
       requirePosApiFeature:async(auth,feature)=>{
         calls.push(["feature",auth,feature]);
@@ -181,7 +184,9 @@ function qrRouteFor(authModule,{featureEnabled=true,issueError=null}={}){
 }
 test("QR POST authorizes before feature gate and issue; audit remains scoped",async()=>{
   const r=qrRouteFor(moduleFor());
-  assert.equal((await r.post("table-test")).status,201);
+  const response=await r.post("table-test");
+  assert.equal(response.status,201);
+  assert.equal(response.data.pos118_native_qr_print,true);
   assert.equal(r.calls.map(c=>c[0]).join(","),"feature,issue,audit");
   assert.equal(r.calls[0][2],"qr_table_ordering");
   assert.equal(r.calls[1][1].auth.tenantId,tenant);
@@ -205,3 +210,12 @@ test("QR POST never invokes issuance on auth or feature denial; closed bill neve
     assert.equal(closed.calls.map(c=>c[0]).join(","),"feature,issue");
   }
 });
+
+test("QR issue selects the dedicated printer only for the same authenticated exact POS-118",async()=>{
+  for(const session of [{...base.session,device_id:"other"},{...base.session,user_id:"other"},{...base.session,branch_id:"other"},{...base.session,tenant_id:"other"},{...base.session,device_code:"POS-119"}]){
+    const result=await qrRouteFor(moduleFor(),{sessionScope:{...base,session}}).post("table-test");
+    assert.equal(result.status,201);
+    assert.equal(result.data.pos118_native_qr_print,undefined);
+  }
+});
+

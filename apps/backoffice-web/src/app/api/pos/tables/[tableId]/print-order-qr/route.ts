@@ -18,6 +18,14 @@ const SOURCE = "pos_table_qr_print";
 const JOB_KEY = (qrId: string) => "pos118-table-qr:" + qrId;
 const modes = new Set(["group192-8ms-qa55", "group192-5ms-qa55", "group834-8ms-qa55"]);
 
+// Claim routing gives explicit agent IDs precedence over device codes. Require
+// the effective ID list to contain exactly the independently verified agent.
+function isExclusiveQa59Agent(metadata: Record<string, unknown>) {
+  const assigned = metadata.assigned_agent_id ?? metadata.assigned_agent_ids ?? metadata.agent_id ?? metadata.agent_ids;
+  const ids = typeof assigned === "string" ? [assigned.trim()] : Array.isArray(assigned) ? assigned.map(value => typeof value === "string" ? value.trim() : "") : [];
+  return ids.length === 1 && ids[0] === PRINT_AGENT;
+}
+
 class QrPrintError extends Error {
   constructor(public code: string, public status: number, message: string) { super(message); }
 }
@@ -84,7 +92,7 @@ export async function POST(request: Request, context:{params:Promise<{tableId:st
     if(!r||routes.length!==1||r.source!=="assignment"||r.purpose!=="receipt"||r.printerDeviceId!==PRINTER_DEVICE||r.runtimeDeviceCode!=="POS-118"||r.copies!==1||
        r.printer.id!==PROFILE||!r.printer.enabled||r.printer.printer_role!=="receipt"||r.printer.connection_type!=="BLUETOOTH_BRIDGE"||r.printer.paper_width_mm!==80||
        m.bluetooth_address!==MAC||(m.bluetooth_mac!=null&&m.bluetooth_mac!==""&&m.bluetooth_mac!==MAC)||m.transport_mode!=="bluetooth"||
-       m.agent_device_code!=="POS-118"||m.qa_only!==true||m.qa55_live_receipt_enabled!==true||m.qa59_table_qr_enabled!==true||m.auto_cut!==true||!modes.has(String(m.qa55_raster_mode))) throw unavailable();
+       m.agent_device_code!=="POS-118"||!isExclusiveQa59Agent(m)||m.qa_only!==true||m.qa55_live_receipt_enabled!==true||m.qa59_table_qr_enabled!==true||m.auto_cut!==true||!modes.has(String(m.qa55_raster_mode))) throw unavailable();
     // Canonical signed active-table link and 80mm HTML. No caller HTML, URL, order ID, price, drawer command or printer ID.
     const url="https://pos.cuttingpointinnovation.com/table-order/"+encodeURIComponent(buildTableQrToken(qrId));
     const png=await QRCode.toDataURL(url,{errorCorrectionLevel:"M",margin:4,width:480,color:{dark:"#000000",light:"#ffffff"}});
