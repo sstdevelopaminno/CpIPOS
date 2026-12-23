@@ -134,7 +134,7 @@ begin
 
 
   -- Locks may have taken time, so recheck QR expiration at insertion.
-  perform 1 from public.table_qr_sessions q where q.id=p_qr_id and q.expires_at>clock_timestamp();
+  perform 1 from public.table_qr_sessions q where q.id=p_qr_id and q.tenant_id=v_tenant and q.branch_id=v_branch and q.expires_at>clock_timestamp();
   if not found then raise exception 'pos118_qr_table_not_open'; end if;
   if p_payload_html is null or length(p_payload_html) not between 200 and 600000
     then raise exception 'pos118_qr_payload_invalid'; end if;
@@ -160,8 +160,8 @@ set search_path=pg_catalog,public
 as $function$
  select exists(
    select 1 from public.print_jobs j
-   join public.table_qr_sessions q on q.id::text=j.metadata->>'table_qr_session_id'
-     and q.tenant_id=j.tenant_id and q.branch_id=j.branch_id and q.table_id::text=j.metadata->>'table_id'
+   join public.table_qr_sessions q on q.id=(j.metadata->>'table_qr_session_id')::uuid
+     and q.tenant_id=j.tenant_id and q.branch_id=j.branch_id and q.table_id=(j.metadata->>'table_id')::uuid
    join public.table_bill_sessions b on b.id=q.table_session_id
      and b.tenant_id=q.tenant_id and b.branch_id=q.branch_id and b.table_id=q.table_id
    join public.dining_tables t on t.id=q.table_id and t.tenant_id=q.tenant_id and t.branch_id=q.branch_id
