@@ -2135,12 +2135,14 @@ export function PosSalesModule({
   lang = "th",
   startupMode,
   retailWholesale = false,
+  pos118RestoreOnEntry = false,
   onStartupModeReady,
   onStartupModeBlocked
 }: {
   lang?: Lang;
   startupMode?: PosStartupSalesMode;
   retailWholesale?: boolean;
+  pos118RestoreOnEntry?: boolean;
   onStartupModeReady?: (mode: PosStartupSalesMode) => void;
   onStartupModeBlocked?: (mode: PosStartupSalesMode) => void;
 }) {
@@ -2380,6 +2382,7 @@ export function PosSalesModule({
   const [tableZoom, setTableZoom] = useState(1);
   const [tablePan, setTablePan] = useState({ x: 0, y: 0 });
   const [pendingRestoreTableId, setPendingRestoreTableId] = useState<string | null>(null);
+  const pos118RequestedRestoreTableRef = useRef<string | null>(null);
   const [tableMoveModalOpen, setTableMoveModalOpen] = useState(false);
   const [tableMoveTargetId, setTableMoveTargetId] = useState("");
   const [tableMoveReason, setTableMoveReason] = useState("");
@@ -4973,6 +4976,21 @@ export function PosSalesModule({
     if (!productOrderLoadedRef.current) return;
     window.localStorage.setItem(POS_PRODUCT_ORDER_STORAGE_KEY, JSON.stringify(productOrderByBranch));
   }, [isHydrated, productOrderByBranch]);
+
+  // A restored selected table deliberately keeps the browser closed. On POS-118,
+  // wait for the fresh authorized mode, then fetch once immediately rather than
+  // waiting for the 30s closed-browser poll. The existing coalesced read and
+  // restore effect own the table data; do not clear drafts or acknowledge early.
+  useEffect(() => {
+    if (!pos118RestoreOnEntry || !isHydrated || startupMode !== "dine_in" || orderType !== "dine_in") return;
+    if (!pendingRestoreTableId) {
+      pos118RequestedRestoreTableRef.current = null;
+      return;
+    }
+    if (posTables.length > 0 || pos118RequestedRestoreTableRef.current === pendingRestoreTableId) return;
+    pos118RequestedRestoreTableRef.current = pendingRestoreTableId;
+    void fetchPosTablesRef.current({ timeoutMs: 8000, retries: 0, silent: true }).catch(() => undefined);
+  }, [pos118RestoreOnEntry, isHydrated, startupMode, orderType, pendingRestoreTableId, posTables.length]);
 
   useEffect(() => {
     if (orderType !== "dine_in") return;

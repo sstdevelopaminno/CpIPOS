@@ -14,6 +14,7 @@ import {
 } from "@/lib/pos-sales-mode-preferences";
 import { fetchCurrentProductProfile, readCachedProductProfile } from "@/lib/pos-product-profile-client";
 import { POS_MODE_FEATURES } from "@/lib/pos-feature-map";
+import { POS118_PRINT_SCOPE } from "@/lib/printing/pos118-checkout-print-status";
 import { isAuthorizedOpticalRetailMode, normalizeCustomPosSalesModes } from "@/lib/pos-sales-modes";
 
 const POS_SCOPE_KEY = "pos_scope_v001";
@@ -115,8 +116,13 @@ export function PosInitialSalesModeController({
   initialScope?: PosScopeIdentity | null;
   startupReads?: Pos118StartupReads | null;
   lang: "th" | "en" | "lo";
-  SalesComponent: ComponentType<{lang?: "th" | "en" | "lo"; startupMode?: PosStartupSalesMode; retailWholesale?: boolean; onStartupModeReady?: (mode: PosStartupSalesMode) => void; onStartupModeBlocked?: (mode: PosStartupSalesMode) => void}>;
+  SalesComponent: ComponentType<{lang?: "th" | "en" | "lo"; startupMode?: PosStartupSalesMode; retailWholesale?: boolean; pos118RestoreOnEntry?: boolean; onStartupModeReady?: (mode: PosStartupSalesMode) => void; onStartupModeBlocked?: (mode: PosStartupSalesMode) => void}>;
 }) {
+  // The entry gate hands these reads over only after the registered POS-118
+  // session, open shift and sales:enter permission have been verified.
+  const pos118Entry = Boolean(startupReads &&
+    initialScope?.tenantId === POS118_PRINT_SCOPE.tenant_id &&
+    initialScope?.branchId === POS118_PRINT_SCOPE.branch_id);
   const [attempt, setAttempt] = useState(0);
   const [retailWholesale, setRetailWholesale] = useState(false);
   const [startupStatus, setStartupStatus] = useState<"pending" | "ready" | "error">("pending");
@@ -188,6 +194,9 @@ export function PosInitialSalesModeController({
       }
       if (cancelled) return;
       if (!payload?.data) return fail("POS-START-FEATURES");
+      // Scope remains fail-closed even when a retry does not reuse the preload.
+      if (pos118Entry && (payload.data.tenant_id !== scope.tenantId ||
+        payload.data.branch_id !== scope.branchId)) return fail("POS-START-SCOPE");
       const customPolicy = payload.data.is_custom === true || payload.data.is_internal_test_full === true;
       launchedWithCustomPolicyRef.current = customPolicy;
       // Both fixed packages and CUSTOM must start in a mode the server grants.
@@ -250,7 +259,7 @@ export function PosInitialSalesModeController({
       cancelled = true;
       activeModeRef.current = null;
     };
-  }, [attempt, initialScope?.tenantId, initialScope?.branchId, startupReads]);
+  }, [attempt, initialScope?.tenantId, initialScope?.branchId, startupReads, pos118Entry]);
 
   // The IT admin can revoke a mode while an existing POS tab is open. The
   // server-backed policy refresh event fails closed, including for Optical.
@@ -287,7 +296,7 @@ export function PosInitialSalesModeController({
 
   return (
     <>
-      {authorizedMode ? <SalesComponent lang={lang} startupMode={authorizedMode} onStartupModeReady={onReady} onStartupModeBlocked={onBlocked} retailWholesale={retailWholesale} /> : null}
+      {authorizedMode ? <SalesComponent lang={lang} startupMode={authorizedMode} onStartupModeReady={onReady} onStartupModeBlocked={onBlocked} retailWholesale={retailWholesale} pos118RestoreOnEntry={pos118Entry && authorizedMode === "dine_in"} /> : null}
       {startupStatus !== "ready" ? (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-50 px-6"
           role={startupStatus === "error" ? "alert" : "status"}
@@ -295,7 +304,7 @@ export function PosInitialSalesModeController({
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 text-center shadow-lg">
             <strong className="block text-lg font-bold text-slate-900">กำลังเตรียมหน้าขาย CpiPOS</strong>
             {startupStatus === "pending" ? (
-              <p className="mt-3 text-sm text-slate-600">กำลังตรวจสิทธิ์และเปิดโหมดขายที่ได้รับอนุญาต…</p>
+              <p className="mt-3 text-sm text-slate-600">{pos118Entry && authorizedMode ? "ตรวจสิทธิ์แล้ว กำลังเปิดหน้าขายและเรียกคืนโต๊ะ…" : "กำลังตรวจสิทธิ์และเปิดโหมดขายที่ได้รับอนุญาต…"}</p>
             ) : (
               <>
                 <p className="mt-3 text-sm text-red-700">
