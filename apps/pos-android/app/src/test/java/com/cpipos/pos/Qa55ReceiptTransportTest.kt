@@ -8,7 +8,7 @@ import org.junit.Test
 class Qa55ReceiptTransportTest {
     private val transport = Qa55ReceiptTransport
     private fun pixels(rows: Int) = ByteArray(rows * 72) { ((it * 37 + it / 72) and 255).toByte() }
-    private fun canonical(rows: Int): ByteArray {
+    private fun canonical(rows: Int, variant: String = "feed"): ByteArray {
         val data = pixels(rows)
         val raw = ByteArrayOutputStream()
         var row = 0
@@ -19,7 +19,7 @@ class Qa55ReceiptTransportTest {
             row += count
         }
         raw.write(byteArrayOf(10,10,10))
-        return Qa51LocalTestPolicy.payload(raw.toByteArray())
+        return Qa51LocalTestPolicy.payload(raw.toByteArray(), variant)
     }
 
     @Test fun threeModesPreserveExactPixelsAndCutterForLongReceipt() {
@@ -64,6 +64,37 @@ class Qa55ReceiptTransportTest {
             assertArrayEquals(byteArrayOf(0x1D,0x56,65,0),chunks.last())
             assertEquals(listOf(200L)+List(70){mode.pauseMs}+listOf(1668L,1000L,2800L),waits)
         }
+    }
+
+    @Test fun calibratedLegacyVariantPreservesRasterAndWritesOneCutAfterDrain() {
+        val legacy = canonical(834, "legacy")
+        val modern = canonical(834)
+        val plan = transport.prepare(legacy, Qa55ReceiptTransport.Mode.A, "legacy")
+        val standard = transport.prepare(modern, Qa55ReceiptTransport.Mode.A)
+        assertEquals(3, plan.cutBytes)
+        assertEquals(4, standard.cutBytes)
+        assertArrayEquals(standard.payload.dropLast(4).toByteArray(), plan.payload.dropLast(3).toByteArray())
+        val chunks = mutableListOf<ByteArray>()
+        val waits = mutableListOf<Long>()
+        val output = object : OutputStream() {
+            override fun write(value: Int) { fail("Unexpected single byte") }
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                chunks.add(bytes.copyOfRange(offset, offset + length))
+            }
+        }
+        transport.write(output, plan) { waits.add(it) }
+        assertArrayEquals(plan.payload, chunks.fold(byteArrayOf()) { left, right -> left + right })
+        assertArrayEquals(byteArrayOf(10,10,10,0x1B,0x4A,160.toByte()), chunks[chunks.size - 2])
+        assertArrayEquals(byteArrayOf(0x1D,0x56,0), chunks.last())
+        assertEquals(listOf(1668L,1000L,2800L), waits.takeLast(3))
+        try {
+            transport.prepare(legacy, Qa55ReceiptTransport.Mode.A)
+            fail("Mismatched cut dialect must never qualify")
+        } catch (_: IllegalArgumentException) {}
+        try {
+            transport.prepare(modern, Qa55ReceiptTransport.Mode.A, "legacy")
+            fail("Mismatched cut dialect must never qualify")
+        } catch (_: IllegalArgumentException) {}
     }
 
     @Test fun shortReceiptsKeepPreviousProvenBytesAndTiming() {

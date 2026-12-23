@@ -12,7 +12,7 @@ internal object Qa51LocalTestPolicy {
     const val AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"
     const val DEVICE_CODE = "POS-118"
 
-    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59)
+    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59, 60)
     fun showLocalTestControl(version: String, code: Int) = version == "1.0.36" && code == 55
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
@@ -77,7 +77,7 @@ internal object Qa51LocalTestPolicy {
 
     /** Never share a socket unless the exact authenticated receipt route and explicit QA58 flag allow it. */
     fun allowsQa58ReceiptReuse(version:String,code:Int,s:LiveReceiptScope,reuseEnabled:Boolean):Boolean =
-        version=="1.0.36" && code in setOf(58, 59) && reuseEnabled && allowsLiveReceipt(s) &&
+        version=="1.0.36" && code in setOf(58, 59, 60) && reuseEnabled && allowsLiveReceipt(s) &&
         !s.testPrint && s.orderPresent && s.routingSource=="assignment" &&
         ((s.routingPurpose=="receipt" && s.source=="pos_payment") ||
          (s.routingPurpose=="reprint" && s.source=="receipt_history_reprint") ||
@@ -103,8 +103,17 @@ internal object Qa51LocalTestPolicy {
 
     private val tuning = ThermalCompatibility.Pos118RasterTuning.GROUP192_8
 
-    fun payload(raster: ByteArray): ByteArray = ThermalCompatibility.finishRaster(
-        raster, ThermalCompatibility.separateFinishingSuffix(true, "full", "feed"),
+    // QA60 selects the profile's documented cutter dialect only after an explicit
+    // physical calibration. Older builds and non-pilot paths are unchanged.
+    fun cutterVariant(version: String, code: Int, exactReceiptPilot: Boolean,
+        calibrated: Boolean, mode: String, variant: String): String {
+        if (version != "1.0.36" || code != 60 || !exactReceiptPilot || !calibrated) return "feed"
+        require(mode == "full" && variant in setOf("feed", "legacy"))
+        return variant
+    }
+
+    fun payload(raster: ByteArray, cutVariant: String = "feed"): ByteArray = ThermalCompatibility.finishRaster(
+        raster, ThermalCompatibility.separateFinishingSuffix(true, "full", cutVariant),
         framedPilot = true, fastPilot = true, groupRows = tuning.groupRows, tuning = tuning
     ).also {
         ThermalCompatibility.validateRasterBudget(it, true, true, tuning.groupRows, tuning)
