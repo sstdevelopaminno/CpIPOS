@@ -423,7 +423,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/printer-settings-auth.ts",
-      "blob": "c091868b9fc8a3b4fe5599667c40e1a1cf65a68d"
+      "blob": "4e61d35d39a4c3c34fc5c96d72c628c6ca4c0df8"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/receipt-history-lao.ts",
@@ -567,7 +567,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/MainActivity.kt",
-      "blob": "620e19c6aa260ebbbc856a8942778e0fe43526a9"
+      "blob": "fa0428fcface3d301575b34001fb4dc214c53f8a"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/NativePrintTransport.kt",
@@ -575,7 +575,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosMdmAgent.kt",
-      "blob": "848e97bf139355fa94a91961b2f4aec736e98826"
+      "blob": "068848ea77a00eae7f7e2a9ddcb1f55986ab481b"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosPrintAgent.kt",
@@ -583,7 +583,7 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",
-      "blob": "ed042c9b5fed4f88ed50a1d6770fe25f7bc1fcb5"
+      "blob": "4791380351f46ba198b0b7baa3b5fe899c31c55a"
     },
     {
       "path": "apps/windows-runtime-native/Cpipos.WindowsRuntime/LocalPrintBridge.cs",
