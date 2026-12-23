@@ -12,7 +12,7 @@ internal object Qa51LocalTestPolicy {
     const val AGENT = "70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"
     const val DEVICE_CODE = "POS-118"
 
-    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59, 60)
+    fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59, 60, 61)
     fun showLocalTestControl(version: String, code: Int) = version == "1.0.36" && code == 55
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
@@ -40,7 +40,10 @@ internal object Qa51LocalTestPolicy {
         val drawerEnabled: Boolean = false, val exactDrawerCommand: Boolean = false,
         val drawerEventId: String? = null, val drawerTrigger: String? = null,
         val drawerPin: Int = -1, val drawerOnMs: Int = -1, val drawerOffMs: Int = -1,
-        val qa59TableQrEnabled: Boolean = false, val tableQrSessionId: String? = null
+        val qa59TableQrEnabled: Boolean = false, val tableQrSessionId: String? = null,
+        val qa61NoticeEnabled: Boolean = false, val noticeOrderId: String? = null,
+        val noticePayloadOrderId: String? = null, val noticePaymentStatus: String? = null,
+        val noticePayloadFormat: String? = null, val noticeCopyNumber: Int = -1, val noticeCopyCount: Int = -1
     )
 
     // Server-authenticated claim + exact private printer and terminal; never accept aliases or arbitrary profiles.
@@ -53,7 +56,24 @@ internal object Qa51LocalTestPolicy {
         s.width == 80 && s.enabled && s.qaOnly && s.profileDevice == DEVICE_CODE &&
         s.sessionCurrent && s.role == "receipt"
 
+    // Separately activated, canonical server-issued, completely unpaid notice. Never
+    // accept the old caller-supplied pos_payment_notice route or disguise it as a receipt.
+    private fun isNotice(s: LiveReceiptScope) = s.documentType == "payment_notice" ||
+        s.source in setOf("pos_payment_notice", "pos118_verified_payment_notice") || s.routingPurpose == "payment_slip"
+
+    private fun allowsVerifiedNotice(s: LiveReceiptScope): Boolean {
+        val validOrder = s.noticeOrderId?.let { runCatching { java.util.UUID.fromString(it).toString() == it.lowercase() }.getOrDefault(false) } == true
+        return exactProfile(s) && s.qa61NoticeEnabled && s.documentWidth == 80 && s.liveEnabled && s.autoCut &&
+            s.htmlPresent && !s.drawer && !s.testPrint && s.orderPresent && validOrder &&
+            s.noticeOrderId == s.noticePayloadOrderId && s.documentType == "payment_notice" &&
+            s.source == "pos118_verified_payment_notice" && s.noticePaymentStatus == "pending" &&
+            s.noticePayloadFormat == "payment_notice_html_v1" && s.routingSource == "assignment" &&
+            s.routingPurpose == "payment_slip" && s.routedDevice == TEST_DEVICE && s.routedCode == DEVICE_CODE &&
+            s.noticeCopyNumber == 1 && s.noticeCopyCount == 1
+    }
+
     fun allowsLiveReceipt(s: LiveReceiptScope): Boolean {
+        if (isNotice(s)) return allowsVerifiedNotice(s)
         val explicitTest = s.testPrint && !s.orderPresent && s.documentType !in setOf("shift_report", "table_qr")
         val routedReceipt = !s.testPrint && s.orderPresent && s.documentType != "table_qr" &&
             s.routedDevice == TEST_DEVICE && s.routedCode == DEVICE_CODE &&
@@ -77,7 +97,7 @@ internal object Qa51LocalTestPolicy {
 
     /** Never share a socket unless the exact authenticated receipt route and explicit QA58 flag allow it. */
     fun allowsQa58ReceiptReuse(version:String,code:Int,s:LiveReceiptScope,reuseEnabled:Boolean):Boolean =
-        version=="1.0.36" && code in setOf(58, 59, 60) && reuseEnabled && allowsLiveReceipt(s) &&
+        version=="1.0.36" && code in setOf(58, 59, 60, 61) && reuseEnabled && allowsLiveReceipt(s) &&
         !s.testPrint && s.orderPresent && s.routingSource=="assignment" &&
         ((s.routingPurpose=="receipt" && s.source=="pos_payment") ||
          (s.routingPurpose=="reprint" && s.source=="receipt_history_reprint") ||
@@ -89,7 +109,7 @@ internal object Qa51LocalTestPolicy {
         val event = s.drawerEventId?.let { runCatching { java.util.UUID.fromString(it).toString() == it.lowercase() }.getOrDefault(false) } == true
         val cashPayment = s.source == "cash_drawer_controller" && s.drawerTrigger == "cash_payment" && s.orderPresent
         val manual = s.source == "cash_drawer_controller" && s.drawerTrigger == "manual"
-        return exactProfile(s) && s.drawerEnabled && s.drawer && s.exactDrawerCommand &&
+        return exactProfile(s) && !isNotice(s) && s.drawerEnabled && s.drawer && s.exactDrawerCommand &&
             !s.htmlPresent && !s.testPrint && event && (cashPayment || manual) &&
             s.drawerPin == 0 && s.drawerOnMs == 50 && s.drawerOffMs == 250
     }
@@ -107,7 +127,7 @@ internal object Qa51LocalTestPolicy {
     // physical calibration. Older builds and non-pilot paths are unchanged.
     fun cutterVariant(version: String, code: Int, exactReceiptPilot: Boolean,
         calibrated: Boolean, mode: String, variant: String): String {
-        if (version != "1.0.36" || code != 60 || !exactReceiptPilot || !calibrated) return "feed"
+        if (version != "1.0.36" || code !in setOf(60, 61) || !exactReceiptPilot || !calibrated) return "feed"
         require(mode == "full" && variant in setOf("feed", "legacy"))
         return variant
     }
