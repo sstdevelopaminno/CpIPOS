@@ -652,6 +652,10 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice.ts",
       "blob": "d0a9bd1ad46addfc7c41a7739ddcc43482f9aecf"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice-readiness.ts",
+      "blob": "6b98aa58eb2d36c0b74cbb264f7122d72510b123"
     }
   ]
 }

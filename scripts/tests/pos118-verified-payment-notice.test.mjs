@@ -1,4 +1,6 @@
 import test from "node:test";
+import {readFileSync} from "node:fs";
+import {stripTypeScriptTypes} from "node:module";
 import assert from "node:assert/strict";
 import { activePos118NoticeLineQuery, canonicalPos118Notice, POS118_NOTICE_ITEM_LIMIT } from "../../apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice.ts";
 
@@ -88,4 +90,36 @@ test("unmounted source has exact authenticated station, shift and tenant/branch/
  assert.match(source,/activePos118NoticeLineQuery\(db\.from\("order_items"\)[\s\S]+?\.order\("created_at"\)\.order\("id"\)\.limit\(POS118_NOTICE_ITEM_LIMIT\+1\)/);
  assert.match(source,/readOrder\(\)\.eq\("updated_at",order\.updated_at\)/);
  assert.doesNotMatch(source,/\.(?:insert|update|upsert|delete|rpc)\(|enqueuePrintJob|processPrintJob/);
+});
+
+test("private QA61 notice readiness accepts only live, calibrated exact payment-slip assignment; never legacy fallback",async()=>{
+ const source=readFileSync(new URL("../../apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice-readiness.ts",import.meta.url),"utf8");
+ const code=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,"")).replaceAll("export async function","async function");
+ const tenant="81c69db0-930a-4312-9319-80fcf61b4449",branch="98845064-c288-42ad-bf7c-80185e40c90b",device="03af6b52-18e3-4a55-a480-8d10ba51d354",agentId="70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd",profileId="02ee72c8-083f-4c6c-a101-2acddd6b5a5a",printerDevice="b9833c1f-9c4d-4563-9f55-bd8122e4831a";
+ const session={tenant_id:tenant,branch_id:branch,device_id:device,device_code:"POS-118",status:"active",shift_id:"shift",role:"staff",user_id:"user"};
+ const auth={tenantId:tenant,branchId:branch,userId:"user",branchRole:"staff"};
+ const agent={id:agentId,app_version:"1.0.36",last_seen_at:new Date().toISOString(),metadata:{app_version_code:61,runtime:"android_native_print_agent",qa55_receipt_ready:true}};
+ const printer={id:printerDevice,printer_profile_id:profileId,status:"online",is_active:true,runtime_device_code:"POS-118"};
+ const meta={bluetooth_address:"AB:0A:01:6C:49:AE",transport_mode:"bluetooth",agent_device_code:"POS-118",assigned_agent_id:agentId,qa_only:true,qa55_live_receipt_enabled:true,qa61_verified_payment_notice_enabled:true,auto_cut:true,qa55_raster_mode:"group192-8ms-qa55",qa60_cutter_calibrated:true,cut_mode:"full",cut_command_variant:"legacy"};
+ const route={source:"assignment",purpose:"payment_slip",printerDeviceId:printerDevice,runtimeDeviceCode:"POS-118",copies:1,printer:{id:profileId,tenant_id:tenant,branch_id:branch,enabled:true,printer_role:"receipt",connection_type:"BLUETOOTH_BRIDGE",paper_width_mm:80,metadata:meta}};
+ async function run({a=agent,d=printer,routes=[route],s=session,u=auth,error=null}={}){
+   const seen={};
+   const db={from(name){const filters=[];seen[name]=filters;return {select(){return this},eq(key,value){filters.push([key,value]);return this},async maybeSingle(){return {data:name==="print_agents"?a:d,error}}}}};
+   const resolve=async args=>{assert.deepEqual(args,{auth:u,purpose:"payment_slip",runtimeDeviceCode:"POS-118",legacyRole:"receipt"});seen.route=true;return routes};
+   const fn=new Function("getSupabaseServiceClient","resolvePrinterRoutes","isPos118PrintScope","POS118_DEVICE_ID","POS118_PRINT_PROFILE_IDS",code+";return getReadyPos118VerifiedNoticeRoute;")(()=>db,resolve,v=>v.tenant_id===tenant&&v.branch_id===branch&&v.device_code==="POS-118",device,["other",profileId]);
+   const result=await fn(u,s);
+   if(s===session&&u===auth){
+      assert.deepEqual(seen.print_agents,[["id",agentId],["tenant_id",tenant],["branch_id",branch],["device_id",device],["device_code","POS-118"],["status","active"]]);
+      assert.deepEqual(seen.printer_devices,[["id",printerDevice],["tenant_id",tenant],["branch_id",branch],["printer_profile_id",profileId],["runtime_device_code","POS-118"],["is_active",true]]);
+      assert.equal(seen.route,true);
+   } else assert.deepEqual(seen,{});
+   return result;
+ }
+ assert.equal(await run(),route);
+ for(const s of [{...session,device_id:"other"},{...session,tenant_id:"foreign"},{...session,branch_id:"foreign"},{...session,device_code:"POS-119"},{...session,status:"inactive"},{...session,shift_id:null},{...session,role:"accountant"}]) assert.equal(await run({s}),null);
+ for(const u of [{...auth,userId:"foreign"},{...auth,branchRole:"manager"},{...auth,branchId:"foreign"}]) assert.equal(await run({u}),null);
+ for(const a of [null,{...agent,metadata:{...agent.metadata,app_version_code:58}},{...agent,metadata:{...agent.metadata,app_version_code:60}},{...agent,metadata:{...agent.metadata,qa55_receipt_ready:false}},{...agent,last_seen_at:new Date(Date.now()-121000).toISOString()}]) assert.equal(await run({a}),null);
+ for(const d of [null,{...printer,is_active:false},{...printer,status:"disconnected"},{...printer,runtime_device_code:"POS-119"}]) assert.equal(await run({d}),null);
+ for(const routes of [[],[route,route],[{...route,copies:2}],[{...route,source:"legacy"}],[{...route,purpose:"receipt"}],[{...route,printer:{...route.printer,enabled:false}}], ...[{qa61_verified_payment_notice_enabled:false},{qa60_cutter_calibrated:undefined},{cut_command_variant:"unknown"},{auto_cut:false},{bluetooth_address:"AB:0A:8B:7E:2E:6D"},{assigned_agent_id:[agentId,"foreign"]}].map(patch=>[{...route,printer:{...route.printer,metadata:{...meta,...patch}}}])]) assert.equal(await run({routes}),null);
+ await assert.rejects(run({error:{message:"fixture"}}),/pos118_notice_readiness_lookup_failed/);
 });
