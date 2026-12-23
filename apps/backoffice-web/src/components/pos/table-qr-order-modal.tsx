@@ -13,6 +13,7 @@ type QrData = {
   order_url: string;
   qr_data_url: string;
   expires_at: string;
+  pos118_native_qr_print?: boolean;
 };
 
 type ApiResponse = {
@@ -36,6 +37,8 @@ type BluetoothPrintResponse = {
   };
 };
 
+type Pos118QrPrintResponse = { data?: { job_id: string; status: string; error_code?: string | null }; error?: { code?: string; message?: string } };
+const POS118_QR_PENDING = new Set(["pending","printing","retrying"]);
 const QR_CREATE_TIMEOUT_MS = 60000;
 const QR_CREATE_RETRY_DELAY_MS = 1200;
 const QR_PRINT_TIMEOUT_MS = 15000;
@@ -197,6 +200,8 @@ export function TableQrOrderModal({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
+  const [scopedPrintStatus, setScopedPrintStatus] = useState<string | null>(null);
+  const [scopedJobId, setScopedJobId] = useState<string | null>(null);
 
   const displayTableCode = useMemo(() => data?.table_code ?? tableCode ?? "-", [data?.table_code, tableCode]);
 
@@ -225,6 +230,8 @@ export function TableQrOrderModal({
 
     setLoading(true);
     setError(null);
+    setScopedPrintStatus(null);
+    setScopedJobId(null);
     setCopied(false);
     setData(null);
     onBusyChange?.(true);
@@ -309,6 +316,33 @@ export function TableQrOrderModal({
     }
   }, [data]);
 
+  // QA59 queue status is distinct from actual paper. Poll only this modal, at a
+  // bounded cadence, without re-enqueueing or waking any other printer.
+  useEffect(() => {
+    if (!open || !data?.pos118_native_qr_print || !scopedJobId || !scopedPrintStatus || !POS118_QR_PENDING.has(scopedPrintStatus)) return;
+    let disposed=false;
+    let timer: number | undefined;
+    let count=0;
+    const controller=new AbortController();
+    const endpoint=`/api/pos/tables/${encodeURIComponent(data.table_id)}/print-order-qr?qr_session_id=${encodeURIComponent(data.qr_session_id)}`;
+    const poll=async()=>{
+      if(disposed||document.visibilityState==="hidden") return;
+      try {
+        const res=await fetch(endpoint,{cache:"no-store",signal:controller.signal});
+        const body=await readJson<Pos118QrPrintResponse>(res);
+        if(disposed) return;
+        if(res.ok&&body?.data?.job_id===scopedJobId) {
+          setScopedPrintStatus(body.data.status);
+          if(!POS118_QR_PENDING.has(body.data.status)) return;
+        }
+      }catch{/* Keep unknown queue outcome; never replay automatically. */}
+      if(!disposed&&++count<8) timer=window.setTimeout(poll,2000);
+    };
+    timer=window.setTimeout(poll,2000);
+    const timeout=window.setTimeout(()=>controller.abort(),20000);
+    return ()=>{disposed=true;controller.abort();window.clearTimeout(timeout);if(timer!==undefined)window.clearTimeout(timer);};
+  },[open,data,scopedJobId,scopedPrintStatus]);
+
   const printQr = useCallback(async () => {
     if (!data || printing) return;
 
@@ -316,6 +350,26 @@ export function TableQrOrderModal({
     setError(null);
     onBusyChange?.(true);
 
+    if (data.pos118_native_qr_print) {
+      try {
+        const endpoint=`/api/pos/tables/${encodeURIComponent(data.table_id)}/print-order-qr`;
+        // Repeated presses for the same QR session use its single server-side
+        // idempotency key. A status check never creates a second physical job.
+        const checking=Boolean(scopedJobId);
+        const {response,body}=await fetchJsonWithTimeout<Pos118QrPrintResponse>(
+          checking?`${endpoint}?qr_session_id=${encodeURIComponent(data.qr_session_id)}`:endpoint,
+          checking?{method:"GET",cache:"no-store"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({qr_session_id:data.qr_session_id})},QR_PRINT_TIMEOUT_MS);
+        if (!response.ok || !body?.data) {
+          setError(body?.error?.message??"ตรวจสอบงานพิมพ์ QR ไม่สำเร็จ กรุณาตรวจสถานะอีกครั้ง");
+          return;
+        }
+        setScopedJobId(body.data.job_id);
+        setScopedPrintStatus(body.data.status);
+      } catch {
+        setError("ยังไม่ทราบผลการส่งคิว QR กรุณาตรวจอีกครั้ง ระบบจะไม่สร้างงานซ้ำสำหรับ QR นี้");
+      } finally { setPrinting(false); onBusyChange?.(false); }
+      return;
+    }
     const html = buildPrintHtml(data);
     const preserveLegacyBrowserFallback = isLegacyAndroid112Runtime();
     const legacyPrintWindow = preserveLegacyBrowserFallback
@@ -389,7 +443,7 @@ export function TableQrOrderModal({
       setPrinting(false);
       onBusyChange?.(false);
     }
-  }, [data, onBusyChange, printing]);
+  }, [data, onBusyChange, printing, scopedJobId]);
 
   if (!open) return null;
 
@@ -483,12 +537,15 @@ export function TableQrOrderModal({
               </div>
               <p className="posui-table-qr-modal__expiry">ลิงก์จะหมดอายุเมื่อชำระเงินหรือปิดบิลโต๊ะ</p>
               {error ? <p className="posui-table-qr-modal__error">{error}</p> : null}
+              {data.pos118_native_qr_print && scopedPrintStatus ? <p role="status" aria-live="polite" className="posui-table-qr-modal__expiry">
+                {scopedPrintStatus==="printed" ? "เครื่องตอบรับงานพิมพ์แล้ว โปรดตรวจสอบกระดาษ" : POS118_QR_PENDING.has(scopedPrintStatus) ? "ส่งเข้าคิวแล้ว กำลังรอเครื่องพิมพ์" : "งานพิมพ์ไม่สำเร็จหรือไม่ทราบผล กรุณาตรวจสอบเครื่อง ไม่สั่งพิมพ์ซ้ำอัตโนมัติ"}
+              </p> : null}
               <div className="posui-table-qr-modal__actions">
                 <button type="button" className="posui-btn" onClick={copyLink} disabled={printing}>
                   {copied ? "คัดลอกแล้ว" : "คัดลอกลิงก์"}
                 </button>
                 <button type="button" className="posui-btn posui-btn--primary" onClick={printQr} disabled={printing}>
-                  {printing ? "กำลังพิมพ์..." : "พิมพ์ QR 58mm"}
+                  {data.pos118_native_qr_print ? (printing ? "กำลังส่งงาน..." : scopedJobId ? "ตรวจสถานะการพิมพ์" : "พิมพ์ QR 80mm") : (printing ? "กำลังพิมพ์..." : "พิมพ์ QR 58mm")}
                 </button>
               </div>
             </>

@@ -227,7 +227,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/table-qr-order-modal.tsx",
-      "blob": "99ddfaea555927db0236ef55c3a5cd7914418639"
+      "blob": "46952f73ecfc7680ef98e7ab81fd48f39c595630"
     },
     {
       "path": "apps/backoffice-web/src/components/printing/browser-bluetooth-print-agent.tsx",

@@ -1,3 +1,5 @@
+import { requirePosSession } from "@/lib/pos-session-guard";
+import { isPos118PrintScope, POS118_DEVICE_ID, POS118_PRINT_SCOPE } from "@/lib/printing/pos118-checkout-print-status";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
 import { getPosTableCashierQrIssueAuthContext } from "@/lib/pos-api-auth";
@@ -14,6 +16,13 @@ export async function POST(request: Request, context: { params: Promise<{ tableI
     await requirePosApiFeature(auth, "qr_table_ordering");
     const { tableId } = await context.params;
     if (!tableId) return fail("invalid_table_id", "tableId is required.", 422);
+
+    let pos118NativeQrPrint = false;
+    // Only the authenticated exact terminal receives the dedicated print selector.
+    if (auth.tenantId === POS118_PRINT_SCOPE.tenant_id && auth.branchId === POS118_PRINT_SCOPE.branch_id) {
+      const {session} = await requirePosSession();
+      pos118NativeQrPrint = isPos118PrintScope(session) && session.device_id === POS118_DEVICE_ID && session.user_id === auth.userId;
+    }
 
     const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
     const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
@@ -44,7 +53,7 @@ export async function POST(request: Request, context: { params: Promise<{ tableI
       }
     });
 
-    const response = ok(data, 201);
+    const response = ok(pos118NativeQrPrint ? {...data,pos118_native_qr_print:true} : data, 201);
     response.headers.set("x-pos-table-qr-ms", String(Date.now() - startedAt));
     return response;
   } catch (error) {
