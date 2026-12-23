@@ -19,15 +19,15 @@ internal object Qa55ReceiptTransport {
     private const val PACKET_ROWS = 12
     private val prefix = byteArrayOf(0x1B,0x40,0x1B,0x61,0)
     private val feed = byteArrayOf(10,10,10,0x1B,0x4A,160.toByte())
-    private val cut = byteArrayOf(0x1D,0x56,65,0)
 
     data class Plan(
         val payload: ByteArray, val frameEnds: List<Int>, val rows: Int,
         val groupRows: Int, val packetPauseMs: Long, val drainMs: Long,
-        val feedWaitMs: Long, val cutWaitMs: Long, val preset: String
+        val feedWaitMs: Long, val cutWaitMs: Long, val preset: String, val cutBytes: Int = 4
     )
 
-    fun prepare(canonical: ByteArray, mode: Mode): Plan {
+    fun prepare(canonical: ByteArray, mode: Mode, cutVariant: String = "feed"): Plan {
+        val cut = ThermalCompatibility.cutSuffix(true, "full", cutVariant, 0)
         val originalEnds = ThermalCompatibility.validateRasterBudget(canonical, true, true, 192,
             ThermalCompatibility.Pos118RasterTuning.GROUP192_8)
         require(canonical.copyOfRange(originalEnds.last(),canonical.size).contentEquals(feed + cut))
@@ -61,12 +61,14 @@ internal object Qa55ReceiptTransport {
         output.write(feed)
         output.write(cut)
         return Plan(output.toByteArray(),ends.toList(),timing.rows,effective.groupRows,
-            effective.pauseMs,timing.drainMs,timing.feedWaitMs,timing.cutWaitMs,effective.id)
+            effective.pauseMs,timing.drainMs,timing.feedWaitMs,timing.cutWaitMs,effective.id,cut.size)
     }
 
     // Preflight happened before socket creation. Write each pixel once; no repeated cut/retry.
     fun write(output: OutputStream, plan: Plan, onRasterSent: (() -> Unit)? = null,
         pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        require(plan.cutBytes in 3..4 &&
+            plan.payload.size == plan.frameEnds.last() + feed.size + plan.cutBytes)
         output.write(plan.payload,0,prefix.size)
         output.flush()
         pause(200L)
@@ -87,7 +89,7 @@ internal object Qa55ReceiptTransport {
         output.write(plan.payload,start,feed.size)
         output.flush()
         pause(plan.feedWaitMs)
-        output.write(plan.payload,start+feed.size,cut.size)
+        output.write(plan.payload,start+feed.size,plan.cutBytes)
         output.flush()
         pause(plan.cutWaitMs)
     }

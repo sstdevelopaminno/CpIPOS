@@ -23,7 +23,8 @@ class Qa51LocalTestPolicyTest {
         assertTrue(policy.isBuild("1.0.36", 57))
         assertTrue(policy.isBuild("1.0.36", 58))
         assertTrue(policy.isBuild("1.0.36", 59))
-        assertFalse(policy.isBuild("1.0.36", 60))
+        assertTrue(policy.isBuild("1.0.36", 60))
+        assertFalse(policy.isBuild("1.0.36", 61))
         assertTrue(policy.showLocalTestControl("1.0.36", 55))
         assertFalse(policy.showLocalTestControl("1.0.36", 56))
         assertTrue(allowed())
@@ -37,6 +38,21 @@ class Qa51LocalTestPolicyTest {
         assertFalse(allowed(status = "inactive"))
         assertFalse(allowed(role = "cashier"))
         assertFalse(allowed(block = true))
+    }
+
+    @Test fun qa60CutterCalibrationNeverChangesOldOrUnscopedTransport() {
+        assertEquals("feed", policy.cutterVariant("1.0.36", 59, true, true, "full", "legacy"))
+        assertEquals("feed", policy.cutterVariant("1.0.37", 60, true, true, "full", "legacy"))
+        assertEquals("feed", policy.cutterVariant("1.0.36", 60, false, true, "full", "legacy"))
+        assertEquals("feed", policy.cutterVariant("1.0.36", 60, true, false, "full", "legacy"))
+        assertEquals("legacy", policy.cutterVariant("1.0.36", 60, true, true, "full", "legacy"))
+        assertEquals("feed", policy.cutterVariant("1.0.36", 60, true, true, "full", "feed"))
+        listOf("full" to "unexpected", "partial" to "legacy", "" to "legacy").forEach { (mode, variant) ->
+            try {
+                policy.cutterVariant("1.0.36", 60, true, true, mode, variant)
+                fail("Invalid calibrated cut configuration must fail closed")
+            } catch (_: IllegalArgumentException) {}
+        }
     }
 
     @Test fun queuedJobsCannotUseTestPrinterEvenViaAliasOrNameFallback() {
