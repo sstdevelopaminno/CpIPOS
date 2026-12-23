@@ -387,7 +387,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts",
-      "blob": "3b05b78dac19d3dc0b2d005b2b96cc035dd3d4c2"
+      "blob": "2e420bc567b8cfd318a10eba08ba5fb7ae727b66"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-heartbeat-metadata.ts",
@@ -644,6 +644,18 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/hua-pos118-shift-open-scope.ts",
       "blob": "22f932f19dd335634808145b927115c0181dbebb"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/print-agent/v1/jobs/claim/route.ts",
+      "blob": "47b654ec612c2b7848e6270f558348e22d528682"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-qa62-claim-scope.ts",
+      "blob": "4c3721e2fb922a37eac66abdb4dba264ccc714a3"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/print-agent/v1/jobs/claim-pos118-qa62/route.ts",
+      "blob": "e59d5ffb12881408194199ab86558ac1e1f166ba"
     }
   ]
 }
