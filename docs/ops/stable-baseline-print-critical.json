@@ -644,6 +644,18 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/hua-pos118-shift-open-scope.ts",
       "blob": "22f932f19dd335634808145b927115c0181dbebb"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-qa59-qr-readiness.ts",
+      "blob": "01ccf3bb81ef50d136b9a03e4603e3a0b7d161fe"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/print-order-qr/route.ts",
+      "blob": "e6c54138c78a0aeb340e504ea665e86e74b76d96"
+    },
+    {
+      "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-order/route.ts",
+      "blob": "19f4200a4127033f5e444708b3a35637d84f7af8"
     }
   ]
 }
