@@ -1,5 +1,6 @@
 ﻿import { agentRuntimeMatchesPrinter } from "@/lib/printing/agent-runtime-routing";
 import "server-only";
+import { canClaimPos118PrivateProfile, canUsePos118PrivateProfile, canDeliverPos118PrivateProfile, isPos118PrivateProfile, isCurrentPos118PrivateAgent } from "./pos118-private-printer-claim";
 
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { BoundedTimeoutError, readBoundedTimeoutMs, withAbortableTimeout } from "@/lib/server/bounded-timeout";
@@ -13,6 +14,7 @@ type PrintAgentForClaim = {
   branch_id: string;
   device_code: string;
   app_version: string | null;
+  api_key_hash?: string;
   metadata?: JsonRecord | null;
 };
 
@@ -115,7 +117,26 @@ async function eligiblePrinterIds(agent: PrintAgentForClaim, signal: AbortSignal
   const key = `${agent.tenant_id}:${agent.branch_id}:${agent.id}:${agent.device_code.toUpperCase()}`;
   const now = Date.now();
   const cached = printerIdCache.get(key);
-  if (cached && cached.expiresAt > now) return cached.printerIds;
+  if (cached && cached.expiresAt > now) {
+    const permitted = cached.printerIds.filter(id => canClaimPos118PrivateProfile(id, agent));
+    const privateId = permitted.find(isPos118PrivateProfile);
+    if (!privateId) return permitted;
+    // Only the nominated private agent/profile gets a bounded fresh read;
+    // every other profile keeps the ordinary cache and idle cadence.
+    const { client } = await getPrintExecutionDataPlaneClient(agent.tenant_id, { signal });
+    const { data, error } = await client.from("printer_profiles")
+      .select(PRINTER_SELECT)
+      .eq("id", privateId)
+      .eq("tenant_id", agent.tenant_id)
+      .eq("branch_id", agent.branch_id)
+      .eq("enabled", true)
+      .abortSignal(signal)
+      .maybeSingle();
+    const profile = data as PrinterProfileRow | null;
+    const current = !error && profile && profile.id === privateId &&
+      canUsePos118PrivateProfile(profile, agent) && printerMatchesAgent(profile, agent);
+    return current ? permitted : permitted.filter(id => id !== privateId);
+  }
 
   const { client } = await getPrintExecutionDataPlaneClient(agent.tenant_id, { signal });
   const { data, error } = await client
@@ -131,7 +152,7 @@ async function eligiblePrinterIds(agent: PrintAgentForClaim, signal: AbortSignal
   }
 
   const printerIds = ((data ?? []) as PrinterProfileRow[])
-    .filter((printer) => printerMatchesAgent(printer, agent))
+    .filter((printer) => canUsePos118PrivateProfile(printer, agent) && printerMatchesAgent(printer, agent))
     .map((printer) => printer.id);
   printerIdCache.set(key, { expiresAt: now + PRINTER_CONFIG_CACHE_MS, printerIds });
   return printerIds;
@@ -142,7 +163,10 @@ export async function claimPrintJobsStabilized(
   input: { limit?: unknown; lease_seconds?: unknown; app_version?: string | null; signal?: AbortSignal }
 ): Promise<ClaimedAgentJobRow[]> {
   const run = async (signal: AbortSignal) => {
-    const printerIds = await eligiblePrinterIds(agent, signal);
+    let printerIds = await eligiblePrinterIds(agent, signal);
+    if (printerIds.some(isPos118PrivateProfile) && !(await isCurrentPos118PrivateAgent(agent, signal))) {
+      printerIds = printerIds.filter(id => !isPos118PrivateProfile(id));
+    }
     if (printerIds.length === 0) return [];
 
     const backoffKey = `${agent.tenant_id}:${agent.branch_id}:${agent.id}`;
@@ -220,10 +244,12 @@ export async function claimPrintJobsStabilized(
     }
 
     const byId = new Map(((jobs ?? []) as unknown as AgentJobRow[]).map((job) => [job.id, job]));
+    const privateAuthorized = !Array.from(byId.values()).some(job => isPos118PrivateProfile(job.printer_id)) ||
+      await isCurrentPos118PrivateAgent(agent, signal);
     return claimedRows
       .map((row) => {
         const job = byId.get(row.job_id);
-        return job ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
+        return job && canDeliverPos118PrivateProfile(job.printer_id, job.printer_profiles, agent) && (!isPos118PrivateProfile(job.printer_id) || privateAuthorized) ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
       })
       .filter((job): job is ClaimedAgentJobRow => Boolean(job));
   };

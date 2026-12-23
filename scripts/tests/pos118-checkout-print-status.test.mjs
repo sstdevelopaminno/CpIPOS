@@ -36,12 +36,12 @@ test("read-only document monitor enforces authenticated pilot and exact job scop
   const src = read("apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts");
   assert.match(src, /requirePosSession\(\)/);
   assert.match(src, /if \(!isPos118PrintScope\(session\) \|\| session\.device_id !== POS118_DEVICE_ID\)/);
-  for (const field of ["tenant_id", "branch_id", "order_id", "printer_role", "connection_type", "metadata->>routing_runtime_device_code", "metadata->>request_source"]) {
+  for (const field of ["tenant_id", "branch_id", "order_id", "printer_role", "connection_type", "metadata->>routing_runtime_device_code"]) {
     assert.ok(src.includes('.eq("' + field + '"'), field);
   }
   assert.match(src, /\.in\("printer_id", \[\.\.\.POS118_PRINT_PROFILE_IDS\]\)/);
   assert.match(src, /query\.in\("id", ids\)/);
-  assert.match(src, /"pos_payment" : "pos_payment_notice"/);
+  assert.match(src, /\.in\("metadata->>request_source", document === "receipt" \? \["pos_payment"\] : \["pos_payment_notice","pos118_verified_payment_notice"\]\)/);
   assert.match(src, /\.limit\(POS118_MAX_JOBS \+ 1\)/);
   assert.doesNotMatch(src, /\.insert\(|\.update\(|\.delete\(|\.rpc\(|payload_html|payload_text|payload_json/);
 });

@@ -29,7 +29,7 @@ export async function GET(req: Request) {
       .eq("printer_role", "receipt")
       .eq("connection_type", "BLUETOOTH_BRIDGE")
       .eq("metadata->>routing_runtime_device_code", session.device_code!)
-      .eq("metadata->>request_source", document === "receipt" ? "pos_payment" : "pos_payment_notice");
+      .in("metadata->>request_source", document === "receipt" ? ["pos_payment"] : ["pos_payment_notice","pos118_verified_payment_notice"]);
     if (document === "notice") query = query.in("id", ids);
     const { data, error } = await query.limit(POS118_MAX_JOBS + 1);
     if (error) return fail("checkout_print_status_unavailable", "Unable to check print queue.", 503);
