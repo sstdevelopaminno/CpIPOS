@@ -1,5 +1,6 @@
 ﻿import { agentRuntimeMatchesPrinter } from "@/lib/printing/agent-runtime-routing";
 import "server-only";
+import { canClaimPos118PrivateProfile } from "./pos118-private-printer-claim";
 
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { BoundedTimeoutError, readBoundedTimeoutMs, withAbortableTimeout } from "@/lib/server/bounded-timeout";
@@ -115,7 +116,7 @@ async function eligiblePrinterIds(agent: PrintAgentForClaim, signal: AbortSignal
   const key = `${agent.tenant_id}:${agent.branch_id}:${agent.id}:${agent.device_code.toUpperCase()}`;
   const now = Date.now();
   const cached = printerIdCache.get(key);
-  if (cached && cached.expiresAt > now) return cached.printerIds;
+  if (cached && cached.expiresAt > now) return cached.printerIds.filter(id => canClaimPos118PrivateProfile(id, agent));
 
   const { client } = await getPrintExecutionDataPlaneClient(agent.tenant_id, { signal });
   const { data, error } = await client
@@ -131,7 +132,7 @@ async function eligiblePrinterIds(agent: PrintAgentForClaim, signal: AbortSignal
   }
 
   const printerIds = ((data ?? []) as PrinterProfileRow[])
-    .filter((printer) => printerMatchesAgent(printer, agent))
+    .filter((printer) => canClaimPos118PrivateProfile(printer.id, agent) && printerMatchesAgent(printer, agent))
     .map((printer) => printer.id);
   printerIdCache.set(key, { expiresAt: now + PRINTER_CONFIG_CACHE_MS, printerIds });
   return printerIds;
@@ -223,7 +224,7 @@ export async function claimPrintJobsStabilized(
     return claimedRows
       .map((row) => {
         const job = byId.get(row.job_id);
-        return job ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
+        return job && canClaimPos118PrivateProfile(job.printer_id, agent) ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
       })
       .filter((job): job is ClaimedAgentJobRow => Boolean(job));
   };

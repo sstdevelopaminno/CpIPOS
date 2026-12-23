@@ -102,3 +102,23 @@ test("reopen hydrates the submitted native job before any print action, includin
  assert.match(modal,/setScopedPrintStatus\(body.data.pos118_native_qr_existing_job.status\)/);
  assert.match(modal,/const checking=Boolean\(scopedJobId\)/);
 });
+
+test("private 49:AE claim is guarded even against stale cached eligible printer IDs",()=>{
+ const source=read("apps/backoffice-web/src/lib/printing/pos118-private-printer-claim.ts");
+ const stable=read("apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts");
+ const legacy=read("apps/backoffice-web/src/lib/printing/print-agent-service.ts");
+ const compiled=source.slice(source.indexOf("export function")).replace("export function","function").replace(/profileId: string \| null, agent: \{[\s\S]*?\}\): boolean/,"profileId, agent)");
+ const scope={tenant_id:"81c69db0-930a-4312-9319-80fcf61b4449",branch_id:"98845064-c288-42ad-bf7c-80185e40c90b",device_code:"POS-118"};
+ const designated={...scope,id:"70ca36ea-cdd6-4b8d-9e9c-bd1f3491fcdd"};
+ const canClaim=new Function("POS118_PRINT_SCOPE","POS118_PRINT_PROFILE_IDS",compiled+";return canClaimPos118PrivateProfile;")(scope,["main","private"]);
+ assert.equal(canClaim("private",designated),true);
+ for (const override of [{id:"old-agent"},{tenant_id:"foreign"},{branch_id:"foreign"},{device_code:"POS-119"}]) {
+   assert.equal(canClaim("private",{...designated,...override}),false);
+   assert.equal(canClaim("main",{...designated,...override}),true);
+ }
+ assert.match(stable,/cached.printerIds.filter\(id => canClaimPos118PrivateProfile\(id, agent\)\)/);
+ for (const claim of [stable,legacy]) {
+   assert.match(claim,/canClaimPos118PrivateProfile\(printer.id, agent\) && printerMatchesAgent/);
+   assert.match(claim,/job && canClaimPos118PrivateProfile\(job.printer_id, agent\)/);
+ }
+});

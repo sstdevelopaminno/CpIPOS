@@ -1,5 +1,6 @@
 ﻿import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { agentRuntimeMatchesPrinter } from "@/lib/printing/agent-runtime-routing";
+import { canClaimPos118PrivateProfile } from "./pos118-private-printer-claim";
 import type { AuthContext } from "@/lib/auth-context";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail } from "@/lib/http";
@@ -442,7 +443,7 @@ export async function claimPrintJobs(
   if (printerError) throw new Error(printerError.message);
 
   const printerIds = ((printerData ?? []) as PrinterProfileRow[])
-    .filter((printer) => printerMatchesAgent(printer, agent))
+    .filter((printer) => canClaimPos118PrivateProfile(printer.id, agent) && printerMatchesAgent(printer, agent))
     .map((printer) => printer.id);
   if (printerIds.length === 0) return [];
 
@@ -472,7 +473,7 @@ export async function claimPrintJobs(
   return claimedRows
     .map((row) => {
       const job = byId.get(row.job_id);
-      return job ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
+      return job && canClaimPos118PrivateProfile(job.printer_id, agent) ? { ...job, agent_attempt_id: row.agent_attempt_id } : null;
     })
     .filter((job): job is ClaimedAgentJobRow => Boolean(job));
 }

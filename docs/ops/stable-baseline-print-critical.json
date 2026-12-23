@@ -387,7 +387,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-claim-stabilized.ts",
-      "blob": "3b05b78dac19d3dc0b2d005b2b96cc035dd3d4c2"
+      "blob": "8ee6c1188add0176d546beda222c5806983d7823"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-heartbeat-metadata.ts",
@@ -395,7 +395,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-agent-service.ts",
-      "blob": "7fae385bed209ce1c3ae643443281fac98841b01"
+      "blob": "8de55047fcafc48f2e37c04073e91604ed9291d1"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-api-errors.ts",
@@ -656,6 +656,10 @@
     {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-order/route.ts",
       "blob": "b506bf77ed6a5947f9767c77b575dd808cc14b37"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-private-printer-claim.ts",
+      "blob": "217177f704d58c9d2679b5aa3794e7d0b4ff890f"
     }
   ]
 }
