@@ -17,10 +17,11 @@ import { activePos118NoticeLineQuery, canonicalPos118Notice, POS118_NOTICE_ITEM_
  * The later enqueue path must atomically check the order/payment snapshot and
  * job idempotency. This read alone is not a substitute for that transaction.
  */
-export async function loadPos118VerifiedPaymentNotice(orderId: string) {
+export async function loadPos118VerifiedPaymentNotice(orderId: string, expectedSessionId?: string) {
   const scope = await requirePosSession();
   const session=scope.session;
-  if (!POS118_UUID.test(orderId) || !isPos118PrintScope(session) ||
+  if ((expectedSessionId!==undefined && expectedSessionId!==session.id) ||
+      !POS118_UUID.test(orderId) || !isPos118PrintScope(session) ||
       session.device_id!==POS118_DEVICE_ID || !session.shift_id ||
       !["owner","manager","staff"].includes(session.role)) throw new Error("pos118_notice_scope_denied");
   const auth=await getPosApiAuthContext({requireBranchScope:true,requiredPermissions:["sales:enter","sale:create","receipts:view"]});
@@ -61,9 +62,18 @@ export async function loadPos118VerifiedPaymentNotice(orderId: string) {
   const filtered=filterBillingDocumentItems(lines.data,{tenantCode:scope.tenant?.code,tenantMetadata:scope.tenant?.metadata},item=>item.unit_price);
   const fresh=await readOrder().eq("updated_at",order.updated_at).maybeSingle<NoticeOrderRow>();
   if(fresh.error || !fresh.data || JSON.stringify(fresh.data)!==JSON.stringify(order)) throw new Error("pos118_notice_snapshot_changed");
-  return canonicalPos118Notice({
+  const notice=canonicalPos118Notice({
     context:{tenantId:session.tenant_id,branchId:session.branch_id,shiftId:session.shift_id,orderId},
     order, items:filtered, tableLabel:table?.data?.table_code??null,
     hasPaymentRecord:payments.data.length>0
   });
+  // Compare the original active item rows inside the enqueue transaction,
+  // before display-only filtering. Ordered UUID keys make JSONB equality
+  // deterministic; non-representable/changed values fail closed at enqueue.
+  const rawItems=lines.data.slice().sort((a,b)=>a.id.localeCompare(b.id)).map(item=>({
+    id:item.id,name:item.name,quantity:Number(item.quantity),unit_price:Number(item.unit_price),
+    line_total:Number(item.line_total),notes:item.notes
+  }));
+  return {...notice, rawItems, tableId:order.table_id};
 }
+

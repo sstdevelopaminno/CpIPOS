@@ -27,7 +27,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payment-notice/route.ts",
-      "blob": "1d535747b36ced536fd2c70805fd37b20fa1e3f4"
+      "blob": "b43969ea27e3123f7ebc964177e397dd5abe2c6b"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/inet/qr/route.ts",
@@ -635,7 +635,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts",
-      "blob": "c384b40dd26c20c0bb8d3e6104c464d8a1fadc51"
+      "blob": "b98edf32d7a3c1fc09d4640f0965c6edd87ca38e"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx",
@@ -647,7 +647,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice-source.ts",
-      "blob": "1a5d060461e8deccbbb3c32d70e8e0065cb8237b"
+      "blob": "ea801bf012f5ea325ac2bbc47f83ddc9f98db586"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-verified-payment-notice.ts",
@@ -660,6 +660,10 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/pos118-verified-notice-qr.ts",
       "blob": "e944bd8c1671c935f7d50c5947ef1d55878e55db"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/printing/pos118-verified-notice-queue.ts",
+      "blob": "8e2b35519f9ec30c590256ed5441e11b7931fe56"
     }
   ]
 }

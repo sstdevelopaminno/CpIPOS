@@ -164,3 +164,58 @@ test("server-owned POS-118 PromptPay QR binds the unpaid total to one configured
  for(const amount of [0,-1,1.001,NaN,Infinity,1e15])assert.throws(()=>f.buildPos118NoticePromptPayPayload("0890000000",amount),/pos118_notice_payment_account_unverified/);
  assert.doesNotMatch(source,/\bfetch\(|\.(?:insert|update|upsert|delete|rpc)\(/);
 });
+
+test("payment notice dispatch is dormant before explicit activation, scoped, status-only after submission, and atomic",async()=>{
+ const path="../../apps/backoffice-web/src/lib/printing/pos118-verified-notice-queue.ts";
+ const source=readFileSync(new URL(path,import.meta.url),"utf8");
+ // Transform mode handles the TypeScript error class parameter properties.
+ const code=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,""),{mode:"transform"})
+   .replaceAll("export async function","async function").replaceAll("export class","class");
+ const s={id:id(10),tenant_id:id(1),branch_id:id(2),device_id:id(3),device_code:"POS-118",role:"staff",user_id:id(9),shift_id:id(11),status:"active"};
+ const scope={session:s,branch:{name:"TEST BRANCH"},tenant:{name:"TEST STORE"},user:{full_name:"TEST SELLER"}};
+ const auth={tenantId:s.tenant_id,branchId:s.branch_id,userId:s.user_id,branchRole:s.role};
+ const snapshot={order:{id:id(4),order_no:"TEST-001",total_amount:100.25,discount_amount:0,tax_amount:0,table_label:null,created_at:"2026-01-01T00:00:00Z"},
+   tableId:null,orderVersion:"2026-01-01T00:00:00Z",items:[{name:"TEST",quantity:1,unitPrice:100.25,lineTotal:100.25}],
+   rawItems:[{id:id(6),name:"TEST",quantity:1,unit_price:100.25,line_total:100.25,notes:null}]};
+ const qr={orderId:id(4),orderVersion:snapshot.orderVersion,accountId:id(12),accountVersion:"2026-01-01T00:00:00Z",
+   accountLabel:"TEST ACCOUNT",promptPayLabel:"TEST",qrDataUri:"data:image/png;base64,FIXTURE"};
+ let enabled=false,prior=[],route={},policy={status:"active",block_sales:false},rpcError=null,resultReused=false,called=[],rendered=[],authValue=auth;
+ const db={from(name){called.push(["from",name]);return {select(){return this},eq(){return this},in(){return this},
+  async maybeSingle(){return {data:{id:id(7),metadata:{qa61_verified_payment_notice_enabled:enabled}},error:null}},
+  async limit(){return {data:prior,error:null}}}},async rpc(name,args){called.push(["rpc",name,args]);return {data:[{job_id:id(13),job_status:"pending",reused:resultReused}],error:rpcError}}};
+ const fn=new Function("getPosApiAuthContext","requirePosApiFeature","loadPosRuntimeDevicePolicyForSession","getSupabaseServiceClient",
+ "loadReceiptStoreProfile","renderPaymentNoticeHtml","isPos118PrintScope","POS118_DEVICE_ID","POS118_PRINT_PROFILE_IDS","POS118_UUID",
+ "POS118_NOTICE_SOURCE","loadPos118VerifiedPaymentNotice","getReadyPos118VerifiedNoticeRoute","loadPos118VerifiedNoticeQr",
+  code+";return maybeQueuePos118VerifiedNotice;")(
+  async()=>authValue,async()=>{},async()=>policy,()=>db,async()=>null,
+  input=>{rendered.push(input);return "SERVER HTML";},ss=>ss.tenant_id===s.tenant_id&&ss.branch_id===s.branch_id&&ss.device_code==="POS-118",s.device_id,[id(8),id(7)],/^[0-9a-f-]{36}$/,
+  "pos118_verified_payment_notice",async (order,session)=>{called.push(["snapshot",order,session]);return snapshot;},
+  async()=>route,async()=>qr);
+ assert.equal(await fn({...scope,session:{...s,tenant_id:"other"}},id(4)),null);assert.deepEqual(called,[]);
+ assert.equal(await fn(scope,id(4)),null);assert.ok(!called.some(c=>c[0]==="rpc"));
+ called=[];enabled=true;
+ const queued=await fn(scope,id(4));
+ assert.deepEqual(queued,{queued:true,print_jobs_queued:1,new_jobs_queued:1,job_ids:[id(13)],reused:false});
+ assert.deepEqual(called.find(c=>c[0]==="snapshot"),["snapshot",id(4),s.id]);
+ const rpc=called.find(c=>c[0]==="rpc");
+ assert.equal(rpc[1],"enqueue_pos118_verified_notice_tx");
+ assert.deepEqual(rpc[2],{p_session_id:s.id,p_user_id:s.user_id,p_shift_id:s.shift_id,p_order_id:id(4),
+   p_order_version:snapshot.orderVersion,p_order_no:"TEST-001",p_amount:100.25,p_discount:0,p_tax:0,p_table_id:null,
+   p_table_label:null,p_items_snapshot:snapshot.rawItems,p_account_id:qr.accountId,p_account_version:qr.accountVersion,p_payload_html:"SERVER HTML"});
+ assert.equal(rendered[0].totalAmount,100.25);assert.equal(rendered[0].qrDataUri,qr.qrDataUri);
+ called=[];enabled=false;prior=[{id:id(13),metadata:{request_source:"pos118_verified_payment_notice"}}];resultReused=true;
+ assert.equal((await fn(scope,id(4))).new_jobs_queued,0);
+ assert.equal(called.find(c=>c[0]==="rpc")[2].p_order_version,null);
+ assert.ok(!called.some(c=>c[0]==="snapshot"));
+ enabled=true;prior=[{id:id(13),metadata:{request_source:"pos_payment_notice"}}];called=[];
+ assert.equal((await fn(scope,id(4))).reused,true);assert.ok(!called.some(c=>c[0]==="snapshot"));
+ prior=[];route=null;called=[];await assert.rejects(fn(scope,id(4)),/pos118_notice_printer_unavailable/);assert.ok(!called.some(c=>c[0]==="rpc"));
+ route={};rpcError={message:"internal secret failure"};await assert.rejects(fn(scope,id(4)),/pos118_notice_enqueue_unavailable/);
+ rpcError=null;authValue={...auth,branchId:"foreign"};await assert.rejects(fn(scope,id(4)),/pos118_notice_scope_denied/);
+ const endpoint=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/payment-notice/route.ts",import.meta.url),"utf8");
+ assert.match(endpoint,/maybeQueuePos118VerifiedNotice\(scope,clean\(body.order_id\)\)/);
+ assert.ok(endpoint.indexOf("maybeQueuePos118VerifiedNotice(scope")<endpoint.indexOf("validQrDataUri(qrDataUri)"));
+ const status=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/checkout-print-status/route.ts",import.meta.url),"utf8");
+ assert.match(status,/\["pos_payment_notice","pos118_verified_payment_notice"\]/);
+ assert.doesNotMatch(source,/\.(?:insert|update|delete|upsert)\(|processPrintJob\(/);
+});
