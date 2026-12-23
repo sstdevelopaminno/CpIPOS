@@ -337,7 +337,7 @@ begin
    and p.connection_type::text='BLUETOOTH_BRIDGE' for share;
  if not found then return; end if;
  v_assignment:=coalesce(nullif(v_profile_row.metadata->'assigned_agent_id','null'::jsonb),
-   nullif(v_profile_row.metadata->'assigned_agent_ids','null'::jsonb),nullif(v_profile_row.metadata->'agent_id','null'::jsonb'),
+   nullif(v_profile_row.metadata->'assigned_agent_ids','null'::jsonb),nullif(v_profile_row.metadata->'agent_id','null'::jsonb),
    nullif(v_profile_row.metadata->'agent_ids','null'::jsonb));
  if v_assignment is null or (v_assignment<>to_jsonb(p_agent_id::text) and v_assignment<>jsonb_build_array(p_agent_id::text))
    or v_profile_row.metadata->>'agent_device_code' is distinct from 'POS-118'
