@@ -5,11 +5,12 @@ import { parsePosItemNotes } from "@/lib/pos-item-notes";
 
 type FoodReviewItem = { cart_line_id?: string; product_id: string; name: string; quantity: number; notes?: string | null };
 
-/** Inspect the current cart, not an order/print revision. No API, persistence, price or printer action. */
-export function Pos118FoodReview({ items, lang, tableCode, children }: {
+/** Review the current cart and delegate visible cart-line removal to the existing cart controller. No confirm/print/dispatch action. */
+export function Pos118FoodReview({ items, lang, tableCode, onRemove, children }: {
   items: readonly FoodReviewItem[];
   lang: "th" | "en" | "lo";
   tableCode: string | null;
+  onRemove: (cartLineId: string) => void;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -35,6 +36,7 @@ export function Pos118FoodReview({ items, lang, tableCode, children }: {
                   {notes.optionNotes ? <p className="m-0 whitespace-pre-wrap break-words text-sm">{th ? "วัตถุดิบ/ตัวเลือก: " : "Options: "}{notes.optionNotes}</p> : null}
                   {notes.detailNote ? <p className="m-0 whitespace-pre-wrap break-words text-sm font-semibold">{th ? "หมายเหตุ: " : "Notes: "}{notes.detailNote}</p> : null}
                 </div>
+                <button type="button" className="posui-btn min-h-[44px] shrink-0 border border-red-200 px-3 text-sm font-bold text-red-700" aria-label={`${th ? "ลบ" : "Remove"} ${item.name}`} onClick={() => onRemove(item.cart_line_id ?? item.product_id)}>{th ? "ลบ" : "Remove"}</button>
               </div>
             </article>;
           })}
