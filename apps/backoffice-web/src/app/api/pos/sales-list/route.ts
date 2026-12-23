@@ -1,3 +1,4 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
@@ -108,7 +109,7 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "sales:list:view" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "sales:list:view" });
     await requirePosApiFeature(auth, "advanced_sales_reports");
     if (!canManageSalesRecord(auth)) return fail("forbidden_role", "Only owner, manager, or IT admin can edit sales records.", 403);
 
@@ -251,6 +252,8 @@ export async function PATCH(request: Request) {
     invalidatePosSalesListCacheForScope({ tenantId: auth.tenantId!, branchId: orderRow.branch_id });
     return ok({ updated: true });
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
     return fail("sales_record_edit_failed", error instanceof Error ? error.message : "Failed to edit sales record.", 400);
@@ -259,7 +262,7 @@ export async function PATCH(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "sales:list:view" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "sales:list:view" });
     await requirePosApiFeature(auth, "advanced_sales_reports");
     if (!canManageSalesRecord(auth)) return fail("forbidden_role", "Only owner, manager, or IT admin can delete sales records.", 403);
 
@@ -309,6 +312,8 @@ export async function DELETE(request: Request) {
     invalidatePosSalesListCacheForScope({ tenantId: auth.tenantId!, branchId: orderRow.branch_id });
     return ok({ deleted: true, stock_restored: result });
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const featureError = featureGateFail(error);
     if (featureError) return featureError;
     return fail("sales_record_delete_failed", error instanceof Error ? error.message : "Failed to delete sales record.", 400);

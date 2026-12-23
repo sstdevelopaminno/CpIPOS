@@ -1,3 +1,4 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import type { OrderType } from "@pos/shared-types";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
@@ -151,7 +152,7 @@ export async function GET(req: Request, context: { params: Promise<{ orderId: st
 
 export async function POST(req: Request, context: { params: Promise<{ orderId: string }> }) {
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "sales:enter" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "sales:enter" });
     const rwFence=await checkRwLegacyWriteFence(auth.tenantId,auth.branchId);
     if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
     const supabase = getSupabaseServiceClient();
@@ -187,6 +188,9 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       const message = error.message ?? "";
       if (message.includes("ORDER_NOT_FOUND")) {
         return fail("order_not_found", "Order not found in this branch.", 404);
+      }
+      if (message.includes("POS118_RECIPE_ADJUSTMENT_PROTECTED")) {
+        return fail("pos118_recipe_adjustment_protected", "กรุณาใช้รายการแก้ไขหรือคืนสต๊อกของบิล POS-118 โดยตรง", 409);
       }
       if (message.includes("ORDER_NOT_ADJUSTABLE")) {
         return fail("order_not_adjustable", "Cancelled order cannot adjust ingredient deduction.", 409);
@@ -268,6 +272,8 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       }))
     });
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     return fail("pos_item_ingredient_deduct_failed", error instanceof Error ? error.message : "Unknown error", 400);
   }
 }

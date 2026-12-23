@@ -1,3 +1,4 @@
+import { assertPos118LegacySalesWriteAllowed, pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { PaymentMethod } from "@pos/shared-types";
@@ -88,6 +89,7 @@ export async function POST(req: Request) {
   const startedAt = Date.now();
   try {
     const scope = await requirePosSession();
+    assertPos118LegacySalesWriteAllowed(scope.session);
     requirePermission(scope, "receipts:view");
     const rwFence=await checkRwLegacyWriteFence(scope.session.tenant_id,scope.session.branch_id);
     if(rwFence)return fail(rwFence.code,rwFence.message,rwFence.status);
@@ -548,6 +550,8 @@ export async function POST(req: Request) {
     response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));
     return response;
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const response = fail("pos_payment_failed", error instanceof Error ? error.message : "Unknown error", 400);
     response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));
     return response;

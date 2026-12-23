@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import {isPos118TakeawayTarget,pos118ExclusiveTakeawayCandidateEnabled} from "@/lib/pos118/takeaway-cashier-server";
+import {parsePos118CloseSnapshot,pos118CloseMetrics,type Pos118CloseSnapshot} from "@/lib/pos118/shift-close-contract";
 import { appendAuditLog } from "@/lib/audit-log";
 import { clearShiftOpenBills, getShiftOpenBillBlockers, ShiftOpenBillsBlockedError, type ShiftOpenBillBlocker } from "@/lib/pos-shift-open-bills";
 import { resolveShiftCycle } from "@/lib/pos-shift-schedule";
@@ -272,6 +274,20 @@ export async function POST(request: Request) {
       );
     }
 
+    const pos118Close=pos118ExclusiveTakeawayCandidateEnabled()&&isPos118TakeawayTarget(scope);
+    let pos118Snapshot:Pos118CloseSnapshot|null=null;
+    if(pos118Close){
+      if(closingCash===null||!Number.isSafeInteger(Math.round(closingCash*100))||Math.abs(closingCash*100-Math.round(closingCash*100))>0.00001)
+        return NextResponse.json({data:null,error:{code:"pos118_close_cash_count_required",message:"กรุณานับเงินสดจริงก่อนปิดกะ POS-118"}},{status:409});
+      if(shouldClearOpenBills||quickClose||opticalPolicy.enabled||recyclingShiftMode)
+        return NextResponse.json({data:null,error:{code:"pos118_close_explicit_required",message:"กรุณาตรวจสอบบิลค้างและปิดกะ POS-118 ด้วยตนเอง"}},{status:409});
+      const preview=await supabase.rpc("pos118_shift_close_preview_v1",{p_session:scope.session.id});
+      if(preview.error)
+        return NextResponse.json({data:null,error:{code:"pos118_close_reconciliation_required",message:"ตรวจสอบบิลค้าง ยอดชำระ เงินสดตั้งต้น หรือรายการคืนเงินก่อนปิดกะ POS-118"}},{status:409});
+      try{pos118Snapshot=parsePos118CloseSnapshot(preview.data,shift.id);}
+      catch{return NextResponse.json({data:null,error:{code:"pos118_close_reconciliation_unavailable",message:"ไม่สามารถยืนยันยอดกะ POS-118 ได้"}},{status:503});}
+    }
+
     // Optical ready-stock checkout uses the internal takeaway order type.
     // The shared dine-in-only blocker cannot see these queued sales.
     const opticalDailyShift = opticalPolicy.enabled && shiftMetadata.business_shift_mode === "optical_daily";
@@ -427,7 +443,7 @@ export async function POST(request: Request) {
       return NextResponse.json({data:null,error:{code:"recycling_invalid_opening_cash",
         message:"เงินสดตั้งต้นไม่ถูกต้อง ต้องตรวจสอบก่อนปิดกะ"}},{status:409});
     }
-    const initialExpectedCash = autoCloseWithoutCashCount ? null : recyclingShift
+    const initialExpectedCash = pos118Snapshot ? pos118Snapshot.expected_cash_satang/100 : autoCloseWithoutCashCount ? null : recyclingShift
       ? recyclingShift.expectedCashMinor/100 : recyclingShiftMode
         ? verifiedOpeningCash : opticalPolicy.enabled ? opticalExpectedCash : closingCash ?? 0;
     const initialActualCash = autoCloseWithoutCashCount ? null : closingCash ?? 0;
@@ -443,6 +459,7 @@ export async function POST(request: Request) {
         close_override_approval_id: selfApprovalId,
         metadata: {
           ...(opticalPolicy.enabled || priorShiftMetadata.business_shift_mode==="recycling_daily" ? priorShiftMetadata : {}),
+          ...(pos118Snapshot ? {...shiftMetadata,pos118_close_snapshot_v1:pos118Snapshot} : {}),
           ...(typeof shift === "object" ? { closed_via: "pos_session_gate" } : {}),
           ...(recyclingShift ? {
             recycling_buy_count:recyclingShift.buyCount,
@@ -488,6 +505,8 @@ export async function POST(request: Request) {
 
     if (closeError) {
       const closeMessage = closeError.message.toLowerCase();
+      if(closeMessage.includes("pos118_close_")||closeMessage.includes("pos118_refund_handover_unreconciled"))
+        return NextResponse.json({data:null,error:{code:"pos118_close_reconciliation_required",message:"ยอดหรือรายการคืนเงิน POS-118 ยังไม่ตรง กรุณาตรวจสอบและนับเงินใหม่"}},{status:409});
       if(closeMessage.includes("optical_reconciliation_changed"))
         return NextResponse.json({data:null,error:{code:"optical_reconciliation_changed",message:"ยอดกะเปลี่ยนระหว่างตรวจสอบ กรุณาตรวจนับใหม่"}},{status:409});
       if(opticalPolicy.enabled&&closeMessage.includes("override"))
@@ -508,6 +527,14 @@ export async function POST(request: Request) {
         { data: null, error: { code: "shift_already_closed", message: "This shift was already closed by another request." } },
         { status: 409 }
       );
+    }
+    // Exact DB snapshot under the row lock; never substitute stale preflight or
+    // recompute after closing. An unavailable/malformed snapshot fails closed.
+    if(pos118Snapshot){
+      try{const metadata=closedShift.metadata as Record<string,unknown>|null;
+        pos118Snapshot=parsePos118CloseSnapshot(metadata?.pos118_close_snapshot_v1,shift.id);
+        if(Number(closedShift.expected_cash)!==pos118Snapshot.expected_cash_satang/100)throw Error("pos118_close_invalid");
+      }catch{return NextResponse.json({data:null,error:{code:"pos118_closed_snapshot_unverified",message:"ปิดกะแล้วแต่ตรวจยอดใบสรุปไม่ได้ กรุณาเปิดประวัติกะและห้ามปิดซ้ำ"}},{status:503});}
     }
     // The database trigger executed while the shift row lock was held.
     // It is authoritative if a sale arrived between the read-only preflight
@@ -562,7 +589,7 @@ export async function POST(request: Request) {
 
     const summaryCutoffAt=opticalDay
       ? new Date(opticalDay.cutoffAt.getTime()-1) :getBangkokDayEndUtc(shift.opened_at);
-    const shiftSummaryEndAt =
+    const shiftSummaryEndAt = pos118Snapshot ? new Date(closedAtIso) :
       summaryCutoffAt && new Date(closedAtIso).getTime() > summaryCutoffAt.getTime()
         ? summaryCutoffAt
         : new Date(closedAtIso);
@@ -612,18 +639,18 @@ export async function POST(request: Request) {
       );
     }
     const { order_count: orderCount, cancelled_order_count: cancelledOrderCount,
-      sales_total: salesTotal, cash_total: cashTotal, transfer_total: transferTotal } = calculateShiftSalesSummary({
+      sales_total: salesTotal, cash_total: cashTotal, transfer_total: transferTotal } = pos118Snapshot ? pos118CloseMetrics(pos118Snapshot) : calculateShiftSalesSummary({
       orders,
       payments: paymentsByOrder.data ?? [],
       openedAt: shift.opened_at,
       endAt: shiftSummaryEndAt
     });
 
-    const finalExpectedCash = autoCloseWithoutCashCount ? null : recyclingShift
+    const finalExpectedCash = pos118Snapshot ? pos118Snapshot.expected_cash_satang/100 : autoCloseWithoutCashCount ? null : recyclingShift
       ? recyclingShift.expectedCashMinor/100 : opticalPolicy.enabled
       ? opticalExpectedCash : Number((openingCashValue + cashTotal).toFixed(2));
     const finalActualCash = autoCloseWithoutCashCount ? null : closingCash ?? 0;
-    const closeTotalsUpdate = recyclingShift || opticalPolicy.enabled ? {error:null} : await supabase
+    const closeTotalsUpdate = pos118Snapshot || recyclingShift || opticalPolicy.enabled ? {error:null} : await supabase
       .from("shifts")
       .update({
         expected_cash: finalExpectedCash,
@@ -649,6 +676,7 @@ export async function POST(request: Request) {
       targetId: shift.id,
       metadata: {
         closing_cash: closingCash,
+        ...(pos118Snapshot?{pos118_close_snapshot_v1:pos118Snapshot}:{}),
         pos_session_id: scope.session.id,
         close_reason: closeReason,
         quick_close: quickClose,
@@ -692,6 +720,7 @@ export async function POST(request: Request) {
           sales_total: salesTotal,
           cash_total: cashTotal,
           transfer_total: transferTotal,
+          ...(pos118Snapshot?pos118CloseMetrics(pos118Snapshot):{}),
           ...(opticalSnapshot?{optical_reconciliation:opticalSnapshot}:{}),
           ...(recyclingShift ? {
             recycling_buy_count:recyclingShift.buyCount,

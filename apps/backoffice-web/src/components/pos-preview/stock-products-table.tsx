@@ -17,6 +17,9 @@ import { RwCatalogArchive } from "@/components/pos-preview/rw-catalog-archive";
 import { RwProductPopup } from "@/components/pos-preview/rw-product-popup";
 import { formatRwStockQuantity } from "@/lib/retail-wholesale/product-units";
 import { RwProductUnitManager } from "@/components/pos-preview/rw-product-unit-manager";
+import { Pos118IngredientPriceEditor } from "@/components/pos-preview/pos118-ingredient-price-editor";
+import { Pos118MenuChoiceManager } from "@/components/pos-preview/pos118-menu-choice-manager";
+import { pos118IngredientPriceAccess } from "@/lib/pos118/ingredient-price-client";
 import { StockSkuReveal } from "@/components/pos-preview/stock-sku-reveal";
 import { RwBarcodePrint } from "@/components/pos-preview/rw-barcode-print";
 import { UnitStockPopupButton } from "@/components/pos-preview/unit-stock-popup-button";
@@ -90,6 +93,8 @@ type Props = {
   products: ProductRow[];
   categoryList: CategoryItem[];
   ingredientList: IngredientItem[];
+  pos118IngredientPricing?: boolean;
+  pos118MenuChoiceManager?: boolean;
   deliveryRates: Array<{
     channel: "line_man" | "grab" | "shopee";
     channelLabel: string;
@@ -186,6 +191,8 @@ export function StockProductsTable({
   products,
   categoryList,
   ingredientList,
+  pos118IngredientPricing = false,
+  pos118MenuChoiceManager = false,
   deliveryRates,
   unitStockList,
   allowNegativeStock,
@@ -1157,7 +1164,7 @@ const headerTools = (
               {filteredIngredients.length === 0 ? <tr><td colSpan={6} className="px-3 py-6 text-center text-sm text-slate-500">{th ? "ไม่พบรายการวัตถุดิบตามตัวกรองนี้" : "No ingredients match this filter."}</td></tr> : pagedIngredients.map((item) => (
                 <tr key={item.id}>
                   <td className="border-b border-slate-100 px-3 py-3"><input type="checkbox" checked={selectedIngredientIds.includes(item.id)} onChange={() => toggleIngredientSelection(item.id)} aria-label={th ? `เลือกรายการวัตถุดิบ ${item.name}` : `Select ingredient ${item.name}`} className="h-4 w-4 rounded border-slate-300" /></td>
-                  <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-900">{item.name}</td>
+                  <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-900">{item.name}{pos118IngredientPricing ? <Pos118IngredientPriceEditor ingredientId={item.id} ingredientName={item.name} access={pos118IngredientPriceAccess} /> : null}</td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-800">{formatIngredientQty(item)}</td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-600">{ingredientUnitDisplayLabel(item.baseUnit)}</td>
                   <td className="border-b border-slate-100 px-3 py-3">{(() => { const status = getIngredientStatus(item); return <span className={`inline-flex min-h-7 items-center rounded-full border px-2.5 text-xs font-bold ${status.className}`}>{status.label}</span>; })()}</td>
@@ -1196,7 +1203,7 @@ const headerTools = (
                   <td className="border-b border-slate-100 px-3 py-3"><input type="checkbox" checked={selectedProductIds.includes(item.id)} onChange={() => toggleProductSelection(item.id)} aria-label={th ? `เลือกรายการสินค้า ${item.name}` : `Select product ${item.name}`} className="h-4 w-4 rounded border-slate-300" /></td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm font-semibold text-slate-700">{retailWholesale?<RwBarcodePrint th={th} products={[item]} compact/>:<StockSkuReveal sku={item.sku} th={th} name={item.name} />}</td>
                   <td className="border-b border-slate-100 px-3 py-3 text-sm text-slate-700">{retailWholesale ? (item.rw_thumbnail ? <img src={item.rw_thumbnail} alt={item.name} loading="lazy" className="h-12 w-12 rounded border border-slate-200 object-contain"/> : <span className="grid h-12 w-12 place-items-center rounded bg-slate-100 text-[10px] text-slate-500">{th?"ไม่มีรูป":"No image"}</span>) : item.category ?? (th ? "ไม่ระบุหมวดหมู่" : "Uncategorized")}</td>
-                  <td className="border-b border-slate-100 px-3 py-3"><p className="text-sm font-bold text-slate-900">{item.name}</p>{retailWholesale&&item.category?<p className="text-xs text-slate-500">{item.category}</p>:null}</td>
+                  <td className="border-b border-slate-100 px-3 py-3"><p className="text-sm font-bold text-slate-900">{item.name}</p>{retailWholesale&&item.category?<p className="text-xs text-slate-500">{item.category}</p>:null}{pos118MenuChoiceManager && item.has_ingredient_recipe ? <Pos118MenuChoiceManager productId={item.id} productName={item.name} /> : null}</td>
                   <td className="border-b border-slate-100 px-3 py-3">{item.stock_on_hand_units === null ? <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-600">-</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div> : <div className="flex items-center gap-1.5"><p className="text-sm font-bold text-slate-900">{retailWholesale?formatRwStockQuantity(item.stock_on_hand_units,item.sell_unit):item.stock_on_hand_units}</p>{!retailWholesale && item.has_ingredient_recipe ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-extrabold leading-none text-emerald-700">+</span> : null}</div>}</td>
                   {retailWholesale&&canManageCatalog?<td className="border-b border-slate-100 px-3 py-3 text-right text-sm tabular-nums"><div>{item.rw_reference_cost==null?(item.rw_cost==null?"—":formatMoney(item.rw_cost)):formatMoney(item.rw_reference_cost)}</div>{item.rw_reference_cost!=null&&<div className="text-[10px] text-slate-500">{th?"เฉลี่ยสต๊อก":"Avg. stock"}: {item.rw_cost==null?"—":formatMoney(item.rw_cost)}</div>}</td>:null}
                   <td className="border-b border-slate-100 px-3 py-3 text-right text-sm font-bold text-slate-800">{formatMoney(item.price)}</td>

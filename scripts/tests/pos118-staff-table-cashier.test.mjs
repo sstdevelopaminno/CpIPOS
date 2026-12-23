@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import {pos118LegacySalesWriteBlocked} from "../../apps/backoffice-web/src/lib/pos118/ingredient-price-scope.ts";
 
 const read = path => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
 const root = "apps/backoffice-web/src/";
@@ -15,7 +16,7 @@ const base = { session: { id: "staff-session", tenant_id: tenant, branch_id: bra
 const shift = { id: "shift-118", tenant_id: tenant, branch_id: branch, device_code: "POS-118", status: "open" };
 class PosGuardError extends Error { constructor(code, message, status) { super(message); Object.assign(this,{code,status}); } }
 const activeDevice = { id: device, device_code: "POS-118", status: "active" };
-function moduleFor(scope=base, activeShift=shift, deviceResult={data:activeDevice,error:null}) {
+function moduleFor(scope=base, activeShift=shift, deviceResult={data:activeDevice,error:null}, exclusive=false) {
   const module = { exports: {} };
   const transpiled = ts.transpileModule(read(root+"lib/pos-api-auth.ts"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }, reportDiagnostics: true
@@ -26,6 +27,7 @@ function moduleFor(scope=base, activeShift=shift, deviceResult={data:activeDevic
     eq: (column,value)=>{ filters.push([column,value]); return deviceQuery; },
     maybeSingle: async()=>{ assert.deepEqual(filters.splice(0),[["tenant_id",tenant],["branch_id",branch],["id",device],["device_code","POS-118"]]); return deviceResult; } };
   const stubs = {
+    "@/lib/pos118/legacy-sales-fence": { assertPos118LegacySalesWriteAllowed: s=>{ if(pos118LegacySalesWriteBlocked(s,exclusive)) throw new PosGuardError("pos118_exclusive_checkout_required","Use authorized POS-118 checkout",409); } },
     "@/lib/supabase-admin": { getSupabaseServiceClient:()=>({from:table=>{ assert.equal(table,"branch_devices"); return deviceQuery; }}) },
     "next/headers": { cookies: async()=>({get:()=>undefined}) },
     "@/lib/auth-context": { getAuthContext:()=>{throw Error("fallback forbidden")} },
@@ -105,4 +107,16 @@ test("staff receipt link respects authenticated branch response, existing featur
   assert.match(menu,/sessionRole === "staff" && isCustom && huaStaffReceiptAllowed/);
   assert.match(menu,/isCustomPosMenuVisible\(posMenuKeyForRoute\(item.href\)/);
   assert.match(menu,/const moreVisible = effectiveRole === "owner" \|\| effectiveRole === "manager"/);
+});
+
+test("exclusive POS118 legacy auth denies writes, preserves read/auth and unrelated scopes",async()=>{
+  const m=moduleFor(base,shift,{data:activeDevice,error:null},true);
+  await assert.rejects(m.getPosApiAuthContext({legacySalesWrite:true,requiredPermission:"sale:create"}),{code:"pos118_exclusive_checkout_required",status:409});
+  await assert.rejects(m.getPosTableCashierOpenAuthContext(),{code:"pos118_exclusive_checkout_required",status:409});
+  assert.equal((await tableView(m)).branchRole,"staff");
+  for(const field of [{tenant_id:"other"},{branch_id:"other"},{device_id:"other"},{device_code:"POS-119"}]){
+    const other=moduleFor(changed(field),shift,{data:activeDevice,error:null},true);
+    assert.equal((await other.getPosApiAuthContext({legacySalesWrite:true,requiredPermission:"sale:create"})).branchRole,"staff");
+  }
+  assert.equal((await moduleFor().getPosApiAuthContext({legacySalesWrite:true,requiredPermission:"sale:create"})).branchRole,"staff");
 });

@@ -1,3 +1,4 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { getPosTableCashierOpenAuthContext } from "@/lib/pos-api-auth";
 import { fail, ok } from "@/lib/http";
 import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
@@ -99,6 +100,8 @@ export async function POST(req: Request, context: { params: Promise<{ tableId: s
       shift_id: openShiftId
     }, 201), openBillPerf);
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const featureError = featureGateFail(error);
     if (featureError) return withTiming(featureError);
     return withTiming(fail("open_bill_failed", error instanceof Error ? error.message : "Unknown error", 400));

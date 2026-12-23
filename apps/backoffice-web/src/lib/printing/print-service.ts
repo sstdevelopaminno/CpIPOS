@@ -9,6 +9,8 @@ import type {
   ReceiptTemplate
 } from "@pos/shared-types";
 import type { AuthContext } from "@/lib/auth-context";
+import { POS118_INGREDIENT_PRICE_SCOPE } from "@/lib/pos118/ingredient-price-scope";
+import { isPos118FoodPrintJob } from "@/lib/pos118/food-print-retry-policy";
 import {selectCoreWindowsReceiptRoute,type CoreWindowsPrintScope} from "./windows-core-print-scope";
 import {rwThermalLayout} from "./rw-thermal-layout";
 import {coreWindowsThermalLayout} from "./windows-thermal-profile";
@@ -1349,6 +1351,12 @@ export async function reprintOrderReceipt(auth: AuthContext, orderId: string, de
 
   if (failedRows && failedRows.length > 0) {
     const failed = failedRows[0] as PrintJobRow;
+    // Food confirmation uses the physical receipt printer but is not a receipt.
+    // Never reset an unknown food spool via receipt history (even if the
+    // feature has since been disabled or the caller is another terminal).
+    if (isPos118FoodPrintJob(failed, POS118_INGREDIENT_PRICE_SCOPE)) {
+      throw new Error("pos118_food_order_reprint_blocked");
+    }
     await updatePrintJobStatus(failed.id, {
       status: "pending",
       retry_count: 0,

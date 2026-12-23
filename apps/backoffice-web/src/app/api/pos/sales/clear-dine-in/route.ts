@@ -1,3 +1,4 @@
+import { assertPos118LegacySalesWriteAllowed, pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import type { AuthContext } from "@/lib/auth-context";
 import { appendAuditLog } from "@/lib/audit-log";
 import { FeatureGateError, requireTenantFeature } from "@/lib/feature-gate";
@@ -45,6 +46,7 @@ function mapRpcError(message: string) {
 export async function POST(request: Request) {
   try {
     const scope = await requirePosSession();
+    assertPos118LegacySalesWriteAllowed(scope.session);
     requirePermission(scope, "sale:create");
     const { shift } = await requireActiveShift(scope);
     await requireTenantFeature(scope.session.tenant_id, "core_pos_sales", scope.session.branch_id);
@@ -167,6 +169,8 @@ export async function POST(request: Request) {
       cleared_items: true
     });
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     if (error instanceof FeatureGateError) return fail(error.code, error.message, error.status);
     if (error instanceof PosGuardError) return fail(error.code, error.message, error.status);
     return fail("dine_in_clear_failed", error instanceof Error ? error.message : "Unable to clear queued dine-in bill.", 500);

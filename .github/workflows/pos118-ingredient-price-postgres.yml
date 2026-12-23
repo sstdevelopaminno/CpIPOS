@@ -1,0 +1,71 @@
+name: POS118 ingredient price isolated SQL
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/ops/pos118-ingredient-price-schema-candidate.sql'
+      - 'docs/ops/pos118-ingredient-choice-schema-candidate.sql'
+      - 'docs/ops/pos118-menu-line-schema-candidate.sql'
+      - 'docs/ops/pos118-cashier-quote-schema-candidate.sql'
+      - 'docs/ops/pos118-order-tx-schema-candidate.sql'
+      - 'docs/ops/pos118-kitchen-schema-candidate.sql'
+      - 'docs/ops/pos118-unpaid-recovery-schema-candidate.sql'
+      - 'docs/ops/pos118-canonical-bypass-guard-schema-candidate.sql'
+      - 'docs/sql/tests/pos118-canonical-bypass-fixture.sql'
+      - 'apps/backoffice-web/src/lib/pos118/unpaid-recovery-contract.ts'
+      - 'apps/backoffice-web/src/app/api/pos/pos118-unpaid-recovery/route.ts'
+      - 'apps/backoffice-web/src/components/pos-preview/pos118-unpaid-recovery.tsx'
+      - 'scripts/tests/pos118-unpaid-recovery.test.mjs'
+      - 'docs/sql/tests/pos118-canonical-kitchen-fixture.sql'
+      - 'docs/ops/pos118-shift-close-schema-candidate.sql'
+      - 'docs/ops/pos118-full-cash-refund-schema-candidate.sql'
+      - 'docs/sql/tests/pos118-order-tx-postgres.sql'
+      - 'docs/sql/tests/pos118-canonical-finance-fixture.sql'
+      - 'docs/sql/tests/pos118-cashier-quote-postgres.sql'
+      - 'apps/backoffice-web/src/lib/pos118/cashier-quote-model.ts'
+      - 'apps/backoffice-web/src/app/api/pos/pos118-cashier-menu/route.ts'
+      - 'apps/backoffice-web/src/components/pos-preview/pos118-cashier-menu-picker.tsx'
+      - 'scripts/tests/pos118-cashier-quote.test.mjs'
+      - 'docs/sql/tests/pos118-menu-line-postgres.sql'
+      - 'apps/backoffice-web/src/lib/pos118/ingredient-choice-model.ts'
+      - 'apps/backoffice-web/src/app/api/pos/pos118-ingredient-choices/route.ts'
+      - 'apps/backoffice-web/src/components/pos-preview/pos118-ingredient-choice-picker.tsx'
+      - 'docs/sql/tests/pos118-ingredient-price-postgres.sql'
+      - '.github/workflows/pos118-ingredient-price-postgres.yml'
+      - 'apps/backoffice-web/src/lib/pos118/ingredient-price-*.ts'
+      - 'apps/backoffice-web/src/app/api/pos/pos118-ingredient-prices/route.ts'
+permissions:
+  contents: read
+jobs:
+  price-sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: pos118_price_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pos118_price_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGDATABASE: pos118_price_test
+      PGPASSWORD: synthetic-test-only
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Test quote contract
+        run: node --test scripts/tests/pos118-cashier-quote.test.mjs
+      - name: Verify scoped quote, actual canonical guard and isolated order/payment/void
+        run: psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/pos118-order-tx-postgres.sql

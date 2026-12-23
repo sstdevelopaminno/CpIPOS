@@ -94,8 +94,11 @@ type SessionShift = {
   closed_at: string | null;
 } | null;
 
+type Pos118RefundMetrics={gross_cash_total?:number;refund_cash_total?:number;net_sales_total?:number};
+type Pos118Preview={shift_id:string;opening_cash:number;expected_cash:number;metrics:Pos118RefundMetrics&{order_count:number;cancelled_order_count:number;sales_total:number;cash_total:number;transfer_total:number}};
 type ShiftHistoryResponse = {
   data?: {
+    pos118_close_required?:boolean;pos118_current_preview?:Pos118Preview|null;
     filters: {
       days: number;
       self_only: boolean;
@@ -107,7 +110,7 @@ type ShiftHistoryResponse = {
       enabled:boolean;country:"TH"|"LA"|"US"|null;currency:"THB"|"LAK"|"USD"|null;
       timeZone:string|null;financeEnabled:boolean;automaticClosureReady:boolean;
     };
-    summary: {
+    summary: Pos118RefundMetrics & {
       deposit_total?:number|null;deposit_cash?:number|null;deposit_transfer?:number|null;
       shift_count: number;
       order_count: number;
@@ -131,7 +134,7 @@ type ShiftHistoryResponse = {
       actual_cash: number | null;
       status: string;
       metadata: Record<string, unknown> | null;
-      metrics: {
+      metrics: Pos118RefundMetrics & {
         deposit_total?:number|null;deposit_cash?:number|null;deposit_transfer?:number|null;
         order_count: number;
         cancelled_order_count: number;
@@ -163,7 +166,7 @@ type CloseShiftResponse = {
     status: "closed";
     closed_at: string;
     summary_cutoff_at: string;
-    summary: {
+    summary: Pos118RefundMetrics & {
       order_count: number;
       cancelled_order_count: number;
       sales_total: number;
@@ -333,7 +336,8 @@ h1,p{margin:0;}
     ${line(labels.orders, String(receipt.summary.order_count))}
     ${line(labels.cancelled, String(receipt.summary.cancelled_order_count))}
     ${line(labels.sales, money(receipt.summary.sales_total))}
-    ${line(labels.cash, money(receipt.summary.cash_total))}
+    ${receipt.summary.refund_cash_total!==undefined?line("คืนเงินสด",money(receipt.summary.refund_cash_total))+line("ยอดขายหักคืนเงิน",money(receipt.summary.net_sales_total??0)):""}
+    ${line(receipt.summary.refund_cash_total!==undefined?"เงินสดสุทธิ":labels.cash, money(receipt.summary.cash_total))}
     ${line(labels.transfer, money(receipt.summary.transfer_total))}
     <div class="divider"></div>
     ${line(labels.receiptOpeningCash, money(receipt.receipt.opening_cash))}
@@ -408,6 +412,7 @@ type ShiftHistoryTableRow = {
   transfer: string;
   cashVariance: string;
   deposit: string;
+  refundCash?:string;netSales?:string;
 };
 
 function getShiftCashVariance(shift: ShiftHistoryItem, opticalFinance=false) {
@@ -435,6 +440,7 @@ function getShiftHistoryTableRows(shifts: ShiftHistoryItem[], lang: Lang, optica
       cancelled: String(shift.metrics.cancelled_order_count),
       sales: formatMoney(shift.metrics.sales_total, lang),
       cash: formatMoney(shift.metrics.cash_total, lang),
+      ...(shift.metrics.refund_cash_total!==undefined?{refundCash:formatMoney(shift.metrics.refund_cash_total,lang),netSales:formatMoney(shift.metrics.net_sales_total??0,lang)}:{}),
       transfer: formatMoney(shift.metrics.transfer_total, lang),
       deposit: opticalFinance ? formatMoney(shift.metrics.deposit_total??0,lang) : "—",
       cashVariance: cashVariance === null ? "-" : formatSignedMoney(cashVariance, lang)
@@ -464,6 +470,7 @@ function buildShiftHistoryCsv(args: {
     args.labels.sales,
     ...(args.includeDeposit ? [args.labels.deposit] : []),
     args.labels.cash,
+    ...(args.rows.some(r=>r.refundCash!==undefined)?["Cash refunds / คืนเงินสด","Sales less refunds / ยอดขายหักคืน"]:[]),
     args.labels.transfer,
     args.labels.cashVariance
   ];
@@ -478,6 +485,7 @@ function buildShiftHistoryCsv(args: {
     row.sales,
     ...(args.includeDeposit ? [row.deposit] : []),
     row.cash,
+    ...(args.rows.some(r=>r.refundCash!==undefined)?[row.refundCash??"",row.netSales??""]:[]),
     row.transfer,
     row.cashVariance
   ]);
@@ -502,6 +510,7 @@ function buildShiftHistoryPrintHtml(args: {
     args.labels.sales,
     ...(args.includeDeposit ? [args.labels.deposit] : []),
     args.labels.cash,
+    ...(args.rows.some(r=>r.refundCash!==undefined)?["Cash refunds / คืนเงินสด","Sales less refunds / ยอดขายหักคืน"]:[]),
     args.labels.transfer,
     args.labels.cashVariance
   ];
@@ -516,6 +525,7 @@ function buildShiftHistoryPrintHtml(args: {
     row.sales,
     ...(args.includeDeposit ? [row.deposit] : []),
     row.cash,
+    ...(args.rows.some(r=>r.refundCash!==undefined)?[row.refundCash??"",row.netSales??""]:[]),
     row.transfer,
     row.cashVariance
   ]);
@@ -578,7 +588,8 @@ function buildShiftPeriodReceiptHtml(args: {
         ${line(th ? "ยอดขายกะ" : "Shift sales", money(shift.metrics.sales_total))}
         ${shift.metrics.deposit_total !== undefined ? line(th?"เงินมัดจำ":"Deposits",
            shift.metrics.deposit_total===null?"—":money(shift.metrics.deposit_total)) : ""}
-        ${line(th ? "เงินสด" : "Cash", money(shift.metrics.cash_total))}
+        ${shift.metrics.refund_cash_total!==undefined?line(th?"คืนเงินสด":"Cash refunds",money(shift.metrics.refund_cash_total))+line(th?"ยอดขายหักคืนเงิน":"Sales less refunds",money(shift.metrics.net_sales_total??0)):""}
+        ${line(shift.metrics.refund_cash_total!==undefined?(th?"เงินสดสุทธิ":"Net cash"):(th ? "เงินสด" : "Cash"), money(shift.metrics.cash_total))}
         ${line(th ? "โอน/QR" : "Transfer/QR", money(shift.metrics.transfer_total))}`;
     }).join("");
   return `<!doctype html><html><head><meta charset="utf-8" />
@@ -604,7 +615,8 @@ ${line(th ? "บิลยกเลิก" : "Cancelled", String(summary.cancelle
 ${line(th ? "ยอดขายรวม" : "Total sales", money(summary.sales_total))}
 ${summary.deposit_total !== undefined ? line(th?"เงินมัดจำ":"Deposits",
   summary.deposit_total===null?"—":money(summary.deposit_total)) : ""}
-${line(th ? "เงินสด" : "Cash", money(summary.cash_total))}
+${summary.refund_cash_total!==undefined?line(th?"คืนเงินสด":"Cash refunds",money(summary.refund_cash_total))+line(th?"ยอดขายหักคืนเงิน":"Sales less refunds",money(summary.net_sales_total??0)):""}
+${line(summary.refund_cash_total!==undefined?(th?"เงินสดสุทธิ":"Net cash"):(th ? "เงินสด" : "Cash"), money(summary.cash_total))}
 ${line(th ? "โอน/QR" : "Transfer/QR", money(summary.transfer_total))}
 </div><p>${th ? "แยกตามกะ" : "By shift"}</p>${shiftRows}
 <div class="break"></div><p style="text-align:center;font-weight:900">CpIPOS</p>
@@ -676,7 +688,8 @@ h1,p{margin:0;}
     ${line(labels.sales, money(shift.metrics.sales_total))}
     ${shift.metrics.deposit_total !== undefined ?
       line(shiftCaption(lang, "เงินมัดจำ", "Deposits"),shift.metrics.deposit_total===null?"—":money(shift.metrics.deposit_total)) : ""}
-    ${line(labels.cash, money(shift.metrics.cash_total))}
+    ${shift.metrics.refund_cash_total!==undefined?line("คืนเงินสด",money(shift.metrics.refund_cash_total))+line("ยอดขายหักคืนเงิน",money(shift.metrics.net_sales_total??0)):""}
+    ${line(shift.metrics.refund_cash_total!==undefined?"เงินสดสุทธิ":labels.cash, money(shift.metrics.cash_total))}
     ${line(labels.transfer, money(shift.metrics.transfer_total))}
     <div class="divider"></div>
     ${line(labels.opening, money(shift.opening_cash))}
@@ -960,15 +973,17 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
     if (!sessionShift?.id) return null;
     return payload?.shifts.find((shift) => shift.id === sessionShift.id) ?? null;
   }, [payload?.shifts, sessionShift?.id]);
-  const activeShiftMetrics = activeShift?.metrics ?? null;
-  const activeShiftOpeningCash = activeShift?.opening_cash ?? 0;
+  const pos118Required=payload?.pos118_close_required===true;
+  const pos118Preview=payload?.pos118_current_preview?.shift_id===sessionShift?.id?payload?.pos118_current_preview:null;
+  const activeShiftMetrics = pos118Required ? pos118Preview?.metrics??null : activeShift?.metrics ?? null;
+  const activeShiftOpeningCash = pos118Required ? pos118Preview?.opening_cash??0 : activeShift?.opening_cash ?? 0;
   const hasClosingCashInput = closingCash.trim().length > 0;
   const closingCashAmount = Number(closingCash.trim() || "0");
   const closingCashIsValid = Number.isFinite(closingCashAmount) && closingCashAmount >= 0;
   const reconciliation=useOpticalShiftReconciliation(sessionShift?.id,opticalDaily&&modalKind==="close");
   const opticalSnapshot=reconciliation.snapshot;
-  const expectedVerified=!opticalDaily||opticalSnapshot?.expected_cash!=null;
-  const closingCashExpected = opticalDaily?(opticalSnapshot?.expected_cash??0):Number((activeShiftOpeningCash + (activeShiftMetrics?.cash_total ?? 0)).toFixed(2));
+  const expectedVerified=pos118Required?Boolean(pos118Preview&&!loading):!opticalDaily||opticalSnapshot?.expected_cash!=null;
+  const closingCashExpected = pos118Required?(pos118Preview?.expected_cash??0):opticalDaily?(opticalSnapshot?.expected_cash??0):Number((activeShiftOpeningCash + (activeShiftMetrics?.cash_total ?? 0)).toFixed(2));
   const closingCashVariance = closingCashIsValid ? Number((closingCashAmount - closingCashExpected).toFixed(2)) : 0;
   const cashFloatLabel = shiftCaption(lang, "ใส่เงินทอน", "Cash float");
   const cashVarianceLabel = shiftCaption(lang, "สถานะเงินสด", "Cash status");
@@ -1043,6 +1058,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
 
   const load = useCallback(async () => {
     setLoading(true);
+    setPayload(prev=>prev?.pos118_close_required?{...prev,pos118_current_preview:null}:prev);
     setError(null);
     try {
       const [sessionRes, historyRes] = await Promise.all([
@@ -1188,7 +1204,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
 
   async function closeShiftNow() {
     if (busy || !sessionShift?.id) return;
-    if(opticalDaily&&!expectedVerified){setError(shiftCaption(lang,"ยังตรวจสอบยอดกะไม่ได้ กรุณาตรวจสอบบิลค้างและโหลดข้อมูลใหม่","Shift reconciliation unavailable. Check pending bills and refresh."));return;}
+    if((opticalDaily||pos118Required)&&!expectedVerified){setError(shiftCaption(lang,"ยังตรวจสอบยอดกะไม่ได้ กรุณาตรวจสอบบิลค้างและโหลดข้อมูลใหม่","Shift reconciliation unavailable. Check pending bills and refresh."));return;}
     const parsed = Number(closingCash.trim() || "0");
     if (!closingCash.trim() || !Number.isFinite(parsed) || parsed < 0) {
       setError(text.invalidMoney);
@@ -1534,7 +1550,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
               </button>
               <button
                 type="button"
-                onClick={() => openModal("close")}
+                onClick={() => {openModal("close");if(pos118Required)void load();}}
                 disabled={!sessionShift}
                 className="h-10 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -1701,7 +1717,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                         <td className="px-3 py-3 text-right">{shift.metrics.order_count}</td>
                         <td className="px-3 py-3 text-right">{formatMoney(shift.metrics.sales_total, lang)}</td>
                         {payload.optical_policy?.enabled ? <td className="px-3 py-3 text-right font-semibold text-emerald-700">{payload.optical_policy.financeEnabled ? formatMoney(shift.metrics.deposit_total??0,lang) : "—"}</td> : null}
-                         <td className="px-3 py-3 text-right">{formatMoney(shift.metrics.cash_total, lang)}</td>
+                         <td className="px-3 py-3 text-right">{formatMoney(shift.metrics.cash_total, lang)}{shift.metrics.refund_cash_total!==undefined?<div className="text-xs text-slate-500">สุทธิ · คืน {formatMoney(shift.metrics.refund_cash_total,lang)}</div>:null}</td>
                          <td className="px-3 py-3 text-right">{formatMoney(shift.metrics.transfer_total, lang)}</td>
                         <td className={`px-3 py-3 text-right font-bold ${cashVarianceClass}`}>
                           {cashVariance === null ? "-" : formatSignedMoney(cashVariance, lang)}
@@ -1837,7 +1853,8 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                     [text.cancelled, String(payload?.summary.cancelled_order_count ?? 0)],
                     ...(payload?.optical_policy?.enabled ? [[shiftTableLabels.deposit,
                       payload.optical_policy.financeEnabled ? formatMoney(payload.summary.deposit_total??0,lang) : "—"]] : []),
-                    [text.cash, formatMoney(payload?.summary.cash_total ?? 0, lang)],
+                    ...(payload?.summary.refund_cash_total!==undefined?[["คืนเงินสด",formatMoney(payload.summary.refund_cash_total,lang)],["ยอดขายหักคืนเงิน",formatMoney(payload.summary.net_sales_total??0,lang)]]:[]),
+                    [payload?.summary.refund_cash_total!==undefined?"เงินสดสุทธิ":text.cash, formatMoney(payload?.summary.cash_total ?? 0, lang)],
                     [shiftCaption(lang, "โอน/QR", "Transfer/QR"), formatMoney(payload?.summary.transfer_total ?? 0, lang)]
                   ] as const).map(([label, value]) => (
                     <article key={label} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
@@ -1936,6 +1953,11 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                   <strong>{formatMoney(activeShiftMetrics?.transfer_total ?? 0, lang)}</strong>
                 </p>
                 <p className="flex items-center justify-between gap-3 border-t border-slate-200 pt-2"><span>{cashFloatLabel}</span><strong>{formatMoney(activeShiftOpeningCash, lang)}</strong></p>
+                {pos118Required?<div className="grid gap-2 border-t border-slate-200 pt-2">
+                  {pos118Preview?<><p className="flex justify-between gap-2"><span>คืนเงินสด</span><strong>{formatMoney(pos118Preview.metrics.refund_cash_total??0,lang)}</strong></p><p className="flex justify-between gap-2"><span>ยอดขายหักคืนเงิน</span><strong>{formatMoney(pos118Preview.metrics.net_sales_total??0,lang)}</strong></p></>:null}
+                  {!expectedVerified?<p role="status" className="text-rose-700">กรุณาตรวจสอบบิลค้างและการคืนเงิน แล้วรีเฟรชยอดก่อนปิดกะ</p>:null}
+                  <button type="button" disabled={loading||Boolean(busy)} onClick={()=>void load()} className="rounded-lg border bg-white px-3 py-2">ตรวจสอบยอดใหม่</button>
+                </div>:null}
                 {opticalDaily?<div className="grid gap-2 border-t border-slate-200 pt-2">
                   <p className="flex justify-between gap-2"><span>{lang==="lo"?"ຮັບເງິນສົດໃບວຽກ":lang==="th"?"รับเงินสดใบงาน":"Work-order cash"}</span><strong>{opticalSnapshot?formatMoney(opticalSnapshot.work_cash,lang):"—"}</strong></p>
                   <p className="flex justify-between gap-2"><span>{lang==="lo"?"ຮັບເງິນໂອນໃບວຽກ":lang==="th"?"รับเงินโอนใบงาน":"Work-order transfer"}</span><strong>{opticalSnapshot?formatMoney(opticalSnapshot.work_transfer,lang):"—"}</strong></p>
@@ -2015,9 +2037,10 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                         <span>{shiftTableLabels.deposit}</span><strong>{payload.optical_policy.financeEnabled ? formatMoney(selectedShift.metrics.deposit_total??0,lang) : "—"}</strong>
                       </p> : null}
                       <p className="flex justify-between gap-3">
-                        <span>{text.cash}</span>
+                        <span>{selectedShift.metrics.refund_cash_total!==undefined?"เงินสดสุทธิ":text.cash}</span>
                         <strong>{formatMoney(selectedShift.metrics.cash_total, lang)}</strong>
                       </p>
+                      {selectedShift.metrics.refund_cash_total!==undefined?<><p className="flex justify-between gap-3"><span>คืนเงินสด</span><strong>{formatMoney(selectedShift.metrics.refund_cash_total,lang)}</strong></p><p className="flex justify-between gap-3"><span>ยอดขายหักคืนเงิน</span><strong>{formatMoney(selectedShift.metrics.net_sales_total??0,lang)}</strong></p></>:null}
                       <p className="flex justify-between gap-3">
                         <span>{text.transfer}</span>
                         <strong>{formatMoney(selectedShift.metrics.transfer_total, lang)}</strong>
@@ -2077,7 +2100,8 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                     <p className="is-heading"><span>{text.orders}</span><strong>{closeReceipt.summary.order_count}</strong></p>
                     <p className="is-muted"><span>{text.cancelled}</span><strong>{closeReceipt.summary.cancelled_order_count}</strong></p>
                     <p className="is-aux"><span>{text.sales}</span><strong>{formatMoney(closeReceipt.summary.sales_total, lang)}</strong></p>
-                    <p className="is-aux"><span>{text.cash}</span><strong>{formatMoney(closeReceipt.summary.cash_total, lang)}</strong></p>
+                    {closeReceipt.summary.refund_cash_total!==undefined?<><p className="is-aux"><span>คืนเงินสด</span><strong>{formatMoney(closeReceipt.summary.refund_cash_total,lang)}</strong></p><p className="is-aux"><span>ยอดขายหักคืนเงิน</span><strong>{formatMoney(closeReceipt.summary.net_sales_total??0,lang)}</strong></p></>:null}
+                    <p className="is-aux"><span>{closeReceipt.summary.refund_cash_total!==undefined?"เงินสดสุทธิ":text.cash}</span><strong>{formatMoney(closeReceipt.summary.cash_total, lang)}</strong></p>
                     <p className="is-aux"><span>{text.transfer}</span><strong>{formatMoney(closeReceipt.summary.transfer_total, lang)}</strong></p>
                     <p className="is-due"><span>{text.receiptClosingCash}</span><strong>{closeReceipt.receipt.closing_cash === null ? "-" : formatMoney(closeReceipt.receipt.closing_cash, lang)}</strong></p>
                     <p className="is-aux"><span>{cashFloatLabel}</span><strong>{formatMoney(closeReceipt.receipt.opening_cash, lang)}</strong></p>

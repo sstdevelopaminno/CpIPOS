@@ -1,3 +1,4 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import crypto from "node:crypto";
 
 import { fail, ok } from "@/lib/http";
@@ -10,7 +11,7 @@ type KitchenAction = "new" | "add" | "cancel" | "reprint";
 
 export async function POST(req: Request, context: { params: Promise<{ orderId: string }> }) {
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "sale:create" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "sale:create" });
     const {session}=await requirePosSession();
     const { orderId } = await context.params;
     if (!orderId) {
@@ -89,6 +90,8 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       tickets: result.tickets
     });
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     return fail("kitchen_dispatch_failed", error instanceof Error ? error.message : "Unknown error", 400);
   }
 }

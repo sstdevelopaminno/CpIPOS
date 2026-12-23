@@ -1,3 +1,4 @@
+import { assertPos118LegacySalesWriteAllowed, pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import crypto from "node:crypto";
 import { after, NextResponse } from "next/server";
@@ -33,6 +34,7 @@ type PayOrderPayload = {
 export async function POST(request: Request, context: { params: Promise<{ orderId: string }> }) {
   try {
     const scope = await requirePosSession();
+    assertPos118LegacySalesWriteAllowed(scope.session);
     requirePermission(scope, "sale:create");
     const rwFence=await checkRwLegacyWriteFence(scope.session.tenant_id,scope.session.branch_id);
     if(rwFence)return NextResponse.json({data:null,error:{code:rwFence.code,message:rwFence.message}},{status:rwFence.status});
@@ -319,6 +321,8 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
 
     return withPosSessionCookie(response, scope.session.id);
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     if (error instanceof FeatureGateError) {
       return NextResponse.json({ data: null, error: { code: error.code, message: error.message } }, { status: error.status });
     }

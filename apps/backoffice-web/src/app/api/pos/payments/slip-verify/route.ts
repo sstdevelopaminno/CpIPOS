@@ -1,9 +1,12 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { Buffer } from "node:buffer";
 import { appendAuditLog } from "@/lib/audit-log";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { readEnv } from "@/lib/env";
 import { fail, ok } from "@/lib/http";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { POS118_INGREDIENT_PRICE_SCOPE } from "@/lib/pos118/ingredient-price-scope";
+import { isPos118ProviderTargetScope, hasPos118CandidateOrderMarker } from "@/lib/pos118/provider-order-policy";
 
 export const runtime = "nodejs";
 
@@ -226,7 +229,7 @@ function buildChecks(args: {
 
 export async function POST(req: Request) {
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "sale:create" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "sale:create" });
     const supabase = getSupabaseServiceClient();
 
     const formData = await req.formData();
@@ -247,6 +250,20 @@ export async function POST(req: Request) {
     }
     if (file.size > 8 * 1024 * 1024) {
       return fail("file_too_large", "Slip image must be <= 8 MB.", 422);
+    }
+
+    // POS-118 uses cashier-confirmed bank transfers, never legacy OCR. Scope
+    // the target order, not the calling terminal; the marker remains binding
+    // after feature-flag changes. Outside HUA 002 the legacy path is unchanged.
+    if (isPos118ProviderTargetScope(auth.tenantId, auth.branchId, POS118_INGREDIENT_PRICE_SCOPE)) {
+      const targetOrder = await supabase.from("orders").select("id,metadata")
+        .eq("tenant_id", auth.tenantId!).eq("branch_id", auth.branchId!).eq("id", orderIdRaw).maybeSingle();
+      if (targetOrder.error || !targetOrder.data) {
+        return fail("pos118_checkout_unconfirmed", "ตรวจสอบบิลไม่ได้ ห้ามรับเงินซ้ำ", 503);
+      }
+      if (hasPos118CandidateOrderMarker(targetOrder.data.metadata)) {
+        return fail("pos118_provider_reconciliation_required", "บิลนี้ใช้การยืนยันยอดโอนโดยพนักงาน กรุณาตรวจยอดเดิม ห้ามรับเงินซ้ำ", 409);
+      }
     }
 
     const verifyMode = (readEnv("POS_SLIP_VERIFY_MODE") ?? "").toLowerCase();
@@ -401,6 +418,8 @@ export async function POST(req: Request) {
       });
     }
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const message = error instanceof Error ? error.message : "Slip verification request failed.";
     const normalized = message.toLowerCase();
     const authRelated = normalized.includes("authenticated") || normalized.includes("tenant/branch claims");

@@ -15,6 +15,7 @@ import { calculateShiftSalesSummary, shiftCompletedOrderIds, summarizeShiftProdu
 import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
 import { nextOpticalMidnightUtc } from "@/lib/pos-optical-daily-shift";
 import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
+import {readPos118ClosedSnapshot,pos118CloseMetrics} from "@/lib/pos118/shift-close-contract";
 import { renderRwShiftSlip } from "@/lib/printing/rw-thermal-layout";
 import { isHuaPos118ShiftOpenScope, isHuaPos118ShiftOpenRoute, isHuaPos118ShiftReplacementScope, isHuaPos118ShiftReplacementRoute } from "./hua-pos118-shift-open-scope";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
@@ -858,7 +859,7 @@ export async function queueRoutedShiftReport(args: {
   const [language,supabase] = await Promise.all([getCurrentLanguage(),Promise.resolve(getSupabaseServiceClient())]);
   const shiftQuery = supabase
     .from("shifts")
-    .select("id,status,opening_cash,expected_cash,actual_cash,opened_at,closed_at,metadata,opened_by,closed_by")
+    .select("id,tenant_id,branch_id,device_code,status,opening_cash,expected_cash,actual_cash,opened_at,closed_at,metadata,opened_by,closed_by")
     .eq("tenant_id", args.auth.tenantId!)
     .eq("branch_id", args.auth.branchId!)
     .eq("id", args.shiftId);
@@ -870,7 +871,10 @@ export async function queueRoutedShiftReport(args: {
   const isRecyclingDaily=recyclingMeta.business_shift_mode==="recycling_daily";
   if(isRecyclingDaily)rwThermal=false;
   const mainThermal=args.mainAuto===true && !isRecyclingDaily && recyclingMeta.business_shift_mode!=="optical_daily";
-  const thermalShift=rwThermal||mainThermal;
+  const pos118Snapshot=readPos118ClosedSnapshot(shift);
+  if(pos118Snapshot&&Number(shift.expected_cash)!==pos118Snapshot.expected_cash_satang/100)
+    throw new Error("pos118_close_snapshot_mismatch");
+  const thermalShift=rwThermal||mainThermal||Boolean(pos118Snapshot);
   const windowsCore=!huaShiftPilot&&!rwThermal&&!isRecyclingDaily&&recyclingMeta.business_shift_mode!=="optical_daily"&&args.session?await loadCoreWindowsPrintScope(args.session):null;
   if(args.opening&&!thermalShift)throw new Error("rw_shift_print_not_enabled");
   if(args.opening){if(shift.status!=="open")throw new Error("shift_not_open");}
@@ -880,6 +884,12 @@ export async function queueRoutedShiftReport(args: {
   // The mutation supplies its finalized values; manual reprints re-read only this shift.
   let rwSummary=args.rwCloseSummary;
   let completedOrderIds=args.completedOrderIds;
+  if(pos118Snapshot){
+    if(!shift.closed_at)throw new Error("pos118_close_snapshot_missing_time");
+    rwSummary={...pos118CloseMetrics(pos118Snapshot),cutoffAt:shift.closed_at};
+    // Manual and automatic slips use the immutable shift, not client summaries.
+    completedOrderIds=undefined;
+  }
   if(rwThermal&&!args.opening&&!rwSummary){
     if(!shift.opened_at||!shift.closed_at)throw new Error("rw_shift_time_unavailable");
     const local=new Date(Date.parse(shift.opened_at)+7*3600000);
@@ -926,7 +936,9 @@ export async function queueRoutedShiftReport(args: {
     const endAt = new Date(Math.min(Date.parse(shift.closed_at),rwSummary?.cutoffAt
       ? Date.parse(rwSummary.cutoffAt) : opticalMidnight ? opticalMidnight.getTime()-1 : bangkokEnd));
     if (!Number.isFinite(endAt.getTime())) throw new Error("shift_product_cutoff_unavailable");
-    const completedIds = completedOrderIds ?? shiftCompletedOrderIds(orderPage.data??[],shift.opened_at,endAt);
+    const completedIds = pos118Snapshot
+      ? (orderPage.data??[]).filter(o=>o.status==="completed").map(o=>o.id)
+      : completedOrderIds ?? shiftCompletedOrderIds(orderPage.data??[],shift.opened_at,endAt);
     const lines = await collectShiftRowsForIds(completedIds,async(batch,from,to)=>supabase.from("order_items")
       .select("order_id,product_id,name,quantity,unit_price,line_total")
       .eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!)
@@ -1029,7 +1041,7 @@ export async function queueRoutedShiftReport(args: {
     const baseReportHtml = recycled
       ? renderRecyclingDailyShiftCloseHtml(recycled,paper,
           printableWidthMm === undefined ? undefined : {printableWidthMm,offsetMm})
-      : thermalShift ? renderRwShiftSlip({paper,languageCode:language,currencyCode,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm??(windowsCore&&windowsBound?56:undefined),offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
+      : thermalShift ? renderRwShiftSlip({paper,languageCode:language,currencyCode,kind:args.opening?"open":"close",branchName,storeName:rwStore?.display_name??rwStore?.name,shiftId:shift.id,openedAt:shift.opened_at,closedAt:shift.closed_at,openingCash:Number(shift.opening_cash??0),expectedCash:Number(shift.expected_cash??0),actualCash:Number(shift.actual_cash??0),orderCount:rwSummary?.order_count??0,cancelledCount:rwSummary?.cancelled_order_count,salesTotal:rwSummary?.sales_total??0,cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total,...(pos118Snapshot?{grossCashTotal:pos118Snapshot.gross_cash_satang/100,refundCashTotal:pos118Snapshot.refund_cash_satang/100,netSalesTotal:pos118Snapshot.net_sales_satang/100}:{}),cutoffAt:rwSummary?.cutoffAt,cashCounted:recyclingMeta.cash_count_required!==false&&shift.actual_cash!=null&&shift.expected_cash!=null,operator:rwOperator,width:rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm??(windowsCore&&windowsBound?56:undefined),offset:rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm}) : reportHtml;
     const coreReportLayout=windowsCore&&windowsBound?coreWindowsThermalLayout(paper,rwRouteCalibration(route,args.runtimeDeviceCode).thermalPrintableWidthMm,rwRouteCalibration(route,args.runtimeDeviceCode).thermalOffsetMm):null;
     const calibratedReportHtml=baseReportHtml&&coreReportLayout?applyWindowsThermalDocumentGeometry(baseReportHtml,paper,coreReportLayout,"shift"):baseReportHtml;
     const safeReportHtml = calibratedReportHtml && productHtml

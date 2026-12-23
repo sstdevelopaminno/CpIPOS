@@ -1,3 +1,6 @@
+import { assertPos118LegacySalesWriteAllowed, pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
+import { POS118_INGREDIENT_PRICE_SCOPE as target } from "@/lib/pos118/ingredient-price-scope";
+import { isPos118ProviderTargetScope, hasPos118CandidateOrderMarker } from "@/lib/pos118/provider-order-policy";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
 import {
@@ -23,6 +26,7 @@ type OrderRow = {
   status: string;
   total_amount: number | null;
   shift_id: string | null;
+  metadata?: unknown;
 };
 
 type ProviderSettingRow = {
@@ -62,6 +66,7 @@ export async function POST(request: Request) {
   const startedAt = Date.now();
   try {
     const scope = await requirePosSession();
+    assertPos118LegacySalesWriteAllowed(scope.session);
     requirePermission(scope, "receipts:view");
     const devicePolicy = await loadPosRuntimeDevicePolicyForSession(scope.session);
     if (devicePolicy.block_sales) {
@@ -89,9 +94,10 @@ export async function POST(request: Request) {
     }
 
     const supabase = getSupabaseServiceClient();
+    const targetBranch = isPos118ProviderTargetScope(auth.tenantId, auth.branchId, target);
     const { data: order, error: orderError } = await supabase
       .from("orders")
-      .select("id,order_no,status,total_amount,shift_id")
+      .select(targetBranch ? "id,order_no,status,total_amount,shift_id,metadata" : "id,order_no,status,total_amount,shift_id")
       .eq("tenant_id", auth.tenantId!)
       .eq("branch_id", auth.branchId!)
       .eq("id", orderId)
@@ -103,6 +109,19 @@ export async function POST(request: Request) {
     }
     if (!order) {
       const response = fail("order_not_found", "Order not found in current branch.", 404);
+      response.headers.set("x-pos-inet-qr-ms", String(Date.now() - startedAt));
+      return response;
+    }
+    // The caller-only fence is insufficient: another authenticated POS in this
+    // branch may reference a protected candidate order. Never issue or return
+    // a provider QR for that immutable target, even after flags are disabled.
+    if (targetBranch && order.metadata === undefined) {
+      const response = fail("pos118_provider_order_unverified", "Cannot verify the target order.", 503);
+      response.headers.set("x-pos-inet-qr-ms", String(Date.now() - startedAt));
+      return response;
+    }
+    if (targetBranch && hasPos118CandidateOrderMarker(order.metadata)) {
+      const response = fail("pos118_provider_reconciliation_required", "Use POS-118 authorized checkout; reconcile any existing provider payment before collecting money.", 409);
       response.headers.set("x-pos-inet-qr-ms", String(Date.now() - startedAt));
       return response;
     }
@@ -280,6 +299,8 @@ export async function POST(request: Request) {
       return response;
     }
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const response = fail("inet_qr_failed", error instanceof Error ? error.message : "Unknown error", 400);
     response.headers.set("x-pos-inet-qr-ms", String(Date.now() - startedAt));
     return response;

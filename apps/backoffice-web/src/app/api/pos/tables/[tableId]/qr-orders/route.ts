@@ -1,3 +1,4 @@
+import { pos118LegacySalesFenceResponse } from "@/lib/pos118/legacy-sales-fence";
 import { isRestaurantQrInternalReviewSource, resolveRestaurantQrKitchenFlags } from "@/lib/restaurant-qr-profile";
 import { fail, ok } from "@/lib/http";
 import { requirePosSession } from "@/lib/pos-session-guard";
@@ -136,7 +137,7 @@ export async function POST(request: Request, context: { params: Promise<{ tableI
     return response;
   };
   try {
-    const auth = await getPosApiAuthContext({ requireBranchScope: true, requiredPermission: "tables:manage" });
+    const auth = await getPosApiAuthContext({ legacySalesWrite: true, requireBranchScope: true, requiredPermission: "tables:manage" });
     await requirePosApiFeature(auth, "qr_table_ordering");
     const { tableId } = await context.params;
     if (!tableId) return withTiming(fail("invalid_table_id", "tableId is required.", 422));
@@ -173,6 +174,8 @@ export async function POST(request: Request, context: { params: Promise<{ tableI
       } : {})
     }));
   } catch (error) {
+    const pos118Fence = pos118LegacySalesFenceResponse(error);
+    if (pos118Fence) return pos118Fence;
     const featureError = featureGateFail(error);
     if (featureError) return withTiming(featureError);
     const message = error instanceof Error ? error.message : "Unable to review QR order.";
