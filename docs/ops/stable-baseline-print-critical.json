@@ -579,7 +579,11 @@
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/PosPrintAgent.kt",
-      "blob": "c80de4be58ef73c39108913f0dcfef55d22c359b"
+      "blob": "c11650604f080f4216104e2fcd86b11d780d22d5"
+    },
+    {
+      "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/Qa51LocalTestPolicy.kt",
+      "blob": "1e80f3bd7f3dbc4dbf22b7e853a7eba9a7db34d6"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/ThermalCompatibility.kt",

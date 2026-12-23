@@ -41,6 +41,15 @@ class Qa51LocalTestPolicyTest {
         assertFalse(allowed(block = true))
     }
 
+    @Test fun qa61PreservesActiveClaimDrainOnlyOnPilotStation() {
+        for (code in 50..61) assertTrue(policy.allowsActiveClaimDrain("1.0.36", code, "POS-118"))
+        assertFalse(policy.allowsActiveClaimDrain("1.0.36", 49, "POS-118"))
+        assertFalse(policy.allowsActiveClaimDrain("1.0.36", 62, "POS-118"))
+        assertFalse(policy.allowsActiveClaimDrain("1.0.37", 61, "POS-118"))
+        assertFalse(policy.allowsActiveClaimDrain("1.0.36", 61, "POS-119"))
+        assertFalse(policy.allowsActiveClaimDrain("1.0.36", 61, null))
+    }
+
     @Test fun qa60CutterCalibrationNeverChangesOldOrUnscopedTransport() {
         assertEquals("feed", policy.cutterVariant("1.0.36", 59, true, true, "full", "legacy"))
         assertEquals("feed", policy.cutterVariant("1.0.37", 60, true, true, "full", "legacy"))

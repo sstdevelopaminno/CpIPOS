@@ -262,8 +262,8 @@ class PosPrintAgent(
         claim = { tickOnce() },
         mayContinue = {
             started.get() && !Thread.currentThread().isInterrupted &&
-                BuildConfig.VERSION_NAME == "1.0.36" && BuildConfig.VERSION_CODE in setOf(50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60) &&
-                prefs.getString(PREF_DEVICE_CODE, null) == "POS-118" &&
+                Qa51LocalTestPolicy.allowsActiveClaimDrain(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+                    prefs.getString(PREF_DEVICE_CODE, null)) &&
                 !observedSessionFingerprint.isNullOrBlank() &&
                 readBootstrapSession()?.fingerprint == observedSessionFingerprint
         }

@@ -14,6 +14,11 @@ internal object Qa51LocalTestPolicy {
 
     fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59, 60, 61)
     fun showLocalTestControl(version: String, code: Int) = version == "1.0.36" && code == 55
+    // Preserve the already bounded active-claim drain from QA60 on its exact
+    // successor. The caller still requires an unchanged live session fingerprint.
+    fun allowsActiveClaimDrain(version: String, code: Int, deviceCode: String?) =
+        version == "1.0.36" && code in 50..61 && deviceCode == DEVICE_CODE
+
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
         agent == AGENT && deviceCode == DEVICE_CODE && tenant == TENANT && branch == BRANCH &&
