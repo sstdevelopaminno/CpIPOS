@@ -111,7 +111,7 @@ internal class NativePrintTransport(context: Context) {
         if (qa55ReceiptAuthorized && !qa55ReceiptPilot)
             throw NativePrintException("qa55_receipt_route_blocked", false, "QA55 transport scope mismatch")
         val qa57DrawerPilot = qa57DrawerAuthorized && BuildConfig.VERSION_NAME == "1.0.36" &&
-            BuildConfig.VERSION_CODE in setOf(57,58) && deviceCode == Qa51LocalTestPolicy.DEVICE_CODE &&
+            BuildConfig.VERSION_CODE in setOf(57,58,59) && deviceCode == Qa51LocalTestPolicy.DEVICE_CODE &&
             job.printer.id == Qa51LocalTestPolicy.TEST_PROFILE &&
             Qa51LocalTestPolicy.isTestMac(job.printer.metadata.optString("bluetooth_address")) &&
             job.printer.enabled && job.printer.metadata.optBoolean("qa57_cash_drawer_enabled", false) &&
@@ -143,7 +143,7 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optBoolean("android_fast_raster_pilot", false),
             job.printer.metadata.optBoolean("auto_cut", false)
         )
-        val continuousPilot = !qa55ReceiptPilot && fastPilot && (BuildConfig.VERSION_CODE !in setOf(50, 51, 52, 53, 54, 55, 56, 57, 58) || speedPilot) && ThermalCompatibility.usePos118Continuous(
+        val continuousPilot = !qa55ReceiptPilot && fastPilot && (BuildConfig.VERSION_CODE !in setOf(50, 51, 52, 53, 54, 55, 56, 57, 58, 59) || speedPilot) && ThermalCompatibility.usePos118Continuous(
             BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, job.printer.id,
             job.printer.metadata.optString("bluetooth_name", "").trim(),
             job.printer.metadata.optString("bluetooth_address", "").trim(),
@@ -155,7 +155,7 @@ internal class NativePrintTransport(context: Context) {
         val drawerReusePilot = drawerCommand && speedPilot
         // QA58 changes only connection ownership after a successful full write/cut wait.
         // No reduction of QA57 raster/finishing delays and no automatic replay.
-        val qa58ReceiptReuse=qa58ReuseAuthorized && qa55ReceiptPilot && BuildConfig.VERSION_CODE==58 &&
+        val qa58ReceiptReuse=qa58ReuseAuthorized && qa55ReceiptPilot && BuildConfig.VERSION_CODE in setOf(58,59) &&
             job.printer.metadata.optBoolean("qa58_receipt_connection_reuse_enabled",false)
         val reuseSocket = continuousPilot || drawerReusePilot || qa58ReceiptReuse
         // A flag-off, other profile, text, LAN or USB job must never inherit a cached socket.
