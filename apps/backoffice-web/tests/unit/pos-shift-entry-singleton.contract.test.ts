@@ -22,7 +22,8 @@ describe("single shift-required gate across POS route transitions",()=>{
  });
  it("continues to require an active shift before mounting sales or any CUSTOM mode",()=>{
   expect(gate).toContain("if (hasActiveShift && canEnterSales) {");
-  expect(gate).toContain("<PosInitialSalesModeController initialScope={initialScope} lang={lang} SalesComponent={PosSalesModule} />");
+  expect(gate).toContain("<PosInitialSalesModeController initialScope={initialScope} lang={lang} SalesComponent={PosSalesModule} startupReads={startupReads} />");
+  expect(gate).toContain('current.has_active_shift && current.shift?.status === "open" && current.permissions.includes("sales:enter")');
   expect(gate).toContain('data-pos-open-shift-gate="1"');
  });
 });

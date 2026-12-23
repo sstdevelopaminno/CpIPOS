@@ -8,6 +8,7 @@ import { PosDineInCommitResetBoundary } from "@/components/pos/pos-dine-in-commi
 import { PosGeneralSaleRuntime } from "@/components/pos/pos-general-sale-runtime";
 import { PosGeneralSaleTableController } from "@/components/pos/pos-general-sale-table-controller";
 import { PosEntryGate } from "@/components/pos/pos-entry-gate";
+import { isPos118PrintScope, POS118_DEVICE_ID } from "@/lib/printing/pos118-checkout-print-status";
 import { RecyclingSalesContent } from "@/components/pos/recycling-sales-content";
 import { getCurrentLanguage } from "@/lib/i18n";
 import { requirePosPagePermission } from "@/lib/pos-page-guard";
@@ -80,7 +81,8 @@ export default async function PosPreviewPage() {
       <PosDineInCommitResetBoundary lang={lang} />
       <PosGeneralSaleTableController lang={lang} />
       <PosGeneralSaleRuntime />
-      <PosEntryGate lang={lang} initialScope={{ tenantId: posMenuScope.session.tenant_id, branchId: posMenuScope.session.branch_id }} />
+      <PosEntryGate lang={lang} initialScope={{ tenantId: posMenuScope.session.tenant_id, branchId: posMenuScope.session.branch_id }}
+        overlapStartupChecks={isPos118PrintScope(posMenuScope.session) && posMenuScope.session.device_id === POS118_DEVICE_ID} />
     </main>
   );
 }

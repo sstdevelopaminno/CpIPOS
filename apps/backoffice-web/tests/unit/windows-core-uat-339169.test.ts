@@ -26,8 +26,14 @@ describe("339169 Windows UAT regressions",()=>{
  });
  it("overlaps startup reads but never bypasses fresh entitlement checks",()=>{
   const src=read("components/pos/pos-initial-sales-mode-controller.tsx");
-  expect(src.indexOf("const profileTask=")).toBeLessThan(src.indexOf("const payload = await readFreshStartupFeatures"));
-  expect(src.indexOf("const orderTask=")).toBeLessThan(src.indexOf("const payload = await readFreshStartupFeatures"));
+  const fresh = src.indexOf("payload = await readFreshStartupFeatures");
+  expect(fresh).toBeGreaterThan(0);
+  expect(src.indexOf("const profileTask=")).toBeGreaterThan(0);
+  expect(src.indexOf("const orderTask=")).toBeGreaterThan(0);
+  expect(src.indexOf("const profileTask=")).toBeLessThan(fresh);
+  expect(src.indexOf("const orderTask=")).toBeLessThan(fresh);
+  expect(src).toContain("const warm = attempt === 0 ? startupReads : null");
+  expect(src).toContain("else {\n        payload = await readFreshStartupFeatures(() => cancelled);");
   expect(src).toContain('if (!payload?.data) return fail("POS-START-FEATURES")');
   expect(src).toContain("authorizedGrants[preferredControl]");
   expect(src).toContain("controller.abort()");
