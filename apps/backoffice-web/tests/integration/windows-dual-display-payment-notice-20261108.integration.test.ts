@@ -96,7 +96,8 @@ describe("payment notice button for Windows thermal routing", () => {
     const endpoint = source("src/app/api/pos/payment-notice/route.ts");
     const routes = source("src/lib/printing/routed-print-service.ts");
     expect(modal).toContain("{onPrintPaymentNotice ? (");
-    expect(modal).toContain("paymentNoticeSubmitting ? text.submitting");
+    expect(modal).toContain('paymentNoticeSubmitting ? (pos118ExactCash && lang === "th" ? "กำลังพิมพ์…" : text.submitting)');
+    expect(modal).toContain("disabled={transferSubmitting || paymentNoticeSubmitting || noticeWaiting}");
     expect(cashier).toContain('"/api/pos/payment-notice"');
     expect(cashier).toContain("signal: AbortSignal.timeout(5_000)");
     expect(cashier).toContain("let qrDataUri: string | null = null");
