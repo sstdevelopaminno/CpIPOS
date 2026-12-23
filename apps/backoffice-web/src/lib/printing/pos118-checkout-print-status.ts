@@ -12,12 +12,9 @@ export function isPos118PrintScope(scope: { tenant_id?: string | null; branch_id
     scope.device_code === POS118_PRINT_SCOPE.device_code;
 }
 
-// Both individually verified profiles belong to the same POS-118 station.
-// An allowlist for observation only, not a routing or duplicate-print policy.
-export const POS118_PRINT_PROFILE_IDS = [
-  POS118_PRINT_SCOPE.printer_id,
-  "02ee72c8-083f-4c6c-a101-2acddd6b5a5a"
-] as const;
+// POS-118 has one physical printer for all purposes. Observe only its verified
+// GLPrinter 2E:6D profile; never read or wake the disabled alternate profile.
+export const POS118_PRINT_PROFILE_IDS = [POS118_PRINT_SCOPE.printer_id] as const;
 export const POS118_DEVICE_ID = "03af6b52-18e3-4a55-a480-8d10ba51d354";
 
 export type Pos118Document = "receipt" | "notice";
@@ -49,4 +46,16 @@ export function getPos118ProfilePrintStatus(
   // across two physical printers or wake an ambiguous spool.
   if (profiles.size > 1 || jobs.some(job => !POS118_PRINT_PROFILE_IDS.some(id => id === job.printer_id))) return "unknown";
   return getPos118PrintStatus(jobs, expectedIds);
+}
+
+// Command acknowledgement only, not a sensor or proof of physical opening.
+export function getPos118DrawerCommandStatus(events: Array<{ command_status: string | null }>): Pos118PrintStatus {
+  if (events.length === 0) return "waiting";
+  if (events.length !== 1) return "unknown";
+  switch (events[0].command_status) {
+    case "queued": return "pending";
+    case "sent": return "sent";
+    case "failed": return "failed";
+    default: return "unknown";
+  }
 }
