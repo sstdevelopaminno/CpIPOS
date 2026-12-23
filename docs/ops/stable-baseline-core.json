@@ -25,7 +25,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/table-qr-order-modal.tsx",
-      "blob": "46952f73ecfc7680ef98e7ab81fd48f39c595630"
+      "blob": "eb876bfc415883b2353a53739020ea1febc97b1e"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/windows-core-print-scope.ts",
