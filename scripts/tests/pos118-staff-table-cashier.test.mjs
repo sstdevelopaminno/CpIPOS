@@ -151,7 +151,7 @@ test("QR issuance preserves owner and manager table management permissions uncha
   }
 });
 
-function qrRouteFor(authModule,{featureEnabled=true,issueError=null,sessionScope=base,ready=true,readinessError=false}={}){
+function qrRouteFor(authModule,{featureEnabled=true,issueError=null,sessionScope=base,ready=true,readinessError=false,existingJob=null,jobLookupError=false}={}){
   const module={exports:{}};
   const calls=[];
   class PosTimeoutError extends Error {}
@@ -161,7 +161,8 @@ function qrRouteFor(authModule,{featureEnabled=true,issueError=null,sessionScope
     "@/lib/pos-api-auth":authModule,
     "@/lib/pos-session-guard":{requirePosSession:async()=>sessionScope},
     "@/lib/printing/pos118-checkout-print-status":pos118PrintScope,
-    "@/lib/printing/pos118-qa59-qr-readiness":{getReadyPos118Qa59QrRoute:async()=>{if(readinessError) throw Error("fixture readiness failed");return ready?{printer:{id:"qa-profile"}}:null;}},
+    "@/lib/supabase-admin":{getSupabaseServiceClient:()=>({from:name=>{assert.equal(name,"print_jobs"); const filters=[]; return {select(value){assert.equal(value,"id,status");return this;},eq(key,value){filters.push([key,value]);return this;},async maybeSingle(){assert.deepEqual(filters,[["tenant_id",tenant],["branch_id",branch],["printer_id","qa-profile"],["idempotency_key","pos118-table-qr:qr-test"],["metadata->>table_id","table-test"],["metadata->>table_qr_session_id","qr-test"],["metadata->>request_source","pos_table_qr_print"],["metadata->>document_type","table_qr"]]);return {data:existingJob,error:jobLookupError?{message:"fixture job lookup error"}:null};}};}})},
+    "@/lib/printing/pos118-qa59-qr-readiness":{POS118_QA59_QR_PROFILE:"qa-profile",getReadyPos118Qa59QrRoute:async()=>{if(readinessError) throw Error("fixture readiness failed");return ready?{printer:{id:"qa-profile"}}:null;}},
     "@/lib/pos-api-feature-guard":{
       requirePosApiFeature:async(auth,feature)=>{
         calls.push(["feature",auth,feature]);
@@ -227,4 +228,22 @@ test("QR issuance preserves legacy printing before QA59 activation or on readine
     assert.equal(result.status,201);
     assert.equal(result.data.pos118_native_qr_print,undefined);
   }
+});
+
+
+test("reopening a submitted native QR remains status-only when readiness is stale or unavailable",async()=>{
+  for(const status of ["pending","printing","printed","failed"]){
+    for(const opts of [{ready:false},{readinessError:true}]){
+      const result=await qrRouteFor(moduleFor(),{...opts,existingJob:{id:"submitted-qr-job",status}}).post("table-test");
+      assert.equal(result.status,201);
+      assert.equal(result.data.pos118_native_qr_print,true);
+      assert.equal(result.data.pos118_native_qr_existing_job.job_id,"submitted-qr-job");
+      assert.equal(result.data.pos118_native_qr_existing_job.status,status);
+    }
+  }
+});
+test("unknown existing QR job lookup fails closed instead of advertising legacy print",async()=>{
+  const r=await qrRouteFor(moduleFor(),{ready:false,jobLookupError:true}).post("table-test");
+  assert.equal(r.status,503);
+  assert.equal(r.code,"pos118_qr_job_status_unavailable");
 });

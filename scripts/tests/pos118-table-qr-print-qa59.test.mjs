@@ -57,7 +57,7 @@ test("other devices preserve existing QR 58mm route",()=>{
  assert.match(modal,/"\/api\/pos\/receipts\/bluetooth"/);
  assert.match(modal,/@page\{size:58mm auto/);
  assert.match(modal,/receipt_html: html/);
- assert.match(issue,/pos118NativeQrPrint \? \{\.\.\.data,pos118_native_qr_print:true\} : data/);
+ assert.match(issue,/pos118NativeQrPrint \? \{\s*\.\.\.data,pos118_native_qr_print:true,/);
 });
 
 test("readiness uses exact live build, profile, MAC, assignment and flag; inactive installations retain legacy QR", async () => {
@@ -91,4 +91,14 @@ test("readiness uses exact live build, profile, MAC, assignment and flag; inacti
    ...[{qa59_table_qr_enabled:false},{qa59_table_qr_enabled:undefined},{bluetooth_address:"AB:0A:8B:7E:2E:6D"},{assigned_agent_id:["qa-agent","foreign"]},{auto_cut:false}].map(meta=>[{...route,printer:{...printer,metadata:{...printer.metadata,...meta}}}])])
    assert.equal(await run({routes}),null);
  await assert.rejects(run({error:{message:"fixture"}}),/scoped_agent_lookup_failed/);
+});
+
+test("reopen hydrates the submitted native job before any print action, including during readiness outage",()=>{
+ assert.match(issue,/\.eq\("idempotency_key","pos118-table-qr:"\+data.qr_session_id\)/);
+ assert.match(issue,/existingQrJob !== null \|\| Boolean\(await withTimeout/);
+ assert.match(issue,/pos118_qr_job_status_unavailable/);
+ assert.match(issue,/pos118_native_qr_existing_job:\{job_id:existingQrJob.id,status:existingQrJob.status\}/);
+ assert.match(modal,/setScopedJobId\(body.data.pos118_native_qr_existing_job.job_id\)/);
+ assert.match(modal,/setScopedPrintStatus\(body.data.pos118_native_qr_existing_job.status\)/);
+ assert.match(modal,/const checking=Boolean\(scopedJobId\)/);
 });

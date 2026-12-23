@@ -14,6 +14,7 @@ type QrData = {
   qr_data_url: string;
   expires_at: string;
   pos118_native_qr_print?: boolean;
+  pos118_native_qr_existing_job?: { job_id: string; status: string };
 };
 
 type ApiResponse = {
@@ -267,6 +268,10 @@ export function TableQrOrderModal({
         }
 
         if (disposed) return;
+        if (body.data.pos118_native_qr_print && body.data.pos118_native_qr_existing_job) {
+          setScopedJobId(body.data.pos118_native_qr_existing_job.job_id);
+          setScopedPrintStatus(body.data.pos118_native_qr_existing_job.status);
+        }
         setData(body.data);
       } catch (loadError) {
         if (disposed) return;

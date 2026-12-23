@@ -1,5 +1,6 @@
 import { requirePosSession } from "@/lib/pos-session-guard";
-import { getReadyPos118Qa59QrRoute } from "@/lib/printing/pos118-qa59-qr-readiness";
+import { getReadyPos118Qa59QrRoute, POS118_QA59_QR_PROFILE } from "@/lib/printing/pos118-qa59-qr-readiness";
+import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { isPos118PrintScope, POS118_DEVICE_ID, POS118_PRINT_SCOPE } from "@/lib/printing/pos118-checkout-print-status";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
@@ -18,16 +19,12 @@ export async function POST(request: Request, context: { params: Promise<{ tableI
     const { tableId } = await context.params;
     if (!tableId) return fail("invalid_table_id", "tableId is required.", 422);
 
-    let pos118NativeQrPrint = false;
+    let pos118ExactTerminal = false;
     // Only the authenticated exact terminal receives the dedicated print selector.
     if (auth.tenantId === POS118_PRINT_SCOPE.tenant_id && auth.branchId === POS118_PRINT_SCOPE.branch_id) {
       const {session} = await requirePosSession();
       if (isPos118PrintScope(session) && session.device_id === POS118_DEVICE_ID && session.user_id === auth.userId) {
-        // Preserve existing QR printing before activation or on readiness-read failure.
-        // Once a native job is submitted, the modal must not fall back or replay.
-        pos118NativeQrPrint = Boolean(await withTimeout(
-          getReadyPos118Qa59QrRoute(auth), 1500, "pos118_qr_readiness_timeout"
-        ).catch(() => null));
+        pos118ExactTerminal = true;
       }
     }
 
@@ -60,7 +57,35 @@ export async function POST(request: Request, context: { params: Promise<{ tableI
       }
     });
 
-    const response = ok(pos118NativeQrPrint ? {...data,pos118_native_qr_print:true} : data, 201);
+    let pos118NativeQrPrint = false;
+    let existingQrJob: {id: string; status: string} | null = null;
+    if (pos118ExactTerminal) {
+      // The issuer may reuse an active QR session. Check its existing native
+      // job before considering fallback, regardless of current printer readiness.
+      // A failed/unknown lookup is not proof that no job exists.
+      try {
+        const job = await withTimeout(Promise.resolve(getSupabaseServiceClient()
+          .from("print_jobs").select("id,status")
+          .eq("tenant_id",auth.tenantId!).eq("branch_id",auth.branchId!)
+          .eq("printer_id",POS118_QA59_QR_PROFILE)
+          .eq("idempotency_key","pos118-table-qr:"+data.qr_session_id)
+          .eq("metadata->>table_id",data.table_id).eq("metadata->>table_qr_session_id",data.qr_session_id)
+          .eq("metadata->>request_source","pos_table_qr_print").eq("metadata->>document_type","table_qr")
+          .maybeSingle()), 1500, "pos118_qr_existing_job_timeout");
+        if (job.error) throw new Error("pos118_qr_existing_job_lookup_failed");
+        existingQrJob = job.data;
+      } catch {
+        return fail("pos118_qr_job_status_unavailable","ตรวจสอบงานพิมพ์ QR เดิมไม่ได้ กรุณาลองเปิด QR อีกครั้ง",503);
+      }
+      pos118NativeQrPrint = existingQrJob !== null || Boolean(await withTimeout(
+        getReadyPos118Qa59QrRoute(auth), 1500, "pos118_qr_readiness_timeout"
+      ).catch(() => null));
+    }
+
+    const response = ok(pos118NativeQrPrint ? {
+      ...data,pos118_native_qr_print:true,
+      ...(existingQrJob ? {pos118_native_qr_existing_job:{job_id:existingQrJob.id,status:existingQrJob.status}} : {})
+    } : data, 201);
     response.headers.set("x-pos-table-qr-ms", String(Date.now() - startedAt));
     return response;
   } catch (error) {
