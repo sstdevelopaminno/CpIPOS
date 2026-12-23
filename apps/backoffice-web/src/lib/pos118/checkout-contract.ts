@@ -240,6 +240,15 @@ export function parseTakeawayProducts(value:unknown):Product[]{
  if(new Set(products.map(p=>p.id)).size!==products.length)throw Error("duplicate_product");
  return products;
 }
+/** Only a scoped, explicitly unsupported menu permits recovery-only mode.
+ * An authorization, transport or malformed response still fails closed. */
+export function parseTakeawayCatalogResult(result:{data:unknown;error:{code?:string;message?:string}|null}):Product[]|null{
+ if(result.error){
+  if(result.error.code==="P0001"&&result.error.message==="POS118_CATALOG_UNSUPPORTED")return null;
+  throw Error("pos118_catalog_unavailable");
+ }
+ return parseTakeawayProducts(result.data);
+}
 export type AvailableTable={id:string;label:string};
 export function parseAvailableTables(value:unknown):AvailableTable[]{
  if(!Array.isArray(value)||value.length>100)throw Error("invalid_table_catalog");

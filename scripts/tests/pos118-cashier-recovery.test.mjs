@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
-import {cashConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,parseRecovery,parseTakeawayProducts,quoteLine,readCashInput} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
+import {cashConfirmation,fixedLine,newCash,newCreate,newReplacement,onCreated,parseRecovery,parseTakeawayCatalogResult,parseTakeawayProducts,quoteLine,readCashInput} from "../../apps/backoffice-web/src/lib/pos118/checkout-contract.ts";
 const id=n=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
 const p={id:id(1),name:"ก๋วยเตี๋ยว",regular_satang:5000,special_satang:6000};
 const fixed={id:id(2),name:"น้ำ",regular_satang:2500,special_satang:null};
@@ -88,5 +88,30 @@ test("unpaid replacement stores the original and does not reopen paid/replaced h
  assert.equal(ready.kind,"ready");assert.equal(ready.order_id,id(9));assert.deepEqual(parseRecovery(ready),ready);
  for(const status of ["completed","cancelled"])assert.equal(onCreated({...result,status,duplicate_request:true},request).kind,"check_history");
  const client=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
- for(const v of ["canRevise&&!directFoodCandidate&&!directReady&&recovery.source","save(pending.original);loadEditCart(pending.request.lines)","staleIds.length>0","newReplacement(recovery,cart","!editing&&recovery?.kind"])assert.ok(client.includes(v),v);
+ for(const v of ["catalogAvailable&&canRevise&&!directFoodCandidate&&!directReady&&recovery.source","save(pending.original);loadEditCart(pending.request.lines)","staleIds.length>0","newReplacement(recovery,cart","(!editing||!catalogAvailable)&&recovery?.kind"])assert.ok(client.includes(v),v);
+});
+
+test("only a scoped unsupported catalog keeps immutable recovery mounted; all other catalog failures fail closed",()=>{
+ assert.equal(parseTakeawayCatalogResult({data:null,error:{code:"P0001",message:"POS118_CATALOG_UNSUPPORTED"}}),null);
+ assert.deepEqual(parseTakeawayCatalogResult({data:[p,fixed],error:null}),[p,fixed]);
+ for(const error of [
+  {code:"42501",message:"POS118_CATALOG_SCOPE_DENIED"},
+  {code:"42501",message:"POS118_CATALOG_UNSUPPORTED"},
+  {code:"P0001",message:"POS118_CATALOG_UNSUPPORTED_EXTRA"},
+  {message:"POS118_CATALOG_UNSUPPORTED"},
+  {code:"57014",message:"timeout"}
+ ])assert.throws(()=>parseTakeawayCatalogResult({data:null,error}));
+ assert.throws(()=>parseTakeawayCatalogResult({data:[],error:null}));
+ assert.throws(()=>parseTakeawayCatalogResult({data:[p,p],error:null}));
+ const read=p=>readFileSync(new URL("../../apps/backoffice-web/src/"+p,import.meta.url),"utf8");
+ const server=read("lib/pos118/takeaway-cashier-server.ts"),ui=read("components/pos-preview/pos118-takeaway-checkout.tsx");
+ assert.match(server,/products:products\?\?\[\],catalogAvailable/);
+ assert.match(server,/catalogAvailable&&dineInCandidate\?await client.rpc/);
+ assert.ok(server.indexOf("requirePermission(scope,")<server.indexOf("const products=await readPos118TakeawayCatalog(s.id)"));
+ assert.ok(ui.includes("catalogAvailable&&!blocked&&hydrated&&(!recovery"));
+ assert.ok(ui.includes("(!editing||!catalogAvailable)&&recovery?.kind"));
+ assert.ok(ui.includes("catalogAvailable&&canRevise&&!directFoodCandidate"));
+ assert.ok(ui.includes('canRecover&&canRevise&&hydrated&&!blocked&&!recovery'));
+ assert.ok(ui.includes('canRefund&&hydrated&&!blocked&&!recovery'));
+ assert.ok(ui.includes('onClick={()=>void execute(recovery,recovery.kind==="direct_void"?managerPin:undefined)}'));
 });

@@ -65,7 +65,7 @@ test("server-only dormant route, exact scope, read-only recovery and new tender 
  for(const s of ["isPos118TakeawayTarget(scope)","pos118RecoveryKey(scope)","requireTenantFeature","loadPosRuntimeDevicePolicyForSession","pos118_create_direct_food_order_v1","pos118_recover_direct_food_create_v1","pos118_confirm_manual_transfer_v1","pos118_cancel_direct_food_order_v1","if(!paid.duplicate_request)after","paymentMethod:\"bank_transfer\"","p_session:s.id","private, no-store"])assert.ok(api.includes(s),s);
  assert.doesNotMatch(api,/\.insert\(|\.update\(|\.delete\(/);
  assert.match(server,/POS118_DIRECT_FOOD_CANDIDATE_ENABLED==="true"/);
- assert.match(legacy,/pos118DirectFoodCandidateEnabled\(\)&&\(request.action==="create"\|\|request.action==="replace"\)/);
+ assert.match(legacy,/\(request.action==="create"\|\|request.action==="replace"\)&&\s*\(pos118DirectFoodCandidateEnabled\(\)\|\|\(await readPos118TakeawayCatalog\(s.id\)\)===null\)/);
  assert.match(legacy,/pos118_cash_pay_for_order_v1/);
  assert.match(legacy,/pos118_recover_legacy_order_v1/);
  assert.match(ui,/save\(pending\);/);assert.match(ui,/manager_pin:pin/);assert.doesNotMatch(ui,/sessionStorage\.setItem\([^\n]*pin/i);
@@ -88,11 +88,23 @@ test("definitely rejected transfer persists a correction-only state and reuses o
 
 test("direct-mode historical create and replacement recover only via authenticated read-only RPC",()=>{
  const legacy=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/pos118-checkout/route.ts",import.meta.url),"utf8");
- const gate=legacy.slice(legacy.indexOf("if(pos118DirectFoodCandidateEnabled()"),legacy.indexOf('let orderType:'));
+ const gate=legacy.slice(legacy.indexOf('if((request.action==="create"||request.action==="replace")&&'),legacy.indexOf('let orderType:'));
  assert.match(gate,/pos118_recover_legacy_order_v1/);
  assert.doesNotMatch(gate,/pos118_create_order_v1|pos118_replace_unpaid_takeaway_v1/);
  assert.match(gate,/if\(!parsed.duplicate_request\)/);
  assert.match(gate,/original_order_id:request.order_id/);
  const ui=readFileSync(new URL("../../apps/backoffice-web/src/components/pos-preview/pos118-takeaway-checkout.tsx",import.meta.url),"utf8");
  assert.match(ui,/canRevise&&!directFoodCandidate&&!directReady/);
+});
+
+test("unsupported catalog routes pending legacy and direct creates to existing read-only RPCs, never new writes",()=>{
+ const read=p=>readFileSync(new URL("../../apps/backoffice-web/src/"+p,import.meta.url),"utf8");
+ const direct=read("app/api/pos/pos118-direct-food/route.ts"),legacy=read("app/api/pos/pos118-checkout/route.ts");
+ assert.match(direct,/const allowCreate=enabled&&[^;]+\(await readPos118TakeawayCatalog\(s.id\)\)!==null;/);
+ assert.match(direct,/db.rpc\(allowCreate\?"pos118_create_direct_food_order_v1":"pos118_recover_direct_food_create_v1"/);
+ assert.match(direct,/if\(!allowCreate&&!parsed.duplicate_request\)/);
+ assert.ok(direct.indexOf('if(auth.tenantId!==s.tenant_id')<direct.indexOf('await readPos118TakeawayCatalog(s.id)'));
+ assert.ok(legacy.indexOf('if(auth.tenantId!==s.tenant_id')<legacy.indexOf('await readPos118TakeawayCatalog(s.id)'));
+ assert.match(legacy,/\(request.action==="create"\|\|request.action==="replace"\)&&\s*\(pos118DirectFoodCandidateEnabled\(\)\|\|\(await readPos118TakeawayCatalog\(s.id\)\)===null\)/);
+ assert.match(legacy,/pos118_catalog_recovery_pending/);
 });

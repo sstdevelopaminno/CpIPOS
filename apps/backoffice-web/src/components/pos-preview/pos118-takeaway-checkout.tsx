@@ -14,7 +14,7 @@ type Receipt=ReturnType<typeof cashConfirmation>|ReturnType<typeof transferConfi
  * Only an explicitly enabled, server-authorized POS118 page may mount this component.
  * The direct food and first-table paths remain separately gated, with physical
  * printer UAT and release approvals mandatory before activation. */
-export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund,canRecover,dineInCandidate,directFoodCandidate=false,tables}:{products:Product[];recoveryKey:string;canRevise:boolean;canRefund:boolean;canRecover:boolean;dineInCandidate:boolean;directFoodCandidate?:boolean;tables:AvailableTable[]}){
+export function Pos118TakeawayCheckout({products,catalogAvailable,recoveryKey,canRevise,canRefund,canRecover,dineInCandidate,directFoodCandidate=false,tables}:{products:Product[];catalogAvailable:boolean;recoveryKey:string;canRevise:boolean;canRefund:boolean;canRecover:boolean;dineInCandidate:boolean;directFoodCandidate?:boolean;tables:AvailableTable[]}){
  const router=useRouter();
  const [tableId,setTableId]=useState("");
  const [editing,setEditing]=useState(false);
@@ -76,6 +76,10 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
     save(pending.original);loadEditCart(pending.request.lines);setEditing(true);
     setError("การแก้บิลไม่สำเร็จ บิลเดิมยังอยู่ กรุณาตรวจแต่ละรายการใหม่");router.refresh();return;
    }
+   if((pending.kind==="create"||pending.kind==="replace"||pending.kind==="direct_create")&&r.status===409&&
+      ["pos118_catalog_recovery_pending","pos118_direct_recovery_pending","pos118_direct_flow_required"].includes(body?.error?.code)){
+    setError("ยังไม่พบผลบิลเดิม ห้ามสร้างหรือแก้บิลซ้ำ กรุณาตรวจสอบประวัติ");return;
+   }
    if(pending.kind==="create"&&r.status===409&&body?.error?.code==="pos118_dine_in_recovery_pending"){
     setError("ยังไม่พบผลบิลเดิมและปิดการสร้างบิลทานที่ร้านชั่วคราว กรุณาตรวจสอบคำขอเดิม ห้ามสร้างบิลซ้ำ");return;
    }
@@ -135,7 +139,7 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
   catch{setBlocked(true);setError("ล้างสถานะไม่ได้ กรุณาตรวจสอบประวัติก่อน");}
  }
  function add(line:CartLine){
-  if((recovery&&!(editing&&canRevise&&recovery.kind==="ready"))||busy||blocked||!hydrated||(!picker?.replaceId&&cart.length>=100))return;
+  if(!catalogAvailable||(recovery&&!(editing&&canRevise&&recovery.kind==="ready"))||busy||blocked||!hydrated||(!picker?.replaceId&&cart.length>=100))return;
   const replaceId=picker?.replaceId;
   if(replaceId){
     setCart(current=>current.map(l=>l.local_id===replaceId?{...line,local_id:replaceId}:l));
@@ -154,7 +158,8 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
   <h1 className="text-xl font-semibold">ฮั้ว สาขา 002 · {dineInCandidate?"แคชเชียร์":"ขายกลับบ้าน"}</h1>
   {error&&<p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
   {!hydrated&&<p role="status">กำลังตรวจสอบบิลค้าง...</p>}
-  {!blocked&&hydrated&&(!recovery||(editing&&canRevise&&recovery.kind==="ready"))&&<>
+  {!catalogAvailable&&<p role="alert" className="rounded bg-amber-50 p-3 text-amber-900">เมนูยังไม่พร้อมขาย หยุดสร้างและแก้ไขบิลใหม่ชั่วคราว แต่ยังตรวจสอบและชำระหรือยกเลิกบิลเดิมตามสิทธิ์ได้</p>}
+  {catalogAvailable&&!blocked&&hydrated&&(!recovery||(editing&&canRevise&&recovery.kind==="ready"))&&<>
    {editing&&recovery?.kind==="ready"&&<div className="rounded border p-3">
     <p>แก้ไขบิลที่ยังไม่ชำระ · ยอดเดิม {fmt(recovery.total_satang)} บาท</p>
     <button type="button" disabled={busy} onClick={()=>{setEditing(false);setCart([]);setStaleIds([]);setPicker(null);}}>กลับไปชำระบิลเดิม</button>
@@ -189,10 +194,10 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
     }catch{setError("ยอดหรือจำนวนรายการไม่ถูกต้อง");}}}>{editing?"ยืนยันแก้ไขบิล":directFoodCandidate?"ยืนยันรายการอาหาร":"ตรวจสอบและสร้างบิล"}</button>
    </div>
   </>}
-  {!blocked&&!editing&&recovery?.kind==="ready"&&<div role="dialog" aria-label="ชำระเงิน" className="space-y-3 rounded border p-4">
+  {!blocked&&(!editing||!catalogAvailable)&&recovery?.kind==="ready"&&<div role="dialog" aria-label="ชำระเงิน" className="space-y-3 rounded border p-4">
    {directReady?<p>ยืนยันรายการอาหารและจัดคิวพิมพ์แล้ว · ชำระได้ทันที โปรดตรวจสอบใบสั่งอาหารที่พิมพ์จริง</p>:recovery.source?.order_type==="dine_in"&&<p>ทานที่ร้าน · ตรวจสอบว่าครัวพร้อมก่อนรับเงิน</p>}
    <p className="text-xl font-semibold">ยอดที่ต้องชำระ {fmt(recovery.total_satang)} บาท</p>
-   {canRevise&&!directFoodCandidate&&!directReady&&recovery.source&&recovery.source.order_type==="takeaway"&&<button type="button" disabled={busy||cancelPrompt} onClick={()=>{if(recovery.source){setTableId("");loadEditCart(recovery.source.lines);setEditing(true);}}}>แก้ไขบิลก่อนรับเงิน</button>}
+   {catalogAvailable&&canRevise&&!directFoodCandidate&&!directReady&&recovery.source&&recovery.source.order_type==="takeaway"&&<button type="button" disabled={busy||cancelPrompt} onClick={()=>{if(recovery.source){setTableId("");loadEditCart(recovery.source.lines);setEditing(true);}}}>แก้ไขบิลก่อนรับเงิน</button>}
    {canRevise&&!cancelPrompt&&<button type="button" disabled={busy} onClick={()=>{setCancelReason("");setNoFunds(false);setKitchenStopped(false);setManagerPin("");setCancelPrompt(true);}}>ยกเลิกบิลก่อนรับเงิน</button>}
    {canRevise&&cancelPrompt&&<div role="alert" className="rounded border p-2">
     <p>ยืนยันยกเลิกบิลที่ยังไม่ชำระและคืนสต๊อกตามบิลเดิมหรือไม่</p>
@@ -239,7 +244,7 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
    <button type="button" disabled={busy||(recovery.kind==="direct_void"&&managerPin.trim().length<4)} onClick={()=>void execute(recovery,recovery.kind==="direct_void"?managerPin:undefined)}>ตรวจสอบด้วยคำขอเดิม</button>
   </div>}
   {(recovery?.kind==="voided"||recovery?.kind==="direct_voided")&&<div className="rounded border p-4">
-   {voidConfirmed?<><p>ยกเลิกบิลและคืนสต๊อกสำเร็จ</p><button type="button" disabled={blocked||busy} onClick={startAfterVoid}>เริ่มบิลใหม่</button></>:
+   {voidConfirmed?<><p>ยกเลิกบิลและคืนสต๊อกสำเร็จ</p><button type="button" disabled={blocked||busy} onClick={startAfterVoid}>{catalogAvailable?"เริ่มบิลใหม่":"ปิดสถานะบิลเดิม"}</button></>:
     recovery.kind==="direct_voided"?<><label>PIN ผู้จัดการ <input type="password" autoComplete="off" maxLength={32} value={managerPin} disabled={busy} onChange={e=>setManagerPin(e.target.value)}/></label><button type="button" disabled={blocked||busy||managerPin.trim().length<4} onClick={()=>void execute({kind:"direct_void",request:recovery.request,original:recovery.original},managerPin)}>ตรวจสอบบิลที่ยกเลิกเดิม (ไม่คืนสต๊อกซ้ำ)</button></>:<button type="button" disabled={blocked||busy} onClick={()=>void execute({kind:"void",request:recovery.request})}>ตรวจสอบบิลที่ยกเลิกเดิม (ไม่คืนสต๊อกซ้ำ)</button>}
   </div>}
   {(recovery?.kind==="confirmed"||recovery?.kind==="transfer_confirmed")&&<div className="space-y-2 rounded border p-4">
@@ -247,7 +252,7 @@ export function Pos118TakeawayCheckout({products,recoveryKey,canRevise,canRefund
     {receipt.items.map((i,n)=><div key={n}>{i.name} × {i.quantity} — {fmt(i.total_satang)} บาท {i.note&&<p>{i.note}</p>}</div>)}
     {"method" in receipt?<p>เงินโอน {fmt(receipt.paid_satang)} บาท · อ้างอิง {receipt.reference_no}</p>:<p>รับเงิน {fmt(receipt.cash_received_satang)} · ทอน {fmt(receipt.change_satang)} บาท</p>}
     <p>{receipt.print_status==="deferred"?"รอระบบจัดคิวพิมพ์ โปรดตรวจสอบกระดาษจริง":"โปรดตรวจสอบใบเสร็จเดิม ไม่ส่งพิมพ์ซ้ำอัตโนมัติ"}</p>
-    <button type="button" disabled={blocked||busy} onClick={startNew}>เริ่มบิลใหม่</button>
+    <button type="button" disabled={blocked||busy} onClick={startNew}>{catalogAvailable?"เริ่มบิลใหม่":"ปิดสถานะบิลเดิม"}</button>
    </>:<>
     <p role="status">บิลนี้เคยยืนยันชำระแล้ว กรุณาตรวจสอบใบเสร็จเดิมกับเซิร์ฟเวอร์ก่อนเริ่มบิลใหม่</p>
     <button type="button" disabled={blocked||busy} onClick={()=>void execute(recovery.kind==="confirmed"?{kind:"cash",request:recovery.request}:{kind:"transfer",request:recovery.request})}>ตรวจสอบใบเสร็จเดิม (ไม่รับเงินซ้ำ)</button>

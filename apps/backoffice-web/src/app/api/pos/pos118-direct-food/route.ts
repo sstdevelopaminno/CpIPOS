@@ -10,7 +10,7 @@ import {prepareRoutedSalesReceiptContext,queueRoutedSalesReceipt} from "@/lib/pr
 import {appendPosDeadLetter,POS_GUARDS} from "@/lib/pos-resilience";
 import {invalidatePosScopeRuntimeCaches} from "@/lib/pos-cache-invalidation";
 import {invalidatePosSalesListCacheForScope} from "@/lib/services/pos-sales-list-service";
-import {isPos118TakeawayTarget,pos118ExclusiveTakeawayCandidateEnabled,pos118DirectFoodCandidateEnabled,pos118DineInCandidateEnabled,pos118RecoveryKey} from "@/lib/pos118/takeaway-cashier-server";
+import {isPos118TakeawayTarget,pos118ExclusiveTakeawayCandidateEnabled,pos118DirectFoodCandidateEnabled,pos118DineInCandidateEnabled,pos118RecoveryKey,readPos118TakeawayCatalog} from "@/lib/pos118/takeaway-cashier-server";
 import {parseDirectFoodCommand,parseDirectCreated,parseDirectCancelled,parseTransferPaid} from "@/lib/pos118/checkout-contract";
 import {ok,fail} from "@/lib/http";
 
@@ -52,7 +52,11 @@ export async function POST(req:Request){
   const invalidate=()=>{invalidatePosScopeRuntimeCaches({tenantId:s.tenant_id,branchId:s.branch_id});
    invalidatePosSalesListCacheForScope({tenantId:s.tenant_id,branchId:s.branch_id});};
   if(command.action==="create"){
-   const r=command.request,allowCreate=enabled&&(r.order_type==="takeaway"||pos118DineInCandidateEnabled());
+   const r=command.request;
+   // A pending create may have committed before the catalog became unsupported.
+   // Look up that exact immutable result, but do not execute a new create.
+   const allowCreate=enabled&&(r.order_type==="takeaway"||pos118DineInCandidateEnabled())&&
+    (await readPos118TakeawayCatalog(s.id))!==null;
    const result=await db.rpc(allowCreate?"pos118_create_direct_food_order_v1":"pos118_recover_direct_food_create_v1",{
     p_session:s.id,p_request:r.request_id,p_type:r.order_type,p_table:r.order_type==="dine_in"?r.table_id:null,
     p_lines:r.lines,p_discount_satang:r.discount_satang,p_expected_total_satang:r.expected_total_satang});
