@@ -68,3 +68,71 @@ test('manual POS pilot persists request before dedicated fetch and never calls l
   assert.ok(!atomic.includes('submitOrder('));assert.ok(!atomic.includes('clear-dine-in'));
   assert.ok(src.includes('Pos118PricedPortionsPicker'));assert.ok(src.includes('Ingredient-priced bill payment is not released'));
 });
+
+import {stripTypeScriptTypes} from 'node:module';
+import {runInNewContext} from 'node:vm';
+import {portionRevision} from '../../apps/backoffice-web/src/lib/pos/pos118-portion-cart.ts';
+
+function uiFixture(){
+  const src=readFileSync(new URL('../../apps/backoffice-web/src/components/pos/pos-sales-module.tsx',import.meta.url),'utf8');
+  const actual=stripTypeScriptTypes(src.slice(src.indexOf('  async function confirmPos118Portions()'),src.indexOf('  async function runDineInKitchenAutoSend(')));
+  const selected={id:table,active_session_id:session,table_code:'3'};
+  const saved=new Map(),calls=[],messages=[],replies=[];
+  const ref=current=>({current});
+  const ctx={Error,AbortSignal,JSON,Math,Number,portionRevision,parsePortionPending,portionStorageKey,buildPortionCommitBody,markPortionCommitted,
+    selectedTable:selected,selectedTableRef:ref(selected),shift:{id:shift,status:'open'},activeOrder:null,
+    portionCatalogState:'enabled',portionMode:true,portionEnrolled:false,pos118ManualKitchen:true,selectedMember:null,
+    cart:[newLine()],cartRef:ref([newLine()]),summaryDiscount:0,total:80,
+    deviceSalesBlocked:false,isOnline:true,isBusy:false,hasBlockingPaymentOverlay:false,showTableBrowser:false,
+    manualKitchenPendingCreateRef:ref(new Map()),manualKitchenCommittedRef:ref(new Map()),
+    dineInCashierMutationVersionRef:ref({[table]:1}),committedDineInCartByTableIdRef:ref({}),
+    dineInAutoSendInFlightRef:ref(new Set()),manualKitchenLockRef:ref(false),checkoutRequestLockRef:ref(false),
+    hasUnconfirmedPos118KitchenCart:()=>true,hasStoredPortionPending:()=>saved.has(portionStorageKey(session)),
+    buildCartSignature:cart=>JSON.stringify(cart.map(x=>[x.cart_line_id,x.quantity,x.price])),
+    cloneCartItems:cart=>cart.map(x=>({...x})),crypto:{randomUUID:()=>id(9)},
+    localStorage:{getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)},
+    fetch:async(url,options)=>{
+      assert.equal(url,'/api/pos/ingredient-portions/commit');
+      const pending=JSON.parse(saved.get(portionStorageKey(session)));
+      assert.equal(options.headers['x-idempotency-key'],pending.key);
+      assert.equal(options.body,JSON.stringify(pending.body));
+      calls.push(options);
+      const next=replies.shift();if(next instanceof Error)throw next;return next;
+    },
+    buildDineInAutoSendJob:()=>{throw Error('legacy fallback forbidden')},
+    setManualKitchenSubmitting:()=>{},pushSubmitMessage:m=>messages.push(m),localSaleLabel:(_th,en)=>en,
+    setActiveOrder:o=>{ctx.activeOrder=o;ctx.portionEnrolled=true;},
+    setCart:cart=>{ctx.cart=cart;},setLastCommittedCartSignature:s=>{ctx.lastCommittedCartSignature=s;},
+    rememberDineInDraft:()=>{},commitDineInCashierMutation:()=>{},invalidateTableBillCache:()=>{},
+    hasLocalWindowsPrintBridge:()=>false,wakeNativePrintAgent:()=>{},fetchPosTables:async()=>{},
+    loadTableBillContextRef:ref(async()=>{}),
+  };
+  runInNewContext(actual,ctx,{timeout:1000});
+  const receipt={id:order,order_no:'SYNTHETIC',status:'queued',created_at:'2026-12-24T00:00:00Z',table_id:table,
+    total_amount:80,portion_revision:1,duplicate_request:true};
+  return {ctx,saved,calls,messages,replies,receipt};
+}
+test('actual manual handler keeps exact stored request across ambiguous network then recovers once',async()=>{
+  const f=uiFixture();
+  f.replies.push(new Error('synthetic timeout'));
+  await f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,1);assert.equal(f.saved.size,1);
+  const persisted=f.saved.get(portionStorageKey(session));
+  f.replies.push({ok:true,json:async()=>({data:f.receipt})});
+  await f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,2);assert.equal(f.calls[0].body,f.calls[1].body);
+  assert.equal(f.calls[0].headers['x-idempotency-key'],f.calls[1].headers['x-idempotency-key']);
+  assert.equal(JSON.parse(persisted).key,f.calls[1].headers['x-idempotency-key']);
+  assert.equal(f.saved.size,0);assert.equal(f.ctx.activeOrder.id,order);
+  assert.equal(f.ctx.cart[0].pos118_portion.retain,true);assert.equal(f.ctx.manualKitchenLockRef.current,false);
+  await f.ctx.confirmPos118Kitchen();assert.equal(f.calls.length,2);
+});
+test('actual manual handler releases only known first rejection; rejects ambiguous follow-up and stays same-key',async()=>{
+  const known=()=>({ok:false,status:409,json:async()=>({error:{code:'ingredient_price_changed'}})});
+  const first=uiFixture();first.replies.push(known());await first.ctx.confirmPos118Kitchen();
+  assert.equal(first.saved.size,0);
+  const ambiguous=uiFixture();ambiguous.replies.push(new Error('synthetic timeout'));await ambiguous.ctx.confirmPos118Kitchen();
+  ambiguous.replies.push(known());await ambiguous.ctx.confirmPos118Kitchen();
+  assert.equal(ambiguous.saved.size,1);assert.equal(ambiguous.calls.length,2);
+  assert.equal(ambiguous.calls[0].headers['x-idempotency-key'],ambiguous.calls[1].headers['x-idempotency-key']);
+});

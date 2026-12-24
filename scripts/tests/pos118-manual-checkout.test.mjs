@@ -19,7 +19,7 @@ function fixture({committed=false,busy=false,taxFailure=false}={}){
   const ctx={
     pos118ManualKitchen:true,orderType:"dine_in",selectedTable:{id:"fixture-table",active_session_id:"fixture-session"},
     activeOrder:committed?{id:"fixture-order",order_no:"FIXTURE",status:"queued",order_type:"dine_in",table_id:"fixture-table",total_amount:40,tax_total:0,created_at:"2026-12-24T03:00:00Z"}:null,
-    cart:items,lastCommittedCartSignature:null,isBusy:busy,checkoutRequestLockRef:{current:false},manualKitchenLockRef:{current:false},manualKitchenPendingCreateRef:{current:new Map()},
+    cart:items,cartRef:{current:items},portionEnrolled:false,hasStoredPortionPending:()=>false,lastCommittedCartSignature:null,isBusy:busy,checkoutRequestLockRef:{current:false},manualKitchenLockRef:{current:false},manualKitchenPendingCreateRef:{current:new Map()},
     pushSubmitMessage:m=>msg.push(m),localSaleLabel:(_th,en)=>en,localizeApiMessage:x=>x,
     opticalRetailActive:false,posCurrencyResolved:true,committedWholesaleBill:()=>false,pendingWholesale:null,
     isEmptyOpenDineInBill:false,shift:{id:"fixture-shift",status:"open"},selectedDeliveryApp:null,deliveryExternalCode:"",
@@ -59,5 +59,12 @@ test("busy/tax read error: feedback and checkout lock released, no mutation",asy
 test("unresolved create blocks checkout even when visible cart matches server snapshot",async()=>{
  const f=fixture({committed:true});f.ctx.manualKitchenPendingCreateRef.current.set("fixture-session",{});
  await f.ctx.handleCheckout();
+ assert.equal(f.review.length,0);assert.equal(f.forbidden.length,0);
+});
+
+test("enrolled ingredient-priced bill cannot enter legacy payment review",async()=>{
+ const f=fixture({committed:true});f.ctx.portionEnrolled=true;
+ await f.ctx.handleCheckout();
+ assert.ok(f.msg.some(s=>s.includes("Ingredient-priced bill payment is not released")));
  assert.equal(f.review.length,0);assert.equal(f.forbidden.length,0);
 });
