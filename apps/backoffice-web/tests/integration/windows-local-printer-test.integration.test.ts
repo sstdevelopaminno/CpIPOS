@@ -2,12 +2,12 @@ import { readFileSync } from "node:fs";
 import { renderOpticalShiftSlip, type OpticalShiftSlipInput } from "@/lib/printing/optical-shift-slip";
 import { resolveWindowsAgentJob } from "@/lib/printing/windows-print-job-policy";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasLocalWindowsPrintBridge, printWindowsReceiptHtml, testInstalledWindowsPrinter, windowsReceiptHtmlToText } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, hasReadyWindowsPrintBridge, openWindowsCashDrawerJob, printWindowsReceiptHtml, testInstalledWindowsPrinter, windowsReceiptHtmlToText } from "@/lib/printing/windows-local-printer-test";
 
-function stubWindowsRuntime(healthUrl = "http://127.0.0.1:3210/health", token = "test-token") {
+function stubWindowsRuntime(healthUrl = "http://127.0.0.1:3210/health", token = "test-token", nativeBridgeAvailable?: boolean) {
   const local = new Map<string, string>();
   vi.stubGlobal("window", {
-    CpIPOSWindowsRuntime: { bridge_health_url: healthUrl, bridge_token: token },
+    CpIPOSWindowsRuntime: { bridge_health_url: healthUrl, bridge_token: token, native_bridge_available: nativeBridgeAvailable },
     localStorage: {
       getItem: (key: string) => local.get(key) ?? null,
       setItem: (key: string, value: string) => { local.set(key, value); }
@@ -318,5 +318,33 @@ describe("Optical shift native-text worker payload regression", () => {
     expect(worker).toContain('renderMode: job.render_mode === "native_text" ? "native_text" : "html"');
     expect(worker.indexOf("markAttempted(job.id)")).toBeLessThan(worker.indexOf("printWindowsReceiptHtml(job.html"));
     expect(worker).toContain("if (spoolAccepted) throw error;");
+  });
+});
+
+describe("Windows bridge failure containment candidate", () => {
+  it("keeps Windows runtime routing but makes no physical request if its own listener failed", async () => {
+    stubWindowsRuntime("http://127.0.0.1:3210/health", "synthetic-token", false);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(hasLocalWindowsPrintBridge()).toBe(true);
+    expect(hasReadyWindowsPrintBridge()).toBe(false);
+    await expect(testInstalledWindowsPrinter("XP-80C")).rejects.toThrow("Windows Print Bridge ยังไม่พร้อม");
+    await expect(printWindowsReceiptHtml("<html><body>test</body></html>")).rejects.toThrow("Windows Print Bridge ยังไม่พร้อม");
+    await expect(openWindowsCashDrawerJob({ kickPin: 0, pulseOnMs: 100, pulseOffMs: 100 })).rejects.toThrow("Windows Print Bridge ยังไม่พร้อม");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reports exact 401/token rejection without a second spool submission", async () => {
+    stubWindowsRuntime();
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(String(url));
+      if (String(url).startsWith("/api/pos/windows-print/")) return { ok: true } as Response;
+      return { ok: false, status: 401, json: async () => ({
+        ok: false, error: { code: "bridge_token_required", message: "Missing or invalid CpIPOS bridge token." }
+      }) } as Response;
+    }));
+    await expect(printWindowsReceiptHtml("<html><body>test</body></html>")).rejects.toMatchObject({ name: "WindowsBridgeTokenRejectedError" });
+    expect(calls.filter(url => url === "http://127.0.0.1:3210/print")).toHaveLength(1);
   });
 });
