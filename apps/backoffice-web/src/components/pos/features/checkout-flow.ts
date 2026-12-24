@@ -8,6 +8,7 @@ export type CheckoutCartItem = {
   price: number;
   notes?: string | null;
   rw_price_mode?: "wholesale";
+  pos118_portion?: unknown;
 };
 
 export type CheckoutActiveOrder = {
@@ -23,6 +24,7 @@ export type CheckoutActiveOrder = {
   member_points?: number | null;
   member_stamps?: number | null;
   total_amount?: number;
+  portion_revision?: number | null;
   table_id?: string | null;
   created_at?: string;
 };
@@ -139,6 +141,7 @@ export function buildCheckoutSubmitPayload(args: {
   } | null;
 }): PendingSubmitShape {
   const { idempotencyKey, activeOrder, shiftId, orderType, selectedTableId, subtotal, summaryDiscount, cart, member } = args;
+  if (Number(activeOrder?.portion_revision??0)>0||cart.some(item=>item.pos118_portion)) throw new Error("PORTION_ORDER_REQUIRES_SCOPED_WRITE");
   return {
     idempotencyKey,
     payload: {

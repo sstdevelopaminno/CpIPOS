@@ -3,9 +3,26 @@
 import { fail, ok } from "@/lib/http";
 import { PosGuardError, requirePermission, requirePosSession } from "@/lib/pos-session-guard";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
-import { parsePos118PortionQuote, pos118IngredientQuoteAllowed } from "@/lib/pos/pos118-ingredient-rate-policy";
+import { parsePos118PortionQuote, pos118IngredientQuoteAllowed, pos118AtomicOrderAllowed } from "@/lib/pos/pos118-ingredient-rate-policy";
+
+import { loadPos118IngredientRates } from "@/lib/server/pos118-ingredient-rate-catalog";
 
 export const dynamic = "force-dynamic";
+
+export async function GET() {
+  try {
+    const scope=await requirePosSession();
+    const flags={atomic:process.env.POS118_INGREDIENT_ATOMIC_ORDER_ENABLED,quote:process.env.POS118_INGREDIENT_QUOTE_ENABLED};
+    if (!pos118AtomicOrderAllowed(scope.session,flags.atomic,flags.quote)) return ok({enabled:false,rates:[]});
+    requirePermission(scope,"sales:enter");
+    requirePermission(scope,"sale:create");
+    const rates=await loadPos118IngredientRates();
+    return ok({enabled:true,rates});
+  } catch(error) {
+    if(error instanceof PosGuardError)return fail(error.code,error.message,error.status);
+    return fail("ingredient_catalog_unavailable","Ingredient pricing catalog unavailable.",503);
+  }
+}
 
 export async function POST(req: Request) {
   if (req.headers.get("origin") !== new URL(req.url).origin ||
