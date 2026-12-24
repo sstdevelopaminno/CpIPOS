@@ -19,7 +19,7 @@ function fixture({committed=false,busy=false,taxFailure=false}={}){
   const ctx={
     pos118ManualKitchen:true,orderType:"dine_in",selectedTable:{id:"fixture-table",active_session_id:"fixture-session"},
     activeOrder:committed?{id:"fixture-order",order_no:"FIXTURE",status:"queued",order_type:"dine_in",table_id:"fixture-table",total_amount:40,tax_total:0,created_at:"2026-12-24T03:00:00Z"}:null,
-    cart:items,lastCommittedCartSignature:null,isBusy:busy,checkoutRequestLockRef:{current:false},manualKitchenLockRef:{current:false},
+    cart:items,lastCommittedCartSignature:null,isBusy:busy,checkoutRequestLockRef:{current:false},manualKitchenLockRef:{current:false},manualKitchenPendingCreateRef:{current:new Map()},
     pushSubmitMessage:m=>msg.push(m),localSaleLabel:(_th,en)=>en,localizeApiMessage:x=>x,
     opticalRetailActive:false,posCurrencyResolved:true,committedWholesaleBill:()=>false,pendingWholesale:null,
     isEmptyOpenDineInBill:false,shift:{id:"fixture-shift",status:"open"},selectedDeliveryApp:null,deliveryExternalCode:"",
@@ -54,4 +54,10 @@ test("busy/tax read error: feedback and checkout lock released, no mutation",asy
  const f=fixture({committed:true,taxFailure:true});await f.ctx.handleCheckout();
  assert.ok(f.msg.some(s=>s.startsWith("Failed")));assert.equal(f.review.length,0);
  assert.equal(f.forbidden.length,0);assert.equal(f.ctx.checkoutRequestLockRef.current,false);assert.equal(f.submitting.at(-1),false);
+});
+
+test("unresolved create blocks checkout even when visible cart matches server snapshot",async()=>{
+ const f=fixture({committed:true});f.ctx.manualKitchenPendingCreateRef.current.set("fixture-session",{});
+ await f.ctx.handleCheckout();
+ assert.equal(f.review.length,0);assert.equal(f.forbidden.length,0);
 });

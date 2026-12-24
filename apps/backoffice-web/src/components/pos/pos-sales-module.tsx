@@ -2426,6 +2426,9 @@ export function PosSalesModule({
   const manualKitchenLockRef = useRef(false);
   // Server-confirmed snapshot, visible synchronously before React commits the next render.
   const manualKitchenCommittedRef = useRef(new Map<string, { sessionId: string; orderId: string; version: number; signature: string }>());
+  // Retain the original create request until its outcome is known. A later cart
+  // edit must never allocate a different create key for the same open session.
+  const manualKitchenPendingCreateRef = useRef(new Map<string, { job: DineInAutoSendJob; payload: PendingSubmit }>());
   useLayoutEffect(() => { suppressCashierAutoSendRef.current = suppressCashierAutoSend; }, [suppressCashierAutoSend]);
   const pos118ReceiptPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "receipt");
   // Notice status reads are authenticated server-side. Do not hide this indicator
@@ -7079,6 +7082,7 @@ export function PosSalesModule({
 
   function hasUnconfirmedPos118KitchenCart(): boolean {
     if (!pos118ManualKitchen || orderType !== "dine_in" || !selectedTable?.id || !selectedTable.active_session_id) return false;
+    if (manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id)) return true;
     if (!activeOrder && cart.length === 0) return false;
     const signature = buildCartSignature(cart);
     return !activeOrder || activeOrder.status !== "queued" ||
@@ -7095,6 +7099,12 @@ export function PosSalesModule({
     }
     if (orderType !== "dine_in" || !selectedTable?.id || !selectedTable.active_session_id || !shift || shift.status !== "open" || !isOnline) return null;
     if (manual && activeOrder && (activeOrder.status !== "queued" || (activeOrder.table_id && activeOrder.table_id !== selectedTable.id))) return null;
+    const pendingCreate = manual ? manualKitchenPendingCreateRef.current.get(selectedTable.active_session_id) : undefined;
+    if (pendingCreate) {
+      // Never replay an old request against a different shift or table session.
+      return pendingCreate.job.shiftId === shift.id && pendingCreate.job.table.id === selectedTable.id
+        ? pendingCreate.job : null;
+    }
     const committedMutationVersion = dineInCommittedMutationVersionRef.current[selectedTable.id] ?? 0;
     const lastManualCommit = manualKitchenCommittedRef.current.get(selectedTable.id);
     // A rapid second press after a successful response can still see the old
@@ -7190,7 +7200,9 @@ export function PosSalesModule({
   async function confirmPos118Kitchen() {
     if (!pos118ManualKitchen || deviceSalesBlocked || !isOnline || isBusy ||
         hasBlockingPaymentOverlay || showTableBrowser || manualKitchenLockRef.current ||
-        checkoutRequestLockRef.current || cart.length === 0 || !hasUnconfirmedPos118KitchenCart()) return;
+        checkoutRequestLockRef.current ||
+        (cart.length === 0 && !manualKitchenPendingCreateRef.current.has(selectedTable?.active_session_id ?? "")) ||
+        !hasUnconfirmedPos118KitchenCart()) return;
     const job = buildDineInAutoSendJob(true);
     if (!job || dineInAutoSendInFlightRef.current.size > 0) {
       pushSubmitMessage(localSaleLabel("ยังส่งครัวไม่ได้ กรุณาตรวจบิลและรายการอาหาร", "Cannot send to kitchen yet. Check bill and items."));
@@ -7212,8 +7224,12 @@ export function PosSalesModule({
     if (checkoutRequestLockRef.current || !isOnline || dineInAutoSendInFlightRef.current.has(tableId)) return;
     const job = dineInAutoSendJobsRef.current.get(tableId);
     if (!job) return;
+    const sessionId = job.table.active_session_id;
+    const pendingCreate = manual && sessionId ? manualKitchenPendingCreateRef.current.get(sessionId) : undefined;
+    if (pendingCreate && (pendingCreate.job !== job || selectedTableRef.current?.active_session_id !== sessionId ||
+        selectedTableRef.current?.id !== tableId || shift?.id !== job.shiftId)) return;
     const committedMutationVersion = dineInCommittedMutationVersionRef.current[tableId] ?? 0;
-    if (job.cashierMutationVersion <= committedMutationVersion) {
+    if (!pendingCreate && job.cashierMutationVersion <= committedMutationVersion) {
       dineInAutoSendJobsRef.current.delete(tableId);
       return;
     }
@@ -7228,7 +7244,7 @@ export function PosSalesModule({
       dineInAutoSendJobsRef.current.delete(tableId);
       return;
     }
-    if (job.signature === committedSignature && (!manual || job.activeOrder?.status === "queued")) {
+    if (!pendingCreate && job.signature === committedSignature && (!manual || job.activeOrder?.status === "queued")) {
       commitDineInCashierMutation(tableId, job.cashierMutationVersion);
       dineInAutoSendJobsRef.current.delete(tableId);
       return;
@@ -7272,7 +7288,7 @@ export function PosSalesModule({
       const latestTaxSettings = hasLocalWindowsPrintBridge() || manual ? job.taxSettings : await refreshTaxSettings();
       const effectiveTaxBreakdown = calculateClientTaxBreakdown(job.taxBaseTotal, latestTaxSettings ?? job.taxSettings);
       dineInMutationNamespaceRef.current ??= crypto.randomUUID();
-      const payload = buildCheckoutSubmitPayload({
+      const payload = pendingCreate?.payload ?? buildCheckoutSubmitPayload({
         idempotencyKey: `pos-dine-cashier-${tableId}-${dineInMutationNamespaceRef.current}-${job.cashierMutationVersion}`,
         activeOrder: job.activeOrder?.status === "queued" ? job.activeOrder : null,
         shiftId: job.shiftId,
@@ -7283,12 +7299,23 @@ export function PosSalesModule({
         cart: job.cart,
         member: job.member
       });
-      payload.payload.tax_total = effectiveTaxBreakdown.tax_total;
-      payload.payload.grand_total = effectiveTaxBreakdown.grand_total;
-      payload.payload.tax_lines = effectiveTaxBreakdown.lines;
+      if (!pendingCreate) {
+        payload.payload.tax_total = effectiveTaxBreakdown.tax_total;
+        payload.payload.grand_total = effectiveTaxBreakdown.grand_total;
+        payload.payload.tax_lines = effectiveTaxBreakdown.lines;
+        if (manual && sessionId && !job.activeOrder) {
+          manualKitchenPendingCreateRef.current.set(sessionId, { job, payload });
+        }
+      }
       if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-fast-print-prime"));
       const syncedOrder = await submitOrder(payload, { applyUiResult: false });
       if (syncedOrder) {
+        if (manual && (syncedOrder.status !== "queued" || syncedOrder.table_id !== tableId)) {
+          pushSubmitMessage(localSaleLabel("สถานะบิลเปลี่ยนไป กรุณาตรวจสอบบิลก่อนดำเนินการ", "Bill status changed. Verify the table bill before proceeding."));
+          return;
+        }
+        if (manual && sessionId) manualKitchenPendingCreateRef.current.delete(sessionId);
+        if (manual && selectedTableRef.current?.id === tableId && selectedTableRef.current.active_session_id !== sessionId) return;
         if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
         if (manual) {
           if (job.table.active_session_id) {
@@ -7310,7 +7337,8 @@ export function PosSalesModule({
           dineInAutoSendJobsRef.current.set(tableId,{...nextJob,activeOrder:syncedOrder});
           rememberDineInDraft(tableId,nextJob.cart);
         }else if (manual && selectedTableRef.current?.id === tableId &&
-          (dineInCashierMutationVersionRef.current[tableId] ?? 0) > job.cashierMutationVersion) {
+          ((dineInCashierMutationVersionRef.current[tableId] ?? 0) > job.cashierMutationVersion ||
+            buildCartSignature(cartRef.current) !== job.signature)) {
           rememberDineInDraft(tableId, cartRef.current);
         }else rememberDineInDraft(tableId,job.cart);
         commitDineInCashierMutation(tableId, job.cashierMutationVersion);
@@ -7324,6 +7352,13 @@ export function PosSalesModule({
       }
     } catch (autoSendError) {
       const rawMessage = autoSendError instanceof Error ? autoSendError.message : "Kitchen auto-send failed";
+      // Known atomic catalog-price rejection means this first attempt did not
+      // create an order. Allow correction; never discard an already ambiguous
+      // request based on a later rejection.
+      if (manual && sessionId && !pendingCreate &&
+          /^pos_order_tx_failed: HTTP 500: POS order transaction failed: UNTRUSTED_UNIT_PRICE:/.test(rawMessage)) {
+        manualKitchenPendingCreateRef.current.delete(sessionId);
+      }
       pushSubmitMessage(manual
         ? localSaleLabel("ยังยืนยันผลไม่ได้ ตรวจบิลและใบครัวก่อนส่งซ้ำ", "Unable to confirm result. Check the bill and kitchen ticket before retrying.") + " · " + localizeApiMessage(rawMessage)
         : localizeApiMessage(rawMessage));
@@ -9899,9 +9934,13 @@ export function PosSalesModule({
             <button type="button" data-testid="pos118-manual-kitchen-confirm"
               className="posui-btn w-full border border-emerald-600 bg-emerald-50 font-bold text-emerald-900 disabled:opacity-50"
               disabled={deviceSalesBlocked || !isOnline || shift?.status !== "open" || isBusy ||
-                hasBlockingPaymentOverlay || cart.length === 0 || !hasUnconfirmedPos118KitchenCart()}
+                hasBlockingPaymentOverlay ||
+                (cart.length === 0 && !manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id)) ||
+                !hasUnconfirmedPos118KitchenCart()}
               onClick={() => void confirmPos118Kitchen()}>
               {manualKitchenSubmitting ? localSaleLabel("กำลังส่งเข้าครัว…", "Sending to kitchen…") :
+                manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id) ?
+                  localSaleLabel("ตรวจสอบคำขอเดิม", "Recover previous request") :
                 hasUnconfirmedPos118KitchenCart() ? localSaleLabel("ยืนยันเข้าครัว", "Confirm kitchen order") :
                 localSaleLabel("ไม่มีรายการใหม่ส่งครัว", "No new kitchen items")}
             </button>
