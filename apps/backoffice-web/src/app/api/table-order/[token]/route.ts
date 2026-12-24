@@ -1,3 +1,4 @@
+import { loadPos118MenuOrder } from "@/lib/pos/pos118-menu-order-store";
 import { loadTableQrPublicCheckout } from "@/lib/pos/table-qr-public-checkout";
 import { publicTableImageUrl } from "@/lib/pos/table-qr-checkout-policy";
 import { loadReceiptStoreProfile } from "@/lib/services/store-profile-service";
@@ -167,19 +168,20 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       const menu = await loadTableQrMenu(qrContext);
       const buffetMenu = await filterTableQrMenuForBuffet({ context: qrContext, products: menu.products });
       const productIds = buffetMenu.products.map((product) => product.id);
-      const [states, mediaMap, selectionMaxMap, storeProfile] = await Promise.all([
+      const [states, mediaMap, selectionMaxMap, storeProfile, menuOrder] = await Promise.all([
         loadTableQrStockStates({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, productIds }),
         loadProductMediaMap({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, productIds }).catch((error) => {
           console.error("[table-order-api] product media lookup failed; continuing without images", error);
           return new Map();
         }),
         loadCustomerIngredientSelectionMaxMap({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, productIds }),
-        isPos118RestaurantBranch(qrContext) ? loadReceiptStoreProfile(qrContext.tenant_id) : null
+        isPos118RestaurantBranch(qrContext) ? loadReceiptStoreProfile(qrContext.tenant_id) : null,
+        isPos118RestaurantBranch(qrContext) ? loadPos118MenuOrder(qrContext, buffetMenu.products).catch(()=>null) : null
       ]);
       return {
         ...menu,
         restaurant_variant_ordering: isPos118RestaurantBranch(qrContext),
-        ...(isPos118RestaurantBranch(qrContext) ? { store_logo_url: publicTableImageUrl(storeProfile?.logo_url) } : {}),
+        ...(isPos118RestaurantBranch(qrContext) ? { store_logo_url: publicTableImageUrl(storeProfile?.logo_url), menu_order:menuOrder } : {}),
         buffet: buffetMenu.buffet,
         categories: Array.from(new Set(buffetMenu.products.map((product) => product.category).filter(Boolean))),
         products: buffetMenu.products.map((product) => {
