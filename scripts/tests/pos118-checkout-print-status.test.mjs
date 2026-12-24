@@ -105,7 +105,14 @@ test("notice progress stays visible in active transfer modal before and after qu
   const sales=read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
   const modal=read("apps/backoffice-web/src/components/pos/pos-payment-modals.tsx");
   const ui=read("apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx");
-  assert.match(sales,/pos118NoticeStatus=\{pos118CheckoutPrintEnabled && transferReviewOrder/);
+  assert.match(sales,/pos118NoticeStatus=\{pos118NoticeDisplayEnabled && transferReviewOrder/);
+  assert.match(sales,/pos118NoticeIcon=\{pos118NoticeDisplayEnabled\}/);
+  assert.match(sales,/const pos118NoticeDisplayEnabled = !retailWholesale && isPos118PrintScope\(/);
+  assert.match(sales,/usePos118CheckoutPrint\(pos118NoticeDisplayEnabled, "notice"\)/);
+  assert.match(modal,/data-pos118-notice-button=\{pos118NoticeIcon/);
+  assert.match(modal,/aria-busy=\{pos118NoticeIcon \? paymentNoticeSubmitting/);
+  assert.match(ui,/document === "receipt" && !hasPos118NativePrintBridge\(\)/);
+  assert.doesNotMatch(sales,/document="notice" inline/);
   assert.match(sales,/preparingOrderNo=\{paymentNoticeSubmitting \? transferReviewOrder.order_no : null\}/);
   assert.match(sales,/current=\{pos118NoticePrint.visible\?\.attempt.orderId === transferReviewOrder.order_id \? pos118NoticePrint.visible : null\}/);
   assert.match(modal,/\{pos118NoticeStatus\}/);
