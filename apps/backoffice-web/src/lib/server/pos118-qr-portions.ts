@@ -21,20 +21,27 @@ export async function loadPos118QrPortionRates(scope:Scope, ids:string[]) {
   if(groups.error) throw new Error("POS118_PORTION_CATALOG_UNAVAILABLE");
   const all=groups.data??[];
   if (!all.length) return result;
-  const options=await db.from("product_modifier_options").select("group_id,name,price_delta")
-    .eq("tenant_id",scope.tenant_id).eq("branch_id",scope.branch_id).eq("is_active",true).in("group_id",all.map(g=>g.id));
-  if(options.error) throw new Error("POS118_PORTION_CATALOG_UNAVAILABLE");
+  // POS-118 has 1,344 active options. A single PostgREST query can silently
+  // truncate at 1,000. Four groups per batch (max 644 configured rows).
+  if(all.length>16)throw new Error("POS118_PORTION_CATALOG_UNAVAILABLE");
+  const batches=await Promise.all(Array.from({length:Math.ceil(all.length/4)},(_,index)=>
+    db.from("product_modifier_options").select("group_id,name,price_delta")
+      .eq("tenant_id",scope.tenant_id).eq("branch_id",scope.branch_id).eq("is_active",true)
+      .in("group_id",all.slice(index*4,index*4+4).map(g=>g.id)).limit(1000)
+  ));
+  if(batches.some(r=>r.error||(r.data?.length??0)>=1000))throw new Error("POS118_PORTION_CATALOG_UNAVAILABLE");
+  const options=batches.flatMap(r=>r.data??[]);
   for(const id of productIds){
     const gs=all.filter(g=>g.product_id===id), first=gs.find(g=>g.name===FIRST_GROUP), extra=gs.find(g=>g.name===EXTRA_GROUP);
     if(gs.length!==2||!first||!extra||first.selection_type!=="single"||first.min_select!==1||first.max_select!==1||!first.is_required||extra.selection_type!=="multiple"||extra.min_select!==0||extra.is_required||extra.max_select!==7) continue;
     const rates:Pos118PortionRates={};
-    for(const o of options.data??[]){
+    for(const o of options){
       if(o.group_id!==first.id||!o.name.startsWith("POS118_FIRST:")||Number(o.price_delta)!==0)continue;
       const ingredient=o.name.slice("POS118_FIRST:".length);
       if(isPos118ChoiceIngredient(ingredient)) rates[ingredient]={};
     }
     if(Object.keys(rates).length!==7)continue;
-    for(const o of options.data??[]){
+    for(const o of options){
       if(o.group_id!==extra.id)continue;
       const m=/^POS118_EXTRA:([^:]+):([1-9][0-9]?)$/.exec(o.name), price=Number(o.price_delta);
       if(m&&Object.hasOwn(rates,m[1])&&Number(m[2])<=24&&o.price_delta!=null&&Number.isFinite(price)&&price>=0) rates[m[1]][m[2]]=price;

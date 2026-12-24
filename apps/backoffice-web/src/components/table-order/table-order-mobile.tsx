@@ -822,13 +822,13 @@ export function TableOrderMobile({ token }: { token: string }) {
             </header>
             {restaurantVariants ? <div className={styles.pickerProduct}>{ingredientPickerProduct.image_url || ingredientPickerProduct.thumbnail_url ? <img src={ingredientPickerProduct.image_url || ingredientPickerProduct.thumbnail_url || ""} alt="" /> : null}<div><strong>{ingredientPickerProduct.name}</strong><b>{money(ingredientPickerProduct.price)}</b></div></div> : null}
             <p className={styles.ingredientPickerHint}>{pickerRates ? "เลือกจำนวนเส้นต่อชาม · ส่วนแรกฟรี ส่วนเพิ่มคิดราคาตามร้าน" : Number(ingredientPickerProduct.customer_ingredient_selection_max ?? 0) > 0 ? `เลือกได้สูงสุด ${customerIngredientSelectionMax(ingredientPickerProduct)} อย่าง · ฟรี ไม่เพิ่มราคา` : "เลือกได้ตามต้องการ · ไม่มีการเพิ่มราคาและไม่มีการแก้จำนวนสูตร"}</p>
-            <div className={styles.ingredientPickerOptions}>
+            <div className={pickerRates ? `${styles.ingredientPickerOptions} ${styles.portionPickerOptions}` : styles.ingredientPickerOptions}>
               {(ingredientPickerProduct.customer_ingredient_options ?? []).map((option) => {
                 if(pickerRates){
                   const quantity=ingredientPickerPortions.find(p=>p.ingredient_id===option.ingredient_id)?.quantity??0;
                   const inc=changePos118Portions(pickerRates,ingredientPickerPortions,option.ingredient_id,1);
                   const dec=changePos118Portions(pickerRates,ingredientPickerPortions,option.ingredient_id,-1);
-                  return <div className={quantity?styles.ingredientPickerOptionSelected:styles.ingredientPickerOption} key={option.ingredient_id}><span>{option.name}</span><div className={styles.stepper}><button type="button" aria-label={"ลด "+option.name} disabled={dec===ingredientPickerPortions} onClick={()=>setIngredientPickerPortions(dec)}>−</button><span>{quantity}</span><button type="button" aria-label={"เพิ่ม "+option.name} disabled={inc===ingredientPickerPortions} onClick={()=>setIngredientPickerPortions(inc)}>+</button></div></div>;
+                  return <div className={`${quantity?styles.ingredientPickerOptionSelected:styles.ingredientPickerOption} ${styles.portionPickerOption}`} key={option.ingredient_id}><span>{option.name}</span><div className={styles.stepper}><button type="button" aria-label={"ลด "+option.name} disabled={dec===ingredientPickerPortions} onClick={()=>setIngredientPickerPortions(dec)}>−</button><span>{quantity}</span><button type="button" aria-label={"เพิ่ม "+option.name} disabled={inc===ingredientPickerPortions} onClick={()=>setIngredientPickerPortions(inc)}>+</button></div></div>;
                 }
                 const checked = ingredientPickerSelection.includes(option.ingredient_id);
                 const selectionMax = customerIngredientSelectionMax(ingredientPickerProduct);

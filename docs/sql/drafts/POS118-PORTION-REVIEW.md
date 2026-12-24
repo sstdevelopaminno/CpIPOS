@@ -60,3 +60,13 @@ environment flag change, deployment, or customer bill mutation performed.
   records and pending submissions, and restore only the known-good web
   deployment if necessary. Never delete records, replay physical print
   jobs, or retroactively change totals.
+
+Read-only Primary check, 25 Dec: active QR source transaction MD5 still matches
+8797da88a8db8dd7b1d239d270ff0daf. The payment lock exists with expected signature.
+At observation time POS-118 branch had 0 open sessions, 0 pending payments,
+0 legacy bills; recheck immediately before any authorized cutover. Existing
+configuration has 8 products/56 included options and 1,288 extras; prices are
+configured, not hardcoded. The catalog now batches at most four groups to
+avoid the REST 1,000-row cap. One active configured PromptPay link, no
+uploaded static QR. No actual phone number or customer record was extracted.
+Disposable PostgreSQL workflow 51660634862 / job 159688717499 PASS.
