@@ -353,6 +353,41 @@ class ThermalCompatibilityTest {
         }
     }
 
+    @Test fun qa63GroupsPreservePixelsAndBoundPacketsBeforeSingleFeedCut() {
+        val pixels = ByteArray(72 * 219) { (it * 37 + 13).toByte() }
+        val raster = byteArrayOf(0x1D,0x76,0x30,0,72,0,192.toByte(),0) + pixels.copyOfRange(0,72*192) +
+            byteArrayOf(0x1D,0x76,0x30,0,72,0,27,0) + pixels.copyOfRange(72*192,pixels.size) + byteArrayOf(10,10,10)
+        val payload = ThermalCompatibility.finishRaster(raster, ThermalCompatibility.separateFinishingSuffix(true,"full","feed"),
+            true,true,ThermalCompatibility.QA63_GROUP_ROWS)
+        val ends = ThermalCompatibility.rasterFrameEnds(payload,true,true,ThermalCompatibility.QA63_GROUP_ROWS)
+        assertEquals(7,ends.size)
+        val decoded = ByteArrayOutputStream()
+        var start=5
+        ends.forEach { end -> decoded.write(payload,start+8,end-start-8); start=end }
+        assertArrayEquals(pixels,decoded.toByteArray())
+        val chunks=mutableListOf<ByteArray>()
+        val waits=mutableListOf<Long>()
+        var callbacks=0
+        val output=object:java.io.OutputStream(){
+            override fun write(value:Int){throw AssertionError("Unexpected single byte")}
+            override fun write(bytes:ByteArray,offset:Int,length:Int){chunks.add(bytes.copyOfRange(offset,offset+length))}
+        }
+        ThermalCompatibility.writeQa63FlowRaster(output,payload,onRasterSent={
+            callbacks++
+            assertEquals(ends.last(),chunks.sumOf{it.size})
+        }){waits.add(it)}
+        assertEquals(1,callbacks)
+        assertTrue(chunks.all{it.size<=584})
+        assertEquals(28,waits.count{it==25L})
+        assertArrayEquals(byteArrayOf(0x1D,0x56,65,0),chunks.last())
+        assertArrayEquals(payload.copyOfRange(0,payload.size-4)+byteArrayOf(10,10,10)+payload.takeLast(4).toByteArray(),
+            chunks.fold(byteArrayOf()){acc,b->acc+b})
+        val malformed = payload.copyOf().also{it[it.lastIndex-1]=66}
+        val rejected=ByteArrayOutputStream()
+        try { ThermalCompatibility.writeQa63FlowRaster(rejected,malformed){}; fail("partial cut is forbidden") }
+        catch(expected:IllegalArgumentException){assertEquals(0,rejected.size())}
+    }
+
     @Test fun pacingPreservesByteSequenceAndFlushes() {
         val original=ByteArray(86107){it.toByte()}
         val output=ByteArrayOutputStream()
