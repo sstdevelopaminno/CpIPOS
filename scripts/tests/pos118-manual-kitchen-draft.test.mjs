@@ -36,6 +36,7 @@ test("unconfirmed cart does not silently submit or charge via checkout; unchange
   assert.match(checkout, /activeOrder\?\.status === "queued" && !hasUnconfirmedPos118KitchenCart\(\)/);
   assert.match(checkout, /shouldSkipDineInSubmit\(/);
   assert.match(source, /data-testid="pos118-manual-kitchen-confirm"/);
+  assert.match(source, /pos118ManualKitchen && submitMessage[^]*?data-testid="pos118-checkout-feedback"[^]*?\{submitMessage\}/);
   assert.match(source, /onClick=\{\(\) => void confirmPos118Kitchen\(\)\}/);
 });
 test("nonmodal print status is not anchored over bottom-right payment", () => {
