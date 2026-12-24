@@ -1,3 +1,5 @@
+import { isPos118RestaurantBranch } from "@/lib/pos/pos118-restaurant-presentation";
+import { nextPos118ZoneTableNumber, nextPos118UnzonedTableNumber, pos118ZoneTableCode } from "@/lib/pos/pos118-zone-table-number";
 import { getAuthContext } from "@/lib/auth-context";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
@@ -118,15 +120,18 @@ export async function POST(req: Request) {
     }
     const targetBranchId = branchScope.targetBranchId!;
     const manualTableCode = body.table_code?.trim() ?? "";
+    const zoneNumbering = isPos118RestaurantBranch({ tenant_id: auth.tenantId, branch_id: targetBranchId });
+    const scopedZone = zoneNumbering ? body.zone_id ?? null : null;
 
     const status = body.status && tableStatuses.includes(body.status as (typeof tableStatuses)[number]) ? body.status : "available";
     const shape = body.shape && tableShapes.includes(body.shape as (typeof tableShapes)[number]) ? body.shape : "rectangle";
     const capacity = Math.max(1, Number(body.capacity ?? 4));
 
+    let scopedZoneName: string | null = null;
     if (body.zone_id) {
       const { data: zone, error: zoneError } = await supabase
         .from("table_zones")
-        .select("id")
+        .select("id,zone_name")
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", targetBranchId)
         .eq("id", body.zone_id)
@@ -137,6 +142,7 @@ export async function POST(req: Request) {
       if (!zone) {
         return fail("invalid_zone_id", "zone_id is not available in current branch.", 422);
       }
+      if (scopedZone) scopedZoneName = zone.zone_name;
     }
 
     let data: {
@@ -146,11 +152,18 @@ export async function POST(req: Request) {
     } | null = null;
 
     let lastErrorMessage: string | null = null;
-    let autoCode = manualTableCode.length === 0;
+    const autoCode = manualTableCode.length === 0 || zoneNumbering;
     let generatedCode = "";
 
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      if (autoCode) {
+      if (zoneNumbering) {
+        let query = supabase.from("dining_tables").select("table_code,zone_id")
+          .eq("tenant_id", auth.tenantId!).eq("branch_id", targetBranchId);
+        if (scopedZone) query = query.eq("zone_id", scopedZone);
+        const { data: rows, error } = await query;
+        if (error) return fail("table_code_generate_failed", error.message, 500);
+        generatedCode = scopedZone ? pos118ZoneTableCode(scopedZone, nextPos118ZoneTableNumber(rows ?? [], scopedZone)) : String(nextPos118UnzonedTableNumber(rows ?? []));
+      } else if (autoCode) {
         const generated = await getNextNumericTableCode({
           supabase,
           tenantId: auth.tenantId!,
@@ -170,7 +183,7 @@ export async function POST(req: Request) {
           branch_id: targetBranchId,
           zone_id: body.zone_id ?? null,
           table_code: candidateCode,
-          table_name: body.table_name?.trim() || null,
+          table_name: body.table_name?.trim() || (scopedZone ? `${scopedZoneName ?? ""} ${generatedCode.split("-").pop()}`.trim() : null),
           capacity,
           status,
           shape,

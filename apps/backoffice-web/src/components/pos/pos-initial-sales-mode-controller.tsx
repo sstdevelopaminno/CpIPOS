@@ -91,6 +91,7 @@ function parseModeOrder(payload: unknown): PosSalesMode[] | null {
 // Single-use, per-entry requests only. Do not cache grants or reuse across sessions.
 export function beginPos118StartupReads(scope: PosScopeIdentity, isCancelled: () => boolean) {
   return {
+    startedAt: performance.now(),
     profileTask: fetchCurrentProductProfile(scope.tenantId).catch(() => null),
     orderTask: boundedStartupFetch(SALES_MODE_ORDER_API, { method: "GET", credentials: "same-origin", cache: "no-store" })
       .then(async response => response.ok ? parseModeOrder(await response.json().catch(() => null)) : null).catch(() => null),
@@ -168,6 +169,7 @@ export function PosInitialSalesModeController({
 
       // Independent authenticated read-only startup requests overlap; features remain the only authorization gate.
       const warm = attempt === 0 ? startupReads : null;
+      const optionalStartedAt = warm?.startedAt ?? performance.now();
       const profileTask=warm?.profileTask ?? fetchCurrentProductProfile(scope.tenantId).catch(()=>null);
       const orderTask=warm?.orderTask ?? boundedStartupFetch(SALES_MODE_ORDER_API,{method:"GET",credentials:"same-origin",cache:"no-store"}).then(async response=>response.ok?parseModeOrder(await response.json().catch(()=>null)):null).catch(()=>null);
       let payload: PosFeaturesSnapshot | null;
@@ -205,8 +207,11 @@ export function PosInitialSalesModeController({
         buffet_table: grants.buffet_table && features[POS_MODE_FEATURES.buffet_table] === true,
         delivery: grants.delivery && features[POS_MODE_FEATURES.delivery] === true
       };
-      const boundedProfile = startupReads ? settlePos118OptionalStartup(profileTask, null) : profileTask;
-      const boundedOrder = startupReads ? settlePos118OptionalStartup(orderTask, null) : orderTask;
+      // Resolved optional preferences are still used; unresolved requests may
+      // wait only for the remaining overlap budget, not an extra 1.2 seconds.
+      const remainingOptionalMs = Math.max(0, 1200 - (performance.now() - optionalStartedAt));
+      const boundedProfile = startupReads ? settlePos118OptionalStartup(profileTask, null, remainingOptionalMs) : profileTask;
+      const boundedOrder = startupReads ? settlePos118OptionalStartup(orderTask, null, remainingOptionalMs) : orderTask;
       let productProfile = readCachedProductProfile(scope.tenantId);
       try {
         const fetchedProfile = await boundedProfile;

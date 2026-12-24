@@ -21,6 +21,13 @@ describe("POS118 customer variant cart",()=>{
     expect(tableQrLineQuantity(cart,b,-1,3)).toBe(0);
     expect(tableQrLineQuantity({legacy:1},"legacy",1,2)).toBe(2);
   });
+  it("adds several identical bowls together within aggregate stock limits",()=>{
+    const a=tableQrVariantKey("p",["small"]);
+    const b=tableQrVariantKey("p",["large"]);
+    expect(tableQrLineQuantity({},a,3,99)).toBe(3);
+    expect(tableQrLineQuantity({[b]:2},a,4,5)).toBe(3);
+    expect(tableQrLineQuantity({[a]:98},a,5,99)).toBe(99);
+  });
   it("aggregates stock checking without collapsing order lines",()=>{
     const items=[{product_id:"p",quantity:2},{product_id:"p",quantity:1},{product_id:"q",quantity:2}];
     expect(aggregateTableQrProductQuantities(items)).toEqual([{product_id:"p",quantity:3},{product_id:"q",quantity:2}]);
