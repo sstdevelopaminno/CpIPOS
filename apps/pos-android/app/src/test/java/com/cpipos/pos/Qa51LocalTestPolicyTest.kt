@@ -5,6 +5,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Qa51LocalTestPolicyTest {
+    @Test fun qa63RemainsExactSinglePrinterBuildAndDoesNotEnableLegacyQa() {
+        assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",62))
+        assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",63))
+        assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",64))
+        assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.37",63))
+        assertTrue(Qa51LocalTestPolicy.isQa63FlowBuild("1.0.36",63))
+        assertFalse(Qa51LocalTestPolicy.isQa63FlowBuild("1.0.36",62))
+        assertFalse(Qa51LocalTestPolicy.isBuild("1.0.36",63))
+        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",63,"POS-118"))
+    }
+
     private val policy = Qa51LocalTestPolicy
 
     @Test fun scopeRequiresEveryIdentifierAndRole() {
