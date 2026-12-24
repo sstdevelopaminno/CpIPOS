@@ -727,7 +727,7 @@ begin
   return query
   select coalesce(p_request_group_id, ''), v_total_paid, 'completed'::text, false;
 end;
-$function$
+$function$;
 
 revoke all on function app.complete_pos_payment_tx(uuid,uuid,uuid,uuid,jsonb,text) from public,anon,authenticated,service_role;
 grant execute on function app.complete_pos_payment_tx(uuid,uuid,uuid,uuid,jsonb,text) to service_role;
@@ -761,3 +761,178 @@ end;
 $$;
 reset role;
 select 'POS118 canonical storefront cash payment exact total, replay, no second stock or kitchen event PASS' as result;
+
+-- Demonstrate the current gross-only reversal defect, then test source-only fix.
+alter table public.ingredients add column updated_at timestamptz;
+alter table public.orders add column cancelled_by uuid, add column cancelled_reason text,
+ add column cash_received numeric, add column change_amount numeric;
+CREATE OR REPLACE FUNCTION app.void_order_and_restore_stock_tx(p_tenant_id uuid, p_branch_id uuid, p_order_id uuid, p_actor_user_id uuid, p_reason text DEFAULT 'Cancelled POS bill'::text, p_mark_deleted boolean DEFAULT false)
+ RETURNS TABLE(order_id uuid, already_cancelled boolean, restored_ingredient_count integer, restored_quantity numeric)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+ SET lock_timeout TO '5s'
+AS $function$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_request_id text;
+  v_restored_count integer := 0;
+  v_restored_quantity numeric := 0;
+  v_metadata jsonb;
+  v_now timestamptz := now();
+  rec record;
+BEGIN
+  SELECT o.* INTO v_order
+    FROM public.orders o
+   WHERE o.id = p_order_id
+     AND o.tenant_id = p_tenant_id
+     AND o.branch_id = p_branch_id
+   FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ORDER_NOT_FOUND:%', p_order_id;
+  END IF;
+
+  already_cancelled := (v_order.status = 'cancelled');
+
+  FOR rec IN
+    SELECT sm.ingredient_id,
+           round(sum(-sm.quantity_delta), 0)::numeric AS restore_qty
+      FROM public.stock_movements sm
+     WHERE sm.tenant_id = p_tenant_id
+       AND sm.branch_id = p_branch_id
+       AND sm.ref_table = 'orders'
+       AND sm.ref_id = p_order_id
+       AND sm.movement_type = 'sale_deduction'
+       AND sm.quantity_delta < 0
+     GROUP BY sm.ingredient_id
+    HAVING sum(-sm.quantity_delta) > 0
+  LOOP
+    v_request_id := 'void_restore:' || p_order_id::text || ':' || rec.ingredient_id::text;
+
+    IF NOT EXISTS (
+      SELECT 1 FROM public.stock_movements sm
+       WHERE sm.tenant_id = p_tenant_id
+         AND sm.branch_id = p_branch_id
+         AND sm.request_id = v_request_id
+    ) THEN
+      UPDATE public.ingredients i
+         SET quantity_on_hand = round(i.quantity_on_hand + rec.restore_qty, 0),
+             updated_at = v_now
+       WHERE i.id = rec.ingredient_id
+         AND i.tenant_id = p_tenant_id
+         AND i.branch_id = p_branch_id;
+
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'INGREDIENT_NOT_FOUND:%', rec.ingredient_id;
+      END IF;
+
+      INSERT INTO public.stock_movements (
+        tenant_id, branch_id, ingredient_id, movement_type, quantity_delta,
+        reason, ref_table, ref_id, created_by, request_id
+      ) VALUES (
+        p_tenant_id, p_branch_id, rec.ingredient_id, 'sale_void_restore',
+        rec.restore_qty,
+        coalesce(nullif(trim(p_reason), ''), 'Cancelled POS bill') || ' - stock return',
+        'orders', p_order_id, p_actor_user_id, v_request_id
+      );
+
+      v_restored_count := v_restored_count + 1;
+      v_restored_quantity := v_restored_quantity + rec.restore_qty;
+    END IF;
+  END LOOP;
+
+  DELETE FROM public.payments p
+   WHERE p.tenant_id = p_tenant_id
+     AND p.branch_id = p_branch_id
+     AND p.order_id = p_order_id;
+
+  v_metadata := coalesce(v_order.metadata, '{}'::jsonb)
+    || jsonb_build_object(
+      'stock_restored_at', v_now,
+      'stock_restored_by', p_actor_user_id,
+      'stock_restore_version', 2
+    );
+
+  IF p_mark_deleted THEN
+    v_metadata := v_metadata || jsonb_build_object(
+      'sales_list_deleted', true,
+      'sales_list_deleted_at', v_now,
+      'sales_list_deleted_by', p_actor_user_id
+    );
+  END IF;
+
+  UPDATE public.orders
+     SET status = 'cancelled',
+         cancelled_by = coalesce(cancelled_by, p_actor_user_id),
+         cancelled_reason = coalesce(nullif(trim(p_reason), ''), cancelled_reason, 'Cancelled POS bill'),
+         payment_completed_at = NULL,
+         payment_completed_by = NULL,
+         cash_received = NULL,
+         change_amount = NULL,
+         paid_total = 0,
+         metadata = v_metadata,
+         updated_at = v_now
+   WHERE id = p_order_id
+     AND tenant_id = p_tenant_id
+     AND branch_id = p_branch_id;
+
+  order_id := p_order_id;
+  restored_ingredient_count := v_restored_count;
+  restored_quantity := v_restored_quantity;
+  RETURN NEXT;
+END;
+$function$;
+revoke all on function app.void_order_and_restore_stock_tx(uuid,uuid,uuid,uuid,text,boolean) from public,anon,authenticated,service_role;
+grant execute on function app.void_order_and_restore_stock_tx(uuid,uuid,uuid,uuid,text,boolean) to service_role;
+set role service_role;
+do $$
+declare
+ t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ actor uuid:='00000000-0000-4000-8000-000000000003'; tab uuid:='00000000-0000-4000-8000-000000000031';
+ oid uuid; result record;
+begin
+ select order_id into strict oid from public.table_bill_sessions where tenant_id=t and branch_id=b and table_id=tab;
+ begin
+  select * into result from app.void_order_and_restore_stock_tx(t,b,oid,actor,'synthetic defect reproduction',false);
+  if result.restored_quantity<>11 then raise exception 'expected gross-only over-restore was not reproduced: %',result.restored_quantity; end if;
+  -- Roll back this deliberately incorrect legacy call (subtransaction).
+  raise exception 'SYNTHETIC_GROSS_VOID_REPRODUCED';
+ exception when raise_exception then if sqlerrm<>'SYNTHETIC_GROSS_VOID_REPRODUCED' then raise; end if; end;
+ if (select status from public.orders where id=oid)<>'completed' or (select count(*) from public.payments where order_id=oid)<>1 then raise exception 'defect simulation was not rolled back'; end if;
+end;
+$$;
+reset role;
+\ir ../../docs/ops/POS118-PORTION-VOID-CANDIDATE.sql
+set role service_role;
+do $$
+declare
+ t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ actor uuid:='00000000-0000-4000-8000-000000000003'; tab uuid:='00000000-0000-4000-8000-000000000031';
+ flat uuid:='f17d5446-abdf-4ad2-a64e-c02c4df7acc2'; fixed_id uuid:='00000000-0000-4000-8000-000000000071';
+ oid uuid; cleared uuid; legacy uuid; result record; flat_before numeric; fixed_before numeric;
+ other_t uuid:='00000000-0000-4000-8000-000000000080'; other_b uuid:='00000000-0000-4000-8000-000000000081';
+ other_stock uuid:='00000000-0000-4000-8000-000000000072';
+begin
+ select order_id into strict oid from public.table_bill_sessions where tenant_id=t and branch_id=b and table_id=tab;
+ select quantity_on_hand into flat_before from public.ingredients where id=flat;
+ select quantity_on_hand into fixed_before from public.ingredients where id=fixed_id;
+ select * into result from app.void_order_and_restore_stock_tx(t,b,oid,actor,'synthetic net void',false);
+ if result.restored_quantity<>7 or result.restored_ingredient_count<>2 or (select quantity_on_hand from public.ingredients where id=flat)<>flat_before+2
+   or (select quantity_on_hand from public.ingredients where id=fixed_id)<>fixed_before+5
+   or exists(select 1 from public.payments where order_id=oid) or (select status from public.orders where id=oid)<>'cancelled'
+   or exists(select 1 from public.stock_movements where ref_id=oid group by ingredient_id having sum(quantity_delta)<>0)
+ then raise exception 'net void restored wrong selected stock or payment state'; end if;
+ select * into result from app.void_order_and_restore_stock_tx(t,b,oid,actor,'synthetic replay',false);
+ if not result.already_cancelled or result.restored_quantity<>0 or (select quantity_on_hand from public.ingredients where id=flat)<>flat_before+2
+   or (select quantity_on_hand from public.ingredients where id=fixed_id)<>fixed_before+5 then raise exception 'void replay over-restored'; end if;
+ select order_id into strict cleared from public.table_bill_sessions where tenant_id=t and branch_id=b and table_id='00000000-0000-4000-8000-000000000030';
+ select * into result from app.void_order_and_restore_stock_tx(t,b,cleared,actor,'synthetic cleared bill',false);
+ if result.restored_quantity<>0 or (select quantity_on_hand from public.ingredients where id=flat)<>flat_before+2 then raise exception 'already cleared bill over-restored'; end if;
+ select id into strict legacy from public.orders where tenant_id=other_t and branch_id=other_b and request_id='legacy-other-merchant-fixture';
+ select * into result from app.void_order_and_restore_stock_tx(other_t,other_b,legacy,actor,'synthetic legacy',false);
+ if result.restored_quantity<>4 or (select quantity_on_hand from public.ingredients where id=other_stock)<>100 then raise exception 'legacy other-tenant void changed'; end if;
+end;
+$$;
+reset role;
+select 'POS118 scoped net void, prior partial restore, idempotency, cleared bill and unrelated legacy void PASS' as result;
