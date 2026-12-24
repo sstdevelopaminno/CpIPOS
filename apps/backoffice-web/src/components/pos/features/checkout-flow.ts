@@ -1,4 +1,5 @@
 import type { OrderType } from "@pos/shared-types";
+import type { Pos118PortionOrderLine } from "@/lib/pos/pos118-ingredient-rate-policy";
 
 export type CheckoutCartItem = {
   cart_line_id?: string;
@@ -8,7 +9,7 @@ export type CheckoutCartItem = {
   price: number;
   notes?: string | null;
   rw_price_mode?: "wholesale";
-  pos118_portion?: unknown;
+  pos118_portion?: Pos118PortionOrderLine;
 };
 
 export type CheckoutActiveOrder = {
