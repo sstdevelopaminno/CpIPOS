@@ -9891,6 +9891,12 @@ export function PosSalesModule({
             <p className="mt-1 text-xs text-slate-600">{localSaleLabel("เพิ่มอาหารได้ก่อน แล้วกดยืนยันเพื่อส่งเฉพาะรายการที่เปลี่ยนแปลง", "Add items first, then confirm changes to the kitchen.")}</p>
           </div>
         ) : null}
+        {pos118ManualKitchen && submitMessage ? (
+          <div role="status" aria-live="polite" data-testid="pos118-checkout-feedback"
+            className="mx-3 my-1 shrink-0 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900">
+            {submitMessage}
+          </div>
+        ) : null}
         <PosPaymentPanel
           subtotal={summaryDiscount}
           total={total}
