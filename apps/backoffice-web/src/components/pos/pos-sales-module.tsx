@@ -2424,6 +2424,8 @@ export function PosSalesModule({
   const suppressCashierAutoSendRef = useRef(suppressCashierAutoSend);
   const [manualKitchenSubmitting, setManualKitchenSubmitting] = useState(false);
   const manualKitchenLockRef = useRef(false);
+  // Server-confirmed snapshot, visible synchronously before React commits the next render.
+  const manualKitchenCommittedRef = useRef(new Map<string, { sessionId: string; orderId: string; version: number; signature: string }>());
   useLayoutEffect(() => { suppressCashierAutoSendRef.current = suppressCashierAutoSend; }, [suppressCashierAutoSend]);
   const pos118ReceiptPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "receipt");
   // Notice status reads are authenticated server-side. Do not hide this indicator
@@ -7085,10 +7087,22 @@ export function PosSalesModule({
   }
 
   function buildDineInAutoSendJob(manual = false): DineInAutoSendJob | null {
-    if (manual ? !pos118ManualKitchen : (suppressCashierAutoSend || restaurantQrKitchenHardeningActive)) return null;
+    if (manual) {
+      if (!pos118ManualKitchen) return null;
+    } else {
+      if (restaurantQrKitchenHardeningActive) return null;
+      if (suppressCashierAutoSend) return null;
+    }
     if (orderType !== "dine_in" || !selectedTable?.id || !selectedTable.active_session_id || !shift || shift.status !== "open" || !isOnline) return null;
     if (manual && activeOrder && (activeOrder.status !== "queued" || (activeOrder.table_id && activeOrder.table_id !== selectedTable.id))) return null;
     const committedMutationVersion = dineInCommittedMutationVersionRef.current[selectedTable.id] ?? 0;
+    const lastManualCommit = manualKitchenCommittedRef.current.get(selectedTable.id);
+    // A rapid second press after a successful response can still see the old
+    // activeOrder closure. Never allocate a fresh create key for that snapshot.
+    if (manual && lastManualCommit?.sessionId === selectedTable.active_session_id &&
+        (activeOrder?.id !== lastManualCommit.orderId ||
+          ((dineInCashierMutationVersionRef.current[selectedTable.id] ?? 0) <= lastManualCommit.version &&
+            buildCartSignature(cart) === lastManualCommit.signature))) return null;
     // Restored local drafts can have no in-memory mutation version after app restart.
     // Allocate on an explicit confirmation only; preserve the version on same-session retry.
     if (manual && hasUnconfirmedPos118KitchenCart() &&
@@ -7277,6 +7291,11 @@ export function PosSalesModule({
       if (syncedOrder) {
         if(hasLocalWindowsPrintBridge())window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
         if (manual) {
+          if (job.table.active_session_id) {
+            manualKitchenCommittedRef.current.set(tableId, {
+              sessionId: job.table.active_session_id, orderId: syncedOrder.id, version: job.cashierMutationVersion, signature: job.signature
+            });
+          }
           wakeNativePrintAgent();
           pushSubmitMessage(localSaleLabel("บันทึกรายการแล้ว · ตรวจสอบใบครัวจากเครื่องพิมพ์", "Items saved. Check the kitchen ticket at the printer."));
         }
@@ -7305,7 +7324,9 @@ export function PosSalesModule({
       }
     } catch (autoSendError) {
       const rawMessage = autoSendError instanceof Error ? autoSendError.message : "Kitchen auto-send failed";
-      pushSubmitMessage(localizeApiMessage(rawMessage));
+      pushSubmitMessage(manual
+        ? localSaleLabel("ยังยืนยันผลไม่ได้ ตรวจบิลและใบครัวก่อนส่งซ้ำ", "Unable to confirm result. Check the bill and kitchen ticket before retrying.") + " · " + localizeApiMessage(rawMessage)
+        : localizeApiMessage(rawMessage));
     } finally {
       if (hasCoreWindowsPrintAcceleration()) {
         // Dismiss the non-modal sending notice when the request settles, not after a fixed hold.
@@ -7509,11 +7530,7 @@ export function PosSalesModule({
         items: cart
       });
       if (provisionalPreview) setTakeawayCreatingPreview(provisionalPreview);
-      // An unchanged, confirmed POS-118 dine-in bill uses its authoritative server
-      // totals in buildReviewOrder. Do not wait for an unrelated tax-policy fetch.
-      const latestTaxSettings = pos118ManualKitchen && orderType === "dine_in" &&
-        activeOrder?.status === "queued" && !hasUnconfirmedPos118KitchenCart()
-        ? null : await refreshTaxSettings();
+      const latestTaxSettings = await refreshTaxSettings();
     const effectiveTaxBreakdown = latestTaxSettings
       ? calculateClientTaxBreakdown(taxBaseTotal, latestTaxSettings)
       : taxBreakdown;
