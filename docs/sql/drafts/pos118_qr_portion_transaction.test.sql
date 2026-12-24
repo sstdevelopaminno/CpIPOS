@@ -1,0 +1,129 @@
+\set ON_ERROR_STOP on
+-- Run in same disposable DB immediately after pricing.test.sql; catalog fixtures rolled back.
+create type public.order_type as enum ('dine_in','takeaway','delivery_manual');
+create type public.stock_movement_type as enum ('sale_deduction','sale_void_restore');
+alter table public.products add column metadata jsonb default '{}'::jsonb;
+alter table public.ingredients add column quantity_on_hand numeric default 100;
+create table public.order_items(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid,product_id uuid,quantity numeric,unit_price numeric,line_total numeric,notes text,metadata jsonb);
+create table public.orders(id uuid primary key,tenant_id uuid,branch_id uuid,shift_id uuid,order_no text,order_type public.order_type,channel text,table_id uuid,subtotal numeric,discount_amount numeric,gp_amount numeric,total_amount numeric,tax_total numeric,grand_total numeric,metadata jsonb,status text,created_by uuid);
+create table public.table_qr_sessions(id uuid primary key,tenant_id uuid,branch_id uuid,table_id uuid,table_session_id uuid,status text,expires_at timestamptz);
+create table public.table_bill_sessions(id uuid primary key,tenant_id uuid,branch_id uuid,table_id uuid,status text,closed_at timestamptz,order_id uuid,opened_by uuid,metadata jsonb);
+create table public.dining_tables(id uuid primary key,tenant_id uuid,branch_id uuid,status text,is_active boolean);
+create table public.shifts(id uuid primary key,tenant_id uuid,branch_id uuid,status text,opened_at timestamptz);
+create table public.table_qr_orders(id uuid primary key,tenant_id uuid,branch_id uuid,table_id uuid,table_session_id uuid,qr_session_id uuid,order_id uuid,request_id text,item_count integer,subtotal numeric,payload jsonb,unique(qr_session_id,request_id));
+create table public.tenant_tax_settings(tenant_id uuid,branch_id uuid,is_enabled boolean,settings jsonb);
+create table public.branch_inventory_settings(tenant_id uuid,branch_id uuid,allow_negative_stock boolean);
+create table public.stock_movements(tenant_id uuid,branch_id uuid,ingredient_id uuid,movement_type public.stock_movement_type,quantity_delta numeric,reason text,ref_table text,ref_id uuid,created_by uuid,request_id text);
+-- Use actual repository catalog price trigger and ingredient requirements;
+-- the kitchen is a fixture outbox, not a claim of driver or physical UAT.
+\ir ../../../supabase/migrations/20261105070127_native_validated_modifier_price_trigger_20261105.sql
+\ir ../../../supabase/migrations/20261105070134_native_order_ingredient_requirements_20261105.sql
+create trigger price_guard before insert or update of order_id,product_id,quantity,unit_price,line_total on public.order_items for each row execute function app.enforce_non_delivery_catalog_unit_price();
+create table public.fixture_kitchen(event_key text primary key,order_id uuid,quantity numeric,unit_price numeric,notes text);
+create function app.fixture_kitchen_new() returns trigger language plpgsql as $$
+begin
+  insert into fixture_kitchen values('new:'||new.id,new.order_id,new.quantity,new.unit_price,new.notes);
+  return new;
+end;
+$$;
+create trigger fixture_new after insert on public.order_items for each row execute function app.fixture_kitchen_new();
+create function app.enqueue_kitchen_order(p_tenant_id uuid,p_branch_id uuid,p_order_id uuid,p_event_key text,p_action text,p_order_item_ids uuid[])
+returns table(kitchen_ticket_id uuid,zone_id uuid,print_job_id uuid,queue_no integer,round_no integer)
+language plpgsql as $$
+begin
+  insert into public.fixture_kitchen select p_event_key||':'||oi.id,p_order_id,(oi.metadata->>'kitchen_delta_quantity')::numeric,oi.unit_price,oi.notes
+    from public.order_items oi where oi.id=any(p_order_item_ids) and oi.tenant_id=p_tenant_id and oi.branch_id=p_branch_id and oi.order_id=p_order_id;
+  return query select gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),1,1;
+end;
+$$;
+\ir 20261225_pos118_qr_portion_transaction.sql
+begin;
+do $test$
+declare
+  t constant uuid := '81c69db0-930a-4312-9319-80fcf61b4449';
+  b constant uuid := '98845064-c288-42ad-bf7c-80185e40c90b';
+  p constant uuid := '3e1cb8af-4106-4922-8566-0f2f7637a35e';
+  i constant uuid[] := array['e14a2fee-37ca-465f-82c7-686ec7b362c6','f17d5446-abdf-4ad2-a64e-c02c4df7acc2',
+    '59072ed3-c403-4dc2-918c-c9731633945e','350d37d3-f17b-452d-965a-d6503901bcec','544ada52-15fb-492d-8ff2-2bd74fda6443',
+    'a9611df7-dd38-45e0-a763-9ee9d1ab328b','2bb05d57-628a-4bb7-9e9e-69872dcef69a']::uuid[];
+  g1 uuid:=gen_random_uuid(); g2 uuid:=gen_random_uuid(); opt uuid; ing uuid;
+  f uuid; extra1 uuid; extra2 uuid; x jsonb; request jsonb; bad jsonb;
+  n integer; a integer;
+  tab uuid:=gen_random_uuid(); sess uuid:=gen_random_uuid(); qr uuid:=gen_random_uuid(); qr_other uuid:=gen_random_uuid(); actor uuid:=gen_random_uuid(); o uuid; result record; original jsonb;
+  key text; expected_key text;
+begin
+  insert into products values(p,t,b,60,true,null);
+  insert into ingredients select k,t,b,'เส้น '||ordinality::text,'gram' from unnest(i) with ordinality u(k,ordinality);
+  insert into recipes select p,t,b,k,1,false from unnest(i) u(k);
+  insert into product_modifier_groups values(g1,p,t,b,'POS118_NOODLE_FIRST','single',true,1,1,true),(g2,p,t,b,'POS118_NOODLE_EXTRA','multiple',false,0,7,true);
+  foreach ing in array i loop
+    opt:=gen_random_uuid();
+    insert into product_modifier_options values(opt,g1,t,b,'POS118_FIRST:'||ing,0,true);
+    insert into product_modifier_option_ingredients select opt,t,b,k,-1 from unnest(i) u(k) where k<>ing;
+    if ing=i[1] then f:=opt; end if;
+    for n in 1..23 loop
+      opt:=gen_random_uuid();
+      -- Deliberately nonuniform price: prove price comes from configured option, not hardcoded 10.
+      insert into product_modifier_options values(opt,g2,t,b,'POS118_EXTRA:'||ing||':'||n,n*10+case when ing=i[2] then 2 else 0 end,true);
+      insert into product_modifier_option_ingredients values(opt,t,b,ing,n);
+      if ing=i[1] and n=1 then extra1:=opt; end if;
+      if ing=i[2] and n=1 then extra2:=opt; end if;
+    end loop;
+  end loop;
+
+  insert into table_bill_sessions values(sess,t,b,tab,'open',null,null,actor,'{}');
+  insert into table_qr_sessions values(qr,t,b,tab,sess,'active',now()+interval '1 hour');
+  insert into table_qr_sessions values(qr_other,t,gen_random_uuid(),tab,sess,'active',now()+interval '1 hour');
+  insert into dining_tables values(tab,t,b,'occupied',true);
+  insert into shifts values(gen_random_uuid(),t,b,'open',now());
+  insert into tenant_tax_settings values(t,b,true,'{"lines":[{"rate_pct":7,"mode":"add_to_bill"}]}'::jsonb);
+  insert into branch_inventory_settings values(t,b,false);
+  original:=jsonb_build_array(jsonb_build_object('product_id',p,'quantity',2,'quoted_unit_price',82,'ingredient_portions',
+    jsonb_build_array(jsonb_build_object('ingredient_id',i[1],'quantity',2),jsonb_build_object('ingredient_id',i[2],'quantity',1))));
+  select * into strict result from app.submit_pos118_qr_portion_order_draft_tx(qr,'request-one',original,null);
+  o:=result.order_id;
+  assert result.subtotal=164 and result.tax_total=11.48 and result.grand_total=175.48 and not result.duplicate_request,'two bowls with extras and tax';
+  assert (select count(*) from order_items where order_id=o)=1,'one variant line';
+  assert (select quantity_on_hand from ingredients where id=i[1])=96 and (select quantity_on_hand from ingredients where id=i[2])=98,'stock for two bowls';
+  assert (select quantity_on_hand from ingredients where id=i[3])=100,'unselected stock unchanged';
+  assert (select count(*) from fixture_kitchen where order_id=o and quantity=2 and unit_price=82)=1,'new kitchen snapshot';
+  select oi.metadata->'native_selection'->>'cart_line_id' into key from order_items oi where oi.order_id=o;
+  expected_key:='pos118-choice:'||encode(sha256(convert_to('["'||p::text||'","regular",["'||f::text||'","'||extra1::text||'","'||extra2::text||'"],"เส้น 1 x2, เส้น 2"]','UTF8')),'hex');
+  assert key=expected_key,'cashier identity matches';
+  select * into strict result from app.submit_pos118_qr_portion_order_draft_tx(qr,'request-one',original,null);
+  assert result.duplicate_request and (select count(*) from fixture_kitchen where order_id=o)=1,'idempotent replay';
+  begin
+    perform app.submit_pos118_qr_portion_order_draft_tx(qr,'request-one',jsonb_set(original,'{0,quantity}','1'),null);
+    raise exception 'TEST_SHOULD_REJECT';
+  exception when others then if sqlerrm<>'POS118_PORTION_REQUEST_CONFLICT' then raise; end if; end;
+  select * into strict result from app.submit_pos118_qr_portion_order_draft_tx(qr,'request-two',original,null);
+  assert result.subtotal=328 and (select quantity from order_items where order_id=o)=4,'repeat legitimate add merges canonical line';
+  select * into strict result from app.submit_pos118_qr_portion_order_draft_tx(qr,'request-three',original,null);
+  assert result.subtotal=492 and (select quantity from order_items where order_id=o)=6,'same delta in distinct request';
+  assert (select count(*) from fixture_kitchen where order_id=o and quantity=2)=3,'all three kitchen events exactly once';
+  assert (select quantity_on_hand from ingredients where id=i[1])=88 and (select quantity_on_hand from ingredients where id=i[2])=94,'append stock reconciliation';
+  begin
+    perform app.submit_pos118_qr_portion_order_draft_tx(qr,'bad-price',jsonb_set(original,'{0,quoted_unit_price}','60'),null);
+    raise exception 'TEST_SHOULD_REJECT';
+  exception when others then if sqlerrm<>'POS118_PORTION_PRICE_CHANGED' then raise; end if; end;
+  begin
+    perform app.submit_pos118_qr_portion_order_draft_tx(qr_other,'wrong-branch',original,null);
+    raise exception 'TEST_SHOULD_REJECT';
+  exception when others then if sqlerrm<>'POS118_PORTION_SCOPE_MISMATCH' then raise; end if; end;
+  update ingredients set quantity_on_hand=0 where id=i[1];
+  begin
+    perform app.submit_pos118_qr_portion_order_draft_tx(qr,'no-stock',original,null);
+    raise exception 'TEST_SHOULD_REJECT';
+  exception when others then if sqlerrm not like 'INSUFFICIENT_STOCK:%' then raise; end if; end;
+  assert (select quantity from order_items where order_id=o)=6 and (select count(*) from fixture_kitchen where order_id=o)=3 and
+    (select count(*) from table_qr_orders where order_id=o)=3,'rollback after kitchen event and stock failure';
+  update table_bill_sessions set status='pending_payment' where id=sess;
+  begin
+    perform app.submit_pos118_qr_portion_order_draft_tx(qr,'while-paying',original,null);
+    raise exception 'TEST_SHOULD_REJECT';
+  exception when others then if sqlerrm<>'TABLE_SESSION_CLOSED' then raise; end if; end;
+  assert not has_function_privilege('anon','app.submit_pos118_qr_portion_order_draft_tx(uuid,text,jsonb,text)','execute'),'not public';
+  raise notice 'PASS: QR draft atomic prices, tax, native line identity, kitchen outbox, repeat requests, stock rollback, payment freeze and scope';
+end
+$test$;
+rollback;
