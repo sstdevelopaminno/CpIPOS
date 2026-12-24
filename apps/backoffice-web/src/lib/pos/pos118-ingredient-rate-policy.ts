@@ -143,3 +143,123 @@ export type Pos118IngredientRateRow = {
   rateSatang: number | null;
   revision: number;
 };
+
+// Stage 4: strict order wire contract. This is intentionally not registered as
+// an HTTP mutation until checkout, payment, void and QR integration are tested.
+const canonicalUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const portionRequestId = /^pos118-portions-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function requireUuid(value: unknown): string {
+  if (typeof value !== "string" || !canonicalUuid.test(value)) throw new Error("INVALID_ID");
+  return value;
+}
+function boundedInteger(value: unknown, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error("INVALID_NUMBER");
+  }
+  return value;
+}
+export function pos118AtomicOrderAllowed(
+  scope: TrustedSessionScope, atomicEnabled: string | undefined, quoteEnabled: string | undefined
+) {
+  return atomicEnabled === "true" && pos118IngredientQuoteAllowed(scope, quoteEnabled);
+}
+export type Pos118RetainedOrderLine = {
+  lineId: string; productId: string; quantity: number; claimedUnitPriceSatang: number; retain: true;
+};
+export type Pos118NewOrderLine = {
+  lineId: string; productId: string; quantity: number; claimedUnitPriceSatang: number;
+  priceKind: "regular" | "special"; primaryIngredientId: string | null;
+  selections: Array<{ ingredientId: string; portions: number }>; note: string | null;
+};
+export type Pos118PortionOrderLine = Pos118RetainedOrderLine | Pos118NewOrderLine;
+export type Pos118PortionOrderRequest = {
+  tableId: string; orderId: string | null; expectedRevision: number; requestId: string;
+  items: Pos118PortionOrderLine[]; subtotalSatang: number; discountSatang: number; claimedGrandTotalSatang: number;
+};
+export function parsePos118PortionOrderRequest(raw: unknown, requestId: unknown): Pos118PortionOrderRequest {
+  const body = record(raw);
+  exactKeys(body, ["tableId", "orderId", "expectedRevision", "items", "discountSatang", "claimedGrandTotalSatang"]);
+  if (typeof requestId !== "string" || !portionRequestId.test(requestId)) throw new Error("INVALID_REQUEST_ID");
+  const tableId = requireUuid(body.tableId);
+  const orderId = body.orderId === null ? null : requireUuid(body.orderId);
+  const expectedRevision = boundedInteger(body.expectedRevision, 0, 2147483646);
+  if ((orderId === null) !== (expectedRevision === 0)) throw new Error("INVALID_REVISION");
+  if (!Array.isArray(body.items) || body.items.length > 100 || (orderId === null && body.items.length === 0)) {
+    throw new Error("INVALID_ITEMS");
+  }
+  const seen = new Set<string>();
+  let subtotalSatang = 0;
+  const items = body.items.map((rawLine): Pos118PortionOrderLine => {
+    const line = record(rawLine);
+    const lineId = requireUuid(line.lineId);
+    if (seen.has(lineId)) throw new Error("DUPLICATE_LINE");
+    seen.add(lineId);
+    const productId = requireUuid(line.productId);
+    const quantity = boundedInteger(line.quantity, 1, 999);
+    const claimedUnitPriceSatang = boundedInteger(line.claimedUnitPriceSatang, 0, MAX_SATANG);
+    subtotalSatang += quantity * claimedUnitPriceSatang;
+    if (!Number.isSafeInteger(subtotalSatang) || subtotalSatang > MAX_SATANG) throw new Error("SUBTOTAL_OUT_OF_RANGE");
+    const base = { lineId, productId, quantity, claimedUnitPriceSatang };
+    if (Object.hasOwn(line,"retain")) {
+      exactKeys(line, ["lineId", "productId", "quantity", "claimedUnitPriceSatang", "retain"]);
+      if (orderId === null || line.retain !== true) throw new Error("INVALID_RETAINED_LINE");
+      return {...base, retain: true};
+    }
+    exactKeys(line, ["lineId", "productId", "quantity", "claimedUnitPriceSatang", "priceKind", "primaryIngredientId", "selections", "note"]);
+    if (line.priceKind !== "regular" && line.priceKind !== "special") throw new Error("INVALID_PRICE_KIND");
+    const note = line.note;
+    if (note !== null && (typeof note !== "string" || Array.from(note.trim()).length > 140)) throw new Error("INVALID_NOTE");
+    if (!isPos118NoodleProductId(productId)) {
+      if (line.primaryIngredientId !== null || !Array.isArray(line.selections) || line.selections.length !== 0) {
+        throw new Error("UNEXPECTED_SELECTION");
+      }
+      return {...base, priceKind:line.priceKind, primaryIngredientId:null, selections:[], note};
+    }
+    const quote = parsePos118PortionQuote({
+      productId, priceKind:line.priceKind, itemQuantity:quantity, primaryIngredientId:line.primaryIngredientId,
+      selections:line.selections, claimedUnitPriceSatang,
+    });
+    const ids = new Set(quote.selections.map(selection => selection.ingredientId));
+    if (ids.size !== quote.selections.length || !ids.has(quote.primaryIngredientId)) throw new Error("INVALID_SELECTION");
+    return {...base, priceKind:quote.priceKind, primaryIngredientId:quote.primaryIngredientId,
+      selections:quote.selections, note};
+  });
+  const discountSatang = boundedInteger(body.discountSatang, 0, subtotalSatang);
+  const claimedGrandTotalSatang = boundedInteger(body.claimedGrandTotalSatang, 0, MAX_SATANG);
+  return { tableId, orderId, expectedRevision, requestId, items, subtotalSatang, discountSatang, claimedGrandTotalSatang };
+}
+
+type Pos118ServerTaxBreakdown = { tax_total: number; grand_total: number; lines: Array<{ amount: number }> };
+function toSignedSatang(value: number): number {
+  if (!Number.isFinite(value)) throw new Error("INVALID_TAX_TOTAL");
+  const satang = Math.round(value*100);
+  if (!Number.isSafeInteger(satang) || Math.abs(satang) > MAX_SATANG ||
+      Math.abs(value-satang/100)>0.000001) throw new Error("INVALID_TAX_TOTAL");
+  return satang;
+}
+// Caller MUST pass server-calculated tax data. The database revalidates
+// each selected price and both subtotal and totals in the same transaction.
+export function buildPos118AtomicOrderRpcArgs(
+  scope: TrustedSessionScope & { id?: string | null },
+  request: Pos118PortionOrderRequest,
+  tax: Pos118ServerTaxBreakdown,
+  flags: { atomicEnabled:string | undefined; quoteEnabled:string | undefined }
+) {
+  if (!pos118AtomicOrderAllowed(scope,flags.atomicEnabled,flags.quoteEnabled)) throw new Error("PORTION_SCOPE_FORBIDDEN");
+  const sessionId = requireUuid(scope.id);
+  const actorId = requireUuid(scope.user_id);
+  const shiftId = requireUuid(scope.shift_id);
+  const taxSatang = toSignedSatang(tax.tax_total);
+  const grandTotalSatang = toSignedSatang(tax.grand_total);
+  if (tax.lines.length > 24 || tax.lines.reduce((sum,line)=>sum+toSignedSatang(line.amount),0) !== taxSatang ||
+      grandTotalSatang !== Math.max(0, request.subtotalSatang-request.discountSatang+taxSatang) ||
+      grandTotalSatang !== request.claimedGrandTotalSatang) throw new Error("PORTION_TOTAL_CHANGED");
+  return {
+    p_tenant_id: POS118_INGREDIENT_SCOPE.tenant_id, p_branch_id: POS118_INGREDIENT_SCOPE.branch_id,
+    p_session_id: sessionId, p_actor: actorId, p_shift_id: shiftId, p_table_id: request.tableId,
+    p_order_id: request.orderId, p_expected_revision: request.expectedRevision,
+    p_request_id: request.requestId, p_items: request.items,
+    p_subtotal: request.subtotalSatang/100, p_discount:request.discountSatang/100,
+    p_tax_total:taxSatang/100, p_grand_total:grandTotalSatang/100, p_tax_lines:tax.lines,
+  };
+}
