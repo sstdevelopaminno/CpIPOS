@@ -47,6 +47,8 @@ type Props = {
   onPromotion?: () => void;
   onOpenCashDrawer?: () => void;
   cashDrawerIcon?: ReactNode;
+  /** Scoped caller-provided kitchen action, between drawer and payment. */
+  manualKitchenConfirmation?: ReactNode;
   serverCashDrawerOnly?: boolean;
   onOpenWholesaleScan?: () => void;
   wholesaleScanDisabled?: boolean;
@@ -284,6 +286,7 @@ export function PosPaymentPanel({
   onPromotion,
   onOpenCashDrawer,
   cashDrawerIcon,
+  manualKitchenConfirmation,
   serverCashDrawerOnly = false,
   onOpenWholesaleScan,
   wholesaleScanDisabled = false,
@@ -642,6 +645,7 @@ export function PosPaymentPanel({
             {cashDrawerIcon ? <span className="inline-flex items-center justify-center gap-2">{cashDrawerIcon}<span>{cashDrawerBusy ? openingCashDrawerLabel : openCashDrawerLabel}</span></span> : cashDrawerBusy ? openingCashDrawerLabel : openCashDrawerLabel}
           </button>
         ) : null}
+        {!groceryRetail ? manualKitchenConfirmation : null}
         <button
           type="button"
           onClick={onCheckout}

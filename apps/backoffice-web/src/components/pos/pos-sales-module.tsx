@@ -35,8 +35,6 @@ import { dequeuePendingItem, enqueuePendingItem, markPendingItemFailed } from "@
 import { PosTableBrowser } from "@/components/pos/pos-table-browser";
 import { PosCartDrawer } from "@/components/pos-ui/pos-cart-drawer";
 import { Pos118IngredientOrder } from "@/components/pos/pos118-ingredient-order";
-import { Pos118FoodReview } from "@/components/pos/pos118-food-review";
-import { canPreviewPos118FoodReview } from "@/components/pos/pos118-food-review-scope";
 import { buildPos118ProvisionalCheckoutPreview, type CheckoutCreatingPreview } from "@/components/pos/pos118-checkout-pending-preview";
 import { PosCartPanel } from "@/components/pos-ui/pos-cart-panel";
 import { PosCategoryNav } from "@/components/pos-ui/pos-category-nav";
@@ -7364,9 +7362,13 @@ export function PosSalesModule({
       if (manual && sessionId && !pendingCreate && definiteFirstRejection) {
         manualKitchenPendingCreateRef.current.delete(sessionId);
       }
-      pushSubmitMessage(manual
-        ? localSaleLabel("ยังยืนยันผลไม่ได้ ตรวจบิลและใบครัวก่อนส่งซ้ำ", "Unable to confirm result. Check the bill and kitchen ticket before retrying.") + " · " + localizeApiMessage(rawMessage)
-        : localizeApiMessage(rawMessage));
+      if (manual && !pendingCreate && definiteFirstRejection && rawMessage.includes("UNTRUSTED_UNIT_PRICE:")) {
+        pushSubmitMessage(localSaleLabel("ราคาสินค้าไม่ตรงกับราคาที่ระบบอนุญาต กรุณาแก้ไขราคาในตะกร้าแล้วกดยืนยันเข้าครัวอีกครั้ง (รายการที่ส่งครั้งนี้ยังไม่ถูกบันทึก)", "Price does not match an authorized catalog price. Edit the cart and confirm again (this submission was not saved)."));
+      } else {
+        pushSubmitMessage(manual
+          ? localSaleLabel("ยังยืนยันผลไม่ได้ ตรวจบิลและใบครัวก่อนส่งซ้ำ", "Unable to confirm result. Check the bill and kitchen ticket before retrying.") + " · " + localizeApiMessage(rawMessage)
+          : localizeApiMessage(rawMessage));
+      }
     } finally {
       if (hasCoreWindowsPrintAcceleration()) {
         // Dismiss the non-modal sending notice when the request settles, not after a fixed hold.
@@ -9907,18 +9909,6 @@ export function PosSalesModule({
 
   function renderCartContent() {
     const groceryRetail = !opticalRetailActive && startupRetailKind === "general_sale" && quickMode === "home";
-    // Migration-free current-cart food review. Reuse the exact HUA pilot gate and existing cart actions.
-    const showPos118FoodReview = canPreviewPos118FoodReview({
-      enabled: pos118CheckoutPrintEnabled && !deviceSalesBlocked && !opticalRetailActive && startupRetailKind === null,
-      online: isOnline,
-      shiftOpen: shift?.status === "open",
-      busy: isBusy || tableSwitching,
-      hasBlockingOverlay: hasBlockingPaymentOverlay || showTableBrowser,
-      quickMode,
-      orderType,
-      tableActive: Boolean(selectedTable?.id && selectedTable.active_session_id),
-      itemCount: cart.length
-    });
     return (
       <>
         {groceryRetail ? (
@@ -9928,30 +9918,7 @@ export function PosSalesModule({
             <div className="hidden" aria-hidden="true">{renderCartList()}</div>
             <PosGroceryLastScannedPreview product={cart.length > 0 ? lastGroceryScannedProduct : null} language={lang} />
           </div>
-        ) : showPos118FoodReview ? (
-          <Pos118FoodReview key={`${shift?.id}:${orderType}:${selectedTable?.id ?? "takeaway"}:${selectedTable?.active_session_id ?? ""}`}
-            items={cart} lang={lang} tableCode={orderType === "dine_in" ? selectedTable?.table_code ?? null : null} onRemove={removeFromCart}>
-            {renderCartList()}
-          </Pos118FoodReview>
         ) : renderCartList()}
-        {pos118ManualKitchen && orderType === "dine_in" && selectedTable?.active_session_id && !showTableBrowser ? (
-          <div className="shrink-0 border-t border-slate-200 px-3 py-2">
-            <button type="button" data-testid="pos118-manual-kitchen-confirm"
-              className="posui-btn w-full border border-emerald-600 bg-emerald-50 font-bold text-emerald-900 disabled:opacity-50"
-              disabled={deviceSalesBlocked || !isOnline || shift?.status !== "open" || isBusy ||
-                hasBlockingPaymentOverlay ||
-                (cart.length === 0 && !manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id)) ||
-                !hasUnconfirmedPos118KitchenCart()}
-              onClick={() => void confirmPos118Kitchen()}>
-              {manualKitchenSubmitting ? localSaleLabel("กำลังส่งเข้าครัว…", "Sending to kitchen…") :
-                manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id) ?
-                  localSaleLabel("ตรวจสอบคำขอเดิม", "Recover previous request") :
-                hasUnconfirmedPos118KitchenCart() ? localSaleLabel("ยืนยันเข้าครัว", "Confirm kitchen order") :
-                localSaleLabel("ไม่มีรายการใหม่ส่งครัว", "No new kitchen items")}
-            </button>
-            <p className="mt-1 text-xs text-slate-600">{localSaleLabel("เพิ่มอาหารได้ก่อน แล้วกดยืนยันเพื่อส่งเฉพาะรายการที่เปลี่ยนแปลง", "Add items first, then confirm changes to the kitchen.")}</p>
-          </div>
-        ) : null}
         {pos118ManualKitchen && submitMessage ? (
           <div role="status" aria-live="polite" data-testid="pos118-checkout-feedback"
             className="mx-3 my-1 shrink-0 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900">
@@ -9995,6 +9962,24 @@ export function PosSalesModule({
           onOpenCashDrawer={cashDrawerReady ? openCashDrawerManually : undefined}
           cashDrawerIcon={pos118CheckoutPrintEnabled ? <Pos118DrawerIllustration phase={cashDrawerOpening ? "sending" : "ready"} className="h-9 w-12"/> : undefined}
           serverCashDrawerOnly={pos118CheckoutPrintEnabled}
+          manualKitchenConfirmation={pos118ManualKitchen && orderType === "dine_in" && selectedTable?.active_session_id && !showTableBrowser ? (
+            <div className="grid gap-1">
+              <button type="button" data-testid="pos118-manual-kitchen-confirm"
+                className="posui-btn min-h-12 w-full border border-emerald-600 bg-emerald-50 font-bold text-emerald-900 disabled:opacity-50"
+                disabled={deviceSalesBlocked || !isOnline || shift?.status !== "open" || isBusy ||
+                  hasBlockingPaymentOverlay ||
+                  (cart.length === 0 && !manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id)) ||
+                  !hasUnconfirmedPos118KitchenCart()}
+                onClick={() => void confirmPos118Kitchen()}>
+                {manualKitchenSubmitting ? localSaleLabel("กำลังส่งเข้าครัว…", "Sending to kitchen…") :
+                  manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id) ?
+                    localSaleLabel("ตรวจสอบคำขอเดิม", "Recover previous request") :
+                  hasUnconfirmedPos118KitchenCart() ? localSaleLabel("ยืนยันเข้าครัว", "Confirm kitchen order") :
+                  localSaleLabel("ไม่มีรายการใหม่ส่งครัว", "No new kitchen items")}
+              </button>
+              <p className="mt-1 text-xs text-slate-600">{localSaleLabel("เพิ่มอาหารได้ก่อน แล้วกดยืนยันเพื่อส่งเฉพาะรายการที่เปลี่ยนแปลง", "Add items first, then confirm changes to the kitchen.")}</p>
+            </div>
+          ) : null}
           onOpenWholesaleScan={groceryRetail && retailWholesale && orderType === "takeaway" &&
             enabledFeatures?.suphalak_wholesale_checkout === true &&
             isSuphalakCounterScope(posScope.tenantId, posScope.branchId)

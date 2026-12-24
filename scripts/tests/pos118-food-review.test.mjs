@@ -19,19 +19,19 @@ test("scope fails closed for wrong tenant, branch or terminal", () => {
     assert.equal(canPreviewPos118FoodReview({...base,enabled:isPos118PrintScope({...POS118_PRINT_SCOPE,...update})}), false);
   }
 });
-test("review delegates removal to existing cart controller shared by landscape and portrait, with checkout untouched", () => {
+test("POS-118 uses the regular editable cart without the redundant food review; kitchen action sits before payment", () => {
   const sales = read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
-  const component = read("apps/backoffice-web/src/components/pos/pos118-food-review.tsx");
-  assert.match(sales, /const showPos118FoodReview = canPreviewPos118FoodReview\(\{\s*enabled: pos118CheckoutPrintEnabled && !deviceSalesBlocked && !opticalRetailActive && startupRetailKind === null/);
-  assert.match(sales, /<Pos118FoodReview key=\{`\$\{shift\?\.id\}:\$\{orderType\}:\$\{selectedTable\?\.id/);
+  const panel = read("apps/backoffice-web/src/components/pos-ui/pos-payment-panel.tsx");
+  assert.doesNotMatch(sales, /<Pos118FoodReview|canPreviewPos118FoodReview/);
+  assert.match(sales, /renderCartList\(\)/);
   assert.equal((sales.match(/\{renderCartContent\(\)\}/g) ?? []).length, 2);
+  assert.match(sales, /manualKitchenConfirmation=\{pos118ManualKitchen && orderType === "dine_in" && selectedTable\?\.active_session_id && !showTableBrowser/);
+  assert.match(sales, /onClick=\{\(\) => void confirmPos118Kitchen\(\)\}/);
+  const actions = panel.slice(panel.indexOf('className="posui-payment-actions posui-payment-actions--single"'));
+  assert.ok(actions.indexOf('posui-btn--cash-drawer') < actions.indexOf('manualKitchenConfirmation'));
+  assert.ok(actions.indexOf('manualKitchenConfirmation') < actions.indexOf('posui-btn--checkout'));
+  assert.match(actions, /!groceryRetail \? manualKitchenConfirmation : null/);
   assert.match(sales, /<PosPaymentPanel[\s\S]*?onCheckout=\{handleCheckout\}/);
-  assert.match(sales, /onRemove=\{removeFromCart\}/);
-  assert.match(component, /onClick=\{\(\) => onRemove\(item.cart_line_id \?\? item.product_id\)\}/);
-  assert.match(component, /parsePosItemNotes\(item.notes\)/);
-  assert.match(component, /setOpen\(current => !current\)/);
-  assert.match(component, /Current cart only\. This view does not confirm, print or dispatch food/);
-  assert.doesNotMatch(component, /\bfetch\s*\(|localStorage|sessionStorage|\/api\/|window\.print|onCheckout|onConfirm|dispatchEvent/);
 });
 
  test("exact HUA kitchen prewarms only the public sales bundle, leaving session and mode gates intact", () => {
