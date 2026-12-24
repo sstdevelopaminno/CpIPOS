@@ -18,6 +18,7 @@ export type KitchenTicketHtmlInput = {
   orderType: string;
   tableLabel?: string | null;
   ticketId: string;
+  hideTechnicalReferences?: boolean;
   eventType: string;
   createdAtIso: string;
   paperWidthMm: 58 | 80;
@@ -179,13 +180,13 @@ export function renderKitchenTicketHtml(input: KitchenTicketHtmlInput) {
       <div><span>${L("รอบ","Round","ຮອບ")}</span><strong>${escapeHtml(input.roundNo)}</strong></div>
     </section>
     <section class="meta">
-      <div class="row"><span>${L("เลขที่ออเดอร์","Order no.","ເລກອໍເດີ")}</span><strong>${escapeHtml(input.orderNo)}</strong></div>
+      ${input.hideTechnicalReferences ? "" : `<div class="row"><span>${L("เลขที่ออเดอร์","Order no.","ເລກອໍເດີ")}</span><strong>${escapeHtml(input.orderNo)}</strong></div>`}
       <div class="row"><span>${L("ประเภท","Type","ປະເພດ")}</span><strong>${escapeHtml(orderTypeLabel(input.orderType,L))}</strong></div>
       <div class="row"><span>${L("เวลา","Time","ເວລາ")}</span><strong>${escapeHtml(thaiDateTime(input.createdAtIso,lang))}</strong></div>
     </section>
     <section class="items">${itemRows}</section>
     <section class="footer">
-      <div>${L("เลขที่ใบครัว:","Kitchen ticket:","ເລກໃບຄົວ:")} ${escapeHtml(input.ticketId)}</div>
+      ${input.hideTechnicalReferences ? "" : `<div>${L("เลขที่ใบครัว:","Kitchen ticket:","ເລກໃບຄົວ:")} ${escapeHtml(input.ticketId)}</div>`}
       <div>${L("โซนครัว:","Kitchen zone:","ໂຊນຄົວ:")} ${escapeHtml(input.zoneCode)}</div>
       <div>${L("เหตุการณ์:","Event:","ເຫດການ:")} ${escapeHtml(eventLabel(input.eventType,L))}</div>
     </section>
