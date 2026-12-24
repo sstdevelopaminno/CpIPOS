@@ -340,3 +340,74 @@ end;
 $$;
 reset role;
 select 'POS118 atomic create/append/replay/cancel/clear, immutable snapshot, stock rollback and kitchen outbox PASS' as result;
+
+-- Mixed pilot checkout, a fixed recipe ingredient, per-bowl reduction, discount
+-- and tax. Also prove that unrelated legacy checkout retains its old contract.
+insert into public.ingredients values
+ ('00000000-0000-4000-8000-000000000071','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','Synthetic fixed ingredient','gram',100,1,1),
+ ('00000000-0000-4000-8000-000000000072','00000000-0000-4000-8000-000000000080','00000000-0000-4000-8000-000000000081','Other merchant ingredient','gram',100,1,1);
+insert into public.products(id,tenant_id,branch_id,price,metadata,is_active,deleted_at,stock_deduction_mode,name) values
+ ('00000000-0000-4000-8000-000000000073','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',20,'{}',true,null,'recipe_deduction','Synthetic drink'),
+ ('00000000-0000-4000-8000-000000000074','00000000-0000-4000-8000-000000000080','00000000-0000-4000-8000-000000000081',30,'{}',true,null,'recipe_deduction','Other merchant food');
+insert into public.recipes values
+ ('00000000-0000-4000-8000-000000000073','00000000-0000-4000-8000-000000000071','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',3,false),
+ ('44932e7d-5c5e-44d2-a8d2-c610539b042f','00000000-0000-4000-8000-000000000071','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',2,false),
+ ('00000000-0000-4000-8000-000000000074','00000000-0000-4000-8000-000000000072','00000000-0000-4000-8000-000000000080','00000000-0000-4000-8000-000000000081',4,false);
+insert into public.shifts values
+ ('00000000-0000-4000-8000-000000000082','00000000-0000-4000-8000-000000000080','00000000-0000-4000-8000-000000000081','open');
+insert into public.branch_inventory_settings values
+ ('00000000-0000-4000-8000-000000000080','00000000-0000-4000-8000-000000000081',false);
+set role service_role;
+do $$
+declare
+ t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ actor uuid:='00000000-0000-4000-8000-000000000003'; session_id uuid:='00000000-0000-4000-8000-000000000022';
+ shift_id uuid:='00000000-0000-4000-8000-000000000021'; tab uuid:='00000000-0000-4000-8000-000000000031';
+ fo uuid:='44932e7d-5c5e-44d2-a8d2-c610539b042f'; flat uuid:='f17d5446-abdf-4ad2-a64e-c02c4df7acc2';
+ drink uuid:='00000000-0000-4000-8000-000000000073'; fixed_id uuid:='00000000-0000-4000-8000-000000000071';
+ other_t uuid:='00000000-0000-4000-8000-000000000080'; other_b uuid:='00000000-0000-4000-8000-000000000081';
+ other_shift uuid:='00000000-0000-4000-8000-000000000082'; other_product uuid:='00000000-0000-4000-8000-000000000074';
+ other_stock uuid:='00000000-0000-4000-8000-000000000072';
+ l1 uuid:='00000000-0000-4000-8000-000000000061'; l2 uuid:='00000000-0000-4000-8000-000000000062';
+ noodle jsonb; regular jsonb; result jsonb; orderid uuid; legacy record; flat_before numeric;
+begin
+ select quantity_on_hand into flat_before from public.ingredients where id=flat;
+ noodle:=jsonb_build_object('lineId',l1,'productId',fo,'quantity',2,'claimedUnitPriceSatang',8250,'priceKind','special',
+    'primaryIngredientId',flat,'selections',jsonb_build_array(jsonb_build_object('ingredientId',flat,'portions',2)),'note',null);
+ regular:=jsonb_build_object('lineId',l2,'productId',drink,'quantity',1,'claimedUnitPriceSatang',2000,'priceKind','regular',
+    'primaryIngredientId',null,'selections','[]'::jsonb,'note',null);
+ result:= public.pos118_commit_portion_dine_in_v1(t,b,session_id,actor,shift_id,tab,null,0,
+   'pos118-portions-00000000-0000-4000-8000-000000000063',jsonb_build_array(noodle,regular),185,5,12.6,192.6,
+   '[{"id":"fixture-tax","amount":12.6}]');
+ orderid:=(result->>'orderId')::uuid;
+ if (select quantity_on_hand from public.ingredients where id=flat)<>flat_before-4
+   or (select quantity_on_hand from public.ingredients where id=fixed_id)<>93
+   or (select total_amount from public.orders where id=orderid)<>192.6
+   or (select tax_total from public.orders where id=orderid)<>12.6 then raise exception 'mixed fixed recipe or totals'; end if;
+ result:=public.pos118_commit_portion_dine_in_v1(t,b,session_id,actor,shift_id,tab,orderid,1,
+   'pos118-portions-00000000-0000-4000-8000-000000000064',
+   jsonb_build_array(jsonb_build_object('lineId',l1,'productId',fo,'quantity',1,'claimedUnitPriceSatang',8250,'retain',true),
+     jsonb_build_object('lineId',l2,'productId',drink,'quantity',1,'claimedUnitPriceSatang',2000,'retain',true)),
+   102.5,0,0,102.5);
+ if (select quantity_on_hand from public.ingredients where id=flat)<>flat_before-2
+   or (select quantity_on_hand from public.ingredients where id=fixed_id)<>95
+   or (select count(*) from app.synthetic_kitchen_events where order_id=orderid and action='cancel')<>1
+   or (select unit_price from public.order_items where order_id=orderid and product_id=fo)<>82.5
+ then raise exception 'partial reduction stock or prior price'; end if;
+ -- Non-pilot tenant uses canonical legacy transaction without new snapshot.
+ select * into legacy from app.create_pos_order_tx(other_t,other_b,other_shift,actor,'takeaway','storefront',
+   null,null,null,null,30,0,0,p_items=>jsonb_build_array(jsonb_build_object('product_id',other_product,'quantity',1,'unit_price',30)),
+   p_request_id=>'legacy-other-merchant-fixture');
+ if (select quantity_on_hand from public.ingredients where id=other_stock)<>96
+   or exists(select 1 from app.pos118_portion_order_v1 where order_id=legacy.order_id)
+   or exists(select 1 from public.order_items where order_id=legacy.order_id and metadata ? 'pos118_portion_snapshot')
+ then raise exception 'other tenant legacy checkout regressed'; end if;
+ begin
+  perform public.pos118_commit_portion_dine_in_v1(other_t,other_b,session_id,actor,other_shift,tab,null,0,
+    'pos118-portions-00000000-0000-4000-8000-000000000065',jsonb_build_array(noodle),165,0,0,165);
+  raise exception 'foreign tenant accepted';
+ exception when raise_exception then if sqlerrm<>'PORTION_SCOPE_FORBIDDEN' then raise; end if; end;
+end;
+$$;
+reset role;
+select 'POS118 mixed product/fixed recipe, partial cancel, tax, other merchant legacy contract PASS' as result;
