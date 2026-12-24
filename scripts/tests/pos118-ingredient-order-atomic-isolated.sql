@@ -936,3 +936,204 @@ end;
 $$;
 reset role;
 select 'POS118 scoped net void, prior partial restore, idempotency, cleared bill and unrelated legacy void PASS' as result;
+
+-- Stage 9: real canonical queued-cancel wrapper definition, isolated only.
+alter table public.orders add column cancellation_approval_id uuid;
+alter table public.table_bill_sessions add column closed_by uuid;
+create table public.manager_pin_approvals(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,action text not null,target_table text,target_id uuid,expires_at timestamptz,consumed_at timestamptz);
+create table public.table_qr_sessions(id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null,table_id uuid not null,table_session_id uuid not null,status text not null);
+grant select,insert,update on public.manager_pin_approvals,public.table_qr_sessions to service_role;
+CREATE OR REPLACE FUNCTION public.cancel_queued_pos_order_and_restore_stock_tx(p_tenant_id uuid, p_branch_id uuid, p_order_id uuid, p_actor_user_id uuid, p_approval_id uuid, p_reason text)
+ RETURNS TABLE(id uuid, order_no text, status text, cancelled_reason text, updated_at timestamp with time zone, table_id uuid, restored_ingredient_count integer, restored_quantity numeric, table_session_closed_count integer, table_released boolean)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'app', 'extensions'
+ SET lock_timeout TO '5s'
+AS $function$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_void record;
+  v_session_closed_count integer := 0;
+  v_table_update_count integer := 0;
+BEGIN
+  IF p_tenant_id IS NULL OR p_branch_id IS NULL OR p_order_id IS NULL
+     OR p_actor_user_id IS NULL OR p_approval_id IS NULL THEN
+    RAISE EXCEPTION 'CANCEL_SCOPE_REQUIRED';
+  END IF;
+
+  -- A row lock makes the queued-only precondition atomic with void/stock restore:
+  -- a concurrently completed payment cannot be voided by this queued-only API.
+  SELECT o.* INTO v_order
+    FROM public.orders o
+   WHERE o.id = p_order_id
+     AND o.tenant_id = p_tenant_id
+     AND o.branch_id = p_branch_id
+   FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ORDER_NOT_FOUND';
+  END IF;
+  IF v_order.status::text <> 'queued' THEN
+    RAISE EXCEPTION 'ORDER_NOT_QUEUED';
+  END IF;
+
+  PERFORM 1
+    FROM public.manager_pin_approvals a
+   WHERE a.id = p_approval_id
+     AND a.tenant_id = p_tenant_id
+     AND a.branch_id = p_branch_id
+     AND a.action::text = 'cancel_bill'
+     AND a.target_table = 'orders'
+     AND a.target_id = p_order_id
+     AND (a.expires_at IS NULL OR a.expires_at > now())
+     AND a.consumed_at IS NULL
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CANCELLATION_APPROVAL_INVALID';
+  END IF;
+
+  -- The existing audited RPC uses the same transaction and performs an
+  -- idempotent per-ingredient reversal of sale_deduction ledger entries.
+  SELECT * INTO v_void
+    FROM app.void_order_and_restore_stock_tx(
+      p_tenant_id, p_branch_id, p_order_id, p_actor_user_id,
+      COALESCE(NULLIF(trim(p_reason), ''), 'Cancelled POS bill'), false
+    );
+
+  IF NOT FOUND OR v_void.already_cancelled THEN
+    RAISE EXCEPTION 'ORDER_NOT_QUEUED';
+  END IF;
+
+  UPDATE public.orders o
+     SET cancellation_approval_id = p_approval_id
+   WHERE o.id = p_order_id
+     AND o.tenant_id = p_tenant_id
+     AND o.branch_id = p_branch_id;
+
+  UPDATE public.manager_pin_approvals a
+     SET consumed_at = now()
+   WHERE a.id = p_approval_id
+     AND a.tenant_id = p_tenant_id
+     AND a.branch_id = p_branch_id;
+
+  IF v_order.table_id IS NOT NULL THEN
+    -- Close only the session attached to THIS order, never a newer table bill.
+    UPDATE public.table_bill_sessions s
+       SET status = 'cancelled',
+           closed_by = p_actor_user_id,
+           closed_at = now()
+     WHERE s.tenant_id = p_tenant_id
+       AND s.branch_id = p_branch_id
+       AND s.order_id = p_order_id
+       AND s.status IN ('open', 'ordering', 'pending_payment');
+    GET DIAGNOSTICS v_session_closed_count = ROW_COUNT;
+
+    -- A different active table session must never be marked available.
+    UPDATE public.dining_tables t
+       SET status = 'available'
+     WHERE t.tenant_id = p_tenant_id
+       AND t.branch_id = p_branch_id
+       AND t.id = v_order.table_id
+       AND NOT EXISTS (
+         SELECT 1 FROM public.table_bill_sessions s
+          WHERE s.tenant_id = p_tenant_id
+            AND s.branch_id = p_branch_id
+            AND s.table_id = t.id
+            AND s.status IN ('open', 'ordering', 'pending_payment')
+            AND s.closed_at IS NULL
+       );
+    GET DIAGNOSTICS v_table_update_count = ROW_COUNT;
+  END IF;
+
+  RETURN QUERY
+  SELECT o.id, o.order_no, o.status::text, o.cancelled_reason, o.updated_at,
+         o.table_id, COALESCE(v_void.restored_ingredient_count, 0)::integer,
+         COALESCE(v_void.restored_quantity, 0)::numeric,
+         v_session_closed_count, (v_table_update_count > 0)
+    FROM public.orders o
+   WHERE o.id = p_order_id
+     AND o.tenant_id = p_tenant_id
+     AND o.branch_id = p_branch_id;
+END;
+$function$;
+revoke all on function public.cancel_queued_pos_order_and_restore_stock_tx(uuid,uuid,uuid,uuid,uuid,text) from public,anon,authenticated,service_role;
+grant execute on function public.cancel_queued_pos_order_and_restore_stock_tx(uuid,uuid,uuid,uuid,uuid,text) to service_role;
+\ir ../../docs/ops/POS118-PORTION-LIFECYCLE-CANDIDATE.sql
+do $$begin
+ if has_function_privilege('authenticated','public.pos118_close_portion_bill_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,text,text,bigint,bigint,uuid,text)','EXECUTE')
+ or has_function_privilege('anon','public.pos118_close_portion_bill_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,text,text,bigint,bigint,uuid,text)','EXECUTE')
+ or has_table_privilege('authenticated','app.pos118_portion_terminal_v1','SELECT') then raise exception 'terminal authority exposed';end if;
+end;$$;
+set role service_role;
+do $$
+declare
+ t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ actor uuid:='00000000-0000-4000-8000-000000000003'; sid uuid:='00000000-0000-4000-8000-000000000022';
+ sh uuid:='00000000-0000-4000-8000-000000000021'; tab uuid:='00000000-0000-4000-8000-000000000032';
+ tab2 uuid:='00000000-0000-4000-8000-000000000033'; fo uuid:='44932e7d-5c5e-44d2-a8d2-c610539b042f';
+ flat uuid:='f17d5446-abdf-4ad2-a64e-c02c4df7acc2'; l1 uuid:='00000000-0000-4000-8000-000000000091';
+ approval uuid:='00000000-0000-4000-8000-000000000093'; wrong_approval uuid:='00000000-0000-4000-8000-000000000094';
+ oid uuid; oid2 uuid; old_session uuid; new_session uuid; receipt jsonb; items jsonb; req text; req2 text; qty numeric; cnt bigint;
+begin
+ insert into public.dining_tables values(tab,t,b,true,'available'),(tab2,t,b,true,'available');
+ insert into public.table_bill_sessions(tenant_id,branch_id,table_id) values(t,b,tab),(t,b,tab2);
+ items:=jsonb_build_array(jsonb_build_object('lineId',l1,'productId',fo,'quantity',1,'claimedUnitPriceSatang',8250,'priceKind','special',
+ 'primaryIngredientId',flat,'selections',jsonb_build_array(jsonb_build_object('ingredientId',flat,'portions',2)),'note',null));
+ receipt:=public.pos118_commit_portion_dine_in_v1(t,b,sid,actor,sh,tab,null,0,'pos118-portions-00000000-0000-4000-8000-000000000095',items,82.5,0,0,82.5);
+ oid:=(receipt->>'orderId')::uuid;req:='pos118-close-'||oid::text||'-1';
+ select id into old_session from public.table_bill_sessions where order_id=oid;
+ insert into public.table_qr_sessions(tenant_id,branch_id,table_id,table_session_id,status) values(t,b,tab,old_session,'active');
+ select quantity_on_hand into qty from public.ingredients where id=flat;
+ select count(*) into cnt from app.synthetic_kitchen_events where order_id=oid;
+ begin
+  perform * from app.complete_pos_payment_tx(t,b,oid,actor,'[{"method":"cash","amount":82.5}]','legacy-bypass');
+  raise exception 'legacy payment bypass';
+ exception when raise_exception then if sqlerrm<>'PORTION_TERMINAL_REQUIRES_SCOPED_WRITE' then raise;end if;end;
+ begin
+  perform public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid,2,'pos118-close-'||oid::text||'-2','cash',8250,10000,null,null);
+  raise exception 'stale terminal revision';
+ exception when raise_exception then if sqlerrm<>'PORTION_ORDER_REVISION_CONFLICT' then raise;end if;end;
+ begin
+  perform public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid,1,req,'cash',7000,10000,null,null);
+  raise exception 'wrong terminal amount';
+ exception when raise_exception then if sqlerrm<>'PORTION_ORDER_REVISION_CONFLICT' then raise;end if;end;
+ receipt:=public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid,1,req,'cash',8250,10000,null,null);
+ if receipt->>'status'<>'completed' or (receipt->>'duplicate_request')::boolean or (select count(*) from public.payments where order_id=oid)<>1
+  or (select quantity_on_hand from public.ingredients where id=flat)<>qty or (select count(*) from app.synthetic_kitchen_events where order_id=oid)<>cnt
+  or (select status from public.table_bill_sessions where id=old_session)<>'closed'
+  or (select status from public.table_qr_sessions where table_session_id=old_session)<>'expired'
+  or (select cash_received from public.orders where id=oid)<>100 or (select change_amount from public.orders where id=oid)<>17.5
+ then raise exception 'terminal cash result/stock/session incorrect';end if;
+ -- A later customer has opened a completely different session on table 32.
+ insert into public.table_bill_sessions(tenant_id,branch_id,table_id) values(t,b,tab) returning id into new_session;
+ insert into public.table_qr_sessions(tenant_id,branch_id,table_id,table_session_id,status) values(t,b,tab,new_session,'active');
+ update public.dining_tables set status='ordering' where id=tab;
+ receipt:=public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid,1,req,'cash',8250,10000,null,null);
+ if not (receipt->>'duplicate_request')::boolean or (select count(*) from public.payments where order_id=oid)<>1
+  or (select status from public.table_bill_sessions where id=new_session)<>'open'
+  or (select status from public.table_qr_sessions where table_session_id=new_session)<>'active'
+  or (select status from public.dining_tables where id=tab)<>'ordering' then raise exception 'replay affected new table';end if;
+ begin
+  perform public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid,1,req,'cash',8250,9000,null,null);
+  raise exception 'changed replay accepted';
+ exception when raise_exception then if sqlerrm<>'PORTION_TERMINAL_CONFLICT' then raise;end if;end;
+ receipt:=public.pos118_commit_portion_dine_in_v1(t,b,sid,actor,sh,tab2,null,0,'pos118-portions-00000000-0000-4000-8000-000000000096',items,82.5,0,0,82.5);
+ oid2:=(receipt->>'orderId')::uuid;req2:='pos118-close-'||oid2::text||'-1';
+ insert into public.manager_pin_approvals values(approval,t,b,'cancel_bill','orders',oid2,now()+interval '1 hour',null),
+ (wrong_approval,t,b,'cancel_bill','orders',oid,now()+interval '1 hour',null);
+ begin
+  perform public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid2,1,req2,'cancel',8250,null,wrong_approval,'fixture');
+  raise exception 'approval crossed order';
+ exception when raise_exception then if sqlerrm<>'CANCELLATION_APPROVAL_INVALID' then raise;end if;end;
+ if exists(select 1 from app.pos118_portion_terminal_context_v1) then raise exception 'failed terminal leaked context';end if;
+ receipt:=public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid2,1,req2,'cancel',8250,null,approval,'fixture');
+ if receipt->>'status'<>'cancelled' or (select quantity_on_hand from public.ingredients where id=flat)<>qty
+  or (select consumed_at from public.manager_pin_approvals where id=approval) is null
+  or (select status from public.table_bill_sessions where order_id=oid2)<>'cancelled'
+ then raise exception 'approved cancel failed';end if;
+ receipt:=public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid2,1,req2,'cancel',8250,null,approval,'fixture');
+ if not (receipt->>'duplicate_request')::boolean or (select quantity_on_hand from public.ingredients where id=flat)<>qty
+  or exists(select 1 from app.pos118_portion_terminal_context_v1) then raise exception 'cancel replay restored again';end if;
+end;$$;
+reset role;
+select 'POS118 revision-bound cash/cancel, PIN, no direct bypass, exact replay and new table isolation PASS' as result;
