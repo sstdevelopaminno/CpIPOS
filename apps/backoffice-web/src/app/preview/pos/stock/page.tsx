@@ -1,3 +1,4 @@
+import { isPos118ChoiceScope } from "@/lib/pos/pos118-existing-choice";
 import {delegatedCatalogBranches,delegatedCatalogTargetFeatureEnabled,isSuphalakCatalogManager} from "@/lib/retail-wholesale/catalog-branch-scope";
 import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePosSession } from "@/lib/pos-session-guard";
@@ -824,6 +825,7 @@ export default async function PosStockPage({
               ingredients={ingredientList}
               deliveryRates={deliveryRatesForAddProduct}
               branchId={selectedBranchId}
+              pos118RateAdmin={canManageCatalog && selectedBranchId === scope.session.branch_id && isPos118ChoiceScope(scope.session)}
               disabled={!canManageCatalog}
               buttonLabel={th ? `เพิ่มสินค้า (${selectedBranchName})` : `Add Product (${selectedBranchName})`}
             /> : null}
@@ -859,6 +861,7 @@ export default async function PosStockPage({
             branchId={selectedBranchId}
             branchOptions={branchOptions}
             canManageCatalog={canManageCatalog}
+            pos118RateAdmin={canManageCatalog && selectedBranchId === scope.session.branch_id && isPos118ChoiceScope(scope.session)}
             retailWholesale={retailWholesale}
             rwAdvancedFiltersEnabled={retailWholesale && isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id) && selectedBranchId === scope.session.branch_id}
             rwAtomicUat={rwAtomicUat}

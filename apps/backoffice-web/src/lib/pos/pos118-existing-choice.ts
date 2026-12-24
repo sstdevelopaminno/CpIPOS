@@ -4,6 +4,7 @@ export const POS118_CHOICE_PRODUCTS=["3e1cb8af-4106-4922-8566-0f2f7637a35e","137
 export const POS118_CHOICE_INGREDIENTS=["e14a2fee-37ca-465f-82c7-686ec7b362c6","f17d5446-abdf-4ad2-a64e-c02c4df7acc2","59072ed3-c403-4dc2-918c-c9731633945e","350d37d3-f17b-452d-965a-d6503901bcec","544ada52-15fb-492d-8ff2-2bd74fda6443","a9611df7-dd38-45e0-a763-9ee9d1ab328b","2bb05d57-628a-4bb7-9e9e-69872dcef69a"] as const;
 export const FIRST_GROUP="POS118_NOODLE_FIRST";
 export const EXTRA_GROUP="POS118_NOODLE_EXTRA";
+export const isPos118ChoiceIngredient=(id:string)=>POS118_CHOICE_INGREDIENTS.some(value=>value===id);
 export const isPos118ChoiceProduct=(id:string)=>POS118_CHOICE_PRODUCTS.some(value=>value===id);
 export function isPos118ChoiceScope(scope:Partial<Record<keyof typeof POS118_CHOICE_SCOPE,unknown>>){
  return Object.entries(POS118_CHOICE_SCOPE).every(([key,value])=>scope[key as keyof typeof POS118_CHOICE_SCOPE]===value);

@@ -1,5 +1,7 @@
 "use client";
 
+import { Pos118IngredientExtraPrice } from "@/components/pos-preview/pos118-ingredient-extra-price";
+import { isPos118ChoiceIngredient } from "@/lib/pos/pos118-existing-choice";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
@@ -103,6 +105,7 @@ type Props = {
   branchId: string;
   branchOptions: BranchOption[];
   canManageCatalog: boolean;
+  pos118RateAdmin?: boolean;
   retailWholesale?: boolean;
   rwAdvancedFiltersEnabled?: boolean;
   rwAtomicUat?: boolean;
@@ -194,6 +197,7 @@ export function StockProductsTable({
   branchId,
   branchOptions,
   canManageCatalog,
+  pos118RateAdmin = false,
   retailWholesale = false,
   rwAdvancedFiltersEnabled = false,
   rwAtomicUat = false,
@@ -1281,13 +1285,14 @@ const headerTools = (
 
       {editingIngredient ? (
         <div data-rw-dismiss className="fixed inset-0 z-[150] grid place-items-center bg-slate-900/55 p-4" onClick={closeEditIngredientPopup}>
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl" onClick={(event) => event.stopPropagation()}>
+          <div className="max-h-[90dvh] overflow-y-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="mb-3"><h4 className="text-base font-extrabold text-slate-900">{th ? `แก้ไขวัตถุดิบ: ${editingIngredient.name}` : `Edit Ingredient: ${editingIngredient.name}`}</h4></div>
             <div className="grid gap-3">
               <label className="grid gap-1 text-xs font-semibold text-slate-700"><span>{th ? "ชื่อวัตถุดิบ" : "Ingredient Name"}</span><input value={editingIngredientName} onChange={(event) => setEditingIngredientName(event.target.value)} type="text" className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900" /></label>
               <label className="grid gap-1 text-xs font-semibold text-slate-700"><span>{th ? "จำนวนคงเหลือ" : "Quantity on Hand"}</span><input value={editingIngredientQty} onChange={(event) => setEditingIngredientQty(event.target.value)} type="number" min={0} step="0.01" className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900" /></label>
               <label className="grid gap-1 text-xs font-semibold text-slate-700"><span>{th ? "หน่วย" : "Unit"}</span><select value={editingIngredientUnit} onChange={(event) => setEditingIngredientUnit(event.target.value)} className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900">{ingredientUnitOptions.map((option) => <option key={option.unit_value} value={option.unit_value}>{th ? option.label_th : option.label_en}</option>)}{!ingredientUnitOptions.some((option) => option.unit_value === editingIngredientUnit) && editingIngredientUnit ? <option value={editingIngredientUnit}>{th ? `ค่าเดิม: ${ingredientUnitDisplayLabel(editingIngredientUnit)}` : `Current: ${ingredientUnitDisplayLabel(editingIngredientUnit)}`}</option> : null}</select></label>
             </div>
+            {pos118RateAdmin && canManageCatalog && isPos118ChoiceIngredient(editingIngredient.id) ? <Pos118IngredientExtraPrice key={editingIngredient.id} ingredientId={editingIngredient.id} th={th} /> : null}
             {editingIngredientError ? <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{editingIngredientError}</p> : null}
             <div className="mt-4 flex justify-end gap-2"><button type="button" onClick={closeEditIngredientPopup} className="inline-flex min-h-10 items-center rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">{th ? "ยกเลิก" : "Cancel"}</button><button type="button" onClick={() => void submitEditIngredient()} disabled={busyIngredientId === editingIngredient.id} className="inline-flex min-h-10 items-center rounded-lg border border-blue-600 bg-blue-600 px-4 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">{busyIngredientId === editingIngredient.id ? (th ? "กำลังบันทึก..." : "Saving...") : th ? "บันทึก" : "Save"}</button></div>
           </div>

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isPos118ChoiceScope } from "@/lib/pos/pos118-existing-choice";
 import {
   PosGuardError,
   requirePosSession,
@@ -280,7 +281,9 @@ export async function GET(request?: Request) {
   try {
     const scope = await requirePosSession();
     const supabase = getSupabaseServiceClient();
-    const lightweightShiftGuard = request ? new URL(request.url).searchParams.get("view") === "shift_guard" : false;
+    const view = request ? new URL(request.url).searchParams.get("view") : null;
+    const lightweightShiftGuard = view === "shift_guard";
+    const pos118SalesEntry = view === "pos118_entry" && isPos118ChoiceScope(scope.session);
     const devicePolicy = await loadPosRuntimeDevicePolicyForSession(scope.session);
     if (devicePolicy.status === "active" && !devicePolicy.block_sales) {
       const renewedExpiry = await renewSessionLeaseIfNeeded(supabase, scope.session);
@@ -416,7 +419,7 @@ export async function GET(request?: Request) {
     }
 
     const shiftMetricsShiftId = shiftSummary?.status === "open" ? shiftSummary.id : null;
-    const shiftMetricsCache = await readThroughRuntimeCache({
+    const shiftMetricsCache = pos118SalesEntry ? null : await readThroughRuntimeCache({
         key: `pos-session-current-shift-metrics:${scope.session.tenant_id}:${scope.session.branch_id}:${shiftMetricsShiftId ?? "none"}`,
         ttlMs: SHIFT_METRICS_CACHE_TTL_MS,
         loader: () =>
@@ -427,7 +430,7 @@ export async function GET(request?: Request) {
             shiftId: shiftMetricsShiftId
           })
       });
-    const shiftMetricsResult = shiftMetricsCache.value;
+    const shiftMetricsResult = shiftMetricsCache?.value;
     const response = NextResponse.json({
       data: {
         session: {
@@ -459,17 +462,18 @@ export async function GET(request?: Request) {
           block_sales: devicePolicy.block_sales,
           reason_code: devicePolicy.reason_code
         },
-        shift: shiftSummary ? { ...shiftSummary, metrics: shiftMetricsResult.metrics } : null,
+        shift: shiftSummary ? { ...shiftSummary, ...(shiftMetricsResult ? { metrics: shiftMetricsResult.metrics } : {}) } : null,
         has_active_shift: shiftSummary?.status === "open",
         shift_lookup_degraded: shiftLookupFallback,
-        shift_metrics_degraded: shiftMetricsResult.degraded
+        shift_metrics_degraded: shiftMetricsResult?.degraded ?? false,
+        ...(pos118SalesEntry ? { shift_metrics_deferred: true } : {})
       },
       error: null
     });
 
     response.headers.set("x-pos-session-shift-fallback", shiftLookupFallback ? "1" : "0");
-    response.headers.set("x-pos-session-shift-metrics-degraded", shiftMetricsResult.degraded ? "1" : "0");
-    response.headers.set("x-pos-session-shift-metrics-cache", shiftMetricsCache.source);
+    response.headers.set("x-pos-session-shift-metrics-degraded", shiftMetricsResult?.degraded ? "1" : "0");
+    response.headers.set("x-pos-session-shift-metrics-cache", shiftMetricsCache?.source ?? "deferred");
     response.headers.set("x-pos-session-shift-rebound", reboundShiftBinding ? "1" : "0");
     setTimingHeaders(response, startedAt);
     return withPosSessionCookie(response, scope.session.id);

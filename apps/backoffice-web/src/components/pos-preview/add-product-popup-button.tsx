@@ -1,5 +1,7 @@
 "use client";
 
+import { Pos118IngredientExtraPrice } from "@/components/pos-preview/pos118-ingredient-extra-price";
+import { isPos118ChoiceIngredient } from "@/lib/pos/pos118-existing-choice";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ProductSaveSuccessNotice } from "@/components/pos-preview/product-save-success-notice";
@@ -38,6 +40,7 @@ type Props = {
   ingredients: IngredientItem[];
   deliveryRates: DeliveryRate[];
   branchId: string;
+  pos118RateAdmin?: boolean;
   disabled?: boolean;
   buttonLabel?: string;
 };
@@ -120,6 +123,7 @@ export function AddProductPopupButton({
   ingredients,
   deliveryRates,
   branchId,
+  pos118RateAdmin = false,
   disabled = false,
   buttonLabel
 }: Props) {
@@ -1088,6 +1092,8 @@ export function AddProductPopupButton({
                     ))}
                   </datalist>
                 </label>
+
+                {pos118RateAdmin && !disabled && isPos118ChoiceIngredient(selectedIngredientId) ? <Pos118IngredientExtraPrice key={selectedIngredientId} ingredientId={selectedIngredientId} th={th} /> : null}
 
                 <div className="grid gap-3 md:grid-cols-2">
                   <label className="grid gap-1 text-xs font-semibold text-slate-700">
