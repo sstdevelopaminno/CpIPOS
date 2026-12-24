@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import type { ReactNode } from "react";
 import { parsePosOrientation, supportsPortrait } from "@/lib/hua-pos-orientation";
 import type { PosOrientation } from "@/lib/hua-pos-orientation";
+import { POS118_CUSTOM_UI_SCOPE_KEY, rememberPos118LoginScope } from "@/lib/pos/pos118-login-orientation";
 import { useViewportSize } from "@/lib/viewport-hooks";
 
 type OrientationBridge = { requestOrientation: (mode: PosOrientation) => void };
@@ -21,7 +22,7 @@ type OrientationContextValue = {
 };
 // Exact server-issued Custom scope key for the registered HUA 002 POS-118 station.
 // Presentation only: no entitlement, transaction, printer, or session changes.
-const POS118_CUSTOM_UI_SCOPE_KEY = "cpipos:hua-orientation:v1:81c69db0-930a-4312-9319-80fcf61b4449:98845064-c288-42ad-bf7c-80185e40c90b:03af6b52-18e3-4a55-a480-8d10ba51d354";
+
 const OrientationContext = createContext<OrientationContextValue>({ enabled: false, mode: "landscape", portraitActive: false, legacyLocked: false, error: false, setMode: () => {} });
 export function useHuaOrientation() { return useContext(OrientationContext); }
 
@@ -41,6 +42,7 @@ export function HuaOrientationRoot({ scopeKey, children }: { scopeKey: string | 
   }, [scopeKey]);
 
   useEffect(() => {
+    try { rememberPos118LoginScope(window.localStorage, scopeKey); } catch { /* optional preference */ }
     if (!scopeKey) { try { nativeBridge()?.requestOrientation("landscape"); } catch { /* legacy unchanged */ } return; }
     const locked = legacyAndroidLocked();
     setLegacyLocked(locked);
