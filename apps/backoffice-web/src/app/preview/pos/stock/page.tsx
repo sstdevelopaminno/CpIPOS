@@ -16,6 +16,8 @@ import type { BranchRole } from "@pos/shared-types";
 import { PosBackButton } from "@/components/pos-preview/pos-back-button";
 import { StockBranchSelector } from "@/components/pos-preview/stock-branch-selector";
 import { StockProductsTable } from "@/components/pos-preview/stock-products-table";
+import { Pos118IngredientRatePanel } from "@/components/pos-preview/pos118-ingredient-rate-panel";
+import { pos118RateAdminAllowed } from "@/lib/pos/pos118-ingredient-rate-policy";
 import { cookies } from "next/headers";
 import { DEFAULT_DELIVERY_CHANNEL_CONFIGS } from "@/lib/delivery-pricing";
 import { getCurrentLanguage, t } from "@/lib/i18n";
@@ -843,6 +845,7 @@ export default async function PosStockPage({
 
       {warehouseView ? <RwWarehouseLockedWorkspace th={th}/> : <div className={retailWholesale?"min-w-0 flex-1 px-2 py-2":"grid min-w-0 grid-cols-1 gap-3 px-4 py-3 lg:px-6 lg:py-3"}>
         {rwDataWarning ? <p role="alert" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{rwDataWarning}</p>:null}
+        {canManageCatalog && !retailWholesale && selectedBranchId === scope.session.branch_id && pos118RateAdminAllowed(scope.session, process.env.POS118_INGREDIENT_RATE_ADMIN_ENABLED) ? <Pos118IngredientRatePanel th={th} /> : null}
         <div id="stock-products-table-area" className="w-full min-w-0">
           <StockProductsTable
             key={selectedBranchId}

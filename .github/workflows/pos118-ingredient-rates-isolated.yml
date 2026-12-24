@@ -1,0 +1,37 @@
+name: POS118 ingredient rates isolated PostgreSQL
+on:
+  pull_request:
+    paths:
+      - 'docs/ops/POS118-INGREDIENT-RATES-CANDIDATE.sql'
+      - 'scripts/tests/pos118-ingredient-rates-isolated.sql'
+      - '.github/workflows/pos118-ingredient-rates-isolated.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-rate-storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: isolated-fixture-only
+          POSTGRES_DB: pos118_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: isolated-fixture-only
+      PGDATABASE: pos118_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test candidate against isolated synthetic schema
+        run: psql -v ON_ERROR_STOP=1 -f scripts/tests/pos118-ingredient-rates-isolated.sql
