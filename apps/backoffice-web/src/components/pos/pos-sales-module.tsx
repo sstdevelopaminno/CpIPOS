@@ -2462,6 +2462,7 @@ export function PosSalesModule({
   const [cashReplaceOnNextKey, setCashReplaceOnNextKey] = useState(false);
   const [cashSubmitting, setCashSubmitting] = useState(false);
   const pos118CashConfirmInFlight = useRef(false);
+  const pos118PaymentLockTail = useRef<Promise<void>>(Promise.resolve());
   const [cashError, setCashError] = useState<string | null>(null);
   const cashDrawerAttemptRef = useRef(0);
   const [cashDrawerOpening, setCashDrawerOpening] = useState(false);
@@ -5021,16 +5022,17 @@ export function PosSalesModule({
     };
   }, [activeOrder?.id, isHydrated, orderType, selectedTable?.id, tableBrowserOpen]);
 
-  async function setTablePaymentLock(order: CheckoutReviewOrder, locked: boolean) {
+  async function setTablePaymentLock(order: CheckoutReviewOrder, locked: boolean, method?: "cash" | "bank_transfer") {
     const tableId = order.table_id ?? selectedTableRef.current?.id ?? null;
     if (!tableId) return;
+    const run = async () => {
     try {
       const { response, body } = await fetchJsonWithTimeout<ApiErrorBody>(
         `/api/pos/tables/${tableId}/payment-lock`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ order_id: order.order_id, locked })
+          body: JSON.stringify({ order_id: order.order_id, locked, ...(pos118ManualKitchen && locked && method ? { payment_method: method } : {}) })
         },
         10000,
         0
@@ -5049,6 +5051,14 @@ export function PosSalesModule({
       if (locked) pushSubmitMessage(localizeApiMessage(message));
       else console.warn("[pos-sales] table payment unlock failed", lockError);
     }
+    };
+    // One cashier device must not publish transfer after its later cash/unlock
+    // action. Scope the serialized presentation writes to POS-118 only.
+    if (pos118ManualKitchen) {
+      const next = pos118PaymentLockTail.current.then(run, run);
+      pos118PaymentLockTail.current = next;
+      await next;
+    } else await run();
   }
 
 
@@ -5255,6 +5265,13 @@ export function PosSalesModule({
   const inetQrEnabled = posCurrencyCode === "THB" && paymentProviders.inet_nops?.is_active === true;
   const visibleTransferPaymentMode = inetQrEnabled ? transferPaymentMode : "manual";
   const inetQrUrl = normalizeQrImageSource(inetPaymentIntent?.qr_code);
+  const pos118ManualTransferReady = visibleTransferPaymentMode === "manual" && Boolean(promptPayQrUrl);
+  useEffect(() => {
+    if (!pos118ManualKitchen || !transferReviewOrder?.table_id) return;
+    void setTablePaymentLock(transferReviewOrder, true, pos118ManualTransferReady ? "bank_transfer" : undefined);
+    // The lock marker is a presentation signal, never a payment confirmation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pos118ManualKitchen, transferReviewOrder?.order_id, transferReviewOrder?.table_id, pos118ManualTransferReady, promptPayQrUrl]);
   const promptPayPhoneDisplay = formatPromptPayPhoneDisplay(activePromptPayPhone);
   const expectedPayeeName = (paymentAccount?.account_name || DEFAULT_PROMPTPAY_PAYEE).trim();
   // All five ordinary sales modes use the selected bill's own snapshot,
@@ -8104,7 +8121,7 @@ export function PosSalesModule({
 
   function openCashPaymentPopup(order: CheckoutReviewOrder) {
     primeWindowsCheckoutPrint();
-    void setTablePaymentLock(order, true);
+    void setTablePaymentLock(order, true, "cash");
     setTakeawayCreatingPreview(null);
     setReviewOrder(null);
     setTransferReviewOrder(null);
@@ -8119,7 +8136,7 @@ export function PosSalesModule({
 
   function openTransferPaymentPopup(order: CheckoutReviewOrder) {
     primeWindowsCheckoutPrint();
-    void setTablePaymentLock(order, true);
+    if (!pos118ManualKitchen || !order.table_id) void setTablePaymentLock(order, true);
     setTakeawayCreatingPreview(null);
     setReviewOrder(null);
     setCashReviewOrder(null);

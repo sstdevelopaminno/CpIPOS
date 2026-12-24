@@ -1,4 +1,6 @@
 import "server-only";
+import { quotePos118QrPortionBasket,type Pos118QrPortionItem } from "@/lib/server/pos118-qr-portions";
+import { isPos118RestaurantBranch } from "@/lib/pos/pos118-restaurant-presentation";
 
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import QRCode from "qrcode";
@@ -586,6 +588,7 @@ async function insertPendingTableQrOrder(args: {
   note?: string | null;
   clientId: string;
   payloadFingerprint: string;
+  portionItems?:Pos118QrPortionItem[];
   supabase: ReturnType<typeof getSupabaseServiceClient>;
 }): Promise<SubmitQrOrderRow> {
   const cleanItems = normalizePendingQrOrderItems(args.items);
@@ -608,7 +611,8 @@ async function insertPendingTableQrOrder(args: {
     if (!productMap.has(item.product_id)) throw new Error("PRODUCT_NOT_AVAILABLE");
   }
 
-  const subtotal = round2(cleanItems.reduce((sum, item) => sum + Number(productMap.get(item.product_id)?.price ?? 0) * item.quantity, 0));
+  const quotes=args.portionItems ? await quotePos118QrPortionBasket(args.context,args.portionItems) : null;
+  const subtotal = round2(cleanItems.reduce((sum, item,index) => sum + Number(quotes?.[index].unit_price??productMap.get(item.product_id)?.price??0) * item.quantity, 0));
   const submissionId = randomUUID();
   const cleanNote = typeof args.note === "string" && args.note.trim() ? args.note.trim().slice(0, 500) : null;
   const { error } = await args.supabase.from("table_qr_orders").insert({
@@ -625,7 +629,8 @@ async function insertPendingTableQrOrder(args: {
     item_count: cleanItems.reduce((sum, item) => sum + item.quantity, 0),
     subtotal,
     payload: {
-      items: cleanItems,
+      items: args.portionItems ? args.portionItems.map((item,index)=>({...item,note:quotes?.[index].label??null})) : cleanItems,
+      ...(args.portionItems ? {portion_contract:"pos118_v1"} : {}),
       note: cleanNote,
       client_id: args.clientId,
       payload_fingerprint: args.payloadFingerprint,
@@ -733,12 +738,13 @@ export async function submitTableQrOrder(args: {
   items: Array<{ product_id: string; quantity: number; note?: string | null; selected_ingredient_ids?: unknown }>;
   note?: string | null;
   clientId?: string | null;
+  portionItems?:Pos118QrPortionItem[];
 }) {
   const { context, requestId, items, note } = args;
   ensureTableQrOrderAcceptable(context);
   const supabase = getSupabaseServiceClient();
   const clientId = sanitizeTableOrderClientId(args.clientId);
-  const payloadFingerprint = buildQrOrderPayloadFingerprint({ items, note });
+  const payloadFingerprint = args.portionItems ? createHash("sha256").update(JSON.stringify({items:args.portionItems,note:note??null})).digest("hex") : buildQrOrderPayloadFingerprint({ items, note });
   const recentDuplicate = await loadRecentQrOrderPayloadDuplicate({ context, clientId, payloadFingerprint, supabase });
   if (recentDuplicate) return recentDuplicate;
 
@@ -749,8 +755,9 @@ export async function submitTableQrOrder(args: {
     branchCode: context.branch_code
   });
   if (isRestaurantQrKitchenHardeningEnabled(flags)) {
-    return insertPendingTableQrOrder({ context, requestId, items, note, clientId, payloadFingerprint, supabase });
+    return insertPendingTableQrOrder({ context, requestId, items, note, clientId, payloadFingerprint, portionItems:args.portionItems, supabase });
   }
+  if(args.portionItems) throw new Error("POS118_PORTION_REVIEW_REQUIRED");
   const { data, error } = await supabase.rpc("submit_table_qr_order_tx", {
     p_qr_session_id: context.id,
     p_request_id: requestId,
@@ -970,10 +977,14 @@ export async function reviewPendingTableQrOrder(args: {
   if (!claimed) return loadAlreadyReviewedQrResult({ context, submission, action: args.action, actorUserId: args.auth.userId,session:args.session, supabase });
 
   try {
-    const { data, error } = await supabase.rpc("submit_table_qr_order_tx", {
+    const isPortionReview=payload.portion_contract==="pos118_v1";
+    if(isPortionReview&&!isPos118RestaurantBranch(context))throw new Error("POS118_PORTION_SCOPE_MISMATCH");
+    const rawPortionItems=isPortionReview?(payload.items as Array<Record<string,unknown>>).filter((_,index)=>!args.acceptedItemIndexes?.length||args.acceptedItemIndexes.some(value=>Math.trunc(Number(value))===index)).map(item=>{const {note:ignored,...rest}=item;void ignored;return rest;}):null;
+    const { data, error } = await supabase.rpc(isPortionReview?"pos118_accept_qr_portions_tx":"submit_table_qr_order_tx", {
       p_qr_session_id: context.id,
       p_request_id: buildQrReviewKitchenConfirmRequestId(args.submissionId),
-      p_items: acceptedItems,
+      p_items: rawPortionItems??acceptedItems,
+      ...(isPortionReview ? {p_review_submission_id:args.submissionId,p_tenant_id:context.tenant_id,p_branch_id:context.branch_id} : {}),
       p_note: typeof payload.note === "string" ? payload.note : null
     });
     if (error) throw new Error(error.message);

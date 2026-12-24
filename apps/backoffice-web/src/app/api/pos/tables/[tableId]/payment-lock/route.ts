@@ -2,11 +2,14 @@ import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { fail, ok } from "@/lib/http";
 import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
+import { requirePosSession, requirePermission } from "@/lib/pos-session-guard";
+import { isPos118ChoiceScope } from "@/lib/pos/pos118-existing-choice";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 
 type PaymentLockPayload = {
   order_id?: string | null;
   locked?: boolean;
+  payment_method?: "cash" | "bank_transfer";
 };
 
 type PaymentLockRow = {
@@ -54,14 +57,23 @@ export async function POST(req: Request, context: { params: Promise<{ tableId: s
     if (!orderId) return withTiming(fail("missing_order_id", "order_id is required.", 422));
 
     const locked = body.locked !== false;
+    const method = body.payment_method === "cash" || body.payment_method === "bank_transfer" ? body.payment_method : null;
+    if (body.payment_method !== undefined && !method) return withTiming(fail("invalid_payment_method", "Invalid payment method.", 422));
+    if (method) {
+      const scope = await requirePosSession();
+      requirePermission(scope, "sale:create");
+      if (!locked || !isPos118ChoiceScope(scope.session) || scope.session.tenant_id !== auth.tenantId || scope.session.branch_id !== auth.branchId)
+        return withTiming(fail("pos118_checkout_scope", "Payment method presentation is not available for this device.", 403));
+    }
     const supabase = getSupabaseServiceClient();
-    const { data, error } = await supabase.rpc("set_table_payment_lock_tx", {
+    const lockArgs = {
       p_tenant_id: auth.tenantId!,
       p_branch_id: auth.branchId!,
       p_table_id: tableId,
       p_order_id: orderId,
       p_locked: locked
-    });
+    };
+    const {data,error}=method ? await supabase.rpc("pos118_set_payment_method_lock_tx",{...lockArgs,p_method:method}) : await supabase.rpc("set_table_payment_lock_tx",lockArgs);
 
     if (error) return withTiming(mapPaymentLockError(error.message, error.code));
 
