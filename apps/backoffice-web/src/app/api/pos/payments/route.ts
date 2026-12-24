@@ -585,7 +585,7 @@ export async function POST(req: Request) {
       }
     }
 
-    const response = ok({ ...txResult.data, request_group_id: requestGroupId, cash_received: receivedAmount, change_amount: changeAmount, print_jobs_queued: printJobsQueued, print_warning: printWarning, print_jobs_deferred: !portionArgs || !duplicatePaymentReplay, table_cleanup_ok: tableCleanupOk, table_cleanup_warning: tableCleanupWarning });
+    const response = ok({ ...txResult.data, request_group_id: requestGroupId, cash_received: receivedAmount, change_amount: changeAmount, print_jobs_queued: printJobsQueued, print_warning: printWarning, print_jobs_deferred: true, ...(portionArgs&&duplicatePaymentReplay?{print_jobs_deferred:false}:{}), table_cleanup_ok: tableCleanupOk, table_cleanup_warning: tableCleanupWarning });
     invalidatePosScopeRuntimeCaches({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     invalidatePosSalesListCacheForScope({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));

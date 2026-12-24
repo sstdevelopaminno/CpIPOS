@@ -939,8 +939,10 @@ select 'POS118 scoped net void, prior partial restore, idempotency, cleared bill
 
 -- Stage 9: real canonical queued-cancel wrapper definition, isolated only.
 alter table public.orders add column cancellation_approval_id uuid;
+alter table public.payments add column shift_id uuid, add column pos_session_id uuid;
+grant update on public.payments to service_role;
 alter table public.table_bill_sessions add column closed_by uuid;
-create table public.manager_pin_approvals(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,action text not null,target_table text,target_id uuid,expires_at timestamptz,consumed_at timestamptz);
+create table public.manager_pin_approvals(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,action text not null,target_table text,target_id uuid,expires_at timestamptz,consumed_at timestamptz,requested_by uuid not null);
 create table public.table_qr_sessions(id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null,table_id uuid not null,table_session_id uuid not null,status text not null);
 grant select,insert,update on public.manager_pin_approvals,public.table_qr_sessions to service_role;
 CREATE OR REPLACE FUNCTION public.cancel_queued_pos_order_and_restore_stock_tx(p_tenant_id uuid, p_branch_id uuid, p_order_id uuid, p_actor_user_id uuid, p_approval_id uuid, p_reason text)
@@ -1102,6 +1104,7 @@ begin
   or (select quantity_on_hand from public.ingredients where id=flat)<>qty or (select count(*) from app.synthetic_kitchen_events where order_id=oid)<>cnt
   or (select status from public.table_bill_sessions where id=old_session)<>'closed'
   or (select status from public.table_qr_sessions where table_session_id=old_session)<>'expired'
+  or not exists(select 1 from public.payments where order_id=oid and shift_id=sh and pos_session_id=sid)
   or (select cash_received from public.orders where id=oid)<>100 or (select change_amount from public.orders where id=oid)<>17.5
  then raise exception 'terminal cash result/stock/session incorrect';end if;
  -- A later customer has opened a completely different session on table 32.
@@ -1119,12 +1122,18 @@ begin
  exception when raise_exception then if sqlerrm<>'PORTION_TERMINAL_CONFLICT' then raise;end if;end;
  receipt:=public.pos118_commit_portion_dine_in_v1(t,b,sid,actor,sh,tab2,null,0,'pos118-portions-00000000-0000-4000-8000-000000000096',items,82.5,0,0,82.5);
  oid2:=(receipt->>'orderId')::uuid;req2:='pos118-close-'||oid2::text||'-1';
- insert into public.manager_pin_approvals values(approval,t,b,'cancel_bill','orders',oid2,now()+interval '1 hour',null),
- (wrong_approval,t,b,'cancel_bill','orders',oid,now()+interval '1 hour',null);
+ insert into public.manager_pin_approvals values(approval,t,b,'cancel_bill','orders',oid2,now()+interval '1 hour',null,actor),
+ (wrong_approval,t,b,'cancel_bill','orders',oid,now()+interval '1 hour',null,actor);
  begin
   perform public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid2,1,req2,'cancel',8250,null,wrong_approval,'fixture');
   raise exception 'approval crossed order';
  exception when raise_exception then if sqlerrm<>'CANCELLATION_APPROVAL_INVALID' then raise;end if;end;
+ update public.manager_pin_approvals set requested_by='00000000-0000-4000-8000-000000000099' where id=approval;
+ begin
+  perform public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid2,1,req2,'cancel',8250,null,approval,'fixture');
+  raise exception 'approval crossed cashier';
+ exception when raise_exception then if sqlerrm<>'CANCELLATION_APPROVAL_INVALID' then raise;end if;end;
+ update public.manager_pin_approvals set requested_by=actor where id=approval;
  if exists(select 1 from app.pos118_portion_terminal_context_v1) then raise exception 'failed terminal leaked context';end if;
  receipt:=public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid2,1,req2,'cancel',8250,null,approval,'fixture');
  if receipt->>'status'<>'cancelled' or (select quantity_on_hand from public.ingredients where id=flat)<>qty

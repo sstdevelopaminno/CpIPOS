@@ -201,26 +201,29 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
 
     let kitchenCancelDispatched = false;
     let kitchenCancelQueuedPrintJobCount = 0;
-    if(hadKitchenTicket&&cancelledOrder.duplicate_request===true)kitchenCancelWarning="kitchen_cancel_replay_verify_physical_ticket";
-    if (hadKitchenTicket && cancelledOrder.duplicate_request!==true) {
-      try {
-        const kitchenResult = await dispatchOrderToKitchen({
-          tenantId: auth.tenantId!,
-          branchId: auth.branchId!,
-          orderId,
-          eventKey: `pos_cancel:${orderId}:${cancellationApprovalId}`,
-          action: "cancel",
-          actorUserId: auth.userId,
-          actorRole: auth.branchRole ?? auth.platformRole
-        });
-        if (kitchenResult.ok) {
-          kitchenCancelDispatched = true;
-          kitchenCancelQueuedPrintJobCount = kitchenResult.queuedPrintJobCount;
-        } else {
-          kitchenCancelWarning = `kitchen_cancel_dispatch_failed:${kitchenResult.message}`;
+    if (hadKitchenTicket) {
+      if(cancelledOrder.duplicate_request===true){
+        kitchenCancelWarning="kitchen_cancel_replay_verify_physical_ticket";
+      }else{
+        try {
+          const kitchenResult = await dispatchOrderToKitchen({
+            tenantId: auth.tenantId!,
+            branchId: auth.branchId!,
+            orderId,
+            eventKey: `pos_cancel:${orderId}:${cancellationApprovalId}`,
+            action: "cancel",
+            actorUserId: auth.userId,
+            actorRole: auth.branchRole ?? auth.platformRole
+          });
+          if (kitchenResult.ok) {
+            kitchenCancelDispatched = true;
+            kitchenCancelQueuedPrintJobCount = kitchenResult.queuedPrintJobCount;
+          } else {
+            kitchenCancelWarning = `kitchen_cancel_dispatch_failed:${kitchenResult.message}`;
+          }
+        } catch (dispatchError) {
+          kitchenCancelWarning = `kitchen_cancel_dispatch_failed:${dispatchError instanceof Error ? dispatchError.message : "unknown_error"}`;
         }
-      } catch (dispatchError) {
-        kitchenCancelWarning = `kitchen_cancel_dispatch_failed:${dispatchError instanceof Error ? dispatchError.message : "unknown_error"}`;
       }
     }
 

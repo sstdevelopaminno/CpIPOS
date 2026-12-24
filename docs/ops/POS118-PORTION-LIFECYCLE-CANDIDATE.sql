@@ -72,7 +72,7 @@ declare
  v_order public.orders%rowtype; v_registry app.pos118_portion_order_v1%rowtype;
  v_bill public.table_bill_sessions%rowtype;
  v_prior app.pos118_portion_terminal_v1%rowtype;
- v_payload jsonb; v_result jsonb; v_tx record; v_table uuid;
+ v_payload jsonb; v_result jsonb; v_tx record; v_table uuid; v_count integer;
 begin
  perform app.pos118_require_portion_session_v1(p_tenant_id,p_branch_id,p_session_id,p_actor,p_shift_id);
  if p_order_id is null or p_revision is null or p_revision<1 or p_action is null or p_action not in ('cash','cancel')
@@ -121,6 +121,13 @@ begin
    select * into v_tx from app.complete_pos_payment_tx(p_tenant_id,p_branch_id,p_order_id,p_actor,
      jsonb_build_array(jsonb_build_object('method','cash','amount',p_total_satang/100.0)),p_request_id);
    if not found or v_tx.order_status is distinct from 'completed' or v_tx.duplicate_request is distinct from false or v_tx.total_paid*100 is distinct from p_total_satang then raise exception 'PORTION_TERMINAL_RESULT_INVALID';end if;
+   -- Stamp only the new payment row, within the same terminal transaction.
+   update public.payments p set shift_id=p_shift_id,pos_session_id=p_session_id
+     where p.tenant_id=p_tenant_id and p.branch_id=p_branch_id and p.order_id=p_order_id
+       and p.request_group_id=p_request_id and p.method::text='cash' and p.amount*100=p_total_satang
+       and p.received_by=p_actor;
+   get diagnostics v_count = row_count;
+   if v_count<>1 then raise exception 'PORTION_TERMINAL_RESULT_INVALID';end if;
    update public.orders o set cash_received=p_cash_satang/100.0,change_amount=(p_cash_satang-p_total_satang)/100.0
      where o.id=p_order_id and o.tenant_id=p_tenant_id and o.branch_id=p_branch_id;
    update public.table_bill_sessions s set status='closed',closed_by=p_actor,closed_at=now()
@@ -129,6 +136,12 @@ begin
    v_result:=to_jsonb(v_tx)||jsonb_build_object('id',p_order_id,'status','completed','table_id',v_table,'table_cleanup_ok',true);
  else
    -- Cashier cancellation is queued-only and must consume the existing targeted PIN approval.
+   -- A targeted approval must also have been requested by this active cashier.
+   -- Replay is handled above before approval consumption or expiry.
+   perform 1 from public.manager_pin_approvals a where a.tenant_id=p_tenant_id and a.branch_id=p_branch_id
+       and a.id=p_approval_id and a.requested_by=p_actor and a.action::text='cancel_bill'
+       and a.target_table='orders' and a.target_id=p_order_id and a.expires_at>now() and a.consumed_at is null for update;
+   if not found then raise exception 'CANCELLATION_APPROVAL_INVALID';end if;
    select * into v_tx from public.cancel_queued_pos_order_and_restore_stock_tx(p_tenant_id,p_branch_id,p_order_id,p_actor,p_approval_id,p_reason);
    if not found or v_tx.id is distinct from p_order_id or v_tx.status is distinct from 'cancelled' then raise exception 'PORTION_TERMINAL_RESULT_INVALID';end if;
    v_result:=to_jsonb(v_tx)||jsonb_build_object('duplicate_request',false);
