@@ -7,6 +7,7 @@ import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approva
 import { FloorPlanCanvas } from "@/components/tables/floor-plan-canvas";
 import { getFloorObjectTypeLabel, getTableShapeLabel, getTableStatusLabel, getTableUiText } from "@/components/tables/table-i18n";
 import { FloorPlanToolbar } from "@/components/tables/floor-plan-toolbar";
+import { isPos118TableBranch, nextPos118ZoneTableNumber, nextPos118UnzonedTableNumber, pos118TableDisplayCode } from "@/lib/pos/pos118-zone-table-number";
 import { TableListGrid } from "@/components/tables/table-list-grid";
 import type { DiningTableItem, FloorPlanObjectItem, TableZoneItem } from "@/components/tables/types";
 import type { Language } from "@/lib/i18n";
@@ -334,7 +335,13 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
     return draftObjects.filter((item) => item.zone_id === activeZoneId);
   }, [activeZoneId, draftObjects]);
 
+  const zoneNumbering = isPos118TableBranch(selectedActionBranchId);
   const nextAutoTableCode = useMemo(() => {
+    if (zoneNumbering && quickCreateForm.zone_name.trim()) {
+      const zone = zones.find(z => z.zone_name.trim().toLowerCase() === quickCreateForm.zone_name.trim().toLowerCase());
+      return String(zone ? nextPos118ZoneTableNumber(tables, zone.id) : 1);
+    }
+    if (zoneNumbering) return String(nextPos118UnzonedTableNumber(tables));
     let maxCode = 0;
     for (const table of tables) {
       const raw = String(table.table_code ?? "").trim();
@@ -347,7 +354,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
       }
     }
     return String(maxCode + 1);
-  }, [tables]);
+  }, [tables, zones, zoneNumbering, quickCreateForm.zone_name]);
 
   const filteredTables = useMemo(() => {
     const keyword = listSearch.trim().toLowerCase();
@@ -355,9 +362,9 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
     return visibleDraftTables.filter((table) => {
       const code = table.table_code.toLowerCase();
       const name = table.table_name?.toLowerCase() ?? "";
-      return code.includes(keyword) || name.includes(keyword);
+      return code.includes(keyword) || name.includes(keyword) || (zoneNumbering && pos118TableDisplayCode(table).includes(keyword));
     });
-  }, [listSearch, visibleDraftTables]);
+  }, [listSearch, visibleDraftTables, zoneNumbering]);
 
   const isFloorPlanDirty = useMemo(() => {
     if (tables.length !== draftTables.length || objects.length !== draftObjects.length) {
@@ -1246,6 +1253,8 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
               <TableListGrid
                 tables={filteredTables}
                 zones={zones}
+                zoneNumbering={zoneNumbering}
+                branchId={selectedActionBranchId}
                 selectedTableId={selectedTable?.id}
                 onSelect={(table) => setSelectedTable(table)}
                 onEdit={canWriteSelectedBranch ? openEditTableEditor : undefined}
@@ -1388,7 +1397,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
           ) : selectedTable ? (
             <>
               <p>
-                <strong>{selectedTable.table_code}</strong> {selectedTable.table_name ? `(${selectedTable.table_name})` : ""}
+                <strong title={selectedTable.table_code}>{zoneNumbering ? pos118TableDisplayCode(selectedTable) : selectedTable.table_code}</strong> {selectedTable.table_name ? `(${selectedTable.table_name})` : ""}
               </p>
               <p>
                 {text.status}: {getTableStatusLabel(lang, selectedTable.status)}
@@ -1464,7 +1473,8 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
                 <label className="table-editor-field">
                   <span>{text.tableCode}</span>
                   <input
-                    value={tableForm.table_code}
+                    value={zoneNumbering ? pos118TableDisplayCode({table_code:tableForm.table_code,zone_id:tableForm.zone_id || null}) : tableForm.table_code}
+                    readOnly={zoneNumbering}
                     onChange={(event) => setTableForm((current) => ({ ...current, table_code: event.target.value }))}
                     placeholder={text.tableCode}
                     aria-label={text.tableCode}
@@ -1473,7 +1483,7 @@ export function TableManagementPage({ lang = "th", initialRole = null }: { lang?
                     required
                   />
                   <small>
-                    {lang === "th"
+                    {zoneNumbering ? (lang === "th" ? "เลขแสดงตามโซน · คงรหัสโต๊ะเดิม" : "Zone number; existing table code is preserved.") : lang === "th"
                       ? "ระบบกำหนดเลขรันอัตโนมัติเมื่อเพิ่มโต๊ะ และแก้หมายเลขโต๊ะได้ภายหลัง"
                       : "The table number is generated automatically on create and can be edited later."}
                   </small>
