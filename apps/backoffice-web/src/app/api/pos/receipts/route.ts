@@ -1,3 +1,4 @@
+import { pos118ScopedTableLabel } from "@/lib/pos/pos118-zone-table-number";
 import { filterBillingDocumentItems } from "@/lib/billing-document-policy";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
@@ -151,7 +152,7 @@ export async function GET(req: Request) {
         ? supabase.from("users_profiles").select("id,full_name").in("id", userIds)
         : Promise.resolve({ data: [], error: null }),
       tableIds.length > 0
-        ? supabase.from("dining_tables").select("id,table_code,table_name").eq("tenant_id", auth.tenantId!).in("id", tableIds)
+        ? supabase.from("dining_tables").select("id,zone_id,table_code,table_name").eq("tenant_id", auth.tenantId!).eq("branch_id", auth.branchId!).in("id", tableIds)
         : Promise.resolve({ data: [], error: null }),
       supabase.from("branches").select("name").eq("tenant_id", auth.tenantId!).eq("id", auth.branchId!).maybeSingle(),
       loadReceiptStoreProfile(auth.tenantId!)
@@ -186,7 +187,7 @@ export async function GET(req: Request) {
 
     const userMap = new Map((usersResult.data ?? []).map((row) => [String(row.id), String(row.full_name ?? row.id)]));
     const productMap = new Map(productRows.map((row) => [String(row.id), { code: String(row.sku ?? row.id), name: String(row.name ?? row.id) }]));
-    const tableMap = new Map((tablesResult.data ?? []).map((row) => [String(row.id), String(row.table_name || row.table_code || row.id)]));
+    const tableMap = new Map((tablesResult.data ?? []).map((row) => [String(row.id), pos118ScopedTableLabel({ tenant_id: auth.tenantId, branch_id: auth.branchId }, row) ?? String(row.table_name || row.table_code || row.id)]));
     const paymentsByOrder = new Map<string, Array<{ method: string; amount: number; status?: string | null; created_at?: string | null }>>();
     for (const payment of paymentsResult.data ?? []) {
       const key = String(payment.order_id);

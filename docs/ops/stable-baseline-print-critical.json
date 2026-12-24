@@ -59,7 +59,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/receipts/route.ts",
-      "blob": "0b326833e0529d6735a30a9d2ec47cf719d2dc08"
+      "blob": "598de28cf961bbfb0f07e8475d9cd7d68635aecc"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/recycling/barcodes/print/route.ts",
@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "a9ab2fb45f1241679aa29ad089b67c7d3baec311"
+      "blob": "8c627f1348b98d5ae7f3029bf6575777e92f5096"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -471,7 +471,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
-      "blob": "2d896310930973183fafb569633a4a3856f1edf9"
+      "blob": "46034ab338df818e97358cb6d578e86ec4adb0d2"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/rw-checkout-print-progress.ts",
@@ -660,6 +660,14 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/windows-bridge-readiness.ts",
       "blob": "f90648ee5ed1687fa64c9a06f64dda68badd3b1d"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos/pos118-restaurant-presentation.ts",
+      "blob": "18a742a49c993db3975db2886de44fc802c0edc9"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos/pos118-zone-table-number.ts",
+      "blob": "558bc9068e7bba1fdbf1df4c201ca4cda163f591"
     }
   ]
 }

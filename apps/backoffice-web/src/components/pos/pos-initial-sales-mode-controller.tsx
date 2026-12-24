@@ -1,5 +1,6 @@
 "use client";
 
+import { resolvePos118SalesReentry } from "@/lib/pos/pos118-sales-reentry";
 import { settlePos118OptionalStartup } from "@/lib/pos/pos118-startup-budget";
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import {
@@ -116,12 +117,13 @@ export function PosInitialSalesModeController({
   initialScope?: PosScopeIdentity | null;
   startupReads?: Pos118StartupReads | null;
   lang: "th" | "en" | "lo";
-  SalesComponent: ComponentType<{lang?: "th" | "en" | "lo"; startupMode?: PosStartupSalesMode; retailWholesale?: boolean; onStartupModeReady?: (mode: PosStartupSalesMode) => void; onStartupModeBlocked?: (mode: PosStartupSalesMode) => void}>;
+  SalesComponent: ComponentType<{lang?: "th" | "en" | "lo"; startupMode?: PosStartupSalesMode; retailWholesale?: boolean; pos118Reentry?: { tableId: string | null }; onStartupModeReady?: (mode: PosStartupSalesMode) => void; onStartupModeBlocked?: (mode: PosStartupSalesMode) => void}>;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [retailWholesale, setRetailWholesale] = useState(false);
   const [startupStatus, setStartupStatus] = useState<"pending" | "ready" | "error">("pending");
   const [startupFailureCode, setStartupFailureCode] = useState<string | null>(null);
+  const [pos118Reentry, setPos118Reentry] = useState<{ tableId: string | null } | null>(null);
   const [authorizedMode, setAuthorizedMode] = useState<PosStartupSalesMode | null>(null);
   const activeModeRef = useRef<PosStartupSalesMode | null>(null);
   const launchedWithCustomPolicyRef = useRef(false);
@@ -190,6 +192,7 @@ export function PosInitialSalesModeController({
       }
       if (cancelled) return;
       if (!payload?.data) return fail("POS-START-FEATURES");
+      if (startupReads && (payload.data.tenant_id !== scope.tenantId || payload.data.branch_id !== scope.branchId)) return fail("POS-START-SCOPE");
       const customPolicy = payload.data.is_custom === true || payload.data.is_internal_test_full === true;
       launchedWithCustomPolicyRef.current = customPolicy;
       // Both fixed packages and CUSTOM must start in a mode the server grants.
@@ -243,9 +246,18 @@ export function PosInitialSalesModeController({
       const preferred = getPreferredPosSalesMode(productProfile);
       const preferredControl = preferred === "home" ? "takeaway" : preferred;
       // Preserve existing profile preference only when IT actually grants it.
-      const mode: PosStartupSalesMode = !customPolicy &&
+      const defaultMode: PosStartupSalesMode = !customPolicy &&
         shouldForcePreferredPosSalesMode(productProfile) &&
         authorizedGrants[preferredControl] ? preferred : authorizedMode;
+      const reentry = resolvePos118SalesReentry({
+        exactStationEntry: Boolean(startupReads),
+        scope,
+        read: key => window.localStorage.getItem(key),
+        defaultMode,
+        grants: authorizedGrants
+      });
+      const mode = reentry?.mode ?? defaultMode;
+      setPos118Reentry(reentry ? { tableId: reentry.tableId } : null);
       // A restored cart is NOT an authorization bypass. The child applies the
       // authorized mode without submitting or deleting any existing transaction.
       setRetailWholesale(payload.data.is_custom === true && payload.data.retail_wholesale === true && mode === "general_sale");
@@ -294,7 +306,9 @@ export function PosInitialSalesModeController({
 
   return (
     <>
-      {authorizedMode ? <SalesComponent lang={lang} startupMode={authorizedMode} onStartupModeReady={onReady} onStartupModeBlocked={onBlocked} retailWholesale={retailWholesale} /> : null}
+      {authorizedMode ? (pos118Reentry
+        ? <SalesComponent lang={lang} startupMode={authorizedMode} onStartupModeReady={onReady} onStartupModeBlocked={onBlocked} retailWholesale={retailWholesale} pos118Reentry={pos118Reentry} />
+        : <SalesComponent lang={lang} startupMode={authorizedMode} onStartupModeReady={onReady} onStartupModeBlocked={onBlocked} retailWholesale={retailWholesale} />) : null}
       {startupStatus !== "ready" ? (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-50 px-6"
           role={startupStatus === "error" ? "alert" : "status"}
