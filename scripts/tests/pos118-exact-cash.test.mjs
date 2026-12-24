@@ -68,6 +68,10 @@ test("previous print progress cannot intercept a new review, cash or transfer mo
   assert.match(sales, /const pos118NoticeDisplayEnabled = !retailWholesale && isPos118PrintScope\(\{ tenant_id: posScope\.tenantId, branch_id: posScope\.branchId, device_code: devicePolicy\?\.code \}\)/);
   assert.match(sales, /pos118NoticeStatus=\{pos118NoticeDisplayEnabled && transferReviewOrder && \(paymentNoticeSubmitting \|\| pos118NoticePrint\.visible\?\.attempt\.orderId === transferReviewOrder\.order_id\)/);
   const ui = readFileSync("apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx", "utf8");
-  assert.match(ui, /pointer-events-none fixed bottom-4 right-4/);
+  // POS-118 print progress is moved away from the checkout button; the
+  // overlay body remains click-through and only the compact dismiss button is interactive.
+  assert.match(ui, /pointer-events-none fixed top-4 left-1\/2 -translate-x-1\/2/);
+  assert.doesNotMatch(ui, /pointer-events-none fixed bottom-4 right-4/);
+  assert.match(ui, /pointer-events-auto mt-3 ml-auto block w-fit/);
   assert.match(sales, /isPos118PrintScope\(\{ tenant_id: posScope\.tenantId, branch_id: posScope\.branchId, device_code: devicePolicy\?\.code \}\) && hasPos118NativePrintBridge\(\)/);
 });
