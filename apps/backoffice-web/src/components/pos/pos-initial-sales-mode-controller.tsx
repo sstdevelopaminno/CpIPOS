@@ -116,7 +116,7 @@ export function PosInitialSalesModeController({
   initialScope?: PosScopeIdentity | null;
   startupReads?: Pos118StartupReads | null;
   lang: "th" | "en" | "lo";
-  SalesComponent: ComponentType<{lang?: "th" | "en" | "lo"; startupMode?: PosStartupSalesMode; retailWholesale?: boolean; onStartupModeReady?: (mode: PosStartupSalesMode) => void; onStartupModeBlocked?: (mode: PosStartupSalesMode) => void}>;
+  SalesComponent: ComponentType<{lang?: "th" | "en" | "lo"; startupMode?: PosStartupSalesMode; initialPos118TableBrowser?: boolean; retailWholesale?: boolean; onStartupModeReady?: (mode: PosStartupSalesMode) => void; onStartupModeBlocked?: (mode: PosStartupSalesMode) => void}>;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [retailWholesale, setRetailWholesale] = useState(false);
@@ -294,7 +294,7 @@ export function PosInitialSalesModeController({
 
   return (
     <>
-      {authorizedMode ? <SalesComponent lang={lang} startupMode={authorizedMode} onStartupModeReady={onReady} onStartupModeBlocked={onBlocked} retailWholesale={retailWholesale} /> : null}
+      {authorizedMode ? <SalesComponent lang={lang} startupMode={authorizedMode} initialPos118TableBrowser={Boolean(startupReads) && authorizedMode === "dine_in"} onStartupModeReady={onReady} onStartupModeBlocked={onBlocked} retailWholesale={retailWholesale} /> : null}
       {startupStatus !== "ready" ? (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-50 px-6"
           role={startupStatus === "error" ? "alert" : "status"}

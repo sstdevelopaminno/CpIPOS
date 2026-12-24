@@ -489,7 +489,7 @@ export function TableOrderMobile({ token }: { token: string }) {
       setToast({ kind: "warning", title: "กรุณาเลือกเส้น 1 ชนิดต่อชาม" });
       return;
     }
-    const quantity = restaurantVariants ? Math.min(ingredientPickerQuantity, pickerRemaining) : 1;
+    const quantity = restaurantVariants ? Math.min(isPos118ChoiceProduct(productId) ? 1 : ingredientPickerQuantity, pickerRemaining) : 1;
     if (quantity < 1) return;
     const lineKey = restaurantVariants ? tableQrVariantKey(productId, cleanSelection) : productId;
     setCustomerIngredientChoices((current) => ({ ...current, [lineKey]: cleanSelection }));
@@ -552,6 +552,9 @@ export function TableOrderMobile({ token }: { token: string }) {
       setToast(kitchenPendingReview
         ? { kind: "success", title: "ส่งรายการให้พนักงานแล้ว", detail: "กรุณารอร้านยืนยันรายการ" }
         : { kind: "success", title: "ส่งรายการเข้าครัวแล้ว", detail: `เลขบิล ${orderNo} · หากต้องการแก้ไขรายการที่ส่งแล้ว กรุณาเรียกพนักงาน` });
+      // A committed order must not keep this restaurant’s customer UI busy while status is refreshed.
+      // The existing visible status polling resumes as soon as submitting becomes false.
+      if (restaurantVariants) return;
       const refreshed = await fetchJsonWithTimeout<MenuResponse>(statusUrl, { cache: "no-store", headers: tableOrderHeaders() }, MENU_LOAD_TIMEOUT_MS).catch(() => null);
       if (refreshed?.response.ok && refreshed.body?.data) applyStatusData(refreshed.body.data);
     } catch (submitError) {
@@ -799,7 +802,7 @@ export function TableOrderMobile({ token }: { token: string }) {
                 );
               })}
             </div>
-            {restaurantVariants ? <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 16px",gap:12}}>
+            {restaurantVariants && !isPos118ChoiceProduct(ingredientPickerProduct.id) ? <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 16px",gap:12}}>
               <strong>จำนวนชาม</strong>
               <div className={styles.stepper}>
                 <button type="button" aria-label="ลดจำนวนชาม" disabled={ingredientPickerQuantity <= 1} onClick={() => setIngredientPickerQuantity(n => Math.max(1,n-1))}>−</button>
@@ -809,7 +812,7 @@ export function TableOrderMobile({ token }: { token: string }) {
             </div> : null}
             <footer className={styles.ingredientPickerFooter}>
               <button type="button" onClick={closeIngredientPicker}>ยกเลิก</button>
-              <button type="button" className={styles.ingredientPickerConfirm} disabled={restaurantVariants && (pickerRemaining < 1 || (isPos118ChoiceProduct(ingredientPickerProduct.id) && ingredientPickerSelection.length !== 1))} onClick={confirmIngredientPicker}>เพิ่มลงตะกร้า{restaurantVariants ? ` ${money(ingredientPickerProduct.price * Math.min(ingredientPickerQuantity, pickerRemaining))}` : ""}</button>
+              <button type="button" className={styles.ingredientPickerConfirm} disabled={restaurantVariants && (pickerRemaining < 1 || (isPos118ChoiceProduct(ingredientPickerProduct.id) && ingredientPickerSelection.length !== 1))} onClick={confirmIngredientPicker}>เพิ่มลงตะกร้า{restaurantVariants ? ` ${money(ingredientPickerProduct.price * Math.min(isPos118ChoiceProduct(ingredientPickerProduct.id) ? 1 : ingredientPickerQuantity, pickerRemaining))}` : ""}</button>
             </footer>
           </section>
         </div>

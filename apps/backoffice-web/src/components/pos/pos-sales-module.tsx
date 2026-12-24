@@ -2133,12 +2133,14 @@ function updateSelectedIngredientNoteQuantity(notes: string, ingredients: Recipe
 export function PosSalesModule({
   lang = "th",
   startupMode,
+  initialPos118TableBrowser = false,
   retailWholesale = false,
   onStartupModeReady,
   onStartupModeBlocked
 }: {
   lang?: Lang;
   startupMode?: PosStartupSalesMode;
+  initialPos118TableBrowser?: boolean;
   retailWholesale?: boolean;
   onStartupModeReady?: (mode: PosStartupSalesMode) => void;
   onStartupModeBlocked?: (mode: PosStartupSalesMode) => void;
@@ -3904,10 +3906,10 @@ export function PosSalesModule({
     }
 
     const savedPendingQueue = readStoredJson<PendingSubmitQueueItem[]>(PENDING_QUEUE_KEY);
+    const savedPendingLegacy = readStoredJson<PendingSubmit>(PENDING_KEY);
     if (savedPendingQueue && Array.isArray(savedPendingQueue) && savedPendingQueue.length > 0) {
       setPendingQueue(savedPendingQueue);
     } else {
-      const savedPendingLegacy = readStoredJson<PendingSubmit>(PENDING_KEY);
       if (savedPendingLegacy) {
         setPendingQueue([
           {
@@ -3937,15 +3939,24 @@ export function PosSalesModule({
       setDineInDraftByTableId(savedDineInDraft);
     }
 
+    const savedActiveOrder = readStoredJson<ActiveOrder>(ACTIVE_ORDER_KEY);
+    // Only the freshly authenticated POS-118 dine-in station opts out of
+    // navigation restoration. Keep drafts per table and never discard a pending
+    // payment, offline order or an unrelated persisted active order.
+    const mayOpenTableBrowser = initialPos118TableBrowser && startupMode === "dine_in"
+      && Boolean(savedSelectedDineInTableId)
+      && !savedPendingQueue?.length && !savedPendingPaymentQueue?.length
+      && !savedPendingLegacy
+      && (!savedActiveOrder || (savedActiveOrder.status === "queued" &&
+        savedActiveOrder.table_id === savedSelectedDineInTableId));
     if (savedSelectedDineInTableId) {
       setQuickMode("dine_in");
       setOrderType("dine_in");
-      setTableBrowserOpen(false);
-      setPendingRestoreTableId(savedSelectedDineInTableId);
+      setTableBrowserOpen(mayOpenTableBrowser);
+      if (!mayOpenTableBrowser) setPendingRestoreTableId(savedSelectedDineInTableId);
     }
 
-    const savedActiveOrder = readStoredJson<ActiveOrder>(ACTIVE_ORDER_KEY);
-    if (savedActiveOrder?.id && savedActiveOrder.order_no && savedActiveOrder.status) {
+    if (!mayOpenTableBrowser && savedActiveOrder?.id && savedActiveOrder.order_no && savedActiveOrder.status) {
       setActiveOrder(savedActiveOrder);
     }
 

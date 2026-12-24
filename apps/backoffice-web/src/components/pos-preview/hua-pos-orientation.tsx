@@ -49,6 +49,8 @@ export function HuaOrientationRoot({ scopeKey, children }: { scopeKey: string | 
     const onResult = (event: Event) => {
       if ((event as CustomEvent<string>).detail !== "denied") return;
       setError(true);
+      // A transient native denial must not overwrite this station’s saved preference.
+      if (scopeKey === POS118_CUSTOM_UI_SCOPE_KEY) return;
       setPreference({ key: scopeKey, mode: "landscape" });
       try { window.localStorage.setItem(scopeKey, "landscape"); } catch { /* optional */ }
       try { nativeBridge()?.requestOrientation("landscape"); } catch { /* keep safe default */ }
@@ -56,7 +58,25 @@ export function HuaOrientationRoot({ scopeKey, children }: { scopeKey: string | 
     window.addEventListener("cpipos-orientation-result", onResult);
     setPreference({ key: scopeKey, mode: next });
     try { nativeBridge()?.requestOrientation(next); } catch { setError(true); }
-    return () => window.removeEventListener("cpipos-orientation-result", onResult);
+    let lastResume = 0;
+    const reapplyOnResume = () => {
+      if (scopeKey !== POS118_CUSTOM_UI_SCOPE_KEY || document.visibilityState !== "visible" || legacyAndroidLocked()) return;
+      if (Date.now() - lastResume < 1_000) return;
+      lastResume = Date.now();
+      try {
+        const saved = parsePosOrientation(window.localStorage.getItem(scopeKey));
+        nativeBridge()?.requestOrientation(saved);
+      } catch { setError(true); }
+    };
+    if (scopeKey === POS118_CUSTOM_UI_SCOPE_KEY) {
+      document.addEventListener("visibilitychange", reapplyOnResume);
+      window.addEventListener("pageshow", reapplyOnResume);
+    }
+    return () => {
+      window.removeEventListener("cpipos-orientation-result", onResult);
+      document.removeEventListener("visibilitychange", reapplyOnResume);
+      window.removeEventListener("pageshow", reapplyOnResume);
+    };
   }, [scopeKey]);
 
   // Mobile keyboard may shorten innerHeight. Prefer real sensor orientation on touch mobile.
