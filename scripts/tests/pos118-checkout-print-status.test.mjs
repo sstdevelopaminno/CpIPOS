@@ -126,7 +126,7 @@ test("notice progress stays visible in active transfer modal before and after qu
   assert.match(ui,/กรุณาตรวจว่ากระดาษออกครบ/);
 });
 
-test("drawer illustration shows closed and sliding states only in the POS-118 scoped UI; no physical claim", () => {
+test("drawer illustration shows closed and sliding states only in the POS-118 or exact Suphalak Windows scope; no physical claim", () => {
   const sales = read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
   const panel = read("apps/backoffice-web/src/components/pos-ui/pos-payment-panel.tsx");
   const ui = read("apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx");
@@ -135,11 +135,15 @@ test("drawer illustration shows closed and sliding states only in the POS-118 sc
   assert.match(ui, /phase === "sending" \|\| phase === "sent"/);
   assert.match(ui, /prefers-reduced-motion: no-preference/);
   assert.match(ui, /pos118DrawerSlide/);
-  assert.match(sales, /cashDrawerIcon=\{pos118CheckoutPrintEnabled \? <Pos118DrawerIllustration/);
+  assert.match(sales, /const suphalakDrawerVisualEnabled = retailWholesale && isSuphalakCounterScope\(posScope\.tenantId, posScope\.branchId\) && devicePolicy\?\.code === "0001985" && hasLocalWindowsPrintBridge\(\);/);
+  assert.match(sales, /const drawerIllustrationEnabled = pos118CheckoutPrintEnabled \|\| suphalakDrawerVisualEnabled;/);
+  assert.match(sales, /cashDrawerIcon=\{drawerIllustrationEnabled \? <Pos118DrawerIllustration/);
+  assert.match(sales, /const observeQueued = pos118CheckoutPrintEnabled && body\.data\?\.command_queued === true/);
+  assert.match(sales, /if \(observeQueued\) wakeNativePrintAgent\(\);/);
   assert.match(sales, /serverCashDrawerOnly=\{pos118CheckoutPrintEnabled\}/);
   assert.match(panel, /serverCashDrawerOnly = false/);
   assert.match(panel, /if \(!serverCashDrawerOnly\) \{\s*const openedViaLocalBridge/);
-  assert.match(sales, /cashDrawerModal.status === "opening" && !pos118CheckoutPrintEnabled/);
+  assert.match(sales, /cashDrawerModal.status === "opening" && !drawerIllustrationEnabled/);
   assert.match(sales, /โปรดตรวจเก๊ะจริง/);
   assert.match(ui, /โปรดตรวจว่าเก๊ะเปิดจริง/);
 });
