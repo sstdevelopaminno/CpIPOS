@@ -5,6 +5,7 @@ import { TableBulkCreateButton } from "@/components/tables/table-bulk-create-but
 import type { DiningTableItem, TableZoneItem } from "@/components/tables/types";
 import type { Language } from "@/lib/i18n";
 import { getTableStatusLabel, getTableUiText } from "@/components/tables/table-i18n";
+import { pos118TableDisplayCode } from "@/lib/pos/pos118-zone-table-number";
 import { naturalCompareTableCode } from "@/lib/table-management";
 
 type Props = {
@@ -17,6 +18,8 @@ type Props = {
   readOnly?: boolean;
   sortMode?: "natural" | "capacity_desc" | "status";
   lang?: Language;
+  zoneNumbering?: boolean;
+  branchId?: string;
 };
 
 const PAGE_SIZE = 10;
@@ -30,6 +33,7 @@ export function TableListGrid({
   onDelete,
   readOnly = false,
   sortMode = "natural",
+  zoneNumbering = false, branchId,
   lang = "en"
 }: Props) {
   const text = getTableUiText(lang);
@@ -45,10 +49,15 @@ export function TableListGrid({
       if (sortMode === "status") {
         return a.status.localeCompare(b.status) || naturalCompareTableCode(a.table_code, b.table_code);
       }
+      if (zoneNumbering) {
+        const order = (id: string | null) => zones.find(z => z.id === id)?.display_order ?? Number.MAX_SAFE_INTEGER;
+        return order(a.zone_id) - order(b.zone_id) || String(a.zone_id ?? "").localeCompare(String(b.zone_id ?? "")) ||
+          naturalCompareTableCode(pos118TableDisplayCode(a), pos118TableDisplayCode(b));
+      }
       return naturalCompareTableCode(a.table_code, b.table_code);
     });
     return rows;
-  }, [sortMode, tables]);
+  }, [sortMode, tables, zones, zoneNumbering]);
 
   const zoneMap = useMemo(() => new Map(zones.map((zone) => [zone.id, zone])), [zones]);
   const branchIds = useMemo(
@@ -123,9 +132,19 @@ export function TableListGrid({
           background: #ffffff !important;
           overflow: hidden !important;
         }
+        .table-list-sheet.pos118-zone-list .table-list-sheet__head,
+        .table-list-sheet.pos118-zone-list .table-list-row {
+          display: grid; grid-template-columns: 48px minmax(90px,1.2fr) 70px 39px minmax(70px,1fr) 94px;
+          align-items: center; gap: 6px; padding: 8px;
+        }
+        .table-list-sheet.pos118-zone-list .table-list-row__actions { grid-column: auto; gap: 3px; justify-content: flex-end; }
+        .table-list-sheet.pos118-zone-list .table-list-row__actions button { padding: 6px; min-width: 0; }
+        .table-list-sheet.pos118-zone-list .table-list-row__cell--code i { display: none; }
+        .table-list-sheet.pos118-zone-list .table-list-row__cell { min-width: 0; overflow-wrap: anywhere; }
+        .table-list-sheet.pos118-zone-list .table-list-sheet__body { display: block; }
       `}</style>
 
-      <div className="table-list-sheet">
+      <div className={`table-list-sheet ${zoneNumbering ? "pos118-zone-list" : ""}`}>
         {!readOnly ? (
           <div
             style={{
@@ -138,7 +157,7 @@ export function TableListGrid({
               background: "#f8fafc"
             }}
           >
-            <TableBulkCreateButton lang={lang} defaultBranchId={defaultBranchId} />
+            <TableBulkCreateButton lang={lang} defaultBranchId={branchId || defaultBranchId} />
           </div>
         ) : null}
 
@@ -148,7 +167,7 @@ export function TableListGrid({
           <span>{text.status}</span>
           <span>{text.seats}</span>
           <span>{text.zone}</span>
-          <span>Actions</span>
+          <span>{lang === "th" ? "จัดการ" : "Actions"}</span>
         </header>
         <div
           ref={bodyRef}
@@ -161,7 +180,7 @@ export function TableListGrid({
               <article key={table.id} className={`table-list-row ${selectedTableId === table.id ? "is-selected" : ""}`}>
                 <button type="button" className="table-list-row__cell table-list-row__cell--code" onClick={() => onSelect?.(table)}>
                   <i aria-hidden>{table.shape === "circle" ? "O" : table.shape === "square" ? "S" : "R"}</i>
-                  <strong>{table.table_code}</strong>
+                  <strong title={table.table_code}>{zoneNumbering ? pos118TableDisplayCode(table) : table.table_code}</strong>
                 </button>
                 <button type="button" className="table-list-row__cell" onClick={() => onSelect?.(table)}>
                   {table.table_name?.trim() || "-"}

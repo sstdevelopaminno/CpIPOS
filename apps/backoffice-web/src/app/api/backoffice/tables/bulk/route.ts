@@ -1,3 +1,5 @@
+import { isPos118RestaurantBranch } from "@/lib/pos/pos118-restaurant-presentation";
+import { nextPos118ZoneTableNumber, nextPos118UnzonedTableNumber, pos118ZoneTableCode } from "@/lib/pos/pos118-zone-table-number";
 import { getAuthContext } from "@/lib/auth-context";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
@@ -20,6 +22,7 @@ type BulkTablePayload = {
 type ExistingTableRow = {
   table_code: string | null;
   table_name: string | null;
+  zone_id?: string | null;
 };
 
 const MIN_BULK_COUNT = 5;
@@ -86,6 +89,8 @@ export async function POST(req: Request) {
       return fail(branchScope.code, branchScope.message, branchScope.status);
     }
     const targetBranchId = branchScope.targetBranchId!;
+    const zoneNumbering = isPos118RestaurantBranch({ tenant_id: auth.tenantId, branch_id: targetBranchId });
+    const scopedZone = zoneNumbering ? body.zone_id ?? null : null;
 
     if (body.zone_id) {
       const { data: zone, error: zoneError } = await supabase
@@ -103,9 +108,23 @@ export async function POST(req: Request) {
       }
     }
 
+    const { data: existingRows, error: existingError } = await supabase
+      .from("dining_tables")
+      .select("table_code,table_name,zone_id")
+      .eq("tenant_id", auth.tenantId!)
+      .eq("branch_id", targetBranchId);
+    if (existingError) {
+      return fail("table_duplicate_check_failed", "Unable to validate existing table numbers.", 500);
+    }
+
+    if (zoneNumbering) {
+      const next = scopedZone ? nextPos118ZoneTableNumber(existingRows ?? [], scopedZone) : nextPos118UnzonedTableNumber(existingRows ?? []);
+      if (startNumber !== next) return fail("table_zone_number_changed", "Table numbers changed. Please reopen the batch and try again.", 409);
+    }
+
     const proposed = Array.from({ length: count }, (_, index) => {
       const number = startNumber + index;
-      const tableCode = `${prefix}${number}`;
+      const tableCode = scopedZone ? pos118ZoneTableCode(scopedZone, number) : zoneNumbering ? String(number) : `${prefix}${number}`;
       return {
         number,
         table_code: tableCode,
@@ -119,15 +138,6 @@ export async function POST(req: Request) {
       return fail("bulk_duplicate_generated", "The generated table batch contains duplicate codes or names.", 422);
     }
 
-    const { data: existingRows, error: existingError } = await supabase
-      .from("dining_tables")
-      .select("table_code,table_name")
-      .eq("tenant_id", auth.tenantId!)
-      .eq("branch_id", targetBranchId);
-    if (existingError) {
-      return fail("table_duplicate_check_failed", "Unable to validate existing table numbers.", 500);
-    }
-
     const existingCodes = new Set(
       ((existingRows ?? []) as ExistingTableRow[])
         .map((row) => String(row.table_code ?? "").trim().toLocaleLowerCase())
@@ -135,6 +145,7 @@ export async function POST(req: Request) {
     );
     const existingNames = new Set(
       ((existingRows ?? []) as ExistingTableRow[])
+        .filter((row) => !scopedZone || row.zone_id === scopedZone)
         .map((row) => String(row.table_name ?? "").trim().toLocaleLowerCase())
         .filter(Boolean)
     );

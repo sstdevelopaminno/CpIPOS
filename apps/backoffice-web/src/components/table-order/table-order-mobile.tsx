@@ -256,6 +256,7 @@ export function TableOrderMobile({ token }: { token: string }) {
   const [checkoutDetails, setCheckoutDetails] = useState<CheckoutDetails | null>(null);
   const [checkoutRequested, setCheckoutRequested] = useState(false);
   const [ingredientPickerProduct, setIngredientPickerProduct] = useState<MenuProduct | null>(null);
+  const [ingredientPickerQuantity, setIngredientPickerQuantity] = useState(1);
   const [ingredientPickerSelection, setIngredientPickerSelection] = useState<string[]>([]);
   const [customerIngredientChoices, setCustomerIngredientChoices] = useState<Record<string, string[]>>({});
   const [linkClosed, setLinkClosed] = useState(false);
@@ -438,6 +439,7 @@ export function TableOrderMobile({ token }: { token: string }) {
     return product && quantity > 0 ? [{ ...product, quantity, lineKey }] : [];
   }), [cart, catalog]);
 
+  const pickerRemaining = ingredientPickerProduct ? Math.max(0, productMaxQuantity(ingredientPickerProduct) - tableQrProductQuantity(cart, ingredientPickerProduct.id)) : 0;
   const cartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
   const cartTotal = cartItems.reduce((sum, item) => sum + item.quantity * item.price, 0);
   const canRequestCheckout = hasSubmittedFoodOrder || Boolean(successOrderNo) || hasExistingSubmittedFoodOrder(menu);
@@ -466,6 +468,7 @@ export function TableOrderMobile({ token }: { token: string }) {
     const options = product.customer_ingredient_options ?? [];
     if (product.customer_ingredient_selection_enabled && options.length > 0 && (restaurantVariants || (cart[product.id] ?? 0) === 0)) {
       const selectionMax = customerIngredientSelectionMax(product);
+      setIngredientPickerQuantity(1);
       setIngredientPickerProduct(product);
       setIngredientPickerSelection(restaurantVariants ? [] : (customerIngredientChoices[product.id] ?? []).slice(0, selectionMax));
       return;
@@ -475,6 +478,7 @@ export function TableOrderMobile({ token }: { token: string }) {
 
   function closeIngredientPicker() {
     setIngredientPickerProduct(null);
+    setIngredientPickerQuantity(1);
     setIngredientPickerSelection([]);
   }
 
@@ -487,10 +491,12 @@ export function TableOrderMobile({ token }: { token: string }) {
       setToast({ kind: "warning", title: "กรุณาเลือกเส้น 1 ชนิดต่อชาม" });
       return;
     }
+    const quantity = restaurantVariants ? Math.min(ingredientPickerQuantity, pickerRemaining) : 1;
+    if (quantity < 1) return;
     const lineKey = restaurantVariants ? tableQrVariantKey(productId, cleanSelection) : productId;
     setCustomerIngredientChoices((current) => ({ ...current, [lineKey]: cleanSelection }));
     closeIngredientPicker();
-    changeQuantity(lineKey, 1);
+    changeQuantity(lineKey, quantity);
   }
 
   function removeItem(productId: string) {
@@ -820,9 +826,17 @@ export function TableOrderMobile({ token }: { token: string }) {
                 );
               })}
             </div>
+            {restaurantVariants ? <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 16px",gap:12}}>
+              <strong>จำนวนชาม</strong>
+              <div className={styles.stepper}>
+                <button type="button" aria-label="ลดจำนวนชาม" disabled={ingredientPickerQuantity <= 1} onClick={() => setIngredientPickerQuantity(n => Math.max(1,n-1))}>−</button>
+                <span>{Math.min(ingredientPickerQuantity, pickerRemaining)}</span>
+                <button type="button" aria-label="เพิ่มจำนวนชาม" disabled={ingredientPickerQuantity >= pickerRemaining} onClick={() => setIngredientPickerQuantity(n => Math.min(pickerRemaining,n+1))}>+</button>
+              </div>
+            </div> : null}
             <footer className={styles.ingredientPickerFooter}>
               <button type="button" onClick={closeIngredientPicker}>ยกเลิก</button>
-              <button type="button" className={styles.ingredientPickerConfirm} disabled={restaurantVariants && isPos118ChoiceProduct(ingredientPickerProduct.id) && ingredientPickerSelection.length !== 1} onClick={confirmIngredientPicker}>เพิ่มลงตะกร้า</button>
+              <button type="button" className={styles.ingredientPickerConfirm} disabled={restaurantVariants && (pickerRemaining < 1 || (isPos118ChoiceProduct(ingredientPickerProduct.id) && ingredientPickerSelection.length !== 1))} onClick={confirmIngredientPicker}>เพิ่มลงตะกร้า{restaurantVariants ? ` ${money(ingredientPickerProduct.price * Math.min(ingredientPickerQuantity, pickerRemaining))}` : ""}</button>
             </footer>
           </section>
         </div>

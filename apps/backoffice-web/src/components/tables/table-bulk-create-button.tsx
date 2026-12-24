@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useMemo, useState } from "react";
+import { isPos118TableBranch, nextPos118ZoneTableNumber, nextPos118UnzonedTableNumber } from "@/lib/pos/pos118-zone-table-number";
 import type { Language } from "@/lib/i18n";
 
 type BranchScopeItem = {
@@ -18,6 +19,7 @@ type ZoneItem = {
 type TableRow = {
   branch_id?: string | null;
   table_code?: string | null;
+  zone_id?: string | null;
 };
 
 type BulkNameMode = "prefix_number" | "table_number" | "number";
@@ -76,6 +78,7 @@ export function TableBulkCreateButton({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [branches, setBranches] = useState<BranchScopeItem[]>([]);
+  const [tableRows, setTableRows] = useState<TableRow[]>([]);
   const [zones, setZones] = useState<ZoneItem[]>([]);
   const [form, setForm] = useState<BulkForm>(initialForm);
 
@@ -128,8 +131,9 @@ export function TableBulkCreateButton({
       };
 
   const count = Math.max(0, Math.trunc(Number(form.count) || 0));
-  const startNumber = Math.max(1, Math.trunc(Number(form.start_number) || 1));
-  const normalizedPrefix = form.prefix.trim();
+  const zoneNumbering = isPos118TableBranch(form.branch_id);
+  const startNumber = zoneNumbering ? (form.zone_id ? nextPos118ZoneTableNumber(tableRows, form.zone_id) : nextPos118UnzonedTableNumber(tableRows)) : Math.max(1, Math.trunc(Number(form.start_number) || 1));
+  const normalizedPrefix = zoneNumbering ? "" : form.prefix.trim();
 
   const preview = useMemo(() => {
     const visibleCount = Math.min(5, Math.max(0, count));
@@ -159,6 +163,7 @@ export function TableBulkCreateButton({
     }
     setZones((zonesBody?.data?.items ?? []) as ZoneItem[]);
     const tableRows = (tablesBody?.data?.items ?? []) as TableRow[];
+    setTableRows(tableRows);
     setForm((current) => ({
       ...current,
       branch_id: branchId,
@@ -381,7 +386,8 @@ export function TableBulkCreateButton({
                     <input
                       type="number"
                       min={1}
-                      value={form.start_number}
+                      value={zoneNumbering ? startNumber : form.start_number}
+                      disabled={zoneNumbering}
                       onChange={(event) => setForm((current) => ({ ...current, start_number: event.target.value }))}
                       style={{ minHeight: 40, border: "1px solid #cbd5e1", borderRadius: 8, padding: "0 10px" }}
                     />
@@ -389,7 +395,8 @@ export function TableBulkCreateButton({
                   <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 700 }}>
                     {copy.prefix}
                     <input
-                      value={form.prefix}
+                      value={zoneNumbering ? "" : form.prefix}
+                      disabled={zoneNumbering}
                       maxLength={20}
                       onChange={(event) => setForm((current) => ({ ...current, prefix: event.target.value }))}
                       placeholder="A / R / VIP"

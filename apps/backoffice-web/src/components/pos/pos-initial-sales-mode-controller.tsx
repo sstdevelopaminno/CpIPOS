@@ -91,9 +91,9 @@ function parseModeOrder(payload: unknown): PosSalesMode[] | null {
 // Single-use, per-entry requests only. Do not cache grants or reuse across sessions.
 export function beginPos118StartupReads(scope: PosScopeIdentity, isCancelled: () => boolean) {
   return {
-    profileTask: fetchCurrentProductProfile(scope.tenantId).catch(() => null),
-    orderTask: boundedStartupFetch(SALES_MODE_ORDER_API, { method: "GET", credentials: "same-origin", cache: "no-store" })
-      .then(async response => response.ok ? parseModeOrder(await response.json().catch(() => null)) : null).catch(() => null),
+    profileTask: settlePos118OptionalStartup(fetchCurrentProductProfile(scope.tenantId).catch(() => null), null),
+    orderTask: settlePos118OptionalStartup(boundedStartupFetch(SALES_MODE_ORDER_API, { method: "GET", credentials: "same-origin", cache: "no-store" })
+      .then(async response => response.ok ? parseModeOrder(await response.json().catch(() => null)) : null).catch(() => null), null),
     featureTask: readFreshStartupFeatures(isCancelled).then(payload => ({ payload, completedAt: performance.now() }))
   };
 }
@@ -170,6 +170,8 @@ export function PosInitialSalesModeController({
       const warm = attempt === 0 ? startupReads : null;
       const profileTask=warm?.profileTask ?? fetchCurrentProductProfile(scope.tenantId).catch(()=>null);
       const orderTask=warm?.orderTask ?? boundedStartupFetch(SALES_MODE_ORDER_API,{method:"GET",credentials:"same-origin",cache:"no-store"}).then(async response=>response.ok?parseModeOrder(await response.json().catch(()=>null)):null).catch(()=>null);
+      const boundedProfile = warm ? profileTask : startupReads ? settlePos118OptionalStartup(profileTask, null) : profileTask;
+      const boundedOrder = warm ? orderTask : startupReads ? settlePos118OptionalStartup(orderTask, null) : orderTask;
       let payload: PosFeaturesSnapshot | null;
       if (warm) {
         const result = await warm.featureTask;
@@ -205,8 +207,6 @@ export function PosInitialSalesModeController({
         buffet_table: grants.buffet_table && features[POS_MODE_FEATURES.buffet_table] === true,
         delivery: grants.delivery && features[POS_MODE_FEATURES.delivery] === true
       };
-      const boundedProfile = startupReads ? settlePos118OptionalStartup(profileTask, null) : profileTask;
-      const boundedOrder = startupReads ? settlePos118OptionalStartup(orderTask, null) : orderTask;
       let productProfile = readCachedProductProfile(scope.tenantId);
       try {
         const fetchedProfile = await boundedProfile;
