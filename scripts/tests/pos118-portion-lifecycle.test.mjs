@@ -62,7 +62,7 @@ export async function prepareRoutedSalesReceiptContext(){throw Error("no print i
 export async function queueRoutedSalesReceipt(){throw Error("no print in replay");}
 export async function openCashDrawerController(){throw Error("no drawer in replay");}
 export function filterBillingDocumentItems(){return [];}
-export async function dispatchOrderToKitchen(){hit("dispatch");return {ok:true,queuedPrintJobCount:0};}
+export async function dispatchOrderToKitchen(args){hit("dispatch",args);return {ok:true,queuedPrintJobCount:0};}
 export function getRoutedSupabaseServiceClient(){return getSupabaseServiceClient();}
 export function getSupabaseServiceClient(){return {
   rpc:async(name,args)=>{hit(name,args);if(name!=="pos118_close_portion_bill_v1")throw Error("unexpected legacy RPC");return s().reply;},
@@ -113,4 +113,14 @@ test("actual cancel route recovers original targeted PIN result without checking
  assert.ok(!s.calls.some(c=>c.name==="legacyUpdate"||c.args==="manager_pin_approvals"||c.name==="dispatch"));
  s=fixture({data:null,error:{message:"CANCELLATION_APPROVAL_INVALID"}});assert.equal((await cancel(req(cancelBody),ctx)).status,403);
  s=fixture();s.session.device_code="POS-119";assert.equal((await cancel(req(cancelBody),ctx)).status,403);assert.equal(rpc(s).length,0);
+});
+
+test("fresh enrolled cancel dispatches the canonical kitchen event from the exact POS session",async()=>{
+ const s=fixture({data:{...cancelReceipt,duplicate_request:false},error:null});
+ const r=await cancel(req(cancelBody),ctx);assert.equal(r.status,200);
+ const calls=s.calls.filter(c=>c.name==="dispatch");assert.equal(calls.length,1);
+ assert.equal(calls[0].args.eventKey,`order:${order}:cancel`);
+ assert.equal(calls[0].args.session.device_id,session.device_id);
+ assert.equal(calls[0].args.session.id,session.id);
+ assert.equal(calls[0].args.action,"cancel");
 });
