@@ -23,6 +23,8 @@ import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-li
 import { dispatchOrderToKitchen, queueMissingKitchenPrintJobsForOrder } from "@/lib/services/kitchen-routing-service";
 import { loadTableQrAutomationPolicyForScope } from "@/lib/services/table-qr-automation-policy-service";
 import { executeCreatePosOrderTransaction } from "@/lib/services/pos-sales-service";
+import { isPos118ChoiceScope, isPos118ChoiceProduct } from "@/lib/pos/pos118-existing-choice";
+import { mapPos118ExistingChoices } from "@/lib/server/pos118-existing-choice";
 import { resolveNativeMobileSaleLines, type NativeSelectionInput } from "@/lib/services/native-mobile-modifier-pricing";
 import { calculateTaxBreakdown, loadPosNotificationSettings, loadTaxSettings } from "@/lib/services/pos-settings-service";
 import { loadReceiptStoreProfile } from "@/lib/services/store-profile-service";
@@ -591,6 +593,7 @@ async function resolveOrderPricing(args: {
 async function updateQueuedPosOrder(args: {
   auth: Awaited<ReturnType<typeof getPosApiAuthContext>>;
   body: PosCreateOrderPayload;
+  scopedPos118Choices?: boolean;
 }) {
   const { auth, body } = args;
   const supabase = getSupabaseServiceClient();
@@ -628,7 +631,13 @@ async function updateQueuedPosOrder(args: {
       const selection = (row.metadata as Record<string, unknown> | null)?.native_selection;
       return selection && typeof selection==="object" && !Array.isArray(selection);
     });
-    if (nativeLines.length > 0 && body.items.length > 0) {
+    if (args.scopedPos118Choices && nativeLines.some(row=>{
+      const selection=(row.metadata as Record<string, unknown>)?.native_selection as NonNullable<PosCreateOrderPayload["items"][number]["native_selection"]>;
+      return !/^pos118-choice:[a-f0-9]{64}$/.test(String(selection.cart_line_id??""));
+    })) {
+      return {ok:false as const,code:"native_order_line_ambiguous",status:409,message:"รายการเดิมมี Choice อื่น กรุณาตรวจสอบบิลก่อนแก้ไข"};
+    }
+    if (nativeLines.length > 0 && body.items.length > 0 && !args.scopedPos118Choices) {
       const usedIds = new Set<string>();
       const enriched: typeof replacementItems = [];
       for (const line of body.items) {
@@ -1271,6 +1280,27 @@ export async function POST(req: Request) {
       body.items = checked.items;
     }
 
+    let scopedPos118Choices=false;
+    if(body.native_mobile!==true && body.order_type==="dine_in" && isPos118ChoiceScope(scope.session)){
+      requirePermission(scope,"sale:create");
+      if(!scope.session.shift_id || scope.session.shift_id!==body.shift_id || usedShiftFallback)
+        return fail("shift_not_open","Current open shift required.",409);
+      let existingScopedChoiceBill=false;
+      if (body.order_id&&!body.items.some(item=>isPos118ChoiceProduct(item.product_id))) {
+        const previous=await supabase.from("order_items").select("metadata")
+          .eq("tenant_id",scope.session.tenant_id).eq("branch_id",scope.session.branch_id)
+          .eq("order_id",body.order_id).gt("quantity",0);
+        if(previous.error)return fail("order_items_query_failed","ไม่สามารถตรวจสอบตัวเลือกเดิมของบิล",503);
+        existingScopedChoiceBill=(previous.data??[]).some(row=>{
+          const selection=(row.metadata as Record<string,unknown>|null)?.native_selection as NativeSelectionInput|undefined;
+          return /^pos118-choice:[a-f0-9]{64}$/.test(String(selection?.cart_line_id??""));
+        });
+      }
+      const checked=await mapPos118ExistingChoices(scope.session.tenant_id,scope.session.branch_id,body.items,existingScopedChoiceBill);
+      if(!checked.ok)return fail(checked.code,"กรุณาตรวจสอบชนิดเส้นและราคาที่ตั้งไว้ใน Choice ก่อนส่งเข้าครัว",409);
+      body.items=checked.items;
+      scopedPos118Choices=checked.mapped;
+    }
     const pricing = await resolveOrderPricing({ auth, body, scopedWholesalePricing });
     if (!pricing.ok) {
       return fail(pricing.code, pricing.message, pricing.status);
@@ -1299,7 +1329,7 @@ export async function POST(req: Request) {
     };
 
     if (normalizedBody.order_id) {
-      const updated = await updateQueuedPosOrder({ auth, body: normalizedBody });
+      const updated = await updateQueuedPosOrder({ auth, body: normalizedBody, scopedPos118Choices });
       if (!updated.ok) {
         if (normalizedBody.native_mobile !== true && normalizedBody.order_type !== "dine_in" && (updated.code === "order_not_updatable" || updated.code === "order_not_found")) {
           normalizedBody.order_id = undefined;

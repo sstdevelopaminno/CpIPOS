@@ -20,6 +20,7 @@ import { PosMemberMaintenanceModal } from "@/components/pos/pos-member-maintenan
 import { PosOpticalCustomerModal } from "@/components/pos/pos-optical-customer-modal";
 import { loUi } from "@/lib/lao-pos-ui";
 import { composePosItemNotes, formatPosItemNotesForDisplay, parsePosItemNotes } from "@/lib/pos-item-notes";
+import { configuredPos118ChoiceExtra, isPos118ChoiceProduct, FIRST_GROUP, EXTRA_GROUP } from "@/lib/pos/pos118-existing-choice";
 import { shouldOpenPosItemDetailPopup } from "@/lib/pos-item-detail-popup-policy";
 import { PosPaymentModals } from "@/components/pos/pos-payment-modals";
 import { PosProductCatalog } from "@/components/pos/pos-product-catalog";
@@ -2275,6 +2276,7 @@ export function PosSalesModule({
   }, [cart.length]);
   const [modifierDraft, setModifierDraft] = useState<ModifierDraft | null>(null);
   const [modifierIngredients, setModifierIngredients] = useState<RecipeIngredientChoice[]>([]);
+  const [modifierChoiceGroups, setModifierChoiceGroups] = useState<Array<{ name:string; options:Array<{name:string;price_delta:number}> }>>([]);
   const [modifierIngredientsLoadedFor, setModifierIngredientsLoadedFor] = useState<string | null>(null);
   const [modifierIngredientsLoading, setModifierIngredientsLoading] = useState(false);
   const [modifierIngredientsError, setModifierIngredientsError] = useState("");
@@ -4246,6 +4248,7 @@ export function PosSalesModule({
   useEffect(() => {
     if (!modifierDraft?.product.id || !modifierDraft.product.has_recipe_deduction) {
       setModifierIngredients([]);
+      setModifierChoiceGroups([]);
       setModifierIngredientsLoadedFor(null);
       setModifierIngredientsError("");
       setModifierIngredientsLoading(false);
@@ -4253,24 +4256,27 @@ export function PosSalesModule({
     }
     let cancelled = false;
     setModifierIngredientsLoading(true);
+    setModifierChoiceGroups([]);
     setModifierIngredientsLoadedFor(null);
     setModifierIngredientsError("");
     fetch(`/api/pos/recipe-products?product_ids=${encodeURIComponent(modifierDraft.product.id)}`, { cache: "no-store" })
       .then(async (response) => {
         const body = (await response.json().catch(() => null)) as
-          | { data?: { ingredients_by_product?: Record<string, RecipeIngredientChoice[]> } | null; error?: { message?: string } | null }
+          | { data?: { ingredients_by_product?: Record<string, RecipeIngredientChoice[]>; modifier_groups_by_product?: Record<string,Array<{name:string;options:Array<{name:string;price_delta:number}>}>> } | null; error?: { message?: string } | null }
           | null;
         if (!response.ok || body?.error) {
           throw new Error(body?.error?.message ?? "Failed to load recipe ingredients.");
         }
         if (!cancelled) {
           setModifierIngredients(body?.data?.ingredients_by_product?.[modifierDraft.product.id] ?? []);
+          setModifierChoiceGroups(body?.data?.modifier_groups_by_product?.[modifierDraft.product.id] ?? []);
           setModifierIngredientsLoadedFor(modifierDraft.product.id);
         }
       })
       .catch((error) => {
         if (!cancelled) {
           setModifierIngredients([]);
+          setModifierChoiceGroups([]);
           setModifierIngredientsError(error instanceof Error ? error.message : "Failed to load recipe ingredients.");
         }
       })
@@ -4281,6 +4287,19 @@ export function PosSalesModule({
       cancelled = true;
     };
   }, [modifierDraft?.product.has_recipe_deduction, modifierDraft?.product.id]);
+
+  useEffect(() => {
+    if (!modifierDraft?.editingCartLineId || !pos118ManualKitchen || orderType!=="dine_in" ||
+      modifierIngredientsLoadedFor!==modifierDraft.product.id || !isPos118ChoiceProduct(modifierDraft.product.id) ||
+      !modifierChoiceGroups.some(g=>g.name===FIRST_GROUP)) return;
+    const item=cartRef.current.find(row=>(row.cart_line_id??row.product_id)===modifierDraft.editingCartLineId);
+    const extra=configuredPos118ChoiceExtra(modifierDraft.notes,modifierIngredients,modifierChoiceGroups);
+    const special=getSelectableSpecialPrice(modifierDraft.product);
+    if(item && extra!==null && special!==null && Math.abs(Number(item.price)-(special+extra))<0.01)
+      setModifierDraft(current=>current&&current.editingCartLineId===modifierDraft.editingCartLineId?{...current,useSpecialPrice:true}:current);
+    // Rehydrate only when the catalog arrives, not after the cashier changes the choice.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[modifierIngredientsLoadedFor,modifierChoiceGroups]);
 
   useEffect(() => {
     return () => {
@@ -6134,12 +6153,14 @@ export function PosSalesModule({
   function confirmModifierDraft() {
     if (rejectCommittedWholesaleEdit()) return;
     if (!modifierDraft) return;
+    if (pos118ChoiceCatalogPending || (pos118ConfiguredChoice && pos118ChoiceExtra===null)) return;
     const canAddPrice = quickMode !== "delivery";
+    const selectedExtraPrice = pos118ConfiguredChoice ? (pos118ChoiceExtra ?? 0) : modifierDraft.extraPrice;
     const specialSelected = modifierDraft.useSpecialPrice && getSelectableSpecialPrice(modifierDraft.product) !== null;
     const persistedNotes = composePosItemNotes(modifierDraft.notes, modifierDraft.detailNote);
     if (modifierDraft.editingCartLineId) {
       const notes = persistedNotes ?? "";
-      const extraPrice = canAddPrice ? Math.max(0, modifierDraft.extraPrice) : 0;
+      const extraPrice = canAddPrice ? Math.max(0, selectedExtraPrice) : 0;
       const unitPrice = Number((getProductBasePrice(modifierDraft.product, specialSelected) + extraPrice).toFixed(2));
       const nextLineId = specialSelected
         ? `${modifierDraft.product.id}:special:${notes}:${extraPrice.toFixed(2)}`
@@ -6164,7 +6185,7 @@ export function PosSalesModule({
       addCartLine(modifierDraft.product, {
         quantity: modifierDraft.quantity,
         notes: persistedNotes,
-        extraPrice: canAddPrice ? modifierDraft.extraPrice : 0,
+        extraPrice: canAddPrice ? selectedExtraPrice : 0,
         useSpecialPrice: specialSelected
       });
     }
@@ -10066,6 +10087,14 @@ export function PosSalesModule({
     );
   }
 
+  const pos118ChoiceCatalogPending = Boolean(modifierDraft && pos118ManualKitchen && orderType === "dine_in" &&
+    isPos118ChoiceProduct(modifierDraft.product.id) && (modifierIngredientsLoadedFor!==modifierDraft.product.id || modifierIngredientsLoading || modifierIngredientsError));
+  const pos118ConfiguredChoice = Boolean(modifierDraft && pos118ManualKitchen && orderType === "dine_in" &&
+    isPos118ChoiceProduct(modifierDraft.product.id) && modifierIngredientsLoadedFor===modifierDraft.product.id &&
+    !modifierIngredientsLoading && !modifierIngredientsError &&
+    modifierChoiceGroups.some(g=>g.name===FIRST_GROUP) && modifierChoiceGroups.some(g=>g.name===EXTRA_GROUP));
+  const pos118ChoiceExtra = pos118ConfiguredChoice && modifierDraft
+    ? configuredPos118ChoiceExtra(modifierDraft.notes,modifierIngredients,modifierChoiceGroups) : null;
   const modifierHasSelectedIngredient = modifierDraft ? hasSelectedIngredientInNotes(modifierDraft.notes, modifierIngredients) : false;
   const modifierSpecialPrice = modifierDraft ? getSelectableSpecialPrice(modifierDraft.product) : null;
   const modifierBasePrice = modifierDraft ? getProductBasePrice(modifierDraft.product, modifierDraft.useSpecialPrice) : 0;
@@ -11482,7 +11511,11 @@ export function PosSalesModule({
                     </button>
                   </div>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                {pos118ConfiguredChoice ? <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <span className="text-xs font-bold text-slate-600">ราคาเพิ่มตาม Choice</span>
+                  <strong className="mt-2 block text-xl">{pos118ChoiceExtra===null?"—":formatMoney(pos118ChoiceExtra)}</strong>
+                  <small>{pos118ChoiceExtra===null?"เลือกเส้นที่ตั้งราคาเพิ่มไว้ หรือเลือกเพียงชุดแรก":"ชุดแรกอยู่ในราคาขาย"}</small>
+                </div> : <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <span className="text-xs font-bold text-slate-600">{localSaleLabel("ราคาเพิ่มวัตถุดิบ", "Extra Ingredient Price")}</span>
                   <div className="mt-2 flex items-center gap-2">
                     <button type="button" className="posui-btn" disabled={quickMode === "delivery"} onClick={() => setModifierDraft((current) => (current ? { ...current, extraPrice: Math.max(0, Number((current.extraPrice - 5).toFixed(2))) } : current))}>
@@ -11501,7 +11534,7 @@ export function PosSalesModule({
                       +5
                     </button>
                   </div>
-                </div>
+                </div>}
               </div>
 
                 </>
@@ -11530,14 +11563,14 @@ export function PosSalesModule({
               </label>
               <div className="mt-3 rounded-xl border border-orange-100 bg-orange-50 px-3 py-2 text-sm font-bold text-orange-700">
                 {localSaleLabel("ราคาต่อหน่วยหลังรวมตัวเลือก", "Unit price with options")}:{" "}
-                {formatMoney(modifierBasePrice + (quickMode === "delivery" ? 0 : Math.max(0, modifierDraft.extraPrice)))}
+                {formatMoney(modifierBasePrice + (quickMode === "delivery" ? 0 : Math.max(0, pos118ConfiguredChoice ? (pos118ChoiceExtra ?? 0) : modifierDraft.extraPrice)))}
               </div>
             </div>
             <div className="posui-payment-modal__actions">
               <button type="button" className="posui-btn" onClick={() => setModifierDraft(null)}>
                 {localSaleLabel("ยกเลิก", "Cancel")}
               </button>
-              <button type="button" className="posui-btn posui-btn--primary" onClick={confirmModifierDraft}>
+              <button type="button" className="posui-btn posui-btn--primary" disabled={pos118ChoiceCatalogPending || (pos118ConfiguredChoice && pos118ChoiceExtra===null)} onClick={confirmModifierDraft}>
                 {modifierDraft.editingCartLineId ? (localSaleLabel("บันทึกการแก้ไข", "Save Changes")) : localSaleLabel("เพิ่มลงตะกร้า", "Add to Cart")}
               </button>
             </div>
