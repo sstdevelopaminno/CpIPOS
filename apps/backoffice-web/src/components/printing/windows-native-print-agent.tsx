@@ -228,7 +228,20 @@ export function WindowsNativePrintAgent() {
               // An explicit token rejection means this WebView must not claim
               // additional jobs. Preserve the original failure/attempt ledger;
               // recovery requires reopening the owning runtime, never replay.
-              if (error instanceof WindowsBridgeTokenRejectedError) bridgeAuthorizationRejected = true;
+              if (error instanceof WindowsBridgeTokenRejectedError) {
+                bridgeAuthorizationRejected = true;
+                enrolledFastPrinter = false;
+                authenticatedCoreWarmRenderer = false;
+                authenticatedClaimReady = false;
+                authenticatedFastIdlePollMs = null;
+                priorityPollUntil = 0;
+                immediateBurstUntil = 0;
+                checkoutWakePendingUntil = 0;
+                urgentWakePending = false;
+                setCoreWindowsPrintAcceleration(false);
+                resetWindowsHtmlWarmup();
+                warmRequested = false;
+              }
               await command({
                 action: "fail", job_id: job.id, agent_attempt_id: job.agent_attempt_id,
                 error_code: "windows_spool_failed_or_unknown",
@@ -319,6 +332,7 @@ export function WindowsNativePrintAgent() {
       timer = setTimeout(() => { void poll(); }, urgent ? 0 : 150);
     }
     function wakeCommittedSale() {
+      if (stopped || bridgeAuthorizationRejected) return;
       // Checkout responses may precede durable receipt enqueue. Retain the
       // existing single-flight 250ms burst a little longer for enrolled printers only.
       if (!stopped && document.visibilityState === "visible") checkoutWakePendingUntil = Date.now() + 16_000;
