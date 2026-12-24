@@ -208,6 +208,7 @@ type Props = {
   paymentNoticeSubmitting?: boolean;
   paymentNoticeError?: string | null;
   pos118NoticeStatus?: ReactNode;
+  pos118NoticeIcon?: boolean;
   onCloseReceipt: () => void;
   onOpenOfficeReceipt?: () => void;
 };
@@ -278,6 +279,7 @@ export function PosPaymentModals({
   paymentNoticeSubmitting = false,
   paymentNoticeError = null,
   pos118NoticeStatus,
+  pos118NoticeIcon = false,
   onCloseReceipt,
   onOpenOfficeReceipt
 }: Props) {
@@ -665,8 +667,8 @@ export function PosPaymentModals({
                 {noticeProgress==="failed"||noticeProgress==="unknown"?<p className="posui-payment-modal__error posui-payment-modal__error--transfer" role="alert">{printUnconfirmed}</p>:null}
                 <div className="posui-payment-modal__actions posui-payment-modal__actions--transfer">
                   {onPrintPaymentNotice ? (
-                    <button type="button" className="posui-btn posui-btn--payment-notice" onClick={() => {if((noticeProgress==="failed"||noticeProgress==="unknown")&&!window.confirm(printUnconfirmed))return;void onPrintPaymentNotice();}} disabled={transferSubmitting || paymentNoticeSubmitting || noticeWaiting}>
-                      {paymentNoticeSubmitting ? text.submitting : (text.printPaymentNotice ?? "พิมพ์ใบแจ้งชำระเงิน")}
+                    <button type="button" className="posui-btn posui-btn--payment-notice" onClick={() => {if((noticeProgress==="failed"||noticeProgress==="unknown")&&!window.confirm(printUnconfirmed))return;void onPrintPaymentNotice();}} disabled={transferSubmitting || paymentNoticeSubmitting || noticeWaiting} aria-busy={pos118NoticeIcon ? paymentNoticeSubmitting : undefined} data-pos118-notice-button={pos118NoticeIcon ? "true" : undefined}>
+                      {pos118NoticeIcon ? <span className="inline-flex items-center justify-center gap-2"><svg className={`h-6 w-6 shrink-0 ${paymentNoticeSubmitting ? "motion-safe:animate-pulse" : ""}`} viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="M12 16V6h24v10M12 35H7V16h34v19h-5M12 28h24v14H12zM31 22h3M18 34h12"/></svg><span>{paymentNoticeSubmitting ? (lang === "th" ? "กำลังส่งคำสั่งพิมพ์…" : text.submitting) : (text.printPaymentNotice ?? "พิมพ์ใบแจ้งชำระเงิน")}</span></span> : (paymentNoticeSubmitting ? text.submitting : (text.printPaymentNotice ?? "พิมพ์ใบแจ้งชำระเงิน"))}
                     </button>
                   ) : null}
                   {transferPaymentMode === "inet_nops" ? (
