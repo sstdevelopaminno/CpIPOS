@@ -46,6 +46,7 @@ import { PosShell } from "@/components/pos-ui/pos-shell";
 import { PackageLockDialog } from "@/components/pos-preview/package-lock-dialog";
 import { sendPendingDeliveryBillNowWithEffects, submitOrderWithEffects, submitTransferPaymentWithEffects } from "@/components/pos/services/pos-sales-service-module";
 import { TableZoneTabs } from "@/components/tables/table-zone-tabs";
+import { pos118ScopedTableLabel } from "@/lib/pos/pos118-zone-table-number";
 import type { DiningTableItem, FloorPlanObjectItem, TableZoneItem } from "@/components/tables/types";
 import { calculateDeliveryPricingBreakdown } from "@/lib/delivery-pricing";
 import { POS_MODE_FEATURES } from "@/lib/pos-feature-map";
@@ -2134,15 +2135,18 @@ export function PosSalesModule({
   lang = "th",
   startupMode,
   retailWholesale = false,
+  pos118Reentry,
   onStartupModeReady,
   onStartupModeBlocked
 }: {
   lang?: Lang;
   startupMode?: PosStartupSalesMode;
   retailWholesale?: boolean;
+  pos118Reentry?: { tableId: string | null };
   onStartupModeReady?: (mode: PosStartupSalesMode) => void;
   onStartupModeBlocked?: (mode: PosStartupSalesMode) => void;
 }) {
+  const initialPos118Reentry = useRef(pos118Reentry);
   const localSaleLabel=(thai:string,english:string)=>lang==="lo"?(EXTRA_LAO_SALES_LABELS[thai]??loUi("lo",thai)):lang==="th"?thai:english;
   const [posCurrencyCode, setPosCurrencyCode] = useState<"THB" | "LAK">("THB");
   // An early unauthenticated response must not silently make an Optical cashier use THB.
@@ -2223,6 +2227,9 @@ export function PosSalesModule({
   const [sellerName, setSellerName] = useState(lang === "lo" ? "ບໍ່ຮູ້ຊື່ຜູ້ຂາຍ" : localSaleLabel("ไม่ทราบชื่อผู้ขาย", "Unknown Seller"));
   const [branchName, setBranchName] = useState(lang === "lo" ? "ບໍ່ຮູ້ສາຂາ" : localSaleLabel("ไม่ทราบสาขา", "Unknown Branch"));
   const [posScope, setPosScope] = useState<{ tenantId: string | null; branchId: string | null }>({ tenantId: null, branchId: null });
+  const configuredTableLabel = useCallback((table: DiningTableItem | null | undefined, fallback: string) =>
+    table ? pos118ScopedTableLabel({ tenant_id: posScope.tenantId, branch_id: posScope.branchId }, table) ?? fallback : fallback,
+  [posScope.tenantId, posScope.branchId]);
   // A missing or stale policy preserves the original popup behavior (including offline use).
   const [itemDetailPopupPolicy, setItemDetailPopupPolicy] = useState<{ tenantId: string; branchId: string; enabled: boolean } | null>(null);
   const itemDetailPopupEnabled = itemDetailPopupPolicy?.tenantId === posScope.tenantId
@@ -3102,11 +3109,11 @@ export function PosSalesModule({
 
         for (const entry of unseen) {
           if (entry.event_type === "call_staff") {
-            pushSubmitMessageRef.current(`${text.tableQrCallStaff}: ${table.table_code}`);
-            notifyTableQrServiceRequest({ id: entry.id, type: "call_staff", tableCode: table.table_code, note: entry.payload?.note ?? null });
+            pushSubmitMessageRef.current(`${text.tableQrCallStaff}: ${configuredTableLabel(table, table.table_code)}`);
+            notifyTableQrServiceRequest({ id: entry.id, type: "call_staff", tableCode: configuredTableLabel(table, table.table_code), note: entry.payload?.note ?? null });
           } else if (entry.event_type === "request_checkout") {
-            pushSubmitMessageRef.current(`${text.tableQrRequestCheckout}: ${table.table_code}`);
-            notifyTableQrServiceRequest({ id: entry.id, type: "request_checkout", tableCode: table.table_code, note: entry.payload?.note ?? null });
+            pushSubmitMessageRef.current(`${text.tableQrRequestCheckout}: ${configuredTableLabel(table, table.table_code)}`);
+            notifyTableQrServiceRequest({ id: entry.id, type: "request_checkout", tableCode: configuredTableLabel(table, table.table_code), note: entry.payload?.note ?? null });
           }
         }
 
@@ -3115,7 +3122,7 @@ export function PosSalesModule({
 
         const orderItemCount = orderEvents.reduce((sum, entry) => sum + Math.max(0, Number(entry.item_count ?? 0)), 0);
         const latestOrderEvent = orderEvents[orderEvents.length - 1];
-        notifyTableQrServiceRequest({ id: latestOrderEvent.id, type: "order", tableCode: table.table_code, itemCount: orderItemCount || null });
+        notifyTableQrServiceRequest({ id: latestOrderEvent.id, type: "order", tableCode: configuredTableLabel(table, table.table_code), itemCount: orderItemCount || null });
         // Keep existing server FIFO policy; for core Windows preserve every actionable review in a batch.
         const reviewEvents = hasCoreWindowsPrintAcceleration() ? orderEvents.filter(entry => (entry.review_status ?? entry.payload?.review_status) === "pending_pos_review") : [latestOrderEvent];
         for (const reviewEvent of reviewEvents) {
@@ -3134,7 +3141,7 @@ export function PosSalesModule({
           const nextReview = {
             submissionId: reviewEvent.id,
             tableId: table.id,
-            tableCode: table.table_code,
+            tableCode: configuredTableLabel(table, table.table_code),
             items: reviewItems,
             acceptedIndexes: reviewItems.map((item) => item.index),
             busy: false,
@@ -3151,7 +3158,7 @@ export function PosSalesModule({
         }
         }
         invalidateTableBillCache(table.id);
-        pushSubmitMessageRef.current(`${text.tableQrOrderReceived}: ${table.table_code}`);
+        pushSubmitMessageRef.current(`${text.tableQrOrderReceived}: ${configuredTableLabel(table, table.table_code)}`);
         void loadTableBillContextRef.current(table).catch(() => undefined);
         void fetchPosTablesRef.current({ timeoutMs: 8000, retries: 0, silent: true }).catch(() => undefined);
       } catch {
@@ -3187,6 +3194,7 @@ export function PosSalesModule({
       tableQrOrderPollInFlightRef.current = false;
     };
   }, [
+    configuredTableLabel,
     isHydrated,
     notifyTableQrServiceRequest,
     orderType,
@@ -3897,7 +3905,7 @@ export function PosSalesModule({
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    const savedSelectedDineInTableId = localStorage.getItem(DINE_IN_SELECTED_TABLE_KEY);
+    const savedSelectedDineInTableId = initialPos118Reentry.current ? initialPos118Reentry.current.tableId : localStorage.getItem(DINE_IN_SELECTED_TABLE_KEY);
     const savedCart = readStoredJson<CartItem[]>(CART_KEY);
     if (savedCart && !savedSelectedDineInTableId) {
       setCart(savedCart);
@@ -4052,8 +4060,11 @@ export function PosSalesModule({
       localStorage.setItem(DINE_IN_SELECTED_TABLE_KEY, selectedTable.id);
       return;
     }
+    // Do not erase the selected identity while its authorized POS118 table
+    // is still being loaded (e.g. the user re-enters after opening Kitchen).
+    if (pos118Reentry?.tableId && pendingRestoreTableId) return;
     localStorage.removeItem(DINE_IN_SELECTED_TABLE_KEY);
-  }, [isHydrated, orderType, selectedTable?.id, tableBrowserOpen]);
+  }, [isHydrated, orderType, selectedTable?.id, tableBrowserOpen, pos118Reentry, pendingRestoreTableId]);
 
   useEffect(() => {
     return () => {
@@ -6667,7 +6678,7 @@ export function PosSalesModule({
       openDineInTableBrowser();
       pushSubmitMessage(mode === "buffet_table" ? (localSaleLabel("โต๊ะบุฟเฟ่", "Buffet table")) : text.dineIn);
       if (posTables.length === 0 || tableLoadError) {
-        void fetchPosTables().catch((tableError) => {
+        void fetchPosTables(pos118Reentry ? { timeoutMs: 8000, retries: 0 } : undefined).catch((tableError) => {
           markConnectivityFromError(tableError);
           const message = tableError instanceof Error ? tableError.message : "Failed to load table layout.";
           pushSubmitMessage(localizeApiMessage(message));
@@ -6747,8 +6758,18 @@ export function PosSalesModule({
     // Persisted carts, table sessions and payment queues must not be reset
     // by a mode bootstrap. A legacy Home draft can be shown in the allowed
     // specialized retail UI, but no order/payment state is modified here.
+    if (pos118Reentry?.tableId && startupMode === "dine_in" && pendingRestoreTableId === pos118Reentry.tableId && quickMode === "dine_in") {
+      // React already restored the authorized mode. Fetch the scoped table list
+      // immediately instead of waiting for the next 15/30-second idle poll.
+      // Keep the draft/active order isolated; the table browser has its own
+      // bounded loading/error/retry state and the server resolves the table ID.
+      lastAppliedStartupModeRef.current = startupMode;
+      setTableBrowserOpen(true);
+      void fetchPosTablesRef.current({ timeoutMs: 8000, retries: 0 }).catch(() => undefined);
+      return;
+    }
     const hasRestoredWork = cart.length > 0 || Boolean(activeOrder?.id)
-      || pendingQueue.length > 0 || pendingPaymentQueue.length > 0
+      || (!pos118Reentry && (pendingQueue.length > 0 || pendingPaymentQueue.length > 0))
       || Boolean(selectedTable?.id);
     if (hasRestoredWork) {
       if (quickMode === "home" && orderType === "takeaway" && !selectedTable?.id
@@ -6948,6 +6969,7 @@ export function PosSalesModule({
       pushSubmitMessage(text.tableNotReady);
       return;
     }
+    if (pos118Reentry && pendingRestoreTableId) setPendingRestoreTableId(null);
 
     if (table.active_session_id || table.status === "occupied" || table.status === "ordering" || table.status === "pending_payment") {
       const latestQrEventId = table.qr_activity?.latest_event_id ?? null;
@@ -6970,7 +6992,7 @@ export function PosSalesModule({
         setBillPaymentMethod(null);
         setCart(dineInDraftByTableIdRef.current[table.id] ?? []);
       }
-      pushSubmitMessage(`${text.tableSelected}: ${table.table_code}`);
+      pushSubmitMessage(`${text.tableSelected}: ${configuredTableLabel(table, table.table_code)}`);
       if (nextTableMode === "buffet_table") {
         openBuffetPickerForTable(table);
       }
@@ -7927,7 +7949,7 @@ export function PosSalesModule({
       setQuickMode(openingTableMode);
       setOrderType("dine_in");
       setTableBrowserOpen(false);
-      pushSubmitMessage(`${text.tableOpenSuccess}: ${table.table_code}`);
+      pushSubmitMessage(`${text.tableOpenSuccess}: ${configuredTableLabel(table, table.table_code)}`);
     } catch (openError) {
       markConnectivityFromError(openError);
       setSelectedTable(previousSelectedTable);
@@ -8901,7 +8923,7 @@ export function PosSalesModule({
           body: JSON.stringify({
             order_id: transferReviewOrder.order_id,
             order_no: transferReviewOrder.order_no,
-            table_label: selectedTable?.table_code ?? transferReviewOrder.table_id ?? null,
+            table_label: selectedTable ? configuredTableLabel(selectedTable, selectedTable.table_code) : transferReviewOrder.table_id ?? null,
             total_amount: transferReviewOrder.total_amount,
             discount_amount: transferReviewOrder.discount_amount ?? 0,
             tax_amount: transferReviewOrder.tax_total ?? 0,
@@ -9355,11 +9377,11 @@ export function PosSalesModule({
     if (orderType !== "dine_in" || !selectedTable) {
       return null;
     }
-    const currentTableDisplay = selectedTable.table_name?.trim() || selectedTable.table_code || "-";
+    const currentTableDisplay = configuredTableLabel(selectedTable, selectedTable.table_name?.trim() || selectedTable.table_code || "-");
     const orderTable = orderTableId
       ? (posTables.find((table) => table.id === orderTableId) ?? (selectedTable.id === orderTableId ? selectedTable : null))
       : null;
-    const orderTableDisplay = orderTable?.table_name?.trim() || orderTable?.table_code || "-";
+    const orderTableDisplay = configuredTableLabel(orderTable, orderTable?.table_name?.trim() || orderTable?.table_code || "-");
     const hasTableMismatch = Boolean(orderTableId && selectedTable.id !== orderTableId);
     return (
       <div className={`posui-payment-bill-identity ${hasTableMismatch ? "is-mismatch" : ""}`} role="status" aria-live="polite">
@@ -9775,14 +9797,14 @@ export function PosSalesModule({
   }
 
   const handleTableBrowserRetryLoad = useCallback(() => {
-    void fetchPosTablesRef.current().catch((tableError) => {
+    void fetchPosTablesRef.current(pos118Reentry ? { timeoutMs: 8000, retries: 0 } : undefined).catch((tableError) => {
       const message = tableError instanceof Error ? tableError.message : "Failed to load table layout.";
       if (isConnectivityIssueMessage(message)) {
         setIsOnline(false);
       }
       pushSubmitMessageRef.current(message);
     });
-  }, []);
+  }, [pos118Reentry]);
 
   function renderTableBrowser() {
     return (
@@ -10243,7 +10265,7 @@ export function PosSalesModule({
                     ) : null}
                     {isTableSalesMode(quickMode) ? (
                       <span className="posui-sales-status-item">
-                        {text.tableLabel}: {selectedTable ? selectedTable.table_code : "-"}
+                        {text.tableLabel}: {configuredTableLabel(selectedTable, selectedTable?.table_code ?? "-")}
                       </span>
                     ) : null}
                     {isTableSalesMode(quickMode) && selectedTable?.active_session_id ? (
@@ -10721,7 +10743,7 @@ export function PosSalesModule({
                       }}
                     >
                       <span className="posui-table-move-card__glass" aria-hidden="true" />
-                      <strong>{table.table_code}</strong>
+                      <strong>{configuredTableLabel(table, table.table_code)}</strong>
                       <small>{table.table_name?.trim() || "-"}</small>
                       <em>{zoneName}</em>
                     </button>
@@ -11272,7 +11294,7 @@ export function PosSalesModule({
             </div>
             <div className="posui-table-alert__content">
               <strong>กำลังส่งรายการเข้าครัว</strong>
-              <p>{dineInKitchenSendingNotice.tableCode}</p>
+              <p>{configuredTableLabel(posTables.find(table => table.table_code === dineInKitchenSendingNotice.tableCode), dineInKitchenSendingNotice.tableCode)}</p>
               <span>{dineInKitchenSendingNotice.itemCount} รายการ</span>
             </div>
             <button type="button" onClick={() => setDineInKitchenSendingNotice(null)} aria-label={text.clear}>

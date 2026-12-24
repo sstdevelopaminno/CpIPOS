@@ -1,4 +1,5 @@
 import "server-only";
+import { pos118ScopedTableLabel } from "@/lib/pos/pos118-zone-table-number";
 
 import { randomUUID } from "node:crypto";
 
@@ -148,7 +149,7 @@ export async function loadKitchenQueue(args: {
     tableIds.length
       ? supabase
           .from("dining_tables")
-          .select("id,table_code,table_name")
+          .select("id,zone_id,table_code,table_name")
           .eq("tenant_id", args.tenantId)
           .eq("branch_id", args.branchId)
           .in("id", tableIds)
@@ -172,8 +173,9 @@ export async function loadKitchenQueue(args: {
   const zonesById = new Map((zonesResult.data ?? []).map((zone) => [String((zone as { id: string }).id), zone]));
   const tableLabelsById = new Map(
     (tablesResult.data ?? []).map((table) => {
-      const row = table as { id: string; table_code?: string | null; table_name?: string | null };
-      return [String(row.id), String(row.table_code || row.table_name || row.id)] as const;
+      const row = table as { id: string; zone_id?: string | null; table_code?: string | null; table_name?: string | null };
+      const display = pos118ScopedTableLabel({ tenant_id: args.tenantId, branch_id: args.branchId }, row);
+      return [String(row.id), display ?? String(row.table_code || row.table_name || row.id)] as const;
     })
   );
 

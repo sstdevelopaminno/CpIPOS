@@ -38,3 +38,15 @@ export function pos118ZoneTableCode(zoneId: string, number: number) {
 export function pos118TableDisplayCode(row: Row) {
   return String(pos118ZoneTableNumber(row) ?? row.table_code ?? "");
 }
+
+/** Human-facing label only; never replace table_code or table_id in storage,
+ * keys, transactions, QR URLs or any request used to identify a table. */
+export function pos118ScopedTableLabel(
+  scope: { tenant_id?: string | null; branch_id?: string | null },
+  row: Row & { table_name?: string | null }
+): string | null {
+  if (scope.tenant_id !== POS118_CHOICE_SCOPE.tenant_id || !isPos118TableBranch(scope.branch_id)) return null;
+  const number = pos118TableDisplayCode(row).trim();
+  const name = row.table_name?.trim() ?? "";
+  return [number, name && name !== number ? name : ""].filter(Boolean).join(" · ") || null;
+}

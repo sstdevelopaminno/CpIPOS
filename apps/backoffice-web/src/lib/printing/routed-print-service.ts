@@ -26,6 +26,8 @@ import { renderRecyclingDailyShiftCloseHtml, recyclingDailyShiftCloseText } from
 import { loadReceiptStoreProfile } from "@/lib/services/store-profile-service";
 import { isQrKitchenAutomaticPrintEnabledForScope } from "@/lib/services/table-qr-automation-policy-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { isPos118RestaurantBranch } from "@/lib/pos/pos118-restaurant-presentation";
+import { pos118ScopedTableLabel } from "@/lib/pos/pos118-zone-table-number";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -490,6 +492,20 @@ export async function queueRoutedKitchenTicketPrint(args: {
   const zoneCode = String(zoneRecord.zone_code ?? "").trim().toUpperCase();
   if (!zoneCode) throw new Error("kitchen_ticket_zone_missing");
 
+  // Display only: use the very same zone numbering as POS118 table management.
+  // The ticket's immutable table ID, snapshot, idempotency key and print routing
+  // remain unchanged. Only this authenticated branch performs the extra read.
+  const tableScope = { tenant_id: args.auth.tenantId, branch_id: args.auth.branchId };
+  const currentTableTask = isPos118RestaurantBranch(tableScope) && typeof ticket.table_id === "string"
+    ? Promise.resolve(supabase.from("dining_tables").select("zone_id,table_code,table_name")
+      .eq("tenant_id", args.auth.tenantId!).eq("branch_id", args.auth.branchId!)
+      .eq("id", ticket.table_id).abortSignal(AbortSignal.timeout(1500)).maybeSingle())
+      .then(result => {
+        if (result.error) { console.warn("[pos118-kitchen-table-label] scoped lookup failed; using ticket snapshot"); return null; }
+        return result.data;
+      }).catch(() => { console.warn("[pos118-kitchen-table-label] scoped lookup timed out; using ticket snapshot"); return null; })
+    : Promise.resolve(null);
+
   let routes = await resolvePrinterRoutes({
     auth: args.auth,
     purpose: "kitchen",
@@ -504,9 +520,9 @@ export async function queueRoutedKitchenTicketPrint(args: {
   }
   if (routes.length === 0) return [];
 
-  const [branchName, storeProfile, language] = await Promise.all([
+  const [branchName, storeProfile, language, currentTable] = await Promise.all([
     loadBranchName(args.auth),
-    loadReceiptStoreProfile(args.auth.tenantId!),getCurrentLanguage()
+    loadReceiptStoreProfile(args.auth.tenantId!),getCurrentLanguage(),currentTableTask
   ]);
   const storeName = String(storeProfile?.display_name ?? storeProfile?.name ?? "CpIPOS");
   const row = ticket as unknown as {
@@ -522,7 +538,9 @@ export async function queueRoutedKitchenTicketPrint(args: {
     created_at: string;
     metadata: JsonRecord | null;
   };
-  const tableLabel = kitchenTableLabel(row.metadata);
+  // If a historical table is missing or its lookup fails, retain the ticket
+  // snapshot instead of dropping a confirmed kitchen print or guessing.
+  const tableLabel = (currentTable && pos118ScopedTableLabel(tableScope, currentTable)) || kitchenTableLabel(row.metadata);
   const printJobs = [];
   for (const route of routes) {
     const paperWidth = route.printer.paper_width_mm === 80 ? 80 : 58;
