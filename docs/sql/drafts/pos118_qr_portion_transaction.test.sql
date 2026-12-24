@@ -27,6 +27,14 @@ begin
 end;
 $$;
 create trigger fixture_new after insert on public.order_items for each row execute function app.fixture_kitchen_new();
+create table public.fixture_kitchen_batches(item_count integer);
+create function app.fixture_kitchen_batch() returns trigger language plpgsql as $$
+begin
+  insert into fixture_kitchen_batches select count(*) from new_rows;
+  return null;
+end;
+$$;
+create trigger fixture_new_batch after insert on public.order_items referencing new table as new_rows for each statement execute function app.fixture_kitchen_batch();
 create function app.enqueue_kitchen_order(p_tenant_id uuid,p_branch_id uuid,p_order_id uuid,p_event_key text,p_action text,p_order_item_ids uuid[])
 returns table(kitchen_ticket_id uuid,zone_id uuid,print_job_id uuid,queue_no integer,round_no integer)
 language plpgsql as $$
@@ -50,7 +58,7 @@ declare
   f uuid; extra1 uuid; extra2 uuid; x jsonb; request jsonb; bad jsonb;
   n integer; a integer;
   tab uuid:=gen_random_uuid(); sess uuid:=gen_random_uuid(); qr uuid:=gen_random_uuid(); qr_other uuid:=gen_random_uuid(); actor uuid:=gen_random_uuid(); o uuid; result record; original jsonb;
-  key text; expected_key text;
+  key text; expected_key text; plain uuid:=gen_random_uuid(); mixed jsonb;
 begin
   insert into products values(p,t,b,60,true,null);
   insert into ingredients select k,t,b,'เส้น '||ordinality::text,'gram' from unnest(i) with ordinality u(k,ordinality);
@@ -123,7 +131,20 @@ begin
     raise exception 'TEST_SHOULD_REJECT';
   exception when others then if sqlerrm<>'TABLE_SESSION_CLOSED' then raise; end if; end;
   assert not has_function_privilege('anon','app.submit_pos118_qr_portion_order_draft_tx(uuid,text,jsonb,text)','execute'),'not public';
-  raise notice 'PASS: QR draft atomic prices, tax, native line identity, kitchen outbox, repeat requests, stock rollback, payment freeze and scope';
+  -- Reopen test session only (synthetic fixture) to test a mixed basket.
+  update table_bill_sessions set status='ordering' where id=sess;
+  update ingredients set quantity_on_hand=88 where id=i[1];
+  insert into products values(plain,t,b,25,true,null);
+  mixed:=jsonb_build_array(
+    jsonb_build_object('product_id',plain,'quantity',1,'quoted_unit_price',25),
+    jsonb_build_object('product_id',p,'quantity',1,'quoted_unit_price',60,'ingredient_portions',
+      jsonb_build_array(jsonb_build_object('ingredient_id',i[3],'quantity',1))));
+  select * into strict result from app.submit_pos118_qr_portion_order_draft_tx(qr,'mixed-basket',mixed,null);
+  assert result.subtotal=577 and result.grand_total=617.39,'mixed plain + another noodle variant';
+  assert (select count(*) from order_items where order_id=o)=3,'separate variant lines';
+  assert (select count(*) from fixture_kitchen_batches where item_count=2)=1,'one insert batch for both new lines';
+  assert (select quantity_on_hand from ingredients where id=i[3])=99,'new variant stock';
+  raise notice 'PASS: QR draft atomic prices, tax, native line identity, kitchen outbox, repeat requests, stock rollback, payment freeze, scope and mixed-basket batching';
 end
 $test$;
 rollback;

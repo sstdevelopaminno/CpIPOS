@@ -1,7 +1,7 @@
 name: POS118 portion draft PostgreSQL
 on:
   push:
-    branches: [fix/pos118-ingredient-quantity-20261225, fix/pos118-portion-transaction-20261225]
+    branches: [fix/pos118-ingredient-quantity-20261225, fix/pos118-portion-transaction-20261225, fix/pos118-portion-batch-20261225]
   workflow_dispatch:
 permissions:
   contents: read

@@ -45,6 +45,7 @@ declare
   v_add_ids uuid[]:=array[]::uuid[];
   v_id uuid;
   v_lines jsonb:='[]'::jsonb;
+  v_new_lines jsonb:='[]'::jsonb;
   v_noodle_ids constant uuid[]:=array['3e1cb8af-4106-4922-8566-0f2f7637a35e','137ea7f3-88e6-48a2-a327-4e9187db3ac8','f5635f3d-4a64-41c8-9f9b-b7198eaa6976','44932e7d-5c5e-44d2-a8d2-c610539b042f','4a0df799-ce20-4b6d-87d2-733545b574c2','8ec4db72-dbd8-4546-bcc4-0bd03ed2dc84','dc9da1b2-f2f3-43a1-b210-579cd5d8862f','4a938dae-8866-44ae-8fcb-e58a41ee353e']::uuid[];
 begin
   if nullif(trim(p_request_id), '') is null then
@@ -271,12 +272,20 @@ begin
       where oi.id=v_old.id and oi.tenant_id=v_qr.tenant_id and oi.branch_id=v_qr.branch_id;
       v_add_ids:=array_append(v_add_ids,v_old.id);
     else
-      insert into public.order_items (tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,notes,metadata)
-      values(v_qr.tenant_id,v_qr.branch_id,v_order_id,v_line.product_id,v_line.quantity,v_line.unit_price,
-        round(v_line.unit_price*v_line.quantity,2),v_line.notes,jsonb_build_object('native_selection',v_line.native_selection,'source','table_qr_pos118'));
+      v_new_lines:=v_new_lines||jsonb_build_array(jsonb_build_object('product_id',v_line.product_id,
+        'quantity',v_line.quantity,'unit_price',v_line.unit_price,'notes',v_line.notes,'native_selection',v_line.native_selection));
     end if;
     v_new_subtotal:=v_new_subtotal+round(v_line.unit_price*v_line.quantity,2);
   end loop;
+  -- Keep the live statement-level routing trigger's batching: one INSERT
+  -- statement for all new variants, rather than one kitchen statement per item.
+  if jsonb_array_length(v_new_lines)>0 then
+    insert into public.order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,notes,metadata)
+    select v_qr.tenant_id,v_qr.branch_id,v_order_id,(value->>'product_id')::uuid,(value->>'quantity')::numeric,
+      (value->>'unit_price')::numeric,round((value->>'unit_price')::numeric*(value->>'quantity')::numeric,2),
+      value->>'notes',jsonb_build_object('native_selection',value->'native_selection','source','table_qr_pos118')
+    from jsonb_array_elements(v_new_lines);
+  end if;
   if cardinality(v_add_ids)>0 then
     -- Unique request identity permits two legitimate identical adds, but replay
     -- of the same request is handled before any stock or kitchen mutations.
