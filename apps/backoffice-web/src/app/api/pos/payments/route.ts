@@ -7,7 +7,7 @@ import { appendAuditLog } from "@/lib/audit-log";
 import { filterBillingDocumentItems } from "@/lib/billing-document-policy";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { getDevicePolicyBlockMessage, loadPosRuntimeDevicePolicyForSession } from "@/lib/pos-device-status";
-import { requirePermission, requirePosSession } from "@/lib/pos-session-guard";
+import { requireActiveShift, requirePermission, requirePosSession } from "@/lib/pos-session-guard";
 import { fail, ok } from "@/lib/http";
 import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
 import { appendPosDeadLetter, POS_GUARDS } from "@/lib/pos-resilience";
@@ -16,10 +16,12 @@ import { prepareRoutedSalesReceiptContext, queueRoutedSalesReceipt } from "@/lib
 import { invalidatePosSalesListCacheForScope } from "@/lib/services/pos-sales-list-service";
 import { executeCompletePosPaymentTransaction } from "@/lib/services/pos-sales-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { POS118_INGREDIENT_SCOPE, buildPos118TerminalRpcArgs, mapPos118TerminalError, parsePos118CashReceipt, pos118TerminalRevision } from "@/lib/pos/pos118-ingredient-rate-policy";
 import { summarizePosTender } from "@/lib/pos-payment-tender";
 
 type CompletePaymentPayload = {
   order_id: string;
+  portion_revision?: number;
   payment_lines: Array<{
     method: PaymentMethod;
     amount: number;
@@ -54,6 +56,7 @@ type PaymentOrderLookupRow = {
   order_type: string;
   table_id: string | null;
   external_order_code: string | null;
+  metadata: Record<string,unknown> | null;
 };
 
 function isMissingColumnError(message: string, column: string): boolean {
@@ -118,7 +121,7 @@ export async function POST(req: Request) {
 
     const { data: paymentOrder, error: paymentOrderError } = await supabase
       .from("orders")
-      .select("id,order_type,table_id,external_order_code")
+      .select("id,order_type,table_id,external_order_code,metadata")
       .eq("tenant_id", auth.tenantId!)
       .eq("branch_id", auth.branchId!)
       .eq("id", body.order_id)
@@ -132,6 +135,34 @@ export async function POST(req: Request) {
       const response = fail("order_not_found", "Order not found in current branch.", 404);
       response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));
       return response;
+    }
+    const terminalFailure=(message:string)=>{const e=mapPos118TerminalError(message);return fail(e.code,e.message,e.status);};
+    let portionArgs:ReturnType<typeof buildPos118TerminalRpcArgs>|null=null;
+    // Only exact pilot scope inspects the enrollment marker. A client-supplied
+    // revision can never enroll a legacy order or a different branch.
+    let enrolledRevision:number|null=null;
+    try {
+      if(auth.tenantId===POS118_INGREDIENT_SCOPE.tenant_id&&auth.branchId===POS118_INGREDIENT_SCOPE.branch_id)
+        enrolledRevision=pos118TerminalRevision(paymentOrder.metadata);
+    } catch {return terminalFailure("PORTION_TERMINAL_CONFLICT");}
+    if(enrolledRevision!==null||body.portion_revision!==undefined){
+      if(enrolledRevision===null)return terminalFailure("PORTION_TERMINAL_CONFLICT");
+      if(req.headers.get("origin")!==new URL(req.url).origin||
+         req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json"||
+         scope.session.user_id!==auth.userId||scope.session.tenant_id!==auth.tenantId||scope.session.branch_id!==auth.branchId)
+        return terminalFailure("PORTION_SCOPE_FORBIDDEN");
+      if(body.payment_lines.length!==1||body.payment_lines[0]?.method!=="cash"||
+         body.payment_lines[0].reference_no!=null||body.transfer_verification_id!=null||
+         body.transfer_override_approval_id!=null||body.skip_transfer_verification===true)
+        return fail("ingredient_terminal_cash_only","Ingredient bill supports cash only in this pilot.",422);
+      try {
+        requirePermission(scope,"sale:create");
+        const {shift}=await requireActiveShift(scope);
+        if(shift.id!==scope.session.shift_id)return terminalFailure("PORTION_SCOPE_FORBIDDEN");
+        portionArgs=buildPos118TerminalRpcArgs(scope.session,enrolledRevision,
+          {action:"cash",orderId:body.order_id,revision:body.portion_revision,requestId:req.headers.get("x-idempotency-key"),
+            total:body.payment_lines[0].amount,cash:body.cash_received},process.env.POS118_INGREDIENT_LIFECYCLE_ENABLED);
+      }catch(error){return terminalFailure(error instanceof Error?error.message:"PORTION_SCOPE_FORBIDDEN");}
     }
     const paymentMethod = body.payment_lines[0]?.method ?? "cash";
     const { hasCash, hasBankTransfer, cashDue, cashReceivedAmount, changeAmount } =
@@ -221,7 +252,17 @@ export async function POST(req: Request) {
     }
 
     const requestGroupId = req.headers.get("x-idempotency-key")?.trim() || crypto.randomUUID();
-    const txResult = await executeCompletePosPaymentTransaction({ auth, input: { order_id: body.order_id, payment_lines: body.payment_lines }, requestGroupId });
+    // Never use the generic/direct fallback or legacy replay for an enrolled bill.
+    const executeScopedPayment=async(args:NonNullable<typeof portionArgs>)=>{
+      try {
+        const {data,error}=await supabase.rpc("pos118_close_portion_bill_v1",args);
+        if(error)return {ok:false as const,...mapPos118TerminalError(error.message)};
+        return {ok:true as const,data:parsePos118CashReceipt(data,args,paymentOrder.table_id)};
+      }catch{return {ok:false as const,...mapPos118TerminalError("PORTION_TERMINAL_RESULT_INVALID")};}
+    };
+    const txResult = portionArgs
+      ? await executeScopedPayment(portionArgs)
+      : await executeCompletePosPaymentTransaction({ auth, input: { order_id: body.order_id, payment_lines: body.payment_lines }, requestGroupId });
     if (!txResult.ok) {
       const response = fail(txResult.code, txResult.message, txResult.status);
       response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));
@@ -231,19 +272,21 @@ export async function POST(req: Request) {
     const duplicatePaymentReplay = txResult.data.duplicate_request === true;
     const receivedAmount = cashReceivedAmount;
     // Never trust a browser-supplied change amount or count transfer funds as cash.
-    const { error: orderSnapshotUpdateError } = await supabase
-      .from("orders")
-      .update({ cash_received: receivedAmount, change_amount: changeAmount, payment_completed_at: new Date().toISOString(), payment_completed_by: auth.userId })
-      .eq("tenant_id", auth.tenantId!)
-      .eq("branch_id", auth.branchId!)
-      .eq("id", body.order_id);
-    if (orderSnapshotUpdateError) {
-      const normalized = orderSnapshotUpdateError.message.toLowerCase();
-      const missingColumn = normalized.includes("cash_received") || normalized.includes("change_amount") || normalized.includes("payment_completed_at") || normalized.includes("payment_completed_by");
-      if (!missingColumn) {
-        const response = fail("order_snapshot_update_failed", orderSnapshotUpdateError.message, 500);
-        response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));
-        return response;
+    if(!portionArgs){
+      const { error: orderSnapshotUpdateError } = await supabase
+        .from("orders")
+        .update({ cash_received: receivedAmount, change_amount: changeAmount, payment_completed_at: new Date().toISOString(), payment_completed_by: auth.userId })
+        .eq("tenant_id", auth.tenantId!)
+        .eq("branch_id", auth.branchId!)
+        .eq("id", body.order_id);
+      if (orderSnapshotUpdateError) {
+        const normalized = orderSnapshotUpdateError.message.toLowerCase();
+        const missingColumn = normalized.includes("cash_received") || normalized.includes("change_amount") || normalized.includes("payment_completed_at") || normalized.includes("payment_completed_by");
+        if (!missingColumn) {
+          const response = fail("order_snapshot_update_failed", orderSnapshotUpdateError.message, 500);
+          response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));
+          return response;
+        }
       }
     }
 
@@ -397,7 +440,7 @@ export async function POST(req: Request) {
     let tableCleanupOk = true;
     let tableCleanupWarning: string | null = null;
 
-    if (paymentOrder.table_id) {
+    if (!portionArgs && paymentOrder.table_id) {
       const tableId = paymentOrder.table_id;
       const activeTableBillStatuses = ["open", "ordering", "pending_payment"];
 
@@ -542,7 +585,7 @@ export async function POST(req: Request) {
       }
     }
 
-    const response = ok({ ...txResult.data, request_group_id: requestGroupId, cash_received: receivedAmount, change_amount: changeAmount, print_jobs_queued: printJobsQueued, print_warning: printWarning, print_jobs_deferred: true, table_cleanup_ok: tableCleanupOk, table_cleanup_warning: tableCleanupWarning });
+    const response = ok({ ...txResult.data, request_group_id: requestGroupId, cash_received: receivedAmount, change_amount: changeAmount, print_jobs_queued: printJobsQueued, print_warning: printWarning, print_jobs_deferred: true, ...(portionArgs&&duplicatePaymentReplay?{print_jobs_deferred:false}:{}), table_cleanup_ok: tableCleanupOk, table_cleanup_warning: tableCleanupWarning });
     invalidatePosScopeRuntimeCaches({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     invalidatePosSalesListCacheForScope({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));

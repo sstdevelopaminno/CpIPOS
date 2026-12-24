@@ -1,4 +1,5 @@
 import type { OrderType } from "@pos/shared-types";
+import type { Pos118PortionOrderLine } from "@/lib/pos/pos118-ingredient-rate-policy";
 
 export type CheckoutCartItem = {
   cart_line_id?: string;
@@ -8,6 +9,7 @@ export type CheckoutCartItem = {
   price: number;
   notes?: string | null;
   rw_price_mode?: "wholesale";
+  pos118_portion?: Pos118PortionOrderLine;
 };
 
 export type CheckoutActiveOrder = {
@@ -23,6 +25,7 @@ export type CheckoutActiveOrder = {
   member_points?: number | null;
   member_stamps?: number | null;
   total_amount?: number;
+  portion_revision?: number | null;
   table_id?: string | null;
   created_at?: string;
 };
@@ -47,6 +50,7 @@ export type CheckoutReviewOrder = {
   created_at: string;
   items: CheckoutCartItem[];
   total_amount: number;
+  portion_revision?: number | null;
   discount_amount?: number;
   tax_total?: number;
   tax_lines?: Array<{ id: string; label: string; rate_pct: number; mode: string; amount: number }>;
@@ -139,6 +143,7 @@ export function buildCheckoutSubmitPayload(args: {
   } | null;
 }): PendingSubmitShape {
   const { idempotencyKey, activeOrder, shiftId, orderType, selectedTableId, subtotal, summaryDiscount, cart, member } = args;
+  if (Number(activeOrder?.portion_revision??0)>0||cart.some(item=>item.pos118_portion)) throw new Error("PORTION_ORDER_REQUIRES_SCOPED_WRITE");
   return {
     idempotencyKey,
     payload: {
@@ -190,6 +195,7 @@ export function buildReviewOrder(args: {
     created_at: order.created_at ?? createdAt ?? new Date().toISOString(),
     items,
     total_amount: Number(order.total_amount ?? fallbackTotal),
+    ...(order.portion_revision!=null?{portion_revision:order.portion_revision}:{}),
     discount_amount: discountAmount,
     tax_total: taxTotal,
     tax_lines: taxLines

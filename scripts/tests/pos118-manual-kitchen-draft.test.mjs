@@ -64,6 +64,7 @@ function cashierFixture(overrides = {}) {
   let renderedOrder = null, renderedSignature = null, wakes = 0, timers = 0;
   const ctx = {
     Error, pos118ManualKitchen:true, suppressCashierAutoSend:true, restaurantQrKitchenHardeningActive:false,
+    portionMode:false,portionEnrolled:false,portionCatalogState:"disabled",hasStoredPortionPending:()=>false,
     orderType:"dine_in", selectedTable:table, selectedTableRef:ref(table), activeOrder:null,
     cart:items, cartRef:ref(items), shift:{id:"fixture-shift",status:"open"}, isOnline:true,
     deviceSalesBlocked:false, isBusy:false, hasBlockingPaymentOverlay:false, showTableBrowser:false,

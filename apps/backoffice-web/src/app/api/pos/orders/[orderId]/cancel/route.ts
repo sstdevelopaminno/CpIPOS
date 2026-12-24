@@ -1,6 +1,9 @@
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { appendAuditLog } from "@/lib/audit-log";
+import { POS118_INGREDIENT_SCOPE, buildPos118TerminalRpcArgs, mapPos118TerminalError, pos118TerminalRevision } from "@/lib/pos/pos118-ingredient-rate-policy";
+import { getDevicePolicyBlockMessage, loadPosRuntimeDevicePolicyForSession } from "@/lib/pos-device-status";
+import { requireActiveShift, requirePermission, requirePosSession } from "@/lib/pos-session-guard";
 import { fail, ok } from "@/lib/http";
 import { invalidatePosScopeRuntimeCaches } from "@/lib/pos-cache-invalidation";
 import { dispatchOrderToKitchen } from "@/lib/services/kitchen-routing-service";
@@ -17,6 +20,8 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
     const body = (await req.json()) as {
       reason?: string;
       cancellation_approval_id?: string;
+      portion_revision?: number;
+      portion_total?: number;
     };
 
     if (!orderId) {
@@ -28,25 +33,62 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       return fail("cancellation_approval_required", "An authorized PIN approval is required before cancelling bill.", 422);
     }
 
-    const { data: approvalRow, error: approvalError } = await supabase
-      .from("manager_pin_approvals")
-      .select("id,expires_at")
-      .eq("tenant_id", auth.tenantId!)
-      .eq("branch_id", auth.branchId!)
-      .eq("id", cancellationApprovalId)
-      .eq("action", "cancel_bill")
-      .eq("target_table", "orders")
-      .eq("target_id", orderId)
-      .maybeSingle<{ id: string; expires_at: string | null }>();
+    const terminalFailure=(message:string)=>{const e=mapPos118TerminalError(message);return fail(e.code,e.message,e.status);};
+    let portionArgs:ReturnType<typeof buildPos118TerminalRpcArgs>|null=null;
+    let portionSession:Awaited<ReturnType<typeof requirePosSession>>["session"]|undefined;
+    let enrolledRevision:number|null=null;
+    if(auth.tenantId===POS118_INGREDIENT_SCOPE.tenant_id&&auth.branchId===POS118_INGREDIENT_SCOPE.branch_id){
+      const {data,error}=await supabase.from("orders").select("metadata").eq("id",orderId)
+        .eq("tenant_id",auth.tenantId).eq("branch_id",auth.branchId).maybeSingle<{metadata:unknown}>();
+      if(error)return terminalFailure("PORTION_TERMINAL_RESULT_INVALID");
+      if(!data)return fail("order_not_found","Order was not found in this branch.",404);
+      try{enrolledRevision=pos118TerminalRevision(data.metadata);}
+      catch{return terminalFailure("PORTION_TERMINAL_CONFLICT");}
+    }
+    if(enrolledRevision!==null||body.portion_revision!==undefined){
+      if(enrolledRevision===null)return terminalFailure("PORTION_TERMINAL_CONFLICT");
+      if(req.headers.get("origin")!==new URL(req.url).origin||
+         req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")
+        return terminalFailure("PORTION_SCOPE_FORBIDDEN");
+      try{
+        const scope=await requirePosSession();
+        requirePermission(scope,"sale:create");
+        if(scope.session.user_id!==auth.userId||scope.session.tenant_id!==auth.tenantId||scope.session.branch_id!==auth.branchId)
+          return terminalFailure("PORTION_SCOPE_FORBIDDEN");
+        const devicePolicy=await loadPosRuntimeDevicePolicyForSession(scope.session);
+        if(devicePolicy.block_sales)return fail(devicePolicy.reason_code??"pos_device_unavailable",getDevicePolicyBlockMessage(devicePolicy),423);
+        const {shift}=await requireActiveShift(scope);
+        if(shift.id!==scope.session.shift_id)return terminalFailure("PORTION_SCOPE_FORBIDDEN");
+        portionArgs=buildPos118TerminalRpcArgs(scope.session,enrolledRevision,
+          {action:"cancel",orderId,revision:body.portion_revision,requestId:req.headers.get("x-idempotency-key"),
+            total:body.portion_total,approvalId:cancellationApprovalId,reason:body.reason??"Cancelled POS bill"},
+          process.env.POS118_INGREDIENT_LIFECYCLE_ENABLED);
+        portionSession=scope.session;
+      }catch(error){return terminalFailure(error instanceof Error?error.message:"PORTION_SCOPE_FORBIDDEN");}
+    }
+    // The scoped transaction itself checks and consumes the exact approval. On
+    // recovery it must be able to return the receipt even after PIN expiry.
+    if(!portionArgs){
+      const { data: approvalRow, error: approvalError } = await supabase
+        .from("manager_pin_approvals")
+        .select("id,expires_at")
+        .eq("tenant_id", auth.tenantId!)
+        .eq("branch_id", auth.branchId!)
+        .eq("id", cancellationApprovalId)
+        .eq("action", "cancel_bill")
+        .eq("target_table", "orders")
+        .eq("target_id", orderId)
+        .maybeSingle<{ id: string; expires_at: string | null }>();
 
-    if (approvalError) {
-      return fail("approval_query_failed", approvalError.message, 500);
-    }
-    if (!approvalRow) {
-      return fail("cancellation_approval_invalid", "Cancellation approval was not found for this order.", 403);
-    }
-    if (approvalRow.expires_at && new Date(approvalRow.expires_at).getTime() < Date.now()) {
-      return fail("cancellation_approval_expired", "Cancellation approval expired. Please request PIN approval again.", 403);
+      if (approvalError) {
+        return fail("approval_query_failed", approvalError.message, 500);
+      }
+      if (!approvalRow) {
+        return fail("cancellation_approval_invalid", "Cancellation approval was not found for this order.", 403);
+      }
+      if (approvalRow.expires_at && new Date(approvalRow.expires_at).getTime() < Date.now()) {
+        return fail("cancellation_approval_expired", "Cancellation approval expired. Please request PIN approval again.", 403);
+      }
     }
 
     // Only emit a physical Kitchen CANCEL ticket when this order was actually dispatched to
@@ -77,7 +119,7 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
     // Restore the ingredient ledger and cancel this queued bill in ONE locked
     // DB transaction. Never switch order.status to cancelled via a plain UPDATE:
     // doing so previously left recipe stock deducted for cancelled POS bills.
-    const { data, error } = await supabase.rpc("cancel_queued_pos_order_and_restore_stock_tx", {
+    const { data, error } = portionArgs ? await supabase.rpc("pos118_close_portion_bill_v1",portionArgs) : await supabase.rpc("cancel_queued_pos_order_and_restore_stock_tx", {
       p_tenant_id: auth.tenantId!,
       p_branch_id: auth.branchId!,
       p_order_id: orderId,
@@ -86,6 +128,7 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       p_reason: body.reason ?? "Cancelled POS bill"
     });
     if (error) {
+      if(portionArgs)return terminalFailure(error.message??"PORTION_TERMINAL_RESULT_INVALID");
       const message = error.message ?? "";
       if (message.includes("ORDER_NOT_QUEUED")) {
         return fail("order_not_cancelable", "Only queued orders can be cancelled in POS flow.", 409);
@@ -109,7 +152,13 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
       restored_quantity: number | null;
       table_session_closed_count: number | null;
       table_released: boolean | null;
+      duplicate_request?: boolean;
     } | null;
+    if(portionArgs&&(!cancelledOrder||cancelledOrder.id!==orderId||cancelledOrder.status!=="cancelled"||
+       typeof cancelledOrder.duplicate_request!=="boolean"||!cancelledOrder.table_id||
+       typeof cancelledOrder.table_released!=="boolean"||typeof cancelledOrder.restored_quantity!=="number"||
+       !Number.isFinite(cancelledOrder.restored_quantity)||cancelledOrder.restored_quantity<0))
+      return terminalFailure("PORTION_TERMINAL_RESULT_INVALID");
     if (!cancelledOrder) {
       return fail("cancel_order_failed", "Cancellation transaction returned no order.", 503);
     }
@@ -155,24 +204,29 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
     let kitchenCancelDispatched = false;
     let kitchenCancelQueuedPrintJobCount = 0;
     if (hadKitchenTicket) {
-      try {
-        const kitchenResult = await dispatchOrderToKitchen({
-          tenantId: auth.tenantId!,
-          branchId: auth.branchId!,
-          orderId,
-          eventKey: `pos_cancel:${orderId}:${cancellationApprovalId}`,
-          action: "cancel",
-          actorUserId: auth.userId,
-          actorRole: auth.branchRole ?? auth.platformRole
-        });
-        if (kitchenResult.ok) {
-          kitchenCancelDispatched = true;
-          kitchenCancelQueuedPrintJobCount = kitchenResult.queuedPrintJobCount;
-        } else {
-          kitchenCancelWarning = `kitchen_cancel_dispatch_failed:${kitchenResult.message}`;
+      if(cancelledOrder.duplicate_request===true){
+        kitchenCancelWarning="kitchen_cancel_replay_verify_physical_ticket";
+      }else{
+        try {
+          const kitchenResult = await dispatchOrderToKitchen({
+            tenantId: auth.tenantId!,
+            branchId: auth.branchId!,
+            orderId,
+            eventKey: `pos_cancel:${orderId}:${cancellationApprovalId}`,
+            ...(portionArgs?{eventKey:`order:${orderId}:cancel`,session:portionSession}:{}),
+            action: "cancel",
+            actorUserId: auth.userId,
+            actorRole: auth.branchRole ?? auth.platformRole
+          });
+          if (kitchenResult.ok) {
+            kitchenCancelDispatched = true;
+            kitchenCancelQueuedPrintJobCount = kitchenResult.queuedPrintJobCount;
+          } else {
+            kitchenCancelWarning = `kitchen_cancel_dispatch_failed:${kitchenResult.message}`;
+          }
+        } catch (dispatchError) {
+          kitchenCancelWarning = `kitchen_cancel_dispatch_failed:${dispatchError instanceof Error ? dispatchError.message : "unknown_error"}`;
         }
-      } catch (dispatchError) {
-        kitchenCancelWarning = `kitchen_cancel_dispatch_failed:${dispatchError instanceof Error ? dispatchError.message : "unknown_error"}`;
       }
     }
 
