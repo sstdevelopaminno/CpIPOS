@@ -1,3 +1,4 @@
+import { loadPos118QrPortionRates, pos118QrPortionsEnabled, pos118QrPortionBillMode, normalizePos118QrPortionItem } from "@/lib/server/pos118-qr-portions";
 import { loadPos118MenuOrder } from "@/lib/pos/pos118-menu-order-store";
 import { loadTableQrPublicCheckout } from "@/lib/pos/table-qr-public-checkout";
 import { publicTableImageUrl } from "@/lib/pos/table-qr-checkout-policy";
@@ -28,6 +29,8 @@ type SubmitPayload = {
     quantity?: number;
     note?: string | null;
     selected_ingredient_ids?: unknown;
+    ingredient_portions?: unknown;
+    quoted_unit_price?: unknown;
   }>;
 };
 
@@ -168,7 +171,8 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       const menu = await loadTableQrMenu(qrContext);
       const buffetMenu = await filterTableQrMenuForBuffet({ context: qrContext, products: menu.products });
       const productIds = buffetMenu.products.map((product) => product.id);
-      const [states, mediaMap, selectionMaxMap, storeProfile, menuOrder] = await Promise.all([
+      const portionMode = await pos118QrPortionBillMode(qrContext);
+      const [states, mediaMap, selectionMaxMap, storeProfile, menuOrder, portionRates] = await Promise.all([
         loadTableQrStockStates({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, productIds }),
         loadProductMediaMap({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, productIds }).catch((error) => {
           console.error("[table-order-api] product media lookup failed; continuing without images", error);
@@ -176,11 +180,14 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         }),
         loadCustomerIngredientSelectionMaxMap({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, productIds }),
         isPos118RestaurantBranch(qrContext) ? loadReceiptStoreProfile(qrContext.tenant_id) : null,
-        isPos118RestaurantBranch(qrContext) ? loadPos118MenuOrder(qrContext, buffetMenu.products).catch(()=>null) : null
+        isPos118RestaurantBranch(qrContext) ? loadPos118MenuOrder(qrContext, buffetMenu.products).catch(()=>null) : null,
+        // No quantity UI until a database-backed capability is available.
+        portionMode === "native" ? loadPos118QrPortionRates(qrContext, productIds) : new Map()
       ]);
       return {
         ...menu,
         restaurant_variant_ordering: isPos118RestaurantBranch(qrContext),
+        ...(pos118QrPortionsEnabled(qrContext) ? {pos118_portion_contract:portionMode === "native"} : {}),
         ...(isPos118RestaurantBranch(qrContext) ? { store_logo_url: publicTableImageUrl(storeProfile?.logo_url), menu_order:menuOrder } : {}),
         buffet: buffetMenu.buffet,
         categories: Array.from(new Set(buffetMenu.products.map((product) => product.category).filter(Boolean))),
@@ -189,6 +196,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
           return {
             ...product,
             customer_ingredient_selection_max: selectionMaxMap.get(product.id) ?? 0,
+            ...(portionRates.has(product.id) ? {pos118_portion_rates:portionRates.get(product.id)} : {}),
             ...(states.get(product.id) ?? { stock_on_hand_units: null, allow_negative_stock: false, is_available: true, is_low_stock: false }),
             image_url: media?.image_url ?? null,
             thumbnail_url: media?.thumbnail_url ?? null
@@ -243,6 +251,8 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     if (action !== "order") return fail("invalid_action", "Invalid action.", 422);
 
     const rawItems = body.items ?? [];
+    if (!Array.isArray(rawItems)) return fail("invalid_items","Invalid items.",422);
+    const portionBasket=rawItems.some(item => item.ingredient_portions !== undefined || item.quoted_unit_price !== undefined);
     if (rawItems.some((item) => item.selected_ingredient_ids !== undefined && !Array.isArray(item.selected_ingredient_ids))) {
       return fail("invalid_toppings", "รายการท็อปปิ้งไม่ถูกต้อง กรุณาโหลดเมนูใหม่แล้วเลือกอีกครั้ง", 422);
     }
@@ -256,11 +266,18 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     if (items.some((item) => !item.product_id || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 99)) return fail("invalid_items", "จำนวนอาหารไม่ถูกต้อง", 422);
 
     const qrContext = await resolveTableQrContext(token);
+    if(portionBasket && !pos118QrPortionsEnabled(qrContext)) return fail("pos118_portions_not_released", "ระบบเพิ่มจำนวนเส้นยังไม่เปิดใช้งาน กรุณาแจ้งพนักงาน", 409);
+    if (pos118QrPortionsEnabled(qrContext)) {
+      const mode = await pos118QrPortionBillMode(qrContext);
+      if (mode === "blocked" || (mode === "native") !== portionBasket) return fail("pos118_portion_changed","สถานะบิลเปลี่ยน กรุณาเปิดเมนูใหม่หรือติดต่อพนักงาน",409);
+    }
+    if (portionBasket && items.some(item => item.selected_ingredient_ids?.length || item.note)) return fail("pos118_portion_changed","กรุณาเลือกตัวเลือกอาหารใหม่",409);
+    const portionItems=portionBasket ? items.map((item,index)=>normalizePos118QrPortionItem({...item,ingredient_portions:rawItems[index].ingredient_portions,quoted_unit_price:rawItems[index].quoted_unit_price})) : undefined;
     await assertTableQrBuffetItemsAllowed({ context: qrContext, items });
     // POS118 variants are separate order lines but share the same product stock.
     const stockItems = isPos118RestaurantBranch(qrContext) ? aggregateTableQrProductQuantities(items) : items;
     await assertTableQrStockAvailable({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, items: stockItems });
-    const result = await submitTableQrOrder({ context: qrContext, requestId, items, note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : null, clientId });
+    const result = await submitTableQrOrder({ context: qrContext, requestId, items, portionItems, note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : null, clientId });
     if (!result.duplicate_request) {
       after(() => dispatchNativeQrFcm({
         tenantId: qrContext.tenant_id, branchId: qrContext.branch_id,
@@ -271,6 +288,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     }
     return ok({ submission_id: result.submission_id, order_no: result.order_no, table_code: qrContext.table_code, subtotal: Number(result.subtotal), tax_total: Number(result.tax_total), grand_total: Number(result.grand_total), duplicate_request: result.duplicate_request, review_status: result.review_status ?? null, kitchen_pending_review: result.kitchen_pending_review === true }, result.duplicate_request ? 200 : 201);
   } catch (error) {
+    if(error instanceof Error && /POS118_PORTION_(INVALID|PRICE_CHANGED|RECIPE_CHANGED|CATALOG_UNAVAILABLE|GROUP_CHANGED|STOCK_MISMATCH)/.test(error.message)) return fail("pos118_portion_changed","รายการหรือราคาเส้นมีการเปลี่ยนแปลง กรุณาโหลดเมนูใหม่หรือติดต่อพนักงาน",409);
     return publicError(error, { method: "POST", token, action, requestId, itemCount });
   }
 }

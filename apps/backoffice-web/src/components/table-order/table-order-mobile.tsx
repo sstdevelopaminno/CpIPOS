@@ -2,6 +2,7 @@
 
 import { type WheelEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tableQrVariantKey, tableQrProductId, tableQrProductQuantity, tableQrLineQuantity } from "@/lib/pos/table-qr-cart-variants";
+import { changePos118Portions, quotePos118Portions, pos118PortionLineKey, parsePos118PortionLineKey, type Pos118Portion, type Pos118PortionRates } from "@/lib/pos/pos118-qr-portions";
 import { isPos118ChoiceProduct } from "@/lib/pos/pos118-existing-choice";
 import { applyPos118CategoryOrder,applyPos118ProductOrder,type Pos118MenuOrder } from "@/lib/pos/pos118-menu-order";
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
@@ -21,6 +22,7 @@ type MenuProduct = {
   customer_ingredient_selection_enabled?: boolean;
   customer_ingredient_selection_max?: number;
   customer_ingredient_options?: CustomerIngredientOption[];
+  pos118_portion_rates?: Pos118PortionRates;
   image_url?: string | null;
   thumbnail_url?: string | null;
   stock_on_hand_units?: number | null;
@@ -50,6 +52,7 @@ type MenuResponse = {
     categories?: string[];
     menu_order?: Pos118MenuOrder | null;
     restaurant_variant_ordering?: boolean;
+    pos118_portion_contract?: boolean;
     products?: MenuProduct[];
     can_order?: boolean;
     order_status?: string | null;
@@ -81,7 +84,7 @@ type SubmitResponse = {
 type CheckoutDetails = { subtotal: number; discount: number; tax: number; total: number; qr_url: string | null; qr_static: boolean; transfer_state: "waiting" | "unavailable" | "ready"; cashier_method?: "cash" | "bank_transfer" | null; bill_revision?: string | null };
 type ServiceRequestAction = "call_staff" | "request_checkout";
 type ToastMessage = { kind: "success" | "warning" | "error"; title: string; detail?: string };
-type SubmitItem = { product_id: string; quantity: number; note?: string | null; selected_ingredient_ids?: string[] };
+type SubmitItem = { product_id: string; quantity: number; note?: string | null; selected_ingredient_ids?: string[]; ingredient_portions?: Pos118Portion[]; quoted_unit_price?: number };
 
 const MENU_LOAD_TIMEOUT_MS = 45_000;
 const SUBMIT_TIMEOUT_MS = 20_000;
@@ -186,13 +189,15 @@ function buildSubmitItems(
 ): SubmitItem[] {
   return cartItems
     .map((item) => {
+      const portions=parsePos118PortionLineKey(item.lineKey);
       const selectedIngredientIds = selectedCustomerIngredientOptions(item, customerIngredientChoices[item.lineKey])
         .map((option) => option.ingredient_id);
       return {
         product_id: String(item.id ?? "").trim(),
         quantity: Number(item.quantity),
-        note: buildCustomerIngredientNote(item, selectedIngredientIds),
-        selected_ingredient_ids: selectedIngredientIds
+        note: portions ? null : buildCustomerIngredientNote(item, selectedIngredientIds),
+        selected_ingredient_ids: portions ? [] : selectedIngredientIds,
+        ...(portions ? {ingredient_portions:portions,quoted_unit_price:item.price} : {})
       };
     })
     .filter((item) => item.product_id && Number.isFinite(item.quantity) && item.quantity > 0)
@@ -200,7 +205,8 @@ function buildSubmitItems(
       product_id: item.product_id,
       quantity: Math.max(1, Math.min(99, Math.trunc(item.quantity))),
       note: item.note,
-      selected_ingredient_ids: item.selected_ingredient_ids
+      selected_ingredient_ids: item.selected_ingredient_ids,
+      ...("ingredient_portions" in item ? {ingredient_portions:item.ingredient_portions,quoted_unit_price:item.quoted_unit_price} : {})
     }));
 }
 
@@ -211,7 +217,8 @@ function buildSubmitFingerprint(items: SubmitItem[]) {
         product_id: item.product_id,
         quantity: item.quantity,
         note: item.note ?? null,
-        selected_ingredient_ids: [...(item.selected_ingredient_ids ?? [])].sort()
+        selected_ingredient_ids: [...(item.selected_ingredient_ids ?? [])].sort(),
+        ingredient_portions:item.ingredient_portions,quoted_unit_price:item.quoted_unit_price
       }))
       .sort((left, right) => {
         if (left.product_id === right.product_id) return (left.note ?? "").localeCompare(right.note ?? "");
@@ -260,6 +267,7 @@ export function TableOrderMobile({ token }: { token: string }) {
   const [ingredientPickerProduct, setIngredientPickerProduct] = useState<MenuProduct | null>(null);
   const [ingredientPickerQuantity, setIngredientPickerQuantity] = useState(1);
   const [ingredientPickerSelection, setIngredientPickerSelection] = useState<string[]>([]);
+  const [ingredientPickerPortions,setIngredientPickerPortions] = useState<Pos118Portion[]>([]);
   const [customerIngredientChoices, setCustomerIngredientChoices] = useState<Record<string, string[]>>({});
   const [linkClosed, setLinkClosed] = useState(false);
   const categoriesRef = useRef<HTMLElement | null>(null);
@@ -447,10 +455,14 @@ export function TableOrderMobile({ token }: { token: string }) {
   const displayedTable = generatedZoneNumber ? (menu?.table_name || generatedZoneNumber) : menu?.table_code;
   const cartItems = useMemo(() => Object.entries(cart).flatMap(([lineKey, quantity]) => {
     const product = catalog.get(tableQrProductId(lineKey));
-    return product && quantity > 0 ? [{ ...product, quantity, lineKey }] : [];
+    const portions=parsePos118PortionLineKey(lineKey);
+    const extra=portions && product?.pos118_portion_rates ? quotePos118Portions(product.pos118_portion_rates,portions) : null;
+    return product && quantity > 0 ? [{ ...product, price:product.price+(extra??0), quantity, lineKey }] : [];
   }), [cart, catalog]);
 
   const pickerRemaining = ingredientPickerProduct ? Math.max(0, productMaxQuantity(ingredientPickerProduct) - tableQrProductQuantity(cart, ingredientPickerProduct.id)) : 0;
+  const pickerRates=restaurantVariants ? ingredientPickerProduct?.pos118_portion_rates : undefined;
+  const pickerExtra=pickerRates ? quotePos118Portions(pickerRates,ingredientPickerPortions) : null;
   const cartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
   const cartTotal = cartItems.reduce((sum, item) => sum + item.quantity * item.price, 0);
   const canRequestCheckout = hasSubmittedFoodOrder || Boolean(successOrderNo) || hasExistingSubmittedFoodOrder(menu);
@@ -480,6 +492,7 @@ export function TableOrderMobile({ token }: { token: string }) {
     if (product.customer_ingredient_selection_enabled && options.length > 0 && (restaurantVariants || (cart[product.id] ?? 0) === 0)) {
       const selectionMax = customerIngredientSelectionMax(product);
       setIngredientPickerQuantity(1);
+      setIngredientPickerPortions([]);
       setIngredientPickerProduct(product);
       setIngredientPickerSelection(restaurantVariants ? [] : (customerIngredientChoices[product.id] ?? []).slice(0, selectionMax));
       return;
@@ -489,6 +502,7 @@ export function TableOrderMobile({ token }: { token: string }) {
 
   function closeIngredientPicker() {
     setIngredientPickerProduct(null);
+    setIngredientPickerPortions([]);
     setIngredientPickerQuantity(1);
     setIngredientPickerSelection([]);
   }
@@ -497,14 +511,15 @@ export function TableOrderMobile({ token }: { token: string }) {
     if (!ingredientPickerProduct) return;
     const productId = ingredientPickerProduct.id;
     const selectionMax = customerIngredientSelectionMax(ingredientPickerProduct);
-    const cleanSelection = ingredientPickerSelection.slice(0, selectionMax);
-    if (restaurantVariants && isPos118ChoiceProduct(productId) && cleanSelection.length !== 1) {
+    const cleanSelection = pickerRates ? ingredientPickerPortions.map(p=>p.ingredient_id) : ingredientPickerSelection.slice(0, selectionMax);
+    if (pickerRates && pickerExtra===null) return;
+    if (!pickerRates && restaurantVariants && isPos118ChoiceProduct(productId) && cleanSelection.length !== 1) {
       setToast({ kind: "warning", title: "กรุณาเลือกเส้น 1 ชนิดต่อชาม" });
       return;
     }
     const quantity = restaurantVariants ? Math.min(ingredientPickerQuantity, pickerRemaining) : 1;
     if (quantity < 1) return;
-    const lineKey = restaurantVariants ? tableQrVariantKey(productId, cleanSelection) : productId;
+    const lineKey = pickerRates ? pos118PortionLineKey(productId,ingredientPickerPortions) : restaurantVariants ? tableQrVariantKey(productId, cleanSelection) : productId;
     setCustomerIngredientChoices((current) => ({ ...current, [lineKey]: cleanSelection }));
     closeIngredientPicker();
     changeQuantity(lineKey, quantity);
@@ -529,12 +544,18 @@ export function TableOrderMobile({ token }: { token: string }) {
   async function submitOrder() {
     if (!menu || submitting || serviceSubmitting || cartItems.length === 0) return;
     if (!canOrder) return showLinkClosedPopup();
-    const unavailable = cartItems.find((item) => !productAvailable(item) || tableQrProductQuantity(cart, item.id) > productMaxQuantity(item));
+    const unavailable = cartItems.find((item) => {
+      const portions=parsePos118PortionLineKey(item.lineKey);
+      return !productAvailable(item) || tableQrProductQuantity(cart,item.id)>productMaxQuantity(item) ||
+        (portions && (!item.pos118_portion_rates || quotePos118Portions(item.pos118_portion_rates,portions)===null));
+    });
     if (unavailable) {
       setToast({ kind: "warning", title: "สต๊อกเมนูเปลี่ยนแปลง", detail: `${unavailable.name} กรุณาเลือกใหม่` });
       return;
     }
-    const items = buildSubmitItems(cartItems, customerIngredientChoices);
+    const baseItems = buildSubmitItems(cartItems, customerIngredientChoices);
+    const hasPortions=menu.pos118_portion_contract === true || baseItems.some(item=>item.ingredient_portions);
+    const items = hasPortions ? baseItems.map(item=>({...item,quoted_unit_price:item.quoted_unit_price??catalog.get(item.product_id)?.price})) : baseItems;
     if (!items.length) {
       setToast({ kind: "warning", title: "ยังไม่มีรายการอาหาร", detail: "กรุณาเลือกอาหารอย่างน้อย 1 รายการ" });
       return;
@@ -725,7 +746,8 @@ export function TableOrderMobile({ token }: { token: string }) {
       {cartOpen ? <div className={styles.cartModalBackdrop} role="presentation" onMouseDown={() => setCartOpen(false)}><section className={styles.cartModal} role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
         <header className={styles.cartModalHead}><div><strong>รายการก่อนส่งเข้าครัว</strong><span>{cartCount} รายการ</span></div><button type="button" onClick={() => setCartOpen(false)}>×</button></header>
         <div className={styles.cartRows}>{cartItems.map((item) => {
-          const selectedNames = selectedCustomerIngredientOptions(item, customerIngredientChoices[item.lineKey]).map((option) => option.name);
+          const portions=parsePos118PortionLineKey(item.lineKey);
+          const selectedNames = portions ? portions.map(p=>{const name=item.customer_ingredient_options?.find(o=>o.ingredient_id===p.ingredient_id)?.name??"";return name+(p.quantity>1?" ×"+p.quantity:"");}) : selectedCustomerIngredientOptions(item, customerIngredientChoices[item.lineKey]).map((option) => option.name);
           return <article className={styles.cartRow} key={item.lineKey}><div className={styles.cartRowMeta}>{restaurantVariants && (item.thumbnail_url || item.image_url) ? <img className={styles.cartThumb} src={item.thumbnail_url || item.image_url || ""} alt="" /> : null}<strong>{item.name}</strong>{selectedNames.length > 0 ? <small>{restaurantVariants ? "ตัวเลือก: " : "ท็อปปิ้ง: "}{selectedNames.join(", ")}</small> : null}<span>{money(item.price * item.quantity)}</span></div><div className={styles.cartRowControls}><div className={styles.stepper}><button type="button" onClick={() => changeQuantity(item.lineKey, -1)}>−</button><span>{item.quantity}</span><button type="button" onClick={() => changeQuantity(item.lineKey, 1)} disabled={!productAvailable(item) || tableQrProductQuantity(cart, item.id) >= productMaxQuantity(item)}>+</button></div><button type="button" className={styles.deleteItemButton} onClick={() => removeItem(item.lineKey)}>ลบ</button></div></article>;
         })}</div>
         <footer className={styles.cartModalFooter}><span>ยอดชำระ</span><strong>{money(cartTotal)}</strong><button type="button" className={styles.submitButton} onClick={() => void submitOrder()} disabled={submitting || cartCount === 0 || !canOrder}>{submitting ? "กำลังส่งรายการ..." : restaurantVariants ? "ยืนยันและส่งเข้าครัว" : "ยืนยันสั่งอาหาร"}</button><button type="button" className={styles.keepShoppingButton} onClick={() => setCartOpen(false)} disabled={submitting}>เลือกเมนูต่อ</button></footer>
@@ -800,9 +822,15 @@ export function TableOrderMobile({ token }: { token: string }) {
               <button type="button" onClick={closeIngredientPicker} aria-label="ปิด">×</button>
             </header>
             {restaurantVariants ? <div className={styles.pickerProduct}>{ingredientPickerProduct.image_url || ingredientPickerProduct.thumbnail_url ? <img src={ingredientPickerProduct.image_url || ingredientPickerProduct.thumbnail_url || ""} alt="" /> : null}<div><strong>{ingredientPickerProduct.name}</strong><b>{money(ingredientPickerProduct.price)}</b></div></div> : null}
-            <p className={styles.ingredientPickerHint}>{Number(ingredientPickerProduct.customer_ingredient_selection_max ?? 0) > 0 ? `เลือกได้สูงสุด ${customerIngredientSelectionMax(ingredientPickerProduct)} อย่าง · ฟรี ไม่เพิ่มราคา` : "เลือกได้ตามต้องการ · ไม่มีการเพิ่มราคาและไม่มีการแก้จำนวนสูตร"}</p>
-            <div className={styles.ingredientPickerOptions}>
+            <p className={styles.ingredientPickerHint}>{pickerRates ? "เลือกจำนวนเส้นต่อชาม · ส่วนแรกฟรี ส่วนเพิ่มคิดราคาตามร้าน" : Number(ingredientPickerProduct.customer_ingredient_selection_max ?? 0) > 0 ? `เลือกได้สูงสุด ${customerIngredientSelectionMax(ingredientPickerProduct)} อย่าง · ฟรี ไม่เพิ่มราคา` : "เลือกได้ตามต้องการ · ไม่มีการเพิ่มราคาและไม่มีการแก้จำนวนสูตร"}</p>
+            <div className={pickerRates ? `${styles.ingredientPickerOptions} ${styles.portionPickerOptions}` : styles.ingredientPickerOptions}>
               {(ingredientPickerProduct.customer_ingredient_options ?? []).map((option) => {
+                if(pickerRates){
+                  const quantity=ingredientPickerPortions.find(p=>p.ingredient_id===option.ingredient_id)?.quantity??0;
+                  const inc=changePos118Portions(pickerRates,ingredientPickerPortions,option.ingredient_id,1);
+                  const dec=changePos118Portions(pickerRates,ingredientPickerPortions,option.ingredient_id,-1);
+                  return <div className={`${quantity?styles.ingredientPickerOptionSelected:styles.ingredientPickerOption} ${styles.portionPickerOption}`} key={option.ingredient_id}><span>{option.name}</span><div className={styles.stepper}><button type="button" aria-label={"ลด "+option.name} disabled={dec===ingredientPickerPortions} onClick={()=>setIngredientPickerPortions(dec)}>−</button><span>{quantity}</span><button type="button" aria-label={"เพิ่ม "+option.name} disabled={inc===ingredientPickerPortions} onClick={()=>setIngredientPickerPortions(inc)}>+</button></div></div>;
+                }
                 const checked = ingredientPickerSelection.includes(option.ingredient_id);
                 const selectionMax = customerIngredientSelectionMax(ingredientPickerProduct);
                 const singleNoodle = restaurantVariants && isPos118ChoiceProduct(ingredientPickerProduct.id) && selectionMax === 1;
@@ -842,7 +870,7 @@ export function TableOrderMobile({ token }: { token: string }) {
             </div> : null}
             <footer className={styles.ingredientPickerFooter}>
               <button type="button" onClick={closeIngredientPicker}>ยกเลิก</button>
-              <button type="button" className={styles.ingredientPickerConfirm} disabled={restaurantVariants && (pickerRemaining < 1 || (isPos118ChoiceProduct(ingredientPickerProduct.id) && ingredientPickerSelection.length !== 1))} onClick={confirmIngredientPicker}>เพิ่มลงตะกร้า{restaurantVariants ? ` ${money(ingredientPickerProduct.price * Math.min(ingredientPickerQuantity, pickerRemaining))}` : ""}</button>
+              <button type="button" className={styles.ingredientPickerConfirm} disabled={restaurantVariants && (pickerRemaining < 1 || (pickerRates ? pickerExtra===null : isPos118ChoiceProduct(ingredientPickerProduct.id) && ingredientPickerSelection.length !== 1))} onClick={confirmIngredientPicker}>เพิ่มลงตะกร้า{restaurantVariants ? ` ${money((ingredientPickerProduct.price + (pickerExtra??0)) * Math.min(ingredientPickerQuantity, pickerRemaining))}` : ""}</button>
             </footer>
           </section>
         </div>

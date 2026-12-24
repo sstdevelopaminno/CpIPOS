@@ -559,7 +559,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/table-qr-ordering.ts",
-      "blob": "aabaa49a00170104d4a91255f0f81036222163f4"
+      "blob": "c708af4450a04dfbd8ffd8dd1a4847f74de8ad91"
     },
     {
       "path": "apps/pos-android/app/src/main/java/com/cpipos/pos/HtmlReceiptRasterizer.kt",
@@ -668,6 +668,14 @@
     {
       "path": "apps/backoffice-web/src/lib/pos/pos118-zone-table-number.ts",
       "blob": "558bc9068e7bba1fdbf1df4c201ca4cda163f591"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/server/pos118-qr-portions.ts",
+      "blob": "ecbf77f161668674732b2455a04a3d03eb23cdc6"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos/pos118-qr-portions.ts",
+      "blob": "37d65e5d62d4ba3bfd0fa86342fb304e9bc07869"
     }
   ]
 }
