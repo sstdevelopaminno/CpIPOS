@@ -1,6 +1,7 @@
 "use client";
 
 import { type WheelEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { tableQrVariantKey, tableQrProductId, tableQrProductQuantity, tableQrLineQuantity } from "@/lib/pos/table-qr-cart-variants";
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
 import styles from "./table-order-mobile.module.css";
 
@@ -39,11 +40,13 @@ type SubmittedSummaryItem = {
 type MenuResponse = {
   data?: {
     store_name: string;
+    store_logo_url?: string | null;
     branch_name: string;
     table_code: string;
     table_name: string | null;
     expires_at: string;
     categories?: string[];
+    restaurant_variant_ordering?: boolean;
     products?: MenuProduct[];
     can_order?: boolean;
     order_status?: string | null;
@@ -71,6 +74,7 @@ type SubmitResponse = {
   error?: { code?: string; message?: string };
 };
 
+type CheckoutDetails = { subtotal: number; discount: number; tax: number; total: number; qr_url: string | null; qr_static: boolean; transfer_state: "waiting" | "unavailable" | "ready" };
 type ServiceRequestAction = "call_staff" | "request_checkout";
 type ToastMessage = { kind: "success" | "warning" | "error"; title: string; detail?: string };
 type SubmitItem = { product_id: string; quantity: number; note?: string | null; selected_ingredient_ids?: string[] };
@@ -173,12 +177,12 @@ function buildCustomerIngredientNote(product: MenuProduct, selectedIngredientIds
 }
 
 function buildSubmitItems(
-  cartItems: Array<MenuProduct & { quantity: number }>,
+  cartItems: Array<MenuProduct & { quantity: number; lineKey: string }>,
   customerIngredientChoices: Record<string, string[]>
 ): SubmitItem[] {
   return cartItems
     .map((item) => {
-      const selectedIngredientIds = selectedCustomerIngredientOptions(item, customerIngredientChoices[item.id])
+      const selectedIngredientIds = selectedCustomerIngredientOptions(item, customerIngredientChoices[item.lineKey])
         .map((option) => option.ingredient_id);
       return {
         product_id: String(item.id ?? "").trim(),
@@ -244,6 +248,10 @@ export function TableOrderMobile({ token }: { token: string }) {
   const [hasSubmittedFoodOrder, setHasSubmittedFoodOrder] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [submittedOpen, setSubmittedOpen] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [transferSelected, setTransferSelected] = useState(false);
+  const [checkoutDetails, setCheckoutDetails] = useState<CheckoutDetails | null>(null);
+  const [checkoutRequested, setCheckoutRequested] = useState(false);
   const [ingredientPickerProduct, setIngredientPickerProduct] = useState<MenuProduct | null>(null);
   const [ingredientPickerSelection, setIngredientPickerSelection] = useState<string[]>([]);
   const [customerIngredientChoices, setCustomerIngredientChoices] = useState<Record<string, string[]>>({});
@@ -267,6 +275,9 @@ export function TableOrderMobile({ token }: { token: string }) {
     setLinkClosed(true);
     setCart({});
     setCartOpen(false);
+    setCheckoutOpen(false);
+    setSubmittedOpen(false);
+    setCheckoutDetails(null);
     setError(null);
     if (linkClosedToastShownRef.current) return;
     linkClosedToastShownRef.current = true;
@@ -359,6 +370,28 @@ export function TableOrderMobile({ token }: { token: string }) {
     };
   }, [applyStatusData, hasSubmittedFoodOrder, linkClosed, menu, serviceSubmitting, showLinkClosedPopup, statusUrl, submitting, tableOrderHeaders]);
 
+  const isRestaurant = menu?.restaurant_variant_ordering === true;
+  useEffect(() => {
+    if (!isRestaurant || (!submittedOpen && !checkoutOpen) || linkClosed) return;
+    let active = true;
+    let busy = false;
+    const refresh = async () => {
+      if (busy || !active || document.visibilityState === "hidden") return;
+      busy = true;
+      try {
+        const result = await fetchJsonWithTimeout<{ data?: CheckoutDetails }>(
+          `${apiUrl}?view=checkout&transfer=${checkoutOpen && transferSelected ? "1" : "0"}`,
+          { cache: "no-store", headers: tableOrderHeaders() }, SUBMIT_TIMEOUT_MS);
+        if (active) setCheckoutDetails(result.response.ok ? result.body?.data ?? null : null);
+      } catch { if (active) setCheckoutDetails(null); }
+      finally { busy = false; }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 4000);
+    window.addEventListener("focus", refresh);
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+  }, [apiUrl, checkoutOpen, isRestaurant, linkClosed, submittedOpen, tableOrderHeaders, transferSelected]);
+
   const canOrder = menu?.can_order !== false && !linkClosed;
   const orderingLocked = menu?.can_order === false && !linkClosed;
   const submittedItems = useMemo(() => menu?.submitted_summary?.items ?? [], [menu?.submitted_summary?.items]);
@@ -394,17 +427,19 @@ export function TableOrderMobile({ token }: { token: string }) {
   }, [activeCategory, menu?.products, search]);
 
   const catalog = useMemo(() => new Map((menu?.products ?? []).map((product) => [product.id, product])), [menu?.products]);
-  const cartItems = useMemo(() => Object.entries(cart).flatMap(([productId, quantity]) => {
-    const product = catalog.get(productId);
-    return product && quantity > 0 ? [{ ...product, quantity }] : [];
+  const restaurantVariants = menu?.restaurant_variant_ordering === true;
+  const cartItems = useMemo(() => Object.entries(cart).flatMap(([lineKey, quantity]) => {
+    const product = catalog.get(tableQrProductId(lineKey));
+    return product && quantity > 0 ? [{ ...product, quantity, lineKey }] : [];
   }), [cart, catalog]);
 
   const cartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
   const cartTotal = cartItems.reduce((sum, item) => sum + item.quantity * item.price, 0);
   const canRequestCheckout = hasSubmittedFoodOrder || Boolean(successOrderNo) || hasExistingSubmittedFoodOrder(menu);
 
-  function changeQuantity(productId: string, delta: number) {
+  function changeQuantity(lineKey: string, delta: number) {
     if (submitting || serviceSubmitting || !canOrder) return;
+    const productId = tableQrProductId(lineKey);
     const product = catalog.get(productId);
     if (!product) return;
     if (delta > 0 && !productAvailable(product)) {
@@ -413,10 +448,10 @@ export function TableOrderMobile({ token }: { token: string }) {
     }
     setCart((current) => {
       const maximum = productMaxQuantity(product);
-      const nextQuantity = Math.max(0, Math.min(maximum, (current[productId] ?? 0) + delta));
+      const nextQuantity = tableQrLineQuantity(current, lineKey, delta, maximum);
       const next = { ...current };
-      if (nextQuantity === 0) delete next[productId];
-      else next[productId] = nextQuantity;
+      if (nextQuantity === 0) delete next[lineKey];
+      else next[lineKey] = nextQuantity;
       return next;
     });
   }
@@ -424,10 +459,10 @@ export function TableOrderMobile({ token }: { token: string }) {
   function addProduct(product: MenuProduct) {
     if (submitting || serviceSubmitting || !canOrder) return;
     const options = product.customer_ingredient_options ?? [];
-    if (product.customer_ingredient_selection_enabled && options.length > 0 && (cart[product.id] ?? 0) === 0) {
+    if (product.customer_ingredient_selection_enabled && options.length > 0 && (restaurantVariants || (cart[product.id] ?? 0) === 0)) {
       const selectionMax = customerIngredientSelectionMax(product);
       setIngredientPickerProduct(product);
-      setIngredientPickerSelection((customerIngredientChoices[product.id] ?? []).slice(0, selectionMax));
+      setIngredientPickerSelection(restaurantVariants ? [] : (customerIngredientChoices[product.id] ?? []).slice(0, selectionMax));
       return;
     }
     changeQuantity(product.id, 1);
@@ -443,9 +478,10 @@ export function TableOrderMobile({ token }: { token: string }) {
     const productId = ingredientPickerProduct.id;
     const selectionMax = customerIngredientSelectionMax(ingredientPickerProduct);
     const cleanSelection = ingredientPickerSelection.slice(0, selectionMax);
-    setCustomerIngredientChoices((current) => ({ ...current, [productId]: cleanSelection }));
+    const lineKey = restaurantVariants ? tableQrVariantKey(productId, cleanSelection) : productId;
+    setCustomerIngredientChoices((current) => ({ ...current, [lineKey]: cleanSelection }));
     closeIngredientPicker();
-    changeQuantity(productId, 1);
+    changeQuantity(lineKey, 1);
   }
 
   function removeItem(productId: string) {
@@ -467,7 +503,7 @@ export function TableOrderMobile({ token }: { token: string }) {
   async function submitOrder() {
     if (!menu || submitting || serviceSubmitting || cartItems.length === 0) return;
     if (!canOrder) return showLinkClosedPopup();
-    const unavailable = cartItems.find((item) => !productAvailable(item) || item.quantity > productMaxQuantity(item));
+    const unavailable = cartItems.find((item) => !productAvailable(item) || tableQrProductQuantity(cart, item.id) > productMaxQuantity(item));
     if (unavailable) {
       setToast({ kind: "warning", title: "สต๊อกเมนูเปลี่ยนแปลง", detail: `${unavailable.name} กรุณาเลือกใหม่` });
       return;
@@ -536,6 +572,7 @@ export function TableOrderMobile({ token }: { token: string }) {
         if (isClosedOrderResponse(response, body)) return showLinkClosedPopup();
         throw new Error(publicOrderErrorMessage(response, body, "ส่งคำขอไม่สำเร็จ"));
       }
+      if (action === "request_checkout") setCheckoutRequested(true);
       setToast({ kind: "success", title: action === "call_staff" ? "เรียกพนักงานแล้ว กรุณารอสักครู่" : "แจ้งต้องการชำระบิลแล้ว", detail: `โต๊ะ ${menu.table_code}` });
     } catch (submitError) {
       const detail =
@@ -549,12 +586,39 @@ export function TableOrderMobile({ token }: { token: string }) {
     } finally { setServiceSubmitting(null); }
   }
 
+  function openCheckout() {
+    if (cartCount > 0) {
+      setToast({ kind: "warning", title: "กรุณาส่งรายการในตะกร้าก่อนชำระเงิน" });
+      return;
+    }
+    setSubmittedOpen(false);
+    setCheckoutRequested(false);
+    setCheckoutDetails(null);
+    setTransferSelected(false);
+    setCheckoutOpen(true);
+  }
+
+  function requestTransfer() {
+    setCheckoutDetails(null);
+    setTransferSelected(true);
+    if (canOrder && !checkoutRequested) void submitServiceRequest("request_checkout");
+  }
+
   if (loading) return <main className={styles.statePage}><span className={styles.spinner} /><p>กำลังเปิดเมนูของโต๊ะ...</p></main>;
   if (!menu) return <main className={styles.statePage}>{toast ? <div className={`${styles.toast} ${styles[`toast${toast.kind}`]}`}><strong>{toast.title}</strong>{toast.detail ? <span>{toast.detail}</span> : null}</div> : null}<strong>ไม่สามารถสั่งอาหารผ่านลิงก์นี้ได้</strong>{!linkClosed ? <p>{error || "QR อาจหมดอายุหรือโต๊ะปิดบิลแล้ว กรุณาติดต่อพนักงาน"}</p> : null}</main>;
 
   return (
-    <main className={styles.page}>
-      <header className={styles.hero}>
+    <main className={restaurantVariants ? `${styles.page} ${styles.restaurantMenu}` : styles.page}>
+      {restaurantVariants ? <>
+        <header className={styles.restaurantHeader}>
+          <span className={styles.restaurantWordmark}>Cpi<span>POS</span></span>
+          <span className={styles.restaurantTable}>โต๊ะ {menu.table_code}</span>
+        </header>
+        <div className={styles.restaurantStore}>
+          <img src={menu.store_logo_url || "/brand/cpipos-symbol-transparent.png"} alt="" onError={(event) => { if (!event.currentTarget.src.endsWith("/brand/cpipos-symbol-transparent.png")) event.currentTarget.src = "/brand/cpipos-symbol-transparent.png"; }} />
+          <h1>{menu.store_name}</h1>
+        </div>
+      </> : <header className={styles.hero}>
         <div><p className={styles.brand}>{menu.store_name}</p><h1>สั่งอาหารที่โต๊ะ {menu.table_code}</h1><p>{menu.branch_name}{menu.table_name ? ` · ${menu.table_name}` : ""}</p></div>
         {submittedItems.length > 0 ? (
           <button
@@ -572,7 +636,7 @@ export function TableOrderMobile({ token }: { token: string }) {
           </button>
         ) : null}
         <span className={styles.tableBadge}>{menu.table_code}</span>
-      </header>
+      </header>}
 
       <section className={styles.controls}>
         <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="ค้นหาเมนู" aria-label="ค้นหาเมนูอาหาร" />
@@ -587,29 +651,31 @@ export function TableOrderMobile({ token }: { token: string }) {
 
       <section className={styles.menuGrid} aria-label="รายการอาหาร">
         {filteredProducts.map((product, index) => {
-          const quantity = cart[product.id] ?? 0;
+          const quantity = tableQrProductQuantity(cart, product.id);
+          const hasChoices = restaurantVariants && product.customer_ingredient_selection_enabled && (product.customer_ingredient_options?.length ?? 0) > 0;
           const available = productAvailable(product);
           const productImage = product.thumbnail_url || product.image_url;
           return <article className={`${styles.productCard} ${!available ? styles.productCardUnavailable : ""}`} key={product.id}>
             <button type="button" className={styles.productPickButton} onClick={() => addProduct(product)} disabled={submitting || Boolean(serviceSubmitting) || !canOrder || !available} aria-label={available ? `เพิ่ม ${product.name} ลงตะกร้า` : `${product.name} สต๊อกไม่เพียงพอ`}>
               <div className={`${styles.productVisual} ${styles[`tone${index % 5}`]}`}>{productImage ? <img src={productImage} alt="" loading="lazy" decoding="async" style={{ width: "100%", height: "100%", display: "block", objectFit: "cover" }} /> : <span>{productMark(product.name)}</span>}</div>
-              <div className={styles.productBody}><p className={styles.productCategory}>{product.category}</p>{product.is_recommended ? <span className={styles.recommendedBadge}>แนะนำ</span> : null}<h2>{product.name}</h2><strong>{money(product.price)}</strong>{!available ? <small className={styles.stockNotice}>สต๊อกไม่เพียงพอ</small> : null}</div>
+              <div className={styles.productBody}><p className={styles.productCategory}>{product.category}</p>{product.is_recommended ? <span className={styles.recommendedBadge}>แนะนำ</span> : null}<h2>{product.name}</h2><strong>{money(product.price)}</strong>{hasChoices ? <small className={styles.choiceHint}>เลือกเส้น / ตัวเลือก</small> : null}{!available ? <small className={styles.stockNotice}>สต๊อกไม่เพียงพอ</small> : null}</div>
             </button>
-            <div className={styles.productActions}><div className={styles.stepper}>
-              <button type="button" onClick={() => changeQuantity(product.id, -1)} disabled={quantity === 0 || submitting || Boolean(serviceSubmitting)}>−</button>
+            <div className={styles.productActions}>{hasChoices && quantity === 0 ? <button type="button" className={styles.chooseButton} disabled={submitting || Boolean(serviceSubmitting) || !canOrder || !available} onClick={() => addProduct(product)}>เลือกเส้น / ตัวเลือก</button> : <div className={styles.stepper}>
+              <button type="button" onClick={() => { if (hasChoices) setCartOpen(true); else changeQuantity(product.id, -1); }} disabled={quantity === 0 || submitting || Boolean(serviceSubmitting)}>−</button>
               <span>{quantity}</span>
               <button type="button" onClick={() => addProduct(product)} disabled={submitting || Boolean(serviceSubmitting) || !canOrder || !available || quantity >= productMaxQuantity(product)}>+</button>
-            </div></div>
+            </div>}</div>
           </article>;
         })}
       </section>
       {filteredProducts.length === 0 ? <p className={styles.empty}>ไม่พบเมนูที่ค้นหา</p> : null}
 
       <section className={styles.cartSheet} aria-label="ตะกร้าสั่งอาหาร">
-        <div className={styles.cartSummary}><span>{cartCount} รายการในตะกร้า</span><strong>ยอดชำระ {money(cartTotal)}</strong></div>
-        <div className={styles.serviceActions}>
+        <div className={styles.cartSummary}><span>{cartCount} รายการในตะกร้า</span><strong>{restaurantVariants ? "" : "ยอดชำระ "}{money(cartTotal)}</strong></div>
+        <div className={restaurantVariants ? `${styles.serviceActions} ${styles.restaurantActions}` : styles.serviceActions}>
           <button type="button" onClick={() => void submitServiceRequest("call_staff")} disabled={submitting || Boolean(serviceSubmitting) || !canOrder}>{serviceSubmitting === "call_staff" ? "กำลังเรียก..." : "เรียกพนักงาน"}</button>
-          <button type="button" onClick={() => void submitServiceRequest("request_checkout")} disabled={submitting || Boolean(serviceSubmitting) || !canOrder || !canRequestCheckout}>{serviceSubmitting === "request_checkout" ? "กำลังแจ้ง..." : "ต้องการชำระบิล"}</button>
+          <button type="button" onClick={() => restaurantVariants ? openCheckout() : void submitServiceRequest("request_checkout")} disabled={submitting || Boolean(serviceSubmitting) || (restaurantVariants ? linkClosed : !canOrder) || !canRequestCheckout}>{serviceSubmitting === "request_checkout" ? "กำลังแจ้ง..." : restaurantVariants ? "ขอชำระเงิน" : "ต้องการชำระบิล"}</button>
+          {restaurantVariants ? <button type="button" onClick={() => { setCheckoutDetails(null); setSubmittedOpen(true); }} disabled={!submittedItems.length || linkClosed}>ดูบิล {menu.submitted_summary?.item_count ?? 0}</button> : null}
         </div>
         <button type="button" className={styles.cartOpenButton} onClick={() => setCartOpen(true)} disabled={cartCount === 0 || submitting || Boolean(serviceSubmitting)}>ดูรายการตะกร้า ({cartCount})</button>
       </section>
@@ -617,19 +683,20 @@ export function TableOrderMobile({ token }: { token: string }) {
       {cartOpen ? <div className={styles.cartModalBackdrop} role="presentation" onMouseDown={() => setCartOpen(false)}><section className={styles.cartModal} role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
         <header className={styles.cartModalHead}><div><strong>รายการก่อนส่งเข้าครัว</strong><span>{cartCount} รายการ</span></div><button type="button" onClick={() => setCartOpen(false)}>×</button></header>
         <div className={styles.cartRows}>{cartItems.map((item) => {
-          const selectedNames = selectedCustomerIngredientOptions(item, customerIngredientChoices[item.id]).map((option) => option.name);
-          return <article className={styles.cartRow} key={item.id}><div className={styles.cartRowMeta}><strong>{item.name}</strong>{selectedNames.length > 0 ? <small>ท็อปปิ้ง: {selectedNames.join(", ")}</small> : null}<span>{money(item.price * item.quantity)}</span></div><div className={styles.cartRowControls}><div className={styles.stepper}><button type="button" onClick={() => changeQuantity(item.id, -1)}>−</button><span>{item.quantity}</span><button type="button" onClick={() => changeQuantity(item.id, 1)} disabled={!productAvailable(item) || item.quantity >= productMaxQuantity(item)}>+</button></div><button type="button" className={styles.deleteItemButton} onClick={() => removeItem(item.id)}>ลบ</button></div></article>;
+          const selectedNames = selectedCustomerIngredientOptions(item, customerIngredientChoices[item.lineKey]).map((option) => option.name);
+          return <article className={styles.cartRow} key={item.lineKey}><div className={styles.cartRowMeta}>{restaurantVariants && (item.thumbnail_url || item.image_url) ? <img className={styles.cartThumb} src={item.thumbnail_url || item.image_url || ""} alt="" /> : null}<strong>{item.name}</strong>{selectedNames.length > 0 ? <small>{restaurantVariants ? "ตัวเลือก: " : "ท็อปปิ้ง: "}{selectedNames.join(", ")}</small> : null}<span>{money(item.price * item.quantity)}</span></div><div className={styles.cartRowControls}><div className={styles.stepper}><button type="button" onClick={() => changeQuantity(item.lineKey, -1)}>−</button><span>{item.quantity}</span><button type="button" onClick={() => changeQuantity(item.lineKey, 1)} disabled={!productAvailable(item) || tableQrProductQuantity(cart, item.id) >= productMaxQuantity(item)}>+</button></div><button type="button" className={styles.deleteItemButton} onClick={() => removeItem(item.lineKey)}>ลบ</button></div></article>;
         })}</div>
-        <footer className={styles.cartModalFooter}><span>ยอดชำระ</span><strong>{money(cartTotal)}</strong><button type="button" className={styles.submitButton} onClick={() => void submitOrder()} disabled={submitting || cartCount === 0 || !canOrder}>{submitting ? "กำลังส่งรายการ..." : "ยืนยันสั่งอาหาร"}</button><button type="button" className={styles.keepShoppingButton} onClick={() => setCartOpen(false)} disabled={submitting}>เลือกเมนูต่อ</button></footer>
+        <footer className={styles.cartModalFooter}><span>ยอดชำระ</span><strong>{money(cartTotal)}</strong><button type="button" className={styles.submitButton} onClick={() => void submitOrder()} disabled={submitting || cartCount === 0 || !canOrder}>{submitting ? "กำลังส่งรายการ..." : restaurantVariants ? "ยืนยันและส่งเข้าครัว" : "ยืนยันสั่งอาหาร"}</button><button type="button" className={styles.keepShoppingButton} onClick={() => setCartOpen(false)} disabled={submitting}>เลือกเมนูต่อ</button></footer>
       </section></div> : null}
 
       {submittedOpen ? (
         <div className={styles.submittedModalBackdrop} role="presentation" onMouseDown={() => setSubmittedOpen(false)}>
           <section className={styles.submittedModal} role="dialog" aria-modal="true" aria-label="รายการที่ส่งแล้ว" onMouseDown={(event) => event.stopPropagation()}>
             <header className={styles.submittedModalHead}>
-              <div><strong>รายการที่ส่งแล้ว</strong><span>{menu.submitted_summary?.item_count ?? 0} รายการ</span></div>
+              <div><strong>{restaurantVariants ? "สรุปบิล" : "รายการที่ส่งแล้ว"}</strong><span>{restaurantVariants ? "ยังไม่ชำระเงิน · " : ""}{menu.submitted_summary?.item_count ?? 0} รายการ</span></div>
               <button type="button" onClick={() => setSubmittedOpen(false)} aria-label="ปิด">×</button>
             </header>
+            {restaurantVariants ? <div className={styles.restaurantStore}><img src={menu.store_logo_url || "/brand/cpipos-symbol-transparent.png"} alt="" onError={(event) => { if (!event.currentTarget.src.endsWith("/brand/cpipos-symbol-transparent.png")) event.currentTarget.src = "/brand/cpipos-symbol-transparent.png"; }} /><h1>{menu.store_name}</h1></div> : null}
             <div className={styles.submittedModalRows}>
               {submittedItems.map((item, index) => {
                 const cancelled = item.status === "cancelled";
@@ -642,10 +709,39 @@ export function TableOrderMobile({ token }: { token: string }) {
               })}
             </div>
             <footer className={styles.submittedModalFooter}>
-              <div><span>รวมรายการที่ส่งแล้ว</span><strong>{money(menu.submitted_summary?.total_amount ?? 0)}</strong></div>
+              {restaurantVariants && checkoutDetails ? <>
+                <div><span>ยอดรวมก่อนส่วนลด</span><b>{money(checkoutDetails.subtotal)}</b></div>
+                <div><span>ส่วนลด</span><b className={styles.discount}>−{money(checkoutDetails.discount)}</b></div>
+                {checkoutDetails.tax > 0 ? <div><span>ภาษี</span><b>{money(checkoutDetails.tax)}</b></div> : null}
+              </> : null}
+              <div className={restaurantVariants ? styles.billTotal : ""}><span>{restaurantVariants ? "ยอดสุทธิ" : "รวมรายการที่ส่งแล้ว"}</span><strong>{money(restaurantVariants && checkoutDetails ? checkoutDetails.total : menu.submitted_summary?.total_amount ?? 0)}</strong></div>
+              {restaurantVariants ? <button type="button" onClick={openCheckout} disabled={!canRequestCheckout || linkClosed}>ขอชำระเงิน</button> : null}
               <p>รายการที่ยืนยันแล้วแก้ไขหรือลบจากมือถือไม่ได้ หากต้องการแก้ไขกรุณาเรียกพนักงาน</p>
               <button type="button" onClick={() => setSubmittedOpen(false)}>ปิด</button>
             </footer>
+          </section>
+        </div>
+      ) : null}
+
+      {restaurantVariants && checkoutOpen ? (
+        <div className={styles.submittedModalBackdrop} role="presentation" onMouseDown={() => { setCheckoutOpen(false); setCheckoutDetails(null); }}>
+          <section className={`${styles.submittedModal} ${styles.checkoutModal}`} role="dialog" aria-modal="true" aria-label="ขอชำระเงิน" onMouseDown={(event) => event.stopPropagation()}>
+            <header className={styles.submittedModalHead}><div><strong>ขอชำระเงิน</strong><span>โต๊ะ {menu.table_code} · ยังไม่ชำระเงิน</span></div><button type="button" aria-label="ปิด" onClick={() => { setCheckoutOpen(false); setCheckoutDetails(null); }}>×</button></header>
+            <div className={styles.paymentContent}>
+              <div className={styles.billTotal}><span>ยอดสุทธิ</span><strong>{money(checkoutDetails?.total ?? menu.submitted_summary?.total_amount ?? 0)}</strong></div>
+              {!transferSelected ? <>
+                <button className={styles.chooseButton} onClick={requestTransfer}>โอนเงิน / สแกน QR</button>
+                <button className={styles.keepShoppingButton} onClick={() => { if (canOrder && !checkoutRequested) void submitServiceRequest("request_checkout"); setCheckoutOpen(false); }}>ชำระกับพนักงาน</button>
+              </> : <>
+                {checkoutDetails?.qr_url && checkoutDetails.transfer_state === "ready" && menu.bill_status === "pending_payment" && checkoutDetails.total === menu.submitted_summary?.total_amount ?
+                  <><img className={styles.paymentQr} src={checkoutDetails.qr_url} referrerPolicy="no-referrer" alt="QR พร้อมเพย์ร้านค้า" onError={() => setCheckoutDetails(null)} />
+                    <p>{checkoutDetails.qr_static ? "กรุณากรอกยอดตามบิลและตรวจสอบชื่อผู้รับก่อนโอน" : "สแกน QR และตรวจสอบชื่อผู้รับและยอดก่อนโอน"}</p></>
+                  : <p role="status">{checkoutDetails?.transfer_state === "unavailable" ? "QR ชำระเงินไม่พร้อม กรุณาติดต่อพนักงาน" : "รอพนักงานตรวจสอบและเปิดชำระบิล เพื่อให้ยอดโอนถูกต้อง"}</p>}
+                <p className={styles.paymentNotice}>การสแกนหรือโอนเงินไม่ถือว่าชำระสำเร็จ พนักงานหน้าขายต้องตรวจสอบและกดยืนยันรับเงินเท่านั้น</p>
+                {canOrder && !checkoutRequested && !serviceSubmitting ? <button className={styles.keepShoppingButton} onClick={() => void submitServiceRequest("request_checkout")}>แจ้งพนักงาน</button> : null}
+              </>}
+            </div>
+            <footer className={styles.submittedModalFooter}><button type="button" onClick={() => { setCheckoutOpen(false); setCheckoutDetails(null); }}>ปิด</button></footer>
           </section>
         </div>
       ) : null}
@@ -654,9 +750,10 @@ export function TableOrderMobile({ token }: { token: string }) {
         <div className={styles.ingredientPickerBackdrop} role="presentation" onMouseDown={closeIngredientPicker}>
           <section className={styles.ingredientPicker} role="dialog" aria-modal="true" aria-label={`เลือกวัตถุดิบ ${ingredientPickerProduct.name}`} onMouseDown={(event) => event.stopPropagation()}>
             <header className={styles.ingredientPickerHead}>
-              <div><strong>เลือกท็อปปิ้ง</strong><span>{ingredientPickerProduct.name}</span></div>
+              <div><strong>{restaurantVariants ? "เลือกเส้น / ตัวเลือกอาหาร" : "เลือกท็อปปิ้ง"}</strong><span>{ingredientPickerProduct.name}</span></div>
               <button type="button" onClick={closeIngredientPicker} aria-label="ปิด">×</button>
             </header>
+            {restaurantVariants ? <div className={styles.pickerProduct}>{ingredientPickerProduct.image_url || ingredientPickerProduct.thumbnail_url ? <img src={ingredientPickerProduct.image_url || ingredientPickerProduct.thumbnail_url || ""} alt="" /> : null}<div><strong>{ingredientPickerProduct.name}</strong><b>{money(ingredientPickerProduct.price)}</b></div></div> : null}
             <p className={styles.ingredientPickerHint}>{Number(ingredientPickerProduct.customer_ingredient_selection_max ?? 0) > 0 ? `เลือกได้สูงสุด ${customerIngredientSelectionMax(ingredientPickerProduct)} อย่าง · ฟรี ไม่เพิ่มราคา` : "เลือกได้ตามต้องการ · ไม่มีการเพิ่มราคาและไม่มีการแก้จำนวนสูตร"}</p>
             <div className={styles.ingredientPickerOptions}>
               {(ingredientPickerProduct.customer_ingredient_options ?? []).map((option) => {

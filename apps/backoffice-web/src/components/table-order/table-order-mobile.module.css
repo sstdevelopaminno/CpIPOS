@@ -590,3 +590,48 @@
   .page { max-width: 680px; margin: 0 auto; border-right: 1px solid #d8e1eb; border-left: 1px solid #d8e1eb; box-shadow: 0 0 44px rgba(17, 53, 89, 0.06); }
   .menuGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+
+/* Pilot branch only — navy and blue customer QR theme. */
+.restaurantMenu { --cp-bg: #f8fafc; --cp-ink: #102c54; --qr-gradient: linear-gradient(155deg,#009ef4,#0059de); }
+.restaurantHeader { order: 0; display:flex; align-items:center; justify-content:space-between; padding: 12px 16px; background:#062849; color:white; }
+.restaurantWordmark { font-size:27px; font-weight:900; letter-spacing:-1px; }
+.restaurantWordmark span { color:#1db9ff; }
+.restaurantTable { font-weight:700; border:1px solid #7f9cb8; border-radius:999px; padding:6px 15px; }
+.restaurantStore { order:1; display:flex; align-items:center; gap:12px; padding:10px 14px; background:white; }
+.restaurantStore img { width:48px; height:48px; object-fit:contain; flex-shrink:0; }
+.restaurantStore h1 { margin:0; font-size:clamp(15px,4.3vw,21px); line-height:1.35; overflow-wrap:anywhere; }
+.restaurantMenu .restaurantActions { grid-template-columns:repeat(3,minmax(0,1fr)); background:white; gap:7px; padding:6px 10px 12px; }
+.restaurantMenu .restaurantActions button { border-color:#25486f; color:#102c54; box-shadow:none; background:white; padding:7px 3px; }
+.restaurantMenu .restaurantActions button::before { content:none; }
+.restaurantMenu .restaurantActions button:nth-child(2):not(:disabled) { background:var(--qr-gradient); color:white; border-color:transparent; }
+.restaurantMenu .restaurantActions button:disabled { opacity:.46; }
+.restaurantMenu .menuGrid { gap:10px; padding-inline:10px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.restaurantMenu .productCard { border-color:#d4deeb; border-radius:14px; }
+.restaurantMenu .productVisual { aspect-ratio: 4 / 3; }
+.restaurantMenu .productBody h2 { font-size:16px; min-height:0; color:#102c54; font-weight:800; }
+.restaurantMenu .productBody > strong { color:#005edb; font-size:18px; }
+.restaurantMenu .productCategory, .restaurantMenu .choiceHint { display:none; }
+.restaurantMenu .stepper button { color:#005edb; min-height:44px; }
+.restaurantMenu .cartOpenButton { background:var(--qr-gradient); color:white; }
+.restaurantMenu .cartOpenButton:disabled { opacity:.5; }
+.restaurantMenu .cartSummary strong { color:#005edb; }
+.restaurantMenu .cartModal, .restaurantMenu .ingredientPicker, .restaurantMenu .submittedModal { color:#102c54; }
+.restaurantMenu .submittedModalFooter button, .restaurantMenu .submitButton, .restaurantMenu .ingredientPickerConfirm { background:var(--qr-gradient); }
+.restaurantMenu .ingredientPickerOptions { grid-template-columns:repeat(2,minmax(0,1fr)); max-height:30vh; }
+.restaurantMenu .ingredientPicker { overflow-y:auto; }
+.pickerProduct { padding:10px 15px 0; }
+.pickerProduct img { width:100%; max-height:24vh; object-fit:cover; border-radius:12px; }
+.pickerProduct > div { display:flex; justify-content:space-between; gap:10px; font-size:19px; padding-block:7px; }
+.pickerProduct b, .restaurantMenu .cartRowMeta span { color:#005edb; }
+.cartThumb { width:65px;height:65px;object-fit:cover;border-radius:10px; }
+.chooseButton { width:100%; min-height:44px; border:0; border-radius:12px; background:var(--qr-gradient); color:white; font-weight:800; cursor:pointer; }
+.chooseButton:disabled { opacity:.45; cursor:not-allowed; }
+.billTotal { display:flex; align-items:center; justify-content:space-between; gap:10px; background:#e1efff; border-radius:12px; padding:12px; font-weight:800; }
+.billTotal strong { color:#005edb; font-size:21px; }
+.discount { color:#15803d; }
+.checkoutModal { overflow-y:auto; }
+.paymentContent { display:grid; gap:12px; padding:16px; text-align:center; }
+.paymentContent p { margin:0; line-height:1.5; font-size:14px; }
+.paymentQr { width:min(260px,90%); height:auto; margin:auto; object-fit:contain; }
+.paymentNotice { background:#eef5ff; border-radius:10px; padding:10px; color:#102c54; }
