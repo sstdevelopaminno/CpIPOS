@@ -7352,11 +7352,16 @@ export function PosSalesModule({
       }
     } catch (autoSendError) {
       const rawMessage = autoSendError instanceof Error ? autoSendError.message : "Kitchen auto-send failed";
-      // Known atomic catalog-price rejection means this first attempt did not
-      // create an order. Allow correction; never discard an already ambiguous
-      // request based on a later rejection.
-      if (manual && sessionId && !pendingCreate &&
-          /^pos_order_tx_failed: HTTP 500: POS order transaction failed: UNTRUSTED_UNIT_PRICE:/.test(rawMessage)) {
+      // Release only verified pre-transaction validation failures or an
+      // explicit atomic price rejection, and only on the very first attempt.
+      // A later rejection cannot prove an earlier ambiguous create did not commit.
+      const definiteFirstRejection =
+        /^(?:product_not_found|invalid_quantity|invalid_items|invalid_item_unit_price|invalid_product_id|invalid_total|missing_shift_id|invalid_order_type|table_required): HTTP 422:/.test(rawMessage) ||
+        /^(?:table_not_available|shift_not_open|table_bill_not_open|table_bill_order_conflict): HTTP 409:/.test(rawMessage) ||
+        /^(?:product_query_failed|table_query_failed|shift_query_failed|order_queue_depth_query_failed): HTTP 500:/.test(rawMessage) ||
+        /^order_queue_overloaded: HTTP 429:/.test(rawMessage) ||
+        /^pos_order_tx_failed: HTTP 500: POS order transaction failed: UNTRUSTED_UNIT_PRICE:/.test(rawMessage);
+      if (manual && sessionId && !pendingCreate && definiteFirstRejection) {
         manualKitchenPendingCreateRef.current.delete(sessionId);
       }
       pushSubmitMessage(manual

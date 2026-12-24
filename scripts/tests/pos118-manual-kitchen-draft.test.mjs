@@ -199,3 +199,26 @@ test("definite first catalog rejection permits correction; unresolved request ne
   await f.ctx.confirmPos118Kitchen();
   assert.equal(f.calls.length,2);
 });
+
+test("first explicit validation rejection releases the snapshot; a rejection after timeout does not",async()=>{
+  for(const error of [
+    "product_not_found: HTTP 422: One or more products are invalid.",
+    "invalid_quantity: HTTP 422: Order item quantity must be greater than zero.",
+    "table_not_available: HTTP 409: Selected table is not available.",
+    "order_queue_overloaded: HTTP 429: Queue overloaded."
+  ]){
+    const f=cashierFixture();
+    const first=f.ctx.confirmPos118Kitchen();f.reject(error);await first;
+    assert.equal(f.ctx.manualKitchenPendingCreateRef.current.size,0,error);
+    f.ctx.dineInCashierMutationVersionRef.current["fixture-table"]=2;
+    const correction=f.ctx.confirmPos118Kitchen();
+    assert.notEqual(f.calls[0].payload.idempotencyKey,f.calls[1].payload.idempotencyKey);
+    f.settle(queued);await correction;
+  }
+  const f=cashierFixture();
+  const first=f.ctx.confirmPos118Kitchen();f.reject();await first;
+  const recovery=f.ctx.confirmPos118Kitchen();
+  f.reject("product_not_found: HTTP 422: One or more products are invalid.");await recovery;
+  assert.equal(f.ctx.manualKitchenPendingCreateRef.current.size,1);
+  assert.equal(f.calls[0].payload,f.calls[1].payload);
+});
