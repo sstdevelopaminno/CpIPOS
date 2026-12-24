@@ -15,6 +15,7 @@ create table public.recipes(tenant_id uuid,branch_id uuid,product_id uuid,ingred
 create table public.product_modifier_groups(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,product_id uuid,name text,selection_type text,is_required boolean,min_select integer,max_select integer,is_active boolean default true);
 create table public.product_modifier_options(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,group_id uuid references public.product_modifier_groups(id),name text,price_delta numeric(12,2),is_active boolean default true,updated_at timestamptz default now(),unique(group_id,name));
 create table public.product_modifier_option_ingredients(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,option_id uuid references public.product_modifier_options(id),ingredient_id uuid,quantity_delta_per_item numeric);
+create table public.order_items(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,order_id uuid,product_id uuid,quantity numeric,unit_price numeric,line_total numeric);
 create table public.orders(id uuid primary key default gen_random_uuid(),tenant_id uuid,branch_id uuid,status text,order_type text,payment_completed_at timestamptz);
 do $$
 declare
@@ -95,3 +96,6 @@ begin
  if public.pos118_existing_choice_rate_v1(session_id,flat,false,null,null) is distinct from 1250 then raise exception 'Unexpected price mutation'; end if;
 end $$;
 reset role;
+
+-- Leave no open synthetic bill for independent two-connection concurrency tests.
+delete from public.orders;

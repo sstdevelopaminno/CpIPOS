@@ -1,6 +1,31 @@
 -- Install only after reviewed CI and explicit production approval. No new table,
 -- stock adjustment, payment, kitchen write, or change to existing price data.
 begin;
+-- Fail quickly rather than hold DDL locks on busy production order tables.
+set local lock_timeout = '2s';
+-- Existing order writers take a shared transaction lock *before* the catalog
+-- price guard. Other orders can proceed concurrently. Rate editors use the
+-- exclusive try-lock on the same key, so a cashier never waits behind another
+-- cashier and an in-flight sale cannot be missed by the open-order check.
+create or replace function public.pos118_choice_rate_order_lock_v1()
+returns trigger
+language plpgsql security invoker set search_path=pg_catalog, public as $$
+begin
+  perform pg_advisory_xact_lock_shared(hashtextextended('pos118-choice-rates:98845064-c288-42ad-bf7c-80185e40c90b',0));
+  return new;
+end $$;
+revoke all on function public.pos118_choice_rate_order_lock_v1() from public, anon, authenticated;
+grant execute on function public.pos118_choice_rate_order_lock_v1() to service_role;
+-- WHEN excludes every other tenant and branch before invoking the trigger.
+-- The aa_ prefix places the row lock before existing trg_* catalog guards.
+create trigger aa_pos118_choice_rate_orders
+before insert or update of status on public.orders for each row
+when (new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid)
+execute function public.pos118_choice_rate_order_lock_v1();
+create trigger aa_pos118_choice_rate_order_items
+before insert or update of order_id, product_id, quantity, unit_price, line_total on public.order_items for each row
+when (new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'::uuid and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b'::uuid)
+execute function public.pos118_choice_rate_order_lock_v1();
 create or replace function public.pos118_existing_choice_rate_v1(
   p_session uuid, p_ingredient uuid, p_write boolean, p_rate integer, p_expected integer
 ) returns integer
@@ -29,7 +54,8 @@ begin
 
   -- Serialize only explicit edits for this fixed branch. Read-only loads never
   -- take this lock. All changes to the 8 groups are in one transaction.
-  if p_write then perform pg_advisory_xact_lock(hashtextextended('pos118-choice-rates:'||b::text,0)); end if;
+  if p_write and not pg_try_advisory_xact_lock(hashtextextended('pos118-choice-rates:'||b::text,0))
+  then raise exception 'RATE_OPEN_ORDERS'; end if;
   if (select count(*) from public.ingredients where tenant_id=t and branch_id=b and id=any(ingredient_ids) and base_unit='gram')<>7
     or (select count(*) from public.products where tenant_id=t and branch_id=b and id=any(product_ids) and is_active and deleted_at is null and stock_deduction_mode='recipe_deduction')<>8
   then raise exception 'RATE_CONFIG'; end if;

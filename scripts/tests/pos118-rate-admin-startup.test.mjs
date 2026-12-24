@@ -48,3 +48,11 @@ test("both stock forms show independently saved price only under scoped allowlis
  assert.match(route,/isPos118ChoiceScope\(s\)/);assert.match(route,/requirePermission\(scope, "inventory:view"\)/);
  assert.match(route,/p_session: s.id/);
 });
+
+test("price requests time out with explicit fresh-read recovery, never automatic POST replay",()=>{
+ const src=read("apps/backoffice-web/src/components/pos-preview/pos118-ingredient-extra-price.tsx");
+ assert.match(src,/REQUEST_TIMEOUT_MS = 8_000/);
+ assert.equal((src.match(/setTimeout\(\(\) => controller.abort\(\), REQUEST_TIMEOUT_MS\)/g)??[]).length,2);
+ assert.match(src,/method: "POST", signal: controller.signal/);
+ assert.match(src,/setReady\(false\);\s*setError\(th \? "ยืนยันการบันทึกราคาไม่ได้/);
+});

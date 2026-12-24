@@ -3,6 +3,7 @@
 import { useEffect, useId, useState } from "react";
 
 const API = "/api/backoffice/stock/pos118-extra-price";
+const REQUEST_TIMEOUT_MS = 8_000;
 
 export function Pos118IngredientExtraPrice({ ingredientId, th }: { ingredientId: string; th: boolean }) {
   const inputId = useId();
@@ -15,20 +16,25 @@ export function Pos118IngredientExtraPrice({ ingredientId, th }: { ingredientId:
   const [reload, setReload] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
+    let disposed = false;
+    const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     setReady(false); setError(""); setNotice("");
     void (async () => {
       try {
         const r = await fetch(API + "?ingredient_id=" + encodeURIComponent(ingredientId), { cache: "no-store", signal: controller.signal });
         const body = await r.json();
         if (!r.ok || !body.data || !("rate_satang" in body.data)) throw Error("load");
-        if (controller.signal.aborted) return;
+        if (disposed) return;
+        if (controller.signal.aborted) throw Error("timeout");
         const next = body.data.rate_satang as number | null;
         setRate(next); setValue(next === null ? "" : String(next / 100)); setReady(true);
       } catch {
-        if (!controller.signal.aborted) setError(th ? "โหลดราคาขายเพิ่มไม่สำเร็จ" : "Could not load surcharge.");
+        if (!disposed) setError(th ? "โหลดราคาขายเพิ่มไม่สำเร็จ" : "Could not load surcharge.");
+      } finally {
+        window.clearTimeout(timer);
       }
     })();
-    return () => controller.abort();
+    return () => { disposed = true; window.clearTimeout(timer); controller.abort(); };
   }, [ingredientId, reload, th]);
 
   const parsed = /^\d+(?:\.\d{1,2})?$/.test(value.trim()) ? Math.round(Number(value) * 100) : NaN;
@@ -36,8 +42,10 @@ export function Pos118IngredientExtraPrice({ ingredientId, th }: { ingredientId:
   async function save() {
     if (!ready || busy || !valid || parsed === rate) return;
     setBusy(true); setError(""); setNotice("");
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" },
+      const r = await fetch(API, { method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ingredient_id: ingredientId, rate_satang: parsed, expected_rate_satang: rate }) });
       const body = await r.json();
       if (!r.ok || body.data?.rate_satang !== parsed) {
@@ -55,7 +63,7 @@ export function Pos118IngredientExtraPrice({ ingredientId, th }: { ingredientId:
     } catch {
       setReady(false);
       setError(th ? "ยืนยันการบันทึกราคาไม่ได้ กรุณาโหลดราคาใหม่" : "Save not confirmed. Reload the price.");
-    } finally { setBusy(false); }
+    } finally { window.clearTimeout(timer); setBusy(false); }
   }
   return <section className="mt-2 grid gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm">
     <label htmlFor={inputId} className="font-bold text-slate-800">{th ? "ราคาขายเพิ่ม (บาท/ชุด)" : "Extra portion selling price (THB)"}</label>
