@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { huaCategoryOrderKey, useHuaCategoryOrder } from "@/components/pos/hua-category-order";
+import { usePos118MenuOrderSync } from "@/components/pos/pos118-menu-order-sync";
 import { HuaCategoryOrderPanel } from "@/components/pos/hua-category-order-panel";
 
 type CategoryItem = {
@@ -33,6 +34,7 @@ export function PosCategoryNav({
   const scopeValue = huaCategoryOrderKey(scope?.tenantId ?? null, scope?.branchId ?? null);
   const ids = useMemo(() => items.map((item) => item.id), [items]);
   const order = useHuaCategoryOrder(scope?.tenantId ?? null, scope?.branchId ?? null, ids);
+  usePos118MenuOrderSync(scope, order.ready, order.categories);
   const orderedItems = order.enabled
     ? order.categories.flatMap((id) => { const item = items.find((entry) => entry.id === id); return item ? [item] : []; })
     : items;

@@ -3,6 +3,7 @@
 import { type WheelEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tableQrVariantKey, tableQrProductId, tableQrProductQuantity, tableQrLineQuantity } from "@/lib/pos/table-qr-cart-variants";
 import { isPos118ChoiceProduct } from "@/lib/pos/pos118-existing-choice";
+import { applyPos118CategoryOrder,applyPos118ProductOrder,type Pos118MenuOrder } from "@/lib/pos/pos118-menu-order";
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
 import styles from "./table-order-mobile.module.css";
 
@@ -47,6 +48,7 @@ type MenuResponse = {
     table_name: string | null;
     expires_at: string;
     categories?: string[];
+    menu_order?: Pos118MenuOrder | null;
     restaurant_variant_ordering?: boolean;
     products?: MenuProduct[];
     can_order?: boolean;
@@ -402,8 +404,9 @@ export function TableOrderMobile({ token }: { token: string }) {
   const hasRecommendedProducts = useMemo(() => (menu?.products ?? []).some((product) => product.is_recommended === true), [menu?.products]);
   const categoryOptions = useMemo(() => {
     const regularCategories = mergeCategoryNames(menu?.categories ?? []).filter((category) => category !== RECOMMENDED_CATEGORY);
-    return [ALL_CATEGORY, ...(hasRecommendedProducts ? [RECOMMENDED_CATEGORY] : []), ...regularCategories];
-  }, [hasRecommendedProducts, menu?.categories]);
+    const ordered = menu?.restaurant_variant_ordering && menu.menu_order ? applyPos118CategoryOrder(regularCategories, menu.menu_order.categories) : regularCategories;
+    return [ALL_CATEGORY, ...(hasRecommendedProducts ? [RECOMMENDED_CATEGORY] : []), ...ordered];
+  }, [hasRecommendedProducts, menu?.categories, menu?.restaurant_variant_ordering, menu?.menu_order]);
 
   useEffect(() => {
     if (menu && !categoryOptions.includes(activeCategory)) setActiveCategory(ALL_CATEGORY);
@@ -422,13 +425,15 @@ export function TableOrderMobile({ token }: { token: string }) {
 
   const filteredProducts = useMemo(() => {
     const text = search.trim().toLowerCase();
-    return (menu?.products ?? []).filter((product) => {
+    const filtered = (menu?.products ?? []).filter((product) => {
       const matchesCategory =
         activeCategory === ALL_CATEGORY ||
         (activeCategory === RECOMMENDED_CATEGORY ? product.is_recommended === true : product.category === activeCategory);
       return matchesCategory && (!text || product.name.toLowerCase().includes(text));
     });
-  }, [activeCategory, menu?.products, search]);
+    const order = menu?.restaurant_variant_ordering ? menu.menu_order?.products[activeCategory === ALL_CATEGORY ? "all" : activeCategory] ?? [] : [];
+    return applyPos118ProductOrder(filtered,order);
+  }, [activeCategory, menu?.products, menu?.restaurant_variant_ordering, menu?.menu_order, search]);
 
   const catalog = useMemo(() => new Map((menu?.products ?? []).map((product) => [product.id, product])), [menu?.products]);
   const restaurantVariants = menu?.restaurant_variant_ordering === true;
