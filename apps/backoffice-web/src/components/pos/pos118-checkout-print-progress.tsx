@@ -25,7 +25,7 @@ export function usePos118CheckoutPrint(enabled: boolean, document: Pos118Documen
   const [progress, setProgress] = useState<Progress | null>(null);
   const [dismissed, setDismissed] = useState<Attempt | null>(null);
   const begin = (orderId: string, orderNo: string, jobIds?: string[], drawerExpected = false) => {
-    if (!enabled || !hasPos118NativePrintBridge()) return;
+    if (!enabled || (document === "receipt" && !hasPos118NativePrintBridge())) return;
     const next = { orderId, orderNo, jobIds, drawerExpected: document === "receipt" && drawerExpected, startedAt: Date.now() };
     setProgress({ attempt: next, status: "waiting", drawerStatus: next.drawerExpected ? "waiting" : undefined });
     setAttempt(next);

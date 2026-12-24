@@ -2417,7 +2417,10 @@ export function PosSalesModule({
   const [devicePolicy, setDevicePolicy] = useState<PosSalesDevicePolicy | null>(null);
   const pos118CheckoutPrintEnabled = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code }) && hasPos118NativePrintBridge();
   const pos118ReceiptPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "receipt");
-  const pos118NoticePrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "notice");
+  // Notice status reads are authenticated server-side. Do not hide this indicator
+  // merely because the native bridge is not exposed to the WebView yet.
+  const pos118NoticeDisplayEnabled = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code });
+  const pos118NoticePrint = usePos118CheckoutPrint(pos118NoticeDisplayEnabled, "notice");
   const [transferSlipFile, setTransferSlipFile] = useState<File | null>(null);
   const [transferSlipPreviewUrl, setTransferSlipPreviewUrl] = useState<string | null>(null);
   const [transferSlipParsed, setTransferSlipParsed] = useState<SlipExtractPayload | null>(null);
@@ -8704,7 +8707,7 @@ export function PosSalesModule({
 
   async function printTransferPaymentNotice() {
     if (!transferReviewOrder || paymentNoticeSubmitting || transferSubmitting || paymentNoticeRequestInFlightRef.current) return;
-    if (pos118CheckoutPrintEnabled && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id) {
+    if (pos118NoticeDisplayEnabled && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id) {
       const status = pos118NoticePrint.current.status;
       if (status === "waiting" || status === "pending" || status === "printing") return;
       if ((status === "failed" || status === "unknown") && !window.confirm("ยังไม่ยืนยันผลการพิมพ์ กรุณาตรวจเครื่องก่อนสั่งพิมพ์ซ้ำ")) return;
@@ -8762,7 +8765,7 @@ export function PosSalesModule({
       if (!response.ok || body.error) throw new Error(body.error?.message ?? "payment_notice_print_failed");
       if (Number(body.data?.print_jobs_queued ?? 0) <= 0) throw new Error("payment_notice_printer_not_configured");
       if(noticeAttempt)setRwNoticeAttempt({...noticeAttempt,jobIds:Array.isArray(body.data?.job_ids)?body.data!.job_ids.filter(id=>typeof id==="string"&&id.length>0):[]});
-      if (pos118CheckoutPrintEnabled) pos118NoticePrint.begin(transferReviewOrder.order_id, transferReviewOrder.order_no, Array.isArray(body.data?.job_ids) ? body.data.job_ids : []);
+      if (pos118NoticeDisplayEnabled) pos118NoticePrint.begin(transferReviewOrder.order_id, transferReviewOrder.order_no, Array.isArray(body.data?.job_ids) ? body.data.job_ids : []);
       // Windows Web POS uses its own local print bridge; native Android wake
       // alone does not trigger the Windows agent after an explicit notice.
       if (hasLocalWindowsPrintBridge()) {
@@ -10819,10 +10822,11 @@ export function PosSalesModule({
           onTransferReferenceChange={setTransferReference}
           onConfirmTransfer={confirmTransferPayment}
           onPrintPaymentNotice={printTransferPaymentNotice}
-          paymentNoticeSubmitting={paymentNoticeSubmitting || Boolean(pos118CheckoutPrintEnabled && transferReviewOrder && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id && ["waiting", "pending", "printing"].includes(pos118NoticePrint.current.status))}
+          paymentNoticeSubmitting={paymentNoticeSubmitting || Boolean(pos118NoticeDisplayEnabled && transferReviewOrder && pos118NoticePrint.current?.attempt.orderId === transferReviewOrder.order_id && ["waiting", "pending", "printing"].includes(pos118NoticePrint.current.status))}
           paymentNoticeError={paymentNoticeError}
-          pos118NoticeStatus={pos118CheckoutPrintEnabled && transferReviewOrder && (paymentNoticeSubmitting || pos118NoticePrint.visible?.attempt.orderId === transferReviewOrder.order_id)
-            ? <Pos118CheckoutPrintProgress document="notice" inline
+          pos118NoticeIcon={pos118NoticeDisplayEnabled}
+          pos118NoticeStatus={pos118NoticeDisplayEnabled && transferReviewOrder && (paymentNoticeSubmitting || pos118NoticePrint.visible?.attempt.orderId === transferReviewOrder.order_id)
+            ? <Pos118CheckoutPrintProgress document="notice"
                 preparingOrderNo={paymentNoticeSubmitting ? transferReviewOrder.order_no : null}
                 current={pos118NoticePrint.visible?.attempt.orderId === transferReviewOrder.order_id ? pos118NoticePrint.visible : null}
                 onDismiss={pos118NoticePrint.dismiss} />

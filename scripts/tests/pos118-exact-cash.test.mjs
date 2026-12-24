@@ -64,6 +64,10 @@ test("single-flight begins before the existing API await and unlocks in finally;
 test("previous print progress cannot intercept a new review, cash or transfer modal", () => {
   assert.match(sales, /!reviewOrder && !cashReviewOrder && !transferReviewOrder && \(\s*pos118ReceiptPrint\.visible/);
   assert.match(sales, /usePos118CheckoutPrint\(pos118CheckoutPrintEnabled, "receipt"\)/);
-  assert.match(sales, /usePos118CheckoutPrint\(pos118CheckoutPrintEnabled, "notice"\)/);
+  assert.match(sales, /usePos118CheckoutPrint\(pos118NoticeDisplayEnabled, "notice"\)/);
+  assert.match(sales, /const pos118NoticeDisplayEnabled = !retailWholesale && isPos118PrintScope\(\{ tenant_id: posScope\.tenantId, branch_id: posScope\.branchId, device_code: devicePolicy\?\.code \}\)/);
+  assert.match(sales, /pos118NoticeStatus=\{pos118NoticeDisplayEnabled && transferReviewOrder && \(paymentNoticeSubmitting \|\| pos118NoticePrint\.visible\?\.attempt\.orderId === transferReviewOrder\.order_id\)/);
+  const ui = readFileSync("apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx", "utf8");
+  assert.match(ui, /pointer-events-none fixed bottom-4 right-4/);
   assert.match(sales, /isPos118PrintScope\(\{ tenant_id: posScope\.tenantId, branch_id: posScope\.branchId, device_code: devicePolicy\?\.code \}\) && hasPos118NativePrintBridge\(\)/);
 });
