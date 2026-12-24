@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {stripTypeScriptTypes} from "node:module";
+import {runInNewContext} from "node:vm";
 const source = readFileSync(new URL("../../apps/backoffice-web/src/components/pos/pos-sales-module.tsx", import.meta.url), "utf8");
 const printUI = readFileSync(new URL("../../apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx", import.meta.url), "utf8");
 function section(start, end) {
@@ -12,7 +14,7 @@ test("manual confirmation is scoped to exact tenant, branch and device; unknown 
   assert.match(source, /const pos118ManualKitchen = !retailWholesale && isPos118PrintScope\(\{ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy\?\.code \}\)/);
   assert.match(source, /const pos118KitchenScopeLoading = posScope.tenantId === POS118_PRINT_SCOPE.tenant_id &&\s*posScope.branchId === POS118_PRINT_SCOPE.branch_id && !devicePolicy\?\.code/);
   assert.match(source, /const suppressCashierAutoSend = pos118ManualKitchen \|\| pos118KitchenScopeLoading/);
-  assert.match(source, /if \(manual \? !pos118ManualKitchen : \(suppressCashierAutoSend \|\| restaurantQrKitchenHardeningActive\)\) return null/);
+  assert.match(source, /if \(manual\) \{\s*if \(!pos118ManualKitchen\) return null;\s*\} else \{\s*if \(restaurantQrKitchenHardeningActive\) return null;\s*if \(suppressCashierAutoSend\) return null;/);
   assert.match(source, /function scheduleDineInKitchenAutoSend[^]*?if \(suppressCashierAutoSendRef.current\) return/);
   assert.match(source, /if \(manual \? \(!pos118ManualKitchen \|\| !suppressCashierAutoSendRef.current\) : suppressCashierAutoSendRef.current\) return/);
 });
@@ -26,14 +28,14 @@ test("single explicit staff action uses existing transaction and never auto-sche
   assert.match(runner, /idempotencyKey: `pos-dine-cashier-/);
   assert.match(runner, /submitOrder\(payload, \{ applyUiResult: false \}\)/);
   assert.match(runner, /else if \(!manual && !suppressCashierAutoSendRef.current\)/);
-  assert.match(runner, /if \(manual\) \{\s*wakeNativePrintAgent\(\)/);
+  assert.match(runner, /if \(manual\) \{\s*if \(job.table.active_session_id\) \{\s*manualKitchenCommittedRef.current.set\([^]*?wakeNativePrintAgent\(\)/);
   assert.doesNotMatch(confirm, /\/api\/pos\/payments|\/reprint/);
 });
 test("unconfirmed cart does not silently submit or charge via checkout; unchanged bill preserves checkout route", () => {
   const checkout = section("async function handleCheckout()", "payload = buildCheckoutSubmitPayload");
   assert.match(checkout, /if \(pos118ManualKitchen && orderType === "dine_in" && hasUnconfirmedPos118KitchenCart\(\)\)/);
   assert.match(checkout, /กรุณากดยืนยันเข้าครัวก่อนชำระเงิน/);
-  assert.match(checkout, /activeOrder\?\.status === "queued" && !hasUnconfirmedPos118KitchenCart\(\)/);
+  assert.match(checkout, /const latestTaxSettings = await refreshTaxSettings\(\);/);
   assert.match(checkout, /shouldSkipDineInSubmit\(/);
   assert.match(source, /data-testid="pos118-manual-kitchen-confirm"/);
   assert.match(source, /pos118ManualKitchen && submitMessage[^]*?data-testid="pos118-checkout-feedback"[^]*?\{submitMessage\}/);
@@ -43,4 +45,120 @@ test("nonmodal print status is not anchored over bottom-right payment", () => {
   assert.match(printUI, /pointer-events-none fixed top-4 left-1\/2/);
   assert.doesNotMatch(printUI, /fixed bottom-4 right-4/);
   assert.match(printUI, /pointer-events-auto mt-3 ml-auto block w-fit/);
+});
+
+// Isolated execution of the actual cashier functions; no network or real POS
+// credentials. The React setter mocks deliberately delay rendering after a response.
+const cashierCode = stripTypeScriptTypes([
+  section("function buildCartSignature(", "function buildCartMergeKey("),
+  section("function commitDineInCashierMutation(", "function rememberDineInDraft("),
+  section("function hasUnconfirmedPos118KitchenCart(", "function showDineInKitchenSendingNotice("),
+  section("function scheduleDineInKitchenAutoSend(", "  useEffect(() => {\n    if (!suppressCashierAutoSend)")
+].join("\n"));
+function cashierFixture(overrides = {}) {
+  const table = {id:"fixture-table", table_code:"15", active_session_id:"session-1"};
+  const items = [{product_id:"fixture-product", quantity:1, price:40, name:"Fixture"}];
+  const ref = current => ({current});
+  const calls = [], messages = [], drafts = [];
+  let pending;
+  let renderedOrder = null, renderedSignature = null, wakes = 0, timers = 0;
+  const ctx = {
+    pos118ManualKitchen:true, suppressCashierAutoSend:true, restaurantQrKitchenHardeningActive:false,
+    orderType:"dine_in", selectedTable:table, selectedTableRef:ref(table), activeOrder:null,
+    cart:items, cartRef:ref(items), shift:{id:"fixture-shift",status:"open"}, isOnline:true,
+    deviceSalesBlocked:false, isBusy:false, hasBlockingPaymentOverlay:false, showTableBrowser:false,
+    subtotal:40,summaryDiscount:0,taxBaseTotal:40,taxSettings:{},selectedMember:null,
+    lastCommittedCartSignature:null,
+    dineInCommittedMutationVersionRef:ref({}),dineInCashierMutationVersionRef:ref({}),
+    committedDineInCartByTableIdRef:ref({}),manualKitchenCommittedRef:ref(new Map()),
+    suppressCashierAutoSendRef:ref(true),manualKitchenLockRef:ref(false),checkoutRequestLockRef:ref(false),
+    dineInAutoSendJobsRef:ref(new Map()),dineInAutoSendInFlightRef:ref(new Set()),dineInAutoSendTimersRef:ref(new Map()),
+    dineInMutationNamespaceRef:ref(null),crypto:{randomUUID:()=> "fixture-namespace"},
+    setManualKitchenSubmitting:()=>{},showDineInKitchenSendingNotice:()=>{},
+    pushSubmitMessage:m=>messages.push(m),localSaleLabel:(_th,en)=>en,localizeApiMessage:s=>s,
+    hasCoreWindowsPrintAcceleration:()=>false,hasLocalWindowsPrintBridge:()=>false,
+    DINE_IN_KITCHEN_AUTO_SEND_DELAY_MS:400,window:{setTimeout:()=>++timers,clearTimeout:()=>{}},
+    refreshTaxSettings:()=>{throw new Error("unexpected serial tax read");},
+    calculateClientTaxBreakdown:base=>({tax_total:0,grand_total:base,lines:[]}),
+    buildCheckoutSubmitPayload:args=>({idempotencyKey:args.idempotencyKey,payload:{order_id:args.activeOrder?.id,items:args.cart}}),
+    submitOrder:(payload,opts)=>{
+      calls.push({payload,opts});
+      return new Promise((resolve,reject)=>{pending={resolve,reject};});
+    },
+    setActiveOrder:order=>{renderedOrder=order;},
+    setLastCommittedCartSignature:signature=>{renderedSignature=signature;},
+    rememberDineInDraft:(_tid,cart)=>drafts.push(cart.map(item=>({...item}))),
+    fetchPosTables:async()=>{},wakeNativePrintAgent:()=>{wakes++;},
+    fetch:()=>{throw new Error("network is not available to this fixture");},
+    ...overrides
+  };
+  runInNewContext(cashierCode,ctx,{timeout:1000});
+  return {ctx,calls,messages,drafts,get wakes(){return wakes;},get timers(){return timers;},
+    settle:order=>pending.resolve(order),reject:()=>pending.reject(new Error("fixture timeout")),
+    render:()=>{ctx.activeOrder=renderedOrder;ctx.lastCommittedCartSignature=renderedSignature;}};
+}
+const queued = {id:"fixture-order",status:"queued",table_id:"fixture-table"};
+test("restored table 15 cart: no automatic send, explicit confirm submits exactly once even before next render",async()=>{
+  const f=cashierFixture();
+  assert.equal(f.ctx.buildDineInAutoSendJob(),null);
+  assert.equal(f.calls.length,0);
+  const first=f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,1);
+  assert.match(f.calls[0].payload.idempotencyKey,/fixture-namespace-1$/);
+  await f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,1);
+  f.settle(queued);
+  await first;
+  // The old React activeOrder and signature are still visible here.
+  assert.equal(f.ctx.activeOrder,null);
+  await f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,1);
+  f.render();
+  assert.equal(f.ctx.hasUnconfirmedPos118KitchenCart(),false);
+  await f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,1);
+  assert.equal(f.wakes,1);
+});
+test("edit during manual send stays an unsent draft; next explicit round uses the confirmed order",async()=>{
+  const f=cashierFixture();
+  const first=f.ctx.confirmPos118Kitchen();
+  const added=[...f.ctx.cart,{product_id:"new-product",quantity:1,price:20,name:"Fixture 2"}];
+  f.ctx.cart=added;f.ctx.cartRef.current=added;
+  f.ctx.dineInCashierMutationVersionRef.current["fixture-table"]=2;
+  f.settle(queued);await first;
+  await f.ctx.confirmPos118Kitchen(); // stale render cannot create a second order
+  assert.equal(f.calls.length,1);
+  assert.equal(f.drafts.at(-1).length,2);
+  f.render();
+  assert.equal(f.ctx.hasUnconfirmedPos118KitchenCart(),true);
+  assert.equal(f.ctx.buildDineInAutoSendJob(),null);
+  assert.equal(f.timers,0);
+  const second=f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,2);
+  assert.equal(f.calls[1].payload.payload.order_id,"fixture-order");
+  assert.match(f.calls[1].payload.idempotencyKey,/fixture-namespace-2$/);
+  f.settle(queued);await second;f.render();
+  assert.equal(f.ctx.hasUnconfirmedPos118KitchenCart(),false);
+});
+test("ambiguous response is not automatically replayed; same-session explicit retry reuses create key",async()=>{
+  const f=cashierFixture();
+  const first=f.ctx.confirmPos118Kitchen();
+  f.reject();await first;
+  assert.equal(f.calls.length,1);assert.equal(f.wakes,0);assert.equal(f.timers,0);
+  assert.ok(f.messages.some(m=>m.includes("Check the bill and kitchen ticket before retrying")));
+  const retry=f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,2);
+  assert.equal(f.calls[0].payload.idempotencyKey,f.calls[1].payload.idempotencyKey);
+  f.settle(queued);await retry;f.render();
+});
+test("other device keeps the existing policy gate; exact manual action and offline mode fail closed",async()=>{
+  const f=cashierFixture({pos118ManualKitchen:false,suppressCashierAutoSend:false,
+    suppressCashierAutoSendRef:{current:false},restaurantQrKitchenHardeningActive:false,
+    dineInCashierMutationVersionRef:{current:{"fixture-table":1}}});
+  await f.ctx.confirmPos118Kitchen();assert.equal(f.calls.length,0);
+  assert.ok(f.ctx.buildDineInAutoSendJob());
+  f.ctx.restaurantQrKitchenHardeningActive=true;
+  assert.equal(f.ctx.buildDineInAutoSendJob(),null);
+  const offline=cashierFixture({isOnline:false});
+  await offline.ctx.confirmPos118Kitchen();assert.equal(offline.calls.length,0);
 });
