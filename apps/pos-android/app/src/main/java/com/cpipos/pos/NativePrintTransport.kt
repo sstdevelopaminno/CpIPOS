@@ -171,13 +171,16 @@ internal class NativePrintTransport(context: Context) {
             job.printer.metadata.optString("cut_command_variant") == "feed"
         // Independent, default-off diagnostic hypotheses. No faster/larger transport packet
         // than QA62; only logical raster grouping may change. Scope was checked above.
-        val qa63Eligible = Qa51LocalTestPolicy.isQa63FlowBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
-            singlePrinterBuild && finishingPilot && !stablePos118 && !drawerCommand &&
+        val qa63Eligible = singlePrinterBuild && finishingPilot && !drawerCommand &&
             job.printer.metadata.optBoolean("auto_cut", false) &&
             job.printer.metadata.optString("cut_mode") == "full" &&
             job.printer.metadata.optString("cut_command_variant") == "feed"
-        val qa63Flow = qa63Eligible && job.printer.metadata.optBoolean("android_pos118_qa63_grouped_raster", false)
-        val qa63Reuse = qa63Eligible && job.printer.metadata.optBoolean("android_pos118_qa63_warm_connection", false)
+        val qa63Options = Qa51LocalTestPolicy.qa63Options(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+            qa63Eligible, stablePos118,
+            job.printer.metadata.optBoolean("android_pos118_qa63_grouped_raster", false),
+            job.printer.metadata.optBoolean("android_pos118_qa63_warm_connection", false))
+        val qa63Flow = qa63Options.grouped
+        val qa63Reuse = qa63Options.warm
         val fastPilot = qa63Flow || qa55ReceiptPilot || !singlePrinterBuild && finishingPilot && ThermalCompatibility.usePos118FastFinishing(
             BuildConfig.VERSION_NAME, job.printer.id,
             job.printer.metadata.optString("bluetooth_name", "").trim(),
@@ -603,7 +606,7 @@ internal class NativePrintTransport(context: Context) {
             throw NativePrintException("qa51_sales_route_blocked", false, "QA55 queued Bluetooth target is not permitted")
         }
 
-        val cacheMode = if (qa63Reuse) (if (qa63Flow) "qa63-flow" else "qa63-baseline") else if (qa58ReceiptReuse) "qa58-receipt" else "legacy"
+        val cacheMode = if (qa63Reuse) (if (qa63Flow) "qa63-flow" else if (stablePos118) "qa63-stable" else "qa63-baseline") else if (qa58ReceiptReuse) "qa58-receipt" else "legacy"
         val cacheKey = "${printer.id}:${target.address.uppercase()}:$cacheMode"
         val cache = if (qa63Reuse) qa63RetainedBluetooth else retainedBluetooth
         val lease = if (reuseSocket) cache.take(cacheKey) else null
