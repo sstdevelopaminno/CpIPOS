@@ -2,6 +2,7 @@
 
 import { type WheelEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tableQrVariantKey, tableQrProductId, tableQrProductQuantity, tableQrLineQuantity } from "@/lib/pos/table-qr-cart-variants";
+import { isPos118ChoiceProduct } from "@/lib/pos/pos118-existing-choice";
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
 import styles from "./table-order-mobile.module.css";
 
@@ -51,6 +52,7 @@ type MenuResponse = {
     can_order?: boolean;
     order_status?: string | null;
     bill_status?: string | null;
+    server_revision?: string | null;
     has_submitted_food_order?: boolean;
     submitted_summary?: {
       item_count: number;
@@ -74,7 +76,7 @@ type SubmitResponse = {
   error?: { code?: string; message?: string };
 };
 
-type CheckoutDetails = { subtotal: number; discount: number; tax: number; total: number; qr_url: string | null; qr_static: boolean; transfer_state: "waiting" | "unavailable" | "ready" };
+type CheckoutDetails = { subtotal: number; discount: number; tax: number; total: number; qr_url: string | null; qr_static: boolean; transfer_state: "waiting" | "unavailable" | "ready"; cashier_method?: "cash" | "bank_transfer" | null; bill_revision?: string | null };
 type ServiceRequestAction = "call_staff" | "request_checkout";
 type ToastMessage = { kind: "success" | "warning" | "error"; title: string; detail?: string };
 type SubmitItem = { product_id: string; quantity: number; note?: string | null; selected_ingredient_ids?: string[] };
@@ -250,6 +252,7 @@ export function TableOrderMobile({ token }: { token: string }) {
   const [submittedOpen, setSubmittedOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [transferSelected, setTransferSelected] = useState(false);
+  const [cashSelected, setCashSelected] = useState(false);
   const [checkoutDetails, setCheckoutDetails] = useState<CheckoutDetails | null>(null);
   const [checkoutRequested, setCheckoutRequested] = useState(false);
   const [ingredientPickerProduct, setIngredientPickerProduct] = useState<MenuProduct | null>(null);
@@ -261,6 +264,8 @@ export function TableOrderMobile({ token }: { token: string }) {
   const clientIdRef = useRef<string | null>(null);
   const submitInFlightRef = useRef<{ requestId: string; fingerprint: string } | null>(null);
   const submitRetryRef = useRef<{ requestId: string; fingerprint: string } | null>(null);
+  const serviceRetryRef = useRef<{ action: string; requestId: string } | null>(null);
+  const serviceRequestInFlight = useRef(false);
   const apiUrl = useMemo(() => `/api/table-order/${encodeURIComponent(token)}`, [token]);
   const statusUrl = useMemo(() => `${apiUrl}?view=status`, [apiUrl]);
 
@@ -478,6 +483,10 @@ export function TableOrderMobile({ token }: { token: string }) {
     const productId = ingredientPickerProduct.id;
     const selectionMax = customerIngredientSelectionMax(ingredientPickerProduct);
     const cleanSelection = ingredientPickerSelection.slice(0, selectionMax);
+    if (restaurantVariants && isPos118ChoiceProduct(productId) && cleanSelection.length !== 1) {
+      setToast({ kind: "warning", title: "กรุณาเลือกเส้น 1 ชนิดต่อชาม" });
+      return;
+    }
     const lineKey = restaurantVariants ? tableQrVariantKey(productId, cleanSelection) : productId;
     setCustomerIngredientChoices((current) => ({ ...current, [lineKey]: cleanSelection }));
     closeIngredientPicker();
@@ -539,8 +548,12 @@ export function TableOrderMobile({ token }: { token: string }) {
       setToast(kitchenPendingReview
         ? { kind: "success", title: "ส่งรายการให้พนักงานแล้ว", detail: "กรุณารอร้านยืนยันรายการ" }
         : { kind: "success", title: "ส่งรายการเข้าครัวแล้ว", detail: `เลขบิล ${orderNo} · หากต้องการแก้ไขรายการที่ส่งแล้ว กรุณาเรียกพนักงาน` });
-      const refreshed = await fetchJsonWithTimeout<MenuResponse>(statusUrl, { cache: "no-store", headers: tableOrderHeaders() }, MENU_LOAD_TIMEOUT_MS).catch(() => null);
-      if (refreshed?.response.ok && refreshed.body?.data) applyStatusData(refreshed.body.data);
+      // The scoped QR sale is already committed. Release the overlay now; the
+      // existing status poll reconciles the bill without blocking another order.
+      if (!restaurantVariants) {
+        const refreshed = await fetchJsonWithTimeout<MenuResponse>(statusUrl, { cache: "no-store", headers: tableOrderHeaders() }, MENU_LOAD_TIMEOUT_MS).catch(() => null);
+        if (refreshed?.response.ok && refreshed.body?.data) applyStatusData(refreshed.body.data);
+      }
     } catch (submitError) {
       const detail =
         (submitError as { name?: string }).name === "AbortError"
@@ -556,8 +569,8 @@ export function TableOrderMobile({ token }: { token: string }) {
     }
   }
 
-  async function submitServiceRequest(action: ServiceRequestAction) {
-    if (!menu || submitting || serviceSubmitting) return;
+  async function submitServiceRequest(action: ServiceRequestAction, paymentMethod?: "cash" | "bank_transfer") {
+    if (!menu || submitting || serviceSubmitting || (restaurantVariants && serviceRequestInFlight.current)) return;
     if (action === "request_checkout" && !canRequestCheckout) {
       setToast({ kind: "warning", title: "กรุณาส่งรายการอาหารก่อน", detail: "เมื่อส่งอาหารแล้วจึงแจ้งชำระบิลได้" });
       return;
@@ -565,13 +578,22 @@ export function TableOrderMobile({ token }: { token: string }) {
     setServiceSubmitting(action);
     setError(null);
     setToast(null);
-    const requestId = buildRequestId();
+    const actionKey = action + ":" + (paymentMethod ?? "");
+    const requestId = restaurantVariants && serviceRetryRef.current?.action === actionKey
+      ? serviceRetryRef.current.requestId : buildRequestId();
+    if (restaurantVariants) {
+      serviceRequestInFlight.current = true;
+      serviceRetryRef.current = { action: actionKey, requestId };
+    }
     try {
-      const { response, body } = await submitPost({ action, request_id: requestId, note: null }, requestId);
+      const note = action === "request_checkout" && restaurantVariants && paymentMethod
+        ? paymentMethod === "cash" ? "ลูกค้าขอชำระเงินสดที่เคาน์เตอร์" : "ลูกค้าขอชำระด้วยการโอนเงิน / QR" : null;
+      const { response, body } = await submitPost({ action, request_id: requestId, note }, requestId);
       if (!response.ok || !body?.data) {
         if (isClosedOrderResponse(response, body)) return showLinkClosedPopup();
         throw new Error(publicOrderErrorMessage(response, body, "ส่งคำขอไม่สำเร็จ"));
       }
+      if (restaurantVariants) serviceRetryRef.current = null;
       if (action === "request_checkout") setCheckoutRequested(true);
       setToast({ kind: "success", title: action === "call_staff" ? "เรียกพนักงานแล้ว กรุณารอสักครู่" : "แจ้งต้องการชำระบิลแล้ว", detail: `โต๊ะ ${menu.table_code}` });
     } catch (submitError) {
@@ -583,7 +605,7 @@ export function TableOrderMobile({ token }: { token: string }) {
             : "กรุณาลองใหม่";
       setError(null);
       setToast({ kind: "error", title: "ส่งคำขอไม่สำเร็จ", detail });
-    } finally { setServiceSubmitting(null); }
+    } finally { serviceRequestInFlight.current = false; setServiceSubmitting(null); }
   }
 
   function openCheckout() {
@@ -595,13 +617,21 @@ export function TableOrderMobile({ token }: { token: string }) {
     setCheckoutRequested(false);
     setCheckoutDetails(null);
     setTransferSelected(false);
+    setCashSelected(false);
     setCheckoutOpen(true);
   }
 
   function requestTransfer() {
     setCheckoutDetails(null);
     setTransferSelected(true);
-    if (canOrder && !checkoutRequested) void submitServiceRequest("request_checkout");
+    setCashSelected(false);
+    if (canOrder && !checkoutRequested) void submitServiceRequest("request_checkout", "bank_transfer");
+  }
+
+  function requestCash() {
+    setTransferSelected(false);
+    setCashSelected(true);
+    if (canOrder && !checkoutRequested) void submitServiceRequest("request_checkout", "cash");
   }
 
   if (loading) return <main className={styles.statePage}><span className={styles.spinner} /><p>กำลังเปิดเมนูของโต๊ะ...</p></main>;
@@ -729,16 +759,20 @@ export function TableOrderMobile({ token }: { token: string }) {
             <header className={styles.submittedModalHead}><div><strong>ขอชำระเงิน</strong><span>โต๊ะ {menu.table_code} · ยังไม่ชำระเงิน</span></div><button type="button" aria-label="ปิด" onClick={() => { setCheckoutOpen(false); setCheckoutDetails(null); }}>×</button></header>
             <div className={styles.paymentContent}>
               <div className={styles.billTotal}><span>ยอดสุทธิ</span><strong>{money(checkoutDetails?.total ?? menu.submitted_summary?.total_amount ?? 0)}</strong></div>
-              {!transferSelected ? <>
+              {checkoutDetails?.cashier_method === "cash" || (cashSelected && checkoutDetails?.cashier_method !== "bank_transfer") ? <>
+                <p role="status">ชำระเงินสดที่เคาน์เตอร์ กรุณารอพนักงานรับเงินและยืนยันการชำระเงิน</p>
+                {canOrder && !checkoutRequested && !serviceSubmitting ? <button className={styles.keepShoppingButton} onClick={requestCash}>แจ้งพนักงานอีกครั้ง</button> : null}
+                <p className={styles.paymentNotice}>บิลจะปิดเมื่อพนักงานยืนยันรับเงินจริงเท่านั้น</p>
+              </> : !transferSelected ? <>
                 <button className={styles.chooseButton} onClick={requestTransfer}>โอนเงิน / สแกน QR</button>
-                <button className={styles.keepShoppingButton} onClick={() => { if (canOrder && !checkoutRequested) void submitServiceRequest("request_checkout"); setCheckoutOpen(false); }}>ชำระกับพนักงาน</button>
+                <button className={styles.keepShoppingButton} onClick={requestCash}>ชำระเงินสดที่เคาน์เตอร์</button>
               </> : <>
-                {checkoutDetails?.qr_url && checkoutDetails.transfer_state === "ready" && menu.bill_status === "pending_payment" && checkoutDetails.total === menu.submitted_summary?.total_amount ?
+                {checkoutDetails?.qr_url && checkoutDetails.transfer_state === "ready" && menu.bill_status === "pending_payment" && checkoutDetails.bill_revision === menu.server_revision && checkoutDetails.cashier_method === "bank_transfer" ?
                   <><img className={styles.paymentQr} src={checkoutDetails.qr_url} referrerPolicy="no-referrer" alt="QR พร้อมเพย์ร้านค้า" onError={() => setCheckoutDetails(null)} />
                     <p>{checkoutDetails.qr_static ? "กรุณากรอกยอดตามบิลและตรวจสอบชื่อผู้รับก่อนโอน" : "สแกน QR และตรวจสอบชื่อผู้รับและยอดก่อนโอน"}</p></>
                   : <p role="status">{checkoutDetails?.transfer_state === "unavailable" ? "QR ชำระเงินไม่พร้อม กรุณาติดต่อพนักงาน" : "รอพนักงานตรวจสอบและเปิดชำระบิล เพื่อให้ยอดโอนถูกต้อง"}</p>}
                 <p className={styles.paymentNotice}>การสแกนหรือโอนเงินไม่ถือว่าชำระสำเร็จ พนักงานหน้าขายต้องตรวจสอบและกดยืนยันรับเงินเท่านั้น</p>
-                {canOrder && !checkoutRequested && !serviceSubmitting ? <button className={styles.keepShoppingButton} onClick={() => void submitServiceRequest("request_checkout")}>แจ้งพนักงาน</button> : null}
+                {canOrder && !checkoutRequested && !serviceSubmitting ? <button className={styles.keepShoppingButton} onClick={() => void submitServiceRequest("request_checkout", "bank_transfer")}>แจ้งพนักงาน</button> : null}
               </>}
             </div>
             <footer className={styles.submittedModalFooter}><button type="button" onClick={() => { setCheckoutOpen(false); setCheckoutDetails(null); }}>ปิด</button></footer>
@@ -759,16 +793,19 @@ export function TableOrderMobile({ token }: { token: string }) {
               {(ingredientPickerProduct.customer_ingredient_options ?? []).map((option) => {
                 const checked = ingredientPickerSelection.includes(option.ingredient_id);
                 const selectionMax = customerIngredientSelectionMax(ingredientPickerProduct);
-                const limitReached = selectionMax > 0 && ingredientPickerSelection.length >= selectionMax;
+                const singleNoodle = restaurantVariants && isPos118ChoiceProduct(ingredientPickerProduct.id) && selectionMax === 1;
+                const limitReached = !singleNoodle && selectionMax > 0 && ingredientPickerSelection.length >= selectionMax;
                 return (
                   <label className={checked ? styles.ingredientPickerOptionSelected : styles.ingredientPickerOption} key={option.ingredient_id}>
                     <input
-                      type="checkbox"
+                      type={singleNoodle ? "radio" : "checkbox"}
+                      name={singleNoodle ? "noodle-choice" : undefined}
                       checked={checked}
                       disabled={!checked && limitReached}
                       onChange={(event) => {
                         setIngredientPickerSelection((current) => {
                           if (!event.target.checked) return current.filter((id) => id !== option.ingredient_id);
+                          if (singleNoodle) return [option.ingredient_id];
                           const next = Array.from(new Set([...current, option.ingredient_id]));
                           if (selectionMax > 0 && next.length > selectionMax) {
                             setToast({ kind: "warning", title: `เลือกท็อปปิ้งได้สูงสุด ${selectionMax} อย่าง` });
@@ -785,7 +822,7 @@ export function TableOrderMobile({ token }: { token: string }) {
             </div>
             <footer className={styles.ingredientPickerFooter}>
               <button type="button" onClick={closeIngredientPicker}>ยกเลิก</button>
-              <button type="button" className={styles.ingredientPickerConfirm} onClick={confirmIngredientPicker}>เพิ่มลงตะกร้า</button>
+              <button type="button" className={styles.ingredientPickerConfirm} disabled={restaurantVariants && isPos118ChoiceProduct(ingredientPickerProduct.id) && ingredientPickerSelection.length !== 1} onClick={confirmIngredientPicker}>เพิ่มลงตะกร้า</button>
             </footer>
           </section>
         </div>
