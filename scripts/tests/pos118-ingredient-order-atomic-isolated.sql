@@ -27,6 +27,9 @@ create table public.order_items (
  quantity numeric(12,3) not null,unit_price numeric(12,2) not null,line_total numeric(12,2) not null,
  notes text,name text,metadata jsonb not null default '{}'
 );
+create table public.dining_tables(
+ id uuid primary key,tenant_id uuid not null,branch_id uuid not null,is_active boolean not null,status text not null
+);
 create table public.table_bill_sessions (
  id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null,table_id uuid not null,
  order_id uuid, status text not null default 'open',opened_at timestamptz not null default now(),closed_at timestamptz,
@@ -57,7 +60,7 @@ begin
 end;
 $$;
 grant select,insert,update,delete on public.orders,public.order_items,public.table_bill_sessions,public.stock_movements,
- public.branch_inventory_settings,public.product_modifier_groups,public.product_modifier_options,
+ public.dining_tables,public.branch_inventory_settings,public.product_modifier_groups,public.product_modifier_options,
  public.product_modifier_option_ingredients,public.tenant_pos_notification_settings,app.synthetic_kitchen_events,
  app.suphalak_wholesale_permit_v1 to service_role;
 -- Exact canonical append and kitchen routing definitions; enqueue is a fixture.
@@ -187,6 +190,9 @@ create trigger trg_order_items_guard_table_bill_append before insert on public.o
 create trigger trg_order_items_kitchen_route after insert on public.order_items referencing new table as new_order_items
   for each statement execute function app.route_inserted_order_items_to_kitchen();
 insert into public.branch_inventory_settings values('81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',false);
+insert into public.dining_tables values
+ ('00000000-0000-4000-8000-000000000030','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',true,'available'),
+ ('00000000-0000-4000-8000-000000000031','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b',true,'available');
 insert into public.table_bill_sessions(tenant_id,branch_id,table_id) values
  ('81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','00000000-0000-4000-8000-000000000030'),
  ('81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','00000000-0000-4000-8000-000000000031');
@@ -194,6 +200,7 @@ insert into public.table_bill_sessions(tenant_id,branch_id,table_id) values
 do $$
 begin
  if has_function_privilege('authenticated','public.pos118_commit_portion_dine_in_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,jsonb,numeric,numeric,numeric,numeric,jsonb,text)','EXECUTE')
+  or has_function_privilege('authenticated','public.pos118_recover_portion_dine_in_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,jsonb,numeric,numeric,numeric)','EXECUTE')
   or has_table_privilege('authenticated','app.pos118_portion_line_permit_v1','INSERT')
  then raise exception 'public permit access'; end if;
 end;
@@ -243,6 +250,21 @@ begin
  if (select count(*) from app.synthetic_kitchen_events where order_id=orderid and action='new')<>1 then raise exception 'kitchen new missing'; end if;
  select metadata->'pos118_portion_snapshot' into flat_snapshot from public.order_items where order_id=orderid and product_id=fo;
  if (flat_snapshot->>'unitPriceSatang')::numeric<>8000 then raise exception 'snapshot incorrect'; end if;
+ -- A receipt can be recovered after table status or tax configuration changed,
+ -- based on the original identity rather than recalculated tax or stock.
+ update public.dining_tables set status='disabled' where id=tab;
+ result:=public.pos118_recover_portion_dine_in_v1(t,b,session_id,actor,shift_id,tab,null,0,req1,create_items,150,0,150);
+ if (result->>'orderId')::uuid<>orderid or not (result->>'duplicateRequest')::boolean
+   or (result->>'totalAmount')::numeric<>150 or result->>'createdAt' is null
+   or (result->>'taxTotal')::numeric<>0 or (select count(*) from public.stock_movements where ref_id=orderid)<>2
+ then raise exception 'receipt recovery failed'; end if;
+ begin
+  perform public.pos118_recover_portion_dine_in_v1(t,b,session_id,actor,shift_id,tab,null,0,req1,create_items,150,0,149);
+  raise exception 'changed receipt identity accepted';
+ exception when raise_exception then if sqlerrm<>'PORTION_REQUEST_CONFLICT' then raise; end if; end;
+ update public.dining_tables set status='available' where id=tab;
+ if public.pos118_recover_portion_dine_in_v1(t,b,session_id,actor,shift_id,tab2,null,0,req6,create_items,150,0,150) is not null
+ then raise exception 'unknown request must not fabricate receipt'; end if;
  -- A replay after the rate changes MUST recover the same bill, not reprice.
  perform public.pos118_set_ingredient_portion_rate_v1(t,b,owner_id,flat,1250,5);
  result:=public.pos118_commit_portion_dine_in_v1(t,b,session_id,actor,shift_id,tab,null,0,req1,create_items,150,0,0,150);
@@ -310,6 +332,14 @@ begin
    or (select count(*) from app.synthetic_kitchen_events where order_id=orderid and action='cancel')<>2
  then raise exception 'clear incorrect'; end if;
 
+ -- Disabled table must refuse a brand-new mutation, before any stock changes.
+ update public.dining_tables set status='disabled' where id=tab2;
+ begin
+  perform public.pos118_commit_portion_dine_in_v1(t,b,session_id,actor,shift_id,tab2,null,0,req6,
+    jsonb_build_array(new_line),82.5,0,0,82.5);
+  raise exception 'disabled table accepted';
+ exception when raise_exception then if sqlerrm<>'PORTION_TABLE_UNAVAILABLE' then raise; end if; end;
+ update public.dining_tables set status='available' where id=tab2;
  -- Failed stock check rolls back order, line, kitchen outbox, permit, and table link.
  update public.ingredients set quantity_on_hand=1 where id=flat;
  select count(*) into nrows from public.orders;

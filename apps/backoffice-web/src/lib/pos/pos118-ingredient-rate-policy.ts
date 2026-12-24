@@ -237,29 +237,78 @@ function toSignedSatang(value: number): number {
       Math.abs(value-satang/100)>0.000001) throw new Error("INVALID_TAX_TOTAL");
   return satang;
 }
+type AtomicScope = TrustedSessionScope & { id?: string | null };
+type AtomicFlags = { atomicEnabled:string | undefined; quoteEnabled:string | undefined };
+
+// Recovery is limited to the exact authenticated and already recorded
+// request. It must precede any current price, tax, table or queue checks.
+export function buildPos118RecoveryRpcArgs(scope:AtomicScope, request:Pos118PortionOrderRequest, flags:AtomicFlags) {
+  if (!pos118AtomicOrderAllowed(scope,flags.atomicEnabled,flags.quoteEnabled)) throw new Error("PORTION_SCOPE_FORBIDDEN");
+  return {
+    p_tenant_id: POS118_INGREDIENT_SCOPE.tenant_id, p_branch_id: POS118_INGREDIENT_SCOPE.branch_id,
+    p_session_id: requireUuid(scope.id), p_actor: requireUuid(scope.user_id), p_shift_id: requireUuid(scope.shift_id),
+    p_table_id: request.tableId, p_order_id: request.orderId, p_expected_revision: request.expectedRevision,
+    p_request_id: request.requestId, p_items: request.items,
+    p_subtotal: request.subtotalSatang/100, p_discount:request.discountSatang/100,
+    p_grand_total:request.claimedGrandTotalSatang/100,
+  };
+}
+
 // Caller MUST pass server-calculated tax data. The database revalidates
 // each selected price and both subtotal and totals in the same transaction.
 export function buildPos118AtomicOrderRpcArgs(
-  scope: TrustedSessionScope & { id?: string | null },
-  request: Pos118PortionOrderRequest,
-  tax: Pos118ServerTaxBreakdown,
-  flags: { atomicEnabled:string | undefined; quoteEnabled:string | undefined }
+  scope: AtomicScope, request: Pos118PortionOrderRequest, tax: Pos118ServerTaxBreakdown, flags:AtomicFlags
 ) {
-  if (!pos118AtomicOrderAllowed(scope,flags.atomicEnabled,flags.quoteEnabled)) throw new Error("PORTION_SCOPE_FORBIDDEN");
-  const sessionId = requireUuid(scope.id);
-  const actorId = requireUuid(scope.user_id);
-  const shiftId = requireUuid(scope.shift_id);
+  const recovery = buildPos118RecoveryRpcArgs(scope, request, flags);
   const taxSatang = toSignedSatang(tax.tax_total);
   const grandTotalSatang = toSignedSatang(tax.grand_total);
   if (tax.lines.length > 24 || tax.lines.reduce((sum,line)=>sum+toSignedSatang(line.amount),0) !== taxSatang ||
       grandTotalSatang !== Math.max(0, request.subtotalSatang-request.discountSatang+taxSatang) ||
       grandTotalSatang !== request.claimedGrandTotalSatang) throw new Error("PORTION_TOTAL_CHANGED");
-  return {
-    p_tenant_id: POS118_INGREDIENT_SCOPE.tenant_id, p_branch_id: POS118_INGREDIENT_SCOPE.branch_id,
-    p_session_id: sessionId, p_actor: actorId, p_shift_id: shiftId, p_table_id: request.tableId,
-    p_order_id: request.orderId, p_expected_revision: request.expectedRevision,
-    p_request_id: request.requestId, p_items: request.items,
-    p_subtotal: request.subtotalSatang/100, p_discount:request.discountSatang/100,
-    p_tax_total:taxSatang/100, p_grand_total:grandTotalSatang/100, p_tax_lines:tax.lines,
-  };
+  return {...recovery, p_tax_total:taxSatang/100, p_tax_lines:tax.lines};
+}
+
+export function parsePos118AtomicReceipt(raw:unknown, request:Pos118PortionOrderRequest) {
+  const receipt=record(raw);
+  const id=requireUuid(receipt.orderId);
+  const tableId=requireUuid(receipt.tableId);
+  if (request.orderId!==null && id!==request.orderId) throw new Error("PORTION_RECEIPT_MISMATCH");
+  if (tableId!==request.tableId || receipt.revision!==request.expectedRevision+1 ||
+    receipt.status!=="queued" || typeof receipt.duplicateRequest!=="boolean" ||
+    typeof receipt.orderNo!=="string" || !receipt.orderNo.trim() || receipt.orderNo.length>200 ||
+    typeof receipt.createdAt!=="string" || !Number.isFinite(Date.parse(receipt.createdAt)) ||
+    typeof receipt.totalAmount!=="number" || typeof receipt.subtotal!=="number" ||
+    typeof receipt.discountAmount!=="number" || typeof receipt.taxTotal!=="number" ||
+    !Array.isArray(receipt.taxLines) || receipt.taxLines.length>24) throw new Error("PORTION_RECEIPT_MISMATCH");
+  const subtotal=toSignedSatang(receipt.subtotal), discount=toSignedSatang(receipt.discountAmount);
+  const tax=toSignedSatang(receipt.taxTotal), total=toSignedSatang(receipt.totalAmount);
+  if (subtotal!==request.subtotalSatang || discount!==request.discountSatang ||
+    total!==request.claimedGrandTotalSatang || total!==Math.max(0,subtotal-discount+tax) ||
+    receipt.taxLines.reduce((sum:number,line:unknown) => {
+      const amount=record(line).amount;
+      if(typeof amount!=="number") throw new Error("PORTION_RECEIPT_MISMATCH");
+      return sum+toSignedSatang(amount);
+    },0)!==tax) throw new Error("PORTION_RECEIPT_MISMATCH");
+  return {id,order_no:receipt.orderNo,status:receipt.status,created_at:receipt.createdAt,table_id:tableId,
+    subtotal:receipt.subtotal,discount_amount:receipt.discountAmount,tax_total:receipt.taxTotal,tax_lines:receipt.taxLines,
+    total_amount:receipt.totalAmount,portion_revision:receipt.revision,duplicate_request:receipt.duplicateRequest};
+}
+
+export function mapPos118AtomicOrderError(message:string) {
+  const code=message.split(":")[0].trim();
+  if (code==="PORTION_SCOPE_FORBIDDEN") return {code:"ingredient_order_forbidden",status:403,message:"Active authorized POS-118 session required."};
+  if (code==="PORTION_RATE_UNSET") return {code:"ingredient_extra_rate_unset",status:409,message:"Manager must configure the extra portion price."};
+  if (["PORTION_PRICE_MISMATCH","PORTION_SUBTOTAL_MISMATCH","PORTION_TOTAL_CHANGED","PORTION_BASE_PRICE_UNAVAILABLE"].includes(code))
+    return {code:"ingredient_price_changed",status:409,message:"Price or tax changed. Reload the selection; do not create a duplicate request."};
+  if (["INSUFFICIENT_STOCK","DINING_STOCK_UNAVAILABLE"].includes(code))
+    return {code:"ingredient_stock_unavailable",status:409,message:"Selected ingredient stock is insufficient."};
+  if (["PORTION_TABLE_UNAVAILABLE","TABLE_BILL_NOT_OPEN","TABLE_BILL_ORDER_CONFLICT","PORTION_EXISTING_BILL_RELOAD",
+    "PORTION_ORDER_NOT_QUEUED","PORTION_ORDER_NOT_FOUND","PORTION_LEGACY_BILL_NOT_ENROLLED","PORTION_ORDER_REVISION_CONFLICT",
+    "PORTION_RETAINED_LINE_CHANGED","PORTION_RETAINED_LINE_NOT_FOUND","PORTION_REQUEST_CONFLICT","PORTION_STOCK_LEDGER_CONFLICT",
+    "PORTION_RECIPE_CHANGED","PORTION_PRODUCT_UNAVAILABLE","PORTION_ORDER_REQUIRES_SCOPED_WRITE"].includes(code))
+    return {code:"ingredient_order_conflict",status:409,message:"Bill or catalog changed. Reload the bill before continuing."};
+  if (["PORTION_INVALID_REQUEST","PORTION_INVALID_LINE","PORTION_INVALID_SELECTION","PORTION_INVALID_TAX",
+    "PORTION_DUPLICATE_LINE","PORTION_PRICE_OUT_OF_RANGE","PORTION_NOTES_TOO_LONG","PORTION_PRODUCT_NOT_ALLOWED"].includes(code))
+    return {code:"invalid_ingredient_order",status:422,message:"Invalid ingredient order request."};
+  return {code:"ingredient_order_unavailable",status:503,message:"Order result is uncertain. Recover or retry only with the same request ID."};
 }

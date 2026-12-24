@@ -957,6 +957,47 @@ begin
 end;
 $function$;
 
+-- Recover the exact recorded result before reloading tax settings or the
+-- current table state. The caller must present the same authenticated actor,
+-- shift, request key and original client-visible mutation identity. This is
+-- not a second commit and never recalculates a historical quote or tax.
+create function public.pos118_recover_portion_dine_in_v1(
+  p_tenant_id uuid,p_branch_id uuid,p_session_id uuid,p_actor uuid,p_shift_id uuid,
+  p_table_id uuid,p_order_id uuid,p_expected_revision integer,p_request_id text,
+  p_items jsonb,p_subtotal numeric,p_discount numeric,p_grand_total numeric
+) returns jsonb language plpgsql security invoker set search_path='' set lock_timeout='5s' as $$
+declare
+  v_prior app.pos118_portion_request_v1%rowtype;
+  v_identity jsonb;
+begin
+  perform app.pos118_require_portion_session_v1(p_tenant_id,p_branch_id,p_session_id,p_actor,p_shift_id);
+  if p_table_id is null or p_request_id is null
+    or p_request_id !~ '^pos118-portions-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    or p_expected_revision is null or p_expected_revision<0 or p_expected_revision>=2147483647
+    or (p_order_id is null and p_expected_revision<>0) or (p_order_id is not null and p_expected_revision=0)
+    or jsonb_typeof(p_items) is distinct from 'array'
+    or p_subtotal is null or p_discount is null or p_grand_total is null
+    or p_subtotal<>round(p_subtotal,2) or p_discount<>round(p_discount,2) or p_grand_total<>round(p_grand_total,2)
+    or p_subtotal<0 or p_subtotal>9999999999.99 or p_discount<0 or p_discount>p_subtotal
+    or p_grand_total<0 or p_grand_total>9999999999.99
+  then raise exception 'PORTION_INVALID_REQUEST'; end if;
+  if jsonb_array_length(p_items)>100 or (p_order_id is null and jsonb_array_length(p_items)=0)
+    then raise exception 'PORTION_INVALID_REQUEST'; end if;
+  select * into v_prior from app.pos118_portion_request_v1 x where x.tenant_id=p_tenant_id
+    and x.branch_id=p_branch_id and x.request_id=p_request_id;
+  if not found then return null; end if;
+  v_identity:=jsonb_build_object('tableId',p_table_id,'orderId',p_order_id,'shiftId',p_shift_id,
+    'revision',p_expected_revision,'items',p_items,'subtotal',p_subtotal,'discount',p_discount,'grandTotal',p_grand_total);
+  if v_prior.actor_id<>p_actor or (v_prior.payload-'taxLines'-'taxTotal') is distinct from v_identity
+    then raise exception 'PORTION_REQUEST_CONFLICT'; end if;
+  return v_prior.result||jsonb_build_object('duplicateRequest',true);
+end;
+$$;
+revoke all on function public.pos118_recover_portion_dine_in_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,jsonb,numeric,numeric,numeric)
+  from public,anon,authenticated,service_role;
+grant execute on function public.pos118_recover_portion_dine_in_v1(uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,jsonb,numeric,numeric,numeric)
+  to service_role;
+
 -- Service-only atomic entry point. Create or edit ONE new pilot dine-in bill.
 -- Server supplies actor/session/shift and tax data; no caller-supplied snapshot.
 create function public.pos118_commit_portion_dine_in_v1(
@@ -1033,6 +1074,12 @@ begin
     then raise exception 'PORTION_REQUEST_CONFLICT'; end if;
     return v_prior.result||jsonb_build_object('duplicateRequest',true);
   end if;
+
+  -- The session lock above serializes table writes; this table row check is
+  -- AFTER exact replay so an already committed receipt is still recoverable.
+  perform 1 from public.dining_tables dt where dt.id=p_table_id and dt.tenant_id=p_tenant_id
+    and dt.branch_id=p_branch_id and dt.is_active and dt.status not in ('disabled','reserved') for share;
+  if not found then raise exception 'PORTION_TABLE_UNAVAILABLE'; end if;
 
   if p_order_id is null then
     if v_session.order_id is not null then raise exception 'PORTION_EXISTING_BILL_RELOAD'; end if;
@@ -1171,7 +1218,9 @@ begin
   then raise exception 'PORTION_UNUSED_LINE_PERMIT'; end if;
   delete from app.pos118_portion_order_context_v1 c where c.tx_id=txid_current();
   v_result:=jsonb_build_object('orderId',v_order_id,'orderNo',v_order.order_no,'status',v_order.status,
-    'tableId',p_table_id,'revision',v_revision,'totalAmount',v_order.total_amount,'duplicateRequest',false);
+    'tableId',p_table_id,'revision',v_revision,'totalAmount',v_order.total_amount,
+    'createdAt',v_order.created_at,'subtotal',v_order.subtotal,'discountAmount',v_order.discount_amount,
+    'taxTotal',v_order.tax_total,'taxLines',p_tax_lines,'duplicateRequest',false);
   insert into app.pos118_portion_request_v1(tenant_id,branch_id,request_id,actor_id,payload,result)
     values(p_tenant_id,p_branch_id,p_request_id,p_actor,v_request_payload,v_result);
   return v_result;
