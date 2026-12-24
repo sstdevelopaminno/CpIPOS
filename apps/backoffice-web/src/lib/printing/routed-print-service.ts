@@ -18,6 +18,7 @@ import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-q
 import { renderRwShiftSlip } from "@/lib/printing/rw-thermal-layout";
 import { isHuaPos118ShiftOpenScope, isHuaPos118ShiftOpenRoute, isHuaPos118ShiftReplacementScope, isHuaPos118ShiftReplacementRoute } from "./hua-pos118-shift-open-scope";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
+import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { getTenantPosCurrencyCode } from "@/lib/server/custom-pos-currency";
 import { getCurrentLanguage, type Language } from "@/lib/i18n";
 import { resolvePrinterRoutes, type ResolvedPrinterRoute } from "@/lib/printing/printer-routing-service";
@@ -909,7 +910,11 @@ export async function queueRoutedShiftReport(args: {
   let skuLabel = "รหัสสินค้า", quantityLabel = "จำนวนขาย", totalLabel = "ยอดขาย", countLabel = "รวมจำนวนขาย";
   let emptyProducts = "";
   let unknownProduct = "ไม่พบชื่อสินค้า";
-  if (!args.opening && !isRecyclingDaily && shift.opened_at && shift.closed_at) {
+  // Suphalak 001 requests a totals-only printed close report. Keep the finalized
+  // shift reconciliation and all other tenants/branches unchanged; skip only
+  // the itemized appendix (both HTML and text) and its product reads.
+  if (!args.opening && !isRecyclingDaily && shift.opened_at && shift.closed_at &&
+      !isSuphalakCounterScope(args.auth.tenantId, args.auth.branchId)) {
     const [orderPage, opticalPolicy] = await Promise.all([
       completedOrderIds ? Promise.resolve({data:[],error:null}) : collectPagedShiftRows(async(from,to)=>supabase.from("orders")
         .select("id,status,total_amount,grand_total,created_at")
