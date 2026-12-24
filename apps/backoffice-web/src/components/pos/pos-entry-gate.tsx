@@ -331,7 +331,7 @@ export function PosEntryGate({ lang, initialScope, overlapStartupChecks = false 
     setSubscriptionLocked(false);
     try {
       const sessionStartedAt = performance.now();
-      const sessionTask = fetchJsonWithTimeout("/api/pos/session/current");
+      const sessionTask = fetchJsonWithTimeout(overlapStartupChecks ? "/api/pos/session/current?view=pos118_entry" : "/api/pos/session/current");
       // The server sales page already verified the exact POS-118 station. Overlap
       // independent authenticated reads, but still wait for the session/shift gate.
       const warm = overlapStartupChecks && scopeTenantId && scopeBranchId

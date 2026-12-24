@@ -29,7 +29,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "blob": "3990832a2e1a55e8b0065633650e4cebc3258025"
+      "blob": "e41ad040ec002f963e5a2fea60c5ded3ae61f3ae"
     },
     {
       "path": "apps/backoffice-web/vercel.json",

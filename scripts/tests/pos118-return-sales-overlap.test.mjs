@@ -18,11 +18,15 @@ test("overlap is admitted only by the server-verified tenant, branch, code and r
   assert.match(entry, /overlapStartupChecks = false/);
 });
 
-test("starts the same authenticated requests concurrently on POS-118 only", () => {
-  const start = entry.indexOf('const sessionTask = fetchJsonWithTimeout("/api/pos/session/current")');
+test("starts authenticated entry and startup requests concurrently on POS-118 only", () => {
+  const start = entry.indexOf('const sessionTask = fetchJsonWithTimeout(overlapStartupChecks ? "/api/pos/session/current?view=pos118_entry" : "/api/pos/session/current")');
   const warm = entry.indexOf("beginPos118StartupReads({ tenantId: scopeTenantId, branchId: scopeBranchId }, isCancelled)");
   const complete = entry.indexOf("await sessionTask");
   assert.ok(start >= 0 && start < warm && warm < complete);
+  const sessionRoute = read("apps/backoffice-web/src/app/api/pos/session/current/route.ts");
+  assert.match(sessionRoute, /view === "pos118_entry" && isPos118ChoiceScope\(scope.session\)/);
+  assert.match(sessionRoute, /const scope = await requirePosSession\(\)/);
+  assert.match(sessionRoute, /shiftMetricsCache = pos118SalesEntry \? null : await readThroughRuntimeCache/);
   assert.match(entry, /const warm = overlapStartupChecks && scopeTenantId && scopeBranchId/);
   const helper = boot.slice(boot.indexOf("export function beginPos118StartupReads"), boot.indexOf("export type Pos118StartupReads"));
   assert.match(helper, /profileTask: fetchCurrentProductProfile/);

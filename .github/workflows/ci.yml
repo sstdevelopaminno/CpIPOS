@@ -100,3 +100,10 @@ jobs:
       - name: Run candidate SQL in synthetic PostgreSQL
         shell: bash
         run: bash docs/sql/tests/run-rw-warehouse-postgres.sh
+
+      - name: POS-118 ingredient Choice rates (isolated synthetic database)
+        shell: bash
+        run: |
+          psql -v ON_ERROR_STOP=1 -c 'create database pos118_choice_rate_test'
+          PGDATABASE=pos118_choice_rate_test psql -v ON_ERROR_STOP=1 -f scripts/tests/pos118-rate-admin-postgres.sql
+          PGDATABASE=pos118_choice_rate_test bash scripts/tests/pos118-rate-admin-concurrency.sh

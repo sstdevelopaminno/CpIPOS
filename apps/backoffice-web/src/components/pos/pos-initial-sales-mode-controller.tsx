@@ -1,5 +1,6 @@
 "use client";
 
+import { settlePos118OptionalStartup } from "@/lib/pos/pos118-startup-budget";
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import {
   buildPosSalesModeOrderStorageKey,
@@ -98,7 +99,6 @@ export function beginPos118StartupReads(scope: PosScopeIdentity, isCancelled: ()
 }
 export type Pos118StartupReads = ReturnType<typeof beginPos118StartupReads>;
 const POS118_PREFETCH_MAX_AGE_MS = 5_000;
-
 /**
  * The authenticated POS session/shift gate mounts this controller before the
  * dynamic React sales module. Server entitlements choose ONE initial mode.
@@ -205,9 +205,11 @@ export function PosInitialSalesModeController({
         buffet_table: grants.buffet_table && features[POS_MODE_FEATURES.buffet_table] === true,
         delivery: grants.delivery && features[POS_MODE_FEATURES.delivery] === true
       };
+      const boundedProfile = startupReads ? settlePos118OptionalStartup(profileTask, null) : profileTask;
+      const boundedOrder = startupReads ? settlePos118OptionalStartup(orderTask, null) : orderTask;
       let productProfile = readCachedProductProfile(scope.tenantId);
       try {
-        const fetchedProfile = await profileTask;
+        const fetchedProfile = await boundedProfile;
         if (fetchedProfile) productProfile = fetchedProfile;
       } catch {
         // A profile lookup cannot grant a disabled CUSTOM mode.
@@ -215,7 +217,7 @@ export function PosInitialSalesModeController({
       if (cancelled) return;
       let order: PosSalesMode[] | null = null;
       try {
-        order = await orderTask;
+        order = await boundedOrder;
         if (order) {
           if (order) {
             try {

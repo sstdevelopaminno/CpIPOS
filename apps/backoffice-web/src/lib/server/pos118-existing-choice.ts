@@ -25,14 +25,36 @@ export async function mapPos118ExistingChoices<T extends Item>(tenantId:string,b
  // Rollout is data-driven. Until both existing Choice groups are configured, preserve the legacy sale path.
  if(!gs.some(g=>gateIds.includes(g.product_id)&&(g.name===FIRST_GROUP||g.name===EXTRA_GROUP)))return existingScopedChoiceBill?{ok:false,code:"pos118_choice_configuration_missing"}:{ok:true,items,mapped:false};
  if(gateIds.some(id=>!gs.some(g=>g.product_id===id&&g.name===FIRST_GROUP)||!gs.some(g=>g.product_id===id&&g.name===EXTRA_GROUP)))return {ok:false,code:"pos118_choice_configuration_missing"};
- const opts=await db.from("product_modifier_options").select("id,group_id,name,price_delta").eq("tenant_id",tenantId).eq("branch_id",branchId).eq("is_active",true).in("group_id",gs.map(g=>g.id));
- if(opts.error)return {ok:false,code:"pos118_choice_catalog_unavailable"};
- const optionIds=(opts.data??[]).map(o=>o.id);
- if(!optionIds.length)return {ok:false,code:"pos118_choice_configuration_missing"};
+ // Fetch only candidate options actually named in this cart, not every
+ // possible extra portion for all seven noodle types (over 1,000 rows).
+ const choiceNamesByProduct=new Map<string,Set<string>>();
+ for(const item of items){
+  if(!isPos118ChoiceProduct(item.product_id))continue;
+  const names=choiceNamesByProduct.get(item.product_id)??new Set<string>();
+  for(const [index,part] of parsePosItemNotes(item.notes).optionNotes.split(",").map(p=>p.trim()).filter(Boolean).entries()){
+   const match=/^(.*?)\s*(?:[xX×]\s*(\d+))?$/u.exec(part);
+   const ingredient=(ingredients.data??[]).find(i=>i.name.trim()===match?.[1]?.trim());
+   const qty=Number(match?.[2]??1);
+   if(!ingredient||!Number.isSafeInteger(qty)||qty<1||qty>24)continue;
+   if(index===0)names.add("POS118_FIRST:"+ingredient.id);
+   const extra=qty-(index===0?1:0);
+   if(extra>0&&extra<=23)names.add("POS118_EXTRA:"+ingredient.id+":"+extra);
+  }
+  choiceNamesByProduct.set(item.product_id,names);
+ }
+ const optionResults=await Promise.all([...choiceNamesByProduct.entries()].flatMap(([productId,names])=>{
+  const namesList=[...names];const groupIds=gs.filter(g=>g.product_id===productId).map(g=>g.id);
+  return Array.from({length:Math.ceil(namesList.length/40)},(_,n)=>db.from("product_modifier_options").select("id,group_id,name,price_delta").eq("tenant_id",tenantId).eq("branch_id",branchId).eq("is_active",true).in("group_id",groupIds).in("name",namesList.slice(n*40,n*40+40)));
+ }));
+ if(optionResults.some(r=>r.error))return {ok:false,code:"pos118_choice_catalog_unavailable"};
+ const optionRows=optionResults.flatMap(r=>r.data??[]);
+ const optionIds=optionRows.map(o=>o.id);
+ // Plain-item replacement of an already scoped bill is allowed: no noodle
+ // choice is needed when the proposed cart contains only ordinary items.
  const deltaResults=await Promise.all(Array.from({length:Math.ceil(optionIds.length/40)},(_,n)=>db.from("product_modifier_option_ingredients").select("option_id,ingredient_id,quantity_delta_per_item").eq("tenant_id",tenantId).eq("branch_id",branchId).in("option_id",optionIds.slice(n*40,n*40+40))));
  if(deltaResults.some(r=>r.error))return {ok:false,code:"pos118_choice_catalog_unavailable"};
  const deltas=deltaResults.flatMap(r=>r.data??[]);
- const options:ChoiceOption[]=(opts.data??[]).map(o=>({...o,price_delta:Number(o.price_delta),ingredients:deltas.filter(d=>d.option_id===o.id).map(d=>({ingredient_id:d.ingredient_id,quantity_delta_per_item:Number(d.quantity_delta_per_item)}))}));
+ const options:ChoiceOption[]=optionRows.map(o=>({...o,price_delta:Number(o.price_delta),ingredients:deltas.filter(d=>d.option_id===o.id).map(d=>({ingredient_id:d.ingredient_id,quantity_delta_per_item:Number(d.quantity_delta_per_item)}))}));
  const result:T[]=[];const seen=new Set<string>();
  try{
   for(const item of items){
