@@ -1,5 +1,6 @@
 "use client";
 
+import { pos118RestoredStartupMode } from "@/lib/pos/pos118-startup-draft";
 import { settlePos118OptionalStartup } from "@/lib/pos/pos118-startup-budget";
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import {
@@ -190,6 +191,7 @@ export function PosInitialSalesModeController({
       }
       if (cancelled) return;
       if (!payload?.data) return fail("POS-START-FEATURES");
+      if (startupReads && (payload.data.tenant_id !== scope.tenantId || payload.data.branch_id !== scope.branchId)) return fail("POS-START-SCOPE");
       const customPolicy = payload.data.is_custom === true || payload.data.is_internal_test_full === true;
       launchedWithCustomPolicyRef.current = customPolicy;
       // Both fixed packages and CUSTOM must start in a mode the server grants.
@@ -243,9 +245,16 @@ export function PosInitialSalesModeController({
       const preferred = getPreferredPosSalesMode(productProfile);
       const preferredControl = preferred === "home" ? "takeaway" : preferred;
       // Preserve existing profile preference only when IT actually grants it.
-      const mode: PosStartupSalesMode = !customPolicy &&
+      const preferredMode: PosStartupSalesMode = !customPolicy &&
         shouldForcePreferredPosSalesMode(productProfile) &&
         authorizedGrants[preferredControl] ? preferred : authorizedMode;
+      // startupReads exists only after the entry gate verifies the exact station,
+      // fresh session, open shift and sales permission. No other tenant is changed.
+      let mode = preferredMode;
+      if (customPolicy && startupReads) {
+        try { mode = pos118RestoredStartupMode(window.localStorage, scope, true, authorizedGrants) ?? preferredMode; }
+        catch { /* Storage unavailable: retain the original authorized mode. */ }
+      }
       // A restored cart is NOT an authorization bypass. The child applies the
       // authorized mode without submitting or deleting any existing transaction.
       setRetailWholesale(payload.data.is_custom === true && payload.data.retail_wholesale === true && mode === "general_sale");
