@@ -16,7 +16,10 @@ const context = {
 } as Context;
 const order = {subtotal:180, discount_amount:10, tax_total:0, grand_total:170, paid_total:0,
   status:"queued", updated_at:"2026-12-24T12:00:00Z"};
-const session = {status:"pending_payment",order_id:context.table_session_order_id,updated_at:context.table_session_updated_at,closed_at:null};
+const session = {status:"pending_payment",order_id:context.table_session_order_id,updated_at:context.table_session_updated_at,closed_at:null,
+  metadata:{payment_lock_status:"pending_payment",payment_lock_updated_at:"lock-v1",pos118_qr_checkout:{
+    method:"bank_transfer",lock_revision:"lock-v1",order_id:context.table_session_order_id,order_revision:order.updated_at,total:170
+  }}};
 const account = {branch_id:context.branch_id,applies_to_all_branches:false,qr_mode:"promptpay_link",promptpay_phone:"0800000000",qr_image_url:null};
 type Response = {data: unknown;error:unknown};
 const ok = (data:unknown): Response => ({data,error:null});
@@ -25,17 +28,17 @@ function setup(overrides: Partial<Record<string,Response[]>> = {}) {
   const results: Record<string,Response[]> = {
     orders:[ok(order),ok(order)], payments:[ok([])], table_qr_orders:[ok([])],
     tenant_payment_accounts:[ok([{...account,branch_id:null,applies_to_all_branches:true,promptpay_phone:"0890000000"},account])],
-    table_bill_sessions:[ok(session)], ...overrides
+    table_bill_sessions:[ok(session),ok(session)], ...overrides
   };
-  const queries: { table: string; eq: [string, unknown][] }[] = [];
+  const queries: { table: string; eq: [string, unknown][]; or: string[] }[] = [];
   mocked.from.mockImplementation((table:string) => {
     const value = results[table]?.shift();
     if (!value) throw new Error(`unexpected read: ${table}`);
-    const entry = {table,eq:[] as [string,unknown][]}; queries.push(entry);
+    const entry = {table,eq:[] as [string,unknown][],or:[] as string[]}; queries.push(entry);
     const builder = {
       select: () => builder,
       eq: (key:string,value:unknown) => {entry.eq.push([key,value]); return builder;},
-      or: () => builder, limit: () => builder, order: () => builder,
+      or: (filter:string) => {entry.or.push(filter); return builder;}, limit: () => builder, order: () => builder,
       maybeSingle: () => Promise.resolve(value),
       then: (resolve: (response:Response)=>unknown) => Promise.resolve(value).then(resolve)
     };
@@ -51,6 +54,7 @@ describe("public table QR payment information (read-only)", () => {
     const result = await loadTableQrPublicCheckout(context,true);
     expect(result).toMatchObject({subtotal:180,discount:10,total:170,transfer_state:"ready",qr_static:false});
     expect(mocked.qr).toHaveBeenCalledExactlyOnceWith("0800000000",170);
+    expect(queries.find(q=>q.table==="table_qr_orders")?.or).toEqual(["review_status.in.(pending_pos_review,kitchen_confirming),and(review_status.is.null,order_id.is.null)"]);
     for (const q of queries) {
       expect(q.eq).toContainEqual(["tenant_id",context.tenant_id]);
       if (q.table !== "tenant_payment_accounts") expect(q.eq).toContainEqual(["branch_id",context.branch_id]);
@@ -79,13 +83,20 @@ describe("public table QR payment information (read-only)", () => {
   it("suppresses already-generated QR if amount changes or table is unlocked during the read", async () => {
     setup({orders:[ok(order),ok({...order,grand_total:160})]});
     expect((await loadTableQrPublicCheckout(context,true)).qr_url).toBeNull();
-    setup({table_bill_sessions:[ok({...session,status:"ordering"})]});
+    setup({table_bill_sessions:[ok(session),ok({...session,status:"ordering"})]});
     expect((await loadTableQrPublicCheckout(context,true)).qr_url).toBeNull();
   });
   it("returns a bill summary without looking up bank/payment config when customer only views bill", async () => {
     const queries=setup();
     const result=await loadTableQrPublicCheckout(context,false);
     expect(result).toMatchObject({subtotal:180,discount:10,total:170,qr_url:null});
-    expect(queries.map(q=>q.table)).toEqual(["orders"]);
+    expect(queries.map(q=>q.table)).toEqual(["orders","table_bill_sessions"]);
+  });
+  it("does not expose transfer when cashier selected cash, only opened review or used an old lock", async () => {
+    for (const metadata of [null, {...session.metadata,pos118_qr_checkout:{...session.metadata.pos118_qr_checkout,method:"cash"}}, {...session.metadata,payment_lock_updated_at:"other"}]) {
+      setup({table_bill_sessions:[ok({...session,metadata})]});
+      expect((await loadTableQrPublicCheckout(context,true)).qr_url).toBeNull();
+    }
+    expect(mocked.qr).not.toHaveBeenCalled();
   });
 });
