@@ -54,3 +54,14 @@ test("inactive or missing product choice and disabled product fail closed; globa
   assert.equal(context.gate(scope,"false",""),false);
   assert.equal(context.gate(scope,"false",product.id),false);
 });
+
+test("second synthetic menu requires its own +10 choice, even with the same 60/70 base prices",()=>{
+  const second={...product,id:"55555555-5555-4555-8555-555555555555"};
+  const secondGroup={...group,id:"66666666-6666-4666-8666-666666666666",product_id:second.id};
+  const secondOption={...option,id:"77777777-7777-4777-8777-777777777777",group_id:secondGroup.id};
+  const secondLine={...line(80,[secondOption.id]),product_id:second.id};
+  assert.equal(context.validate(secondLine,second,[secondGroup],[secondOption]).items[0].unit_price,80);
+  assert.equal(context.validate({...secondLine,native_selection:{...secondLine.native_selection,modifier_option_ids:[option.id]}},second,[secondGroup],[secondOption]).ok,false);
+  const raw={product_id:second.id,quantity:1,unit_price:80};
+  assert.equal(context.validate(raw,second,[secondGroup],[secondOption]).ok,false);
+});

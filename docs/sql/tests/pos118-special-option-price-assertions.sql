@@ -32,6 +32,10 @@ declare
   group_id uuid := '66666666-6666-4666-8666-666666666666';
   option_id uuid := '77777777-7777-4777-8777-777777777777';
   foreign_option uuid := '88888888-8888-4888-8888-888888888888';
+  second_product uuid := '99999999-9999-4999-8999-999999999999';
+  second_group uuid := 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  second_option uuid := 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  second_selection jsonb;
   sel jsonb;
   paid_line int;
   observed numeric;
@@ -79,6 +83,29 @@ begin
     raise exception 'duplicate choice must fail';
   exception when others then
     if sqlerrm <> 'INVALID_NATIVE_MODIFIER_IDS' then raise; end if;
+  end;
+  -- Second synthetic menu: same 60/70 base price but a distinct product and
+  -- separately configured +10 choice. The first option must not authorize it.
+  insert into public.products values (second_product,tenant,branch,60,'{"special_price":70}',true);
+  insert into public.product_modifier_groups values (second_group,tenant,branch,second_product,'single',false,0,1,true);
+  insert into public.product_modifier_options values (second_option,tenant,branch,second_group,10,true);
+  second_selection := jsonb_build_object('native_selection',jsonb_build_object('price_kind','special','cart_line_id','fixture-second-menu','modifier_option_ids',jsonb_build_array(second_option)));
+  insert into public.order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,metadata)
+  values(tenant,branch,bill,second_product,1,80,0,second_selection) returning line_total into observed;
+  if observed <> 80 then raise exception 'second menu expected 80'; end if;
+  begin
+    insert into public.order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total,metadata)
+    values(tenant,branch,bill,second_product,1,80,80,sel);
+    raise exception 'cross-product option must fail';
+  exception when others then
+    if sqlerrm <> 'INVALID_NATIVE_MODIFIER_IDS' then raise; end if;
+  end;
+  begin
+    insert into public.order_items(tenant_id,branch_id,order_id,product_id,quantity,unit_price,line_total)
+    values(tenant,branch,bill,second_product,1,80,80);
+    raise exception 'second menu raw price must fail';
+  exception when others then
+    if sqlerrm not like 'UNTRUSTED_UNIT_PRICE:%' then raise; end if;
   end;
   update public.product_modifier_options set is_active=false where id=option_id;
   begin
