@@ -52,6 +52,7 @@ type MenuResponse = {
     categories?: string[];
     menu_order?: Pos118MenuOrder | null;
     restaurant_variant_ordering?: boolean;
+    pos118_portion_contract?: boolean;
     products?: MenuProduct[];
     can_order?: boolean;
     order_status?: string | null;
@@ -553,7 +554,7 @@ export function TableOrderMobile({ token }: { token: string }) {
       return;
     }
     const baseItems = buildSubmitItems(cartItems, customerIngredientChoices);
-    const hasPortions=baseItems.some(item=>item.ingredient_portions);
+    const hasPortions=menu.pos118_portion_contract === true || baseItems.some(item=>item.ingredient_portions);
     const items = hasPortions ? baseItems.map(item=>({...item,quoted_unit_price:item.quoted_unit_price??catalog.get(item.product_id)?.price})) : baseItems;
     if (!items.length) {
       setToast({ kind: "warning", title: "ยังไม่มีรายการอาหาร", detail: "กรุณาเลือกอาหารอย่างน้อย 1 รายการ" });

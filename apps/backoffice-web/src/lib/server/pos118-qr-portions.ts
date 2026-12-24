@@ -10,6 +10,19 @@ type Scope = {tenant_id:string;branch_id:string};
 export function pos118QrPortionsEnabled(scope:Scope) {
   return isPos118RestaurantBranch(scope) && process.env.POS118_QR_PORTIONS_RELEASE_ENABLED === "true";
 }
+// Inspect the actual open bill before advertising the native contract.
+ // Old legacy bills must stay on the old path; mixed/unknown snapshots fail closed.
+export async function pos118QrPortionBillMode(scope:Scope & {table_session_order_id?:string|null}):Promise<"legacy"|"native"|"blocked"> {
+  if (!pos118QrPortionsEnabled(scope)) return "legacy";
+  if (!scope.table_session_order_id) return "native";
+  const {data,error}=await getSupabaseServiceClient().from("order_items").select("metadata")
+    .eq("tenant_id",scope.tenant_id).eq("branch_id",scope.branch_id).eq("order_id",scope.table_session_order_id)
+    .gt("quantity",0).limit(1000);
+  if(error || (data?.length??0)>=1000) return "blocked";
+  const lines=(data??[]).filter(row=>row.metadata?.bill_line_state!=="cancelled");
+  const native=lines.filter(row=>Boolean(row.metadata?.native_selection)).length;
+  return native===lines.length?"native":native===0?"legacy":"blocked";
+}
 export async function loadPos118QrPortionRates(scope:Scope, ids:string[]) {
   const result = new Map<string,Pos118PortionRates>();
   if (!pos118QrPortionsEnabled(scope)) return result;

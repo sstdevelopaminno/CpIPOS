@@ -46,7 +46,7 @@ end;
 $$;
 \ir 20261225_pos118_qr_portion_transaction.sql
 create role service_role;
-alter table public.table_qr_orders add column review_status text;
+alter table public.table_qr_orders add column review_status text, add column reviewed_by uuid, add column reviewed_at timestamptz, add column kitchen_submission_id uuid;
 alter table public.orders add column paid_total numeric default 0, add column updated_at timestamptz default clock_timestamp();
 alter table public.table_bill_sessions add column opened_at timestamptz default clock_timestamp();
 \ir 20261225_pos118_qr_portion_rpc_contract.sql
@@ -99,10 +99,10 @@ begin
   insert into table_qr_orders(id,tenant_id,branch_id,table_id,table_session_id,qr_session_id,request_id,payload,review_status)
     values(review_id,t,b,tab,sess,qr,'pending-review',jsonb_build_object('portion_contract','pos118_v1','items',original),'pending_pos_review');
   begin
-    perform public.pos118_accept_qr_portions_tx(qr,left('pos-qr-review-'||review_id::text||'-accept:kitchen-confirm:'||review_id::text,120),original,null,review_id,t,b);
-    raise exception 'unclaimed review unexpectedly accepted';
-  exception when no_data_found then null; end;
-  assert not has_function_privilege('anon','public.pos118_accept_qr_portions_tx(uuid,text,jsonb,text,uuid,uuid,uuid)','execute');
+    perform public.pos118_accept_qr_portions_tx(qr,left('pos-qr-review-'||review_id::text||'-accept:kitchen-confirm:'||review_id::text,120),original,null,review_id,t,b,null);
+    raise exception 'missing authenticated actor unexpectedly accepted';
+  exception when others then if sqlerrm<>'POS118_PORTION_SCOPE_MISMATCH' then raise; end if; end;
+  assert not has_function_privilege('anon','public.pos118_accept_qr_portions_tx(uuid,text,jsonb,text,uuid,uuid,uuid,uuid)','execute');
   assert not has_function_privilege('anon','public.pos118_set_payment_method_lock_tx(uuid,uuid,uuid,uuid,boolean,text)','execute');
   select * into strict result from app.submit_pos118_qr_portion_order_draft_tx(qr,'request-one',original,null);
   o:=result.order_id;
@@ -136,11 +136,12 @@ begin
   exception when others then if sqlerrm<>'POS118_PORTION_SCOPE_MISMATCH' then raise; end if; end;
   update ingredients set quantity_on_hand=0 where id=i[1];
   begin
-    perform app.submit_pos118_qr_portion_order_draft_tx(qr,'no-stock',original,null);
+    perform public.pos118_accept_qr_portions_tx(qr,left('pos-qr-review-'||review_id::text||'-accept:kitchen-confirm:'||review_id::text,120),original,null,review_id,t,b,actor);
     raise exception 'TEST_SHOULD_REJECT';
   exception when others then if sqlerrm not like 'INSUFFICIENT_STOCK:%' then raise; end if; end;
   assert (select quantity from order_items where order_id=o)=6 and (select count(*) from fixture_kitchen where order_id=o)=3 and
     (select count(*) from table_qr_orders where order_id=o)=3,'rollback after kitchen event and stock failure';
+  assert (select review_status='pending_pos_review' and order_id is null and kitchen_submission_id is null from table_qr_orders where id=review_id),'failed stock commit leaves review pending';
   update table_bill_sessions set status='pending_payment' where id=sess;
   begin
     perform app.submit_pos118_qr_portion_order_draft_tx(qr,'while-paying',original,null);
@@ -160,11 +161,15 @@ begin
   assert (select count(*) from order_items where order_id=o)=3,'separate variant lines';
   assert (select count(*) from fixture_kitchen_batches where item_count=2)=1,'one insert batch for both new lines';
   assert (select quantity_on_hand from ingredients where id=i[3])=99,'new variant stock';
-  update table_qr_orders set review_status='kitchen_confirming' where id=review_id;
-  select * into strict result from public.pos118_accept_qr_portions_tx(qr,left('pos-qr-review-'||review_id::text||'-accept:kitchen-confirm:'||review_id::text,120),original,null,review_id,t,b);
-  assert result.order_id=o and result.duplicate_request=false,'claimed review can commit';
-  select * into strict result from public.pos118_accept_qr_portions_tx(qr,left('pos-qr-review-'||review_id::text||'-accept:kitchen-confirm:'||review_id::text,120),original,null,review_id,t,b);
-  assert result.duplicate_request=true,'review retry idempotent';
+  select * into strict result from public.pos118_accept_qr_portions_tx(qr,left('pos-qr-review-'||review_id::text||'-accept:kitchen-confirm:'||review_id::text,120),original,null,review_id,t,b,actor);
+  assert result.order_id=o and result.duplicate_request=false and result.review_status='accepted','pending review can commit atomically';
+  assert (select review_status='accepted' and order_id=o and kitchen_submission_id=result.submission_id and reviewed_by=actor from table_qr_orders where id=review_id),'terminal review, actor and order committed together';
+  select * into strict result from public.pos118_accept_qr_portions_tx(qr,left('pos-qr-review-'||review_id::text||'-accept:kitchen-confirm:'||review_id::text,120),original,null,review_id,t,b,actor);
+  assert result.duplicate_request=true and result.review_status='accepted','review retry idempotent';
+  begin
+    perform public.pos118_accept_qr_portions_tx(qr,left('pos-qr-review-'||review_id::text||'-accept:kitchen-confirm:'||review_id::text,120),jsonb_set(original,'{0,quantity}','1'),null,review_id,t,b,actor);
+    raise exception 'changed terminal review accepted';
+  exception when others then if sqlerrm<>'POS118_PORTION_REVIEW_CHANGED' then raise; end if; end;
   perform public.pos118_set_payment_method_lock_tx(t,b,tab,o,true,'bank_transfer');
   assert (select metadata->'pos118_qr_checkout'->>'method' from table_bill_sessions where id=sess)='bank_transfer';
   assert (select metadata->'pos118_qr_checkout'->>'lock_revision'=metadata->>'payment_lock_updated_at' from table_bill_sessions where id=sess);

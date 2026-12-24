@@ -3,7 +3,7 @@ import { POS118_CHOICE_SCOPE as scope, POS118_CHOICE_PRODUCTS as products, POS11
 const mock = vi.hoisted(()=>({from:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@/lib/supabase-admin",()=>({getSupabaseServiceClient:()=>mock}));
-import { loadPos118QrPortionRates, normalizePos118QrPortionItem } from "@/lib/server/pos118-qr-portions";
+import { loadPos118QrPortionRates, normalizePos118QrPortionItem, pos118QrPortionBillMode } from "@/lib/server/pos118-qr-portions";
 afterEach(()=>{vi.unstubAllEnvs();vi.clearAllMocks()});
 describe("scoped customer portion catalog",()=>{
   it("loads all 1,344 real-shape options in bounded batches, not truncated at 1,000",async()=>{
@@ -37,6 +37,27 @@ describe("scoped customer portion catalog",()=>{
     vi.stubEnv("POS118_QR_PORTIONS_RELEASE_ENABLED","false");
     expect((await loadPos118QrPortionRates(scope,[...products])).size).toBe(0);
     expect(mock.from).not.toHaveBeenCalled();
+  });
+  it("keeps legacy-only bills legacy, permits native-only and rejects mixed snapshots", async()=>{
+    vi.stubEnv("POS118_QR_PORTIONS_RELEASE_ENABLED","true");
+    expect(await pos118QrPortionBillMode(scope)).toBe("native");
+    const current={...scope,table_session_order_id:"order-id"};
+    let data: Array<{metadata: Record<string, unknown>}> = [];
+    let error: unknown = null;
+    const chain = {select:()=>chain,eq:()=>chain,gt:()=>chain,limit:()=>Promise.resolve({data,error})};
+    mock.from.mockReturnValue(chain);
+    data=[{metadata:{}}];
+    expect(await pos118QrPortionBillMode(current)).toBe("legacy");
+    data=[{metadata:{native_selection:{cart_line_id:"choice"}}}];
+    expect(await pos118QrPortionBillMode(current)).toBe("native");
+    data.push({metadata:{bill_line_state:"cancelled"}});
+    expect(await pos118QrPortionBillMode(current)).toBe("native");
+    data.push({metadata:{}});
+    expect(await pos118QrPortionBillMode(current)).toBe("blocked");
+    error={message:"lookup failed"};
+    expect(await pos118QrPortionBillMode(current)).toBe("blocked");
+    vi.stubEnv("POS118_QR_PORTIONS_RELEASE_ENABLED","false");
+    expect(await pos118QrPortionBillMode(current)).toBe("legacy");
   });
   it("rejects invalid and duplicate quantities, and never rounds a client quote",()=>{
     const good={product_id:products[0],quantity:1,ingredient_portions:[{ingredient_id:ingredients[0],quantity:2}],quoted_unit_price:60};

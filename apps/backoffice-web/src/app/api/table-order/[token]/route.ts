@@ -1,4 +1,4 @@
-import { loadPos118QrPortionRates, pos118QrPortionsEnabled, normalizePos118QrPortionItem } from "@/lib/server/pos118-qr-portions";
+import { loadPos118QrPortionRates, pos118QrPortionsEnabled, pos118QrPortionBillMode, normalizePos118QrPortionItem } from "@/lib/server/pos118-qr-portions";
 import { loadPos118MenuOrder } from "@/lib/pos/pos118-menu-order-store";
 import { loadTableQrPublicCheckout } from "@/lib/pos/table-qr-public-checkout";
 import { publicTableImageUrl } from "@/lib/pos/table-qr-checkout-policy";
@@ -171,6 +171,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       const menu = await loadTableQrMenu(qrContext);
       const buffetMenu = await filterTableQrMenuForBuffet({ context: qrContext, products: menu.products });
       const productIds = buffetMenu.products.map((product) => product.id);
+      const portionMode = await pos118QrPortionBillMode(qrContext);
       const [states, mediaMap, selectionMaxMap, storeProfile, menuOrder, portionRates] = await Promise.all([
         loadTableQrStockStates({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, productIds }),
         loadProductMediaMap({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, productIds }).catch((error) => {
@@ -181,11 +182,12 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         isPos118RestaurantBranch(qrContext) ? loadReceiptStoreProfile(qrContext.tenant_id) : null,
         isPos118RestaurantBranch(qrContext) ? loadPos118MenuOrder(qrContext, buffetMenu.products).catch(()=>null) : null,
         // No quantity UI until a database-backed capability is available.
-        loadPos118QrPortionRates(qrContext, productIds)
+        portionMode === "native" ? loadPos118QrPortionRates(qrContext, productIds) : new Map()
       ]);
       return {
         ...menu,
         restaurant_variant_ordering: isPos118RestaurantBranch(qrContext),
+        ...(pos118QrPortionsEnabled(qrContext) ? {pos118_portion_contract:portionMode === "native"} : {}),
         ...(isPos118RestaurantBranch(qrContext) ? { store_logo_url: publicTableImageUrl(storeProfile?.logo_url), menu_order:menuOrder } : {}),
         buffet: buffetMenu.buffet,
         categories: Array.from(new Set(buffetMenu.products.map((product) => product.category).filter(Boolean))),
@@ -265,6 +267,11 @@ export async function POST(request: Request, context: { params: Promise<{ token:
 
     const qrContext = await resolveTableQrContext(token);
     if(portionBasket && !pos118QrPortionsEnabled(qrContext)) return fail("pos118_portions_not_released", "ระบบเพิ่มจำนวนเส้นยังไม่เปิดใช้งาน กรุณาแจ้งพนักงาน", 409);
+    if (pos118QrPortionsEnabled(qrContext)) {
+      const mode = await pos118QrPortionBillMode(qrContext);
+      if (mode === "blocked" || (mode === "native") !== portionBasket) return fail("pos118_portion_changed","สถานะบิลเปลี่ยน กรุณาเปิดเมนูใหม่หรือติดต่อพนักงาน",409);
+    }
+    if (portionBasket && items.some(item => item.selected_ingredient_ids?.length || item.note)) return fail("pos118_portion_changed","กรุณาเลือกตัวเลือกอาหารใหม่",409);
     const portionItems=portionBasket ? items.map((item,index)=>normalizePos118QrPortionItem({...item,ingredient_portions:rawItems[index].ingredient_portions,quoted_unit_price:rawItems[index].quoted_unit_price})) : undefined;
     await assertTableQrBuffetItemsAllowed({ context: qrContext, items });
     // POS118 variants are separate order lines but share the same product stock.

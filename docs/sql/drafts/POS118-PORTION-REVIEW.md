@@ -70,3 +70,18 @@ configured, not hardcoded. The catalog now batches at most four groups to
 avoid the REST 1,000-row cap. One active configured PromptPay link, no
 uploaded static QR. No actual phone number or customer record was extracted.
 Disposable PostgreSQL workflow 51660634862 / job 159688717499 PASS.
+
+
+### Further isolated candidate (not released)
+- Move the portion-only staff review lock, accepted item subset validation,
+  actor, committed order and terminal review update into the same SQL transaction.
+  Generic review claim/reset is untouched. Added fixture assertions that failed
+  stock leaves the review pending, a successful acceptance records actor/order/
+  submission atomically, and an identical replay returns the original order.
+- Native QR baskets (including plain-only) must submit the priced contract;
+  existing legacy-only bills stay on the old path, mixed or unknown snapshots
+  fail closed. The POST repeats the bill check. A cashier racing the first
+  QR order can still create a legacy bill between read and acceptance; the
+  SQL transaction refuses that case without stock/print changes. Do not enable
+  until the race and native settlement/cancellation/print paths have been
+  verified and there is a controlled cutover. Nothing here changes production.
