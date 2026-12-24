@@ -633,7 +633,7 @@ async function updateQueuedPosOrder(args: {
     });
     if (args.scopedPos118Choices && nativeLines.some(row=>{
       const selection=(row.metadata as Record<string, unknown>)?.native_selection as NonNullable<PosCreateOrderPayload["items"][number]["native_selection"]>;
-      return !isPos118ChoiceProduct(String(row.product_id)) || !String(selection.cart_line_id??"").startsWith("pos118-choice:");
+      return !/^pos118-choice:[a-f0-9]{64}$/.test(String(selection.cart_line_id??""));
     })) {
       return {ok:false as const,code:"native_order_line_ambiguous",status:409,message:"รายการเดิมมี Choice อื่น กรุณาตรวจสอบบิลก่อนแก้ไข"};
     }
@@ -1285,10 +1285,21 @@ export async function POST(req: Request) {
       requirePermission(scope,"sale:create");
       if(!scope.session.shift_id || scope.session.shift_id!==body.shift_id || usedShiftFallback)
         return fail("shift_not_open","Current open shift required.",409);
-      const checked=await mapPos118ExistingChoices(scope.session.tenant_id,scope.session.branch_id,body.items);
+      let existingScopedChoiceBill=false;
+      if (body.order_id&&!body.items.some(item=>isPos118ChoiceProduct(item.product_id))) {
+        const previous=await supabase.from("order_items").select("metadata")
+          .eq("tenant_id",scope.session.tenant_id).eq("branch_id",scope.session.branch_id)
+          .eq("order_id",body.order_id).gt("quantity",0);
+        if(previous.error)return fail("order_items_query_failed","ไม่สามารถตรวจสอบตัวเลือกเดิมของบิล",503);
+        existingScopedChoiceBill=(previous.data??[]).some(row=>{
+          const selection=(row.metadata as Record<string,unknown>|null)?.native_selection as NativeSelectionInput|undefined;
+          return /^pos118-choice:[a-f0-9]{64}$/.test(String(selection?.cart_line_id??""));
+        });
+      }
+      const checked=await mapPos118ExistingChoices(scope.session.tenant_id,scope.session.branch_id,body.items,existingScopedChoiceBill);
       if(!checked.ok)return fail(checked.code,"กรุณาตรวจสอบชนิดเส้นและราคาที่ตั้งไว้ใน Choice ก่อนส่งเข้าครัว",409);
       body.items=checked.items;
-      scopedPos118Choices=checked.mapped || Boolean(body.order_id && !body.items.some(item=>isPos118ChoiceProduct(item.product_id)));
+      scopedPos118Choices=checked.mapped;
     }
     const pricing = await resolveOrderPricing({ auth, body, scopedWholesalePricing });
     if (!pricing.ok) {

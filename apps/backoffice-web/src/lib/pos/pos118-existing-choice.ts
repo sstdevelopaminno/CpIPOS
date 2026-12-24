@@ -41,6 +41,15 @@ export function selectExistingPos118Choices(args:{productId:string;regular:numbe
  return {price_kind,modifier_option_ids:selected,unit_price:claimed/100,extra_price:extraSatang/100};
 }
 
+// A mixed cart must preserve a canonical snapshot for plain items too.
+export function selectPlainPos118Choice(args:{regular:number;special:number|null;claimed:number|null|undefined;groupCount:number}){
+ if(args.groupCount!==0)error("pos118_other_choice_requires_native");
+ const regular=satang(args.regular),claimed=satang(args.claimed??args.regular);
+ const special=args.special===null?null:satang(args.special);
+ const price_kind:"regular"|"special"=claimed===regular?"regular":claimed===special?"special":error("pos118_choice_price_mismatch");
+ return {price_kind,modifier_option_ids:[] as string[]};
+}
+
 type DisplayChoiceGroup={name:string;options:{name:string;price_delta:number}[]};
 export function configuredPos118ChoiceExtra(optionNotes:string,ingredients:{ingredient_id:string;name:string}[],groups:DisplayChoiceGroup[]):number|null{
  const first=groups.find(g=>g.name===FIRST_GROUP),extra=groups.find(g=>g.name===EXTRA_GROUP);

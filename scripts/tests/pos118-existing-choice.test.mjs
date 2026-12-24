@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {POS118_CHOICE_SCOPE,POS118_CHOICE_PRODUCTS,POS118_CHOICE_INGREDIENTS,isPos118ChoiceScope,selectExistingPos118Choices,FIRST_GROUP,EXTRA_GROUP} from "../../apps/backoffice-web/src/lib/pos/pos118-existing-choice.ts";
+import {POS118_CHOICE_SCOPE,POS118_CHOICE_PRODUCTS,POS118_CHOICE_INGREDIENTS,isPos118ChoiceScope,selectExistingPos118Choices,selectPlainPos118Choice,FIRST_GROUP,EXTRA_GROUP} from "../../apps/backoffice-web/src/lib/pos/pos118-existing-choice.ts";
 const productId=POS118_CHOICE_PRODUCTS[0];
 const ingredients=POS118_CHOICE_INGREDIENTS.map((id,i)=>({id,name:["บะหมี่กลม","บะหมี่แบน","วุ้นเส้น","เส้นมาม่า","เส้นเล็ก","เส้นหมี่ขาว","เส้นใหญ่"][i],quantity:1}));
 const groups=[{id:"first",product_id:productId,name:FIRST_GROUP,selection_type:"single",is_required:true,min_select:1,max_select:1},{id:"extra",product_id:productId,name:EXTRA_GROUP,selection_type:"multiple",is_required:false,min_select:0,max_select:7}];
@@ -37,4 +37,11 @@ test("display uses configured catalog rather than manual price", async()=>{
  assert.equal(configuredPos118ChoiceExtra("เส้นใหญ่, บะหมี่แบน x2",linked,display),20);
  assert.equal(configuredPos118ChoiceExtra("เส้นใหญ่ x2",linked,display),null);
  assert.equal(configuredPos118ChoiceExtra("บะหมี่แบน",linked,display),0);
+});
+test("mixed cart plain items have a canonical snapshot without altering stock modifiers",()=>{
+ const plain=selectPlainPos118Choice({regular:15,special:18,claimed:15,groupCount:0});
+ assert.deepEqual(plain,{price_kind:"regular",modifier_option_ids:[]});
+ assert.equal(selectPlainPos118Choice({regular:15,special:18,claimed:18,groupCount:0}).price_kind,"special");
+ assert.throws(()=>selectPlainPos118Choice({regular:15,special:18,claimed:25,groupCount:0}));
+ assert.throws(()=>selectPlainPos118Choice({regular:15,special:null,claimed:15,groupCount:1}));
 });

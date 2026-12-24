@@ -4,24 +4,27 @@ import { parsePosItemNotes } from "@/lib/pos-item-notes";
 import { getProductSpecialPrice } from "@/lib/pos/product-metadata";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
 import { validateNativeSaleLine, type NativeSelectionInput } from "@/lib/services/native-mobile-modifier-pricing";
-import { FIRST_GROUP,EXTRA_GROUP,POS118_CHOICE_SCOPE,POS118_CHOICE_INGREDIENTS,isPos118ChoiceProduct,selectExistingPos118Choices, type ChoiceGroup,type ChoiceOption } from "@/lib/pos/pos118-existing-choice";
+import { FIRST_GROUP,EXTRA_GROUP,POS118_CHOICE_SCOPE,POS118_CHOICE_PRODUCTS,POS118_CHOICE_INGREDIENTS,isPos118ChoiceProduct,selectExistingPos118Choices,selectPlainPos118Choice, type ChoiceGroup,type ChoiceOption } from "@/lib/pos/pos118-existing-choice";
 type Item={product_id:string;quantity:number;unit_price?:number|null;notes?:string|null;native_selection?:NativeSelectionInput};
-export async function mapPos118ExistingChoices<T extends Item>(tenantId:string,branchId:string,items:T[]):Promise<{ok:true;items:T[];mapped:boolean}|{ok:false;code:string}>{
+export async function mapPos118ExistingChoices<T extends Item>(tenantId:string,branchId:string,items:T[],existingScopedChoiceBill=false):Promise<{ok:true;items:T[];mapped:boolean}|{ok:false;code:string}>{
  if(tenantId!==POS118_CHOICE_SCOPE.tenant_id||branchId!==POS118_CHOICE_SCOPE.branch_id)return {ok:false,code:"pos118_choice_scope_mismatch"};
- const ids=[...new Set(items.map(i=>i.product_id).filter(isPos118ChoiceProduct))];
- if(!ids.length)return {ok:true,items,mapped:false};
+ const noodleIds=[...new Set(items.map(i=>i.product_id).filter(isPos118ChoiceProduct))];
+ if(!noodleIds.length&&!existingScopedChoiceBill)return {ok:true,items,mapped:false};
+ const ids=[...new Set(items.map(i=>i.product_id))];
+ const gateIds=noodleIds.length?noodleIds:[POS118_CHOICE_PRODUCTS[0]];
+ const groupProductIds=[...new Set([...ids,...gateIds])];
  const db=getSupabaseServiceClient();
  const [products,recipes,groups,ingredients]=await Promise.all([
   db.from("products").select("id,price,is_active,metadata").eq("tenant_id",tenantId).eq("branch_id",branchId).in("id",ids).is("deleted_at",null),
-  db.from("recipes").select("product_id,ingredient_id,quantity_per_item,applies_when_takeaway_only").eq("tenant_id",tenantId).eq("branch_id",branchId).in("product_id",ids),
-  db.from("product_modifier_groups").select("id,product_id,name,selection_type,is_required,min_select,max_select").eq("tenant_id",tenantId).eq("branch_id",branchId).eq("is_active",true).in("product_id",ids),
+  db.from("recipes").select("product_id,ingredient_id,quantity_per_item,applies_when_takeaway_only").eq("tenant_id",tenantId).eq("branch_id",branchId).in("product_id",gateIds),
+  db.from("product_modifier_groups").select("id,product_id,name,selection_type,is_required,min_select,max_select").eq("tenant_id",tenantId).eq("branch_id",branchId).eq("is_active",true).in("product_id",groupProductIds),
   db.from("ingredients").select("id,name,base_unit").eq("tenant_id",tenantId).eq("branch_id",branchId).in("id",[...POS118_CHOICE_INGREDIENTS])
  ]);
  if(products.error||recipes.error||groups.error||ingredients.error)return {ok:false,code:"pos118_choice_catalog_unavailable"};
  const gs=(groups.data??[]) as ChoiceGroup[];
  // Rollout is data-driven. Until both existing Choice groups are configured, preserve the legacy sale path.
- if(!gs.some(g=>g.name===FIRST_GROUP||g.name===EXTRA_GROUP))return {ok:true,items,mapped:false};
- if(ids.some(id=>!gs.some(g=>g.product_id===id&&g.name===FIRST_GROUP)||!gs.some(g=>g.product_id===id&&g.name===EXTRA_GROUP)))return {ok:false,code:"pos118_choice_configuration_missing"};
+ if(!gs.some(g=>gateIds.includes(g.product_id)&&(g.name===FIRST_GROUP||g.name===EXTRA_GROUP)))return existingScopedChoiceBill?{ok:false,code:"pos118_choice_configuration_missing"}:{ok:true,items,mapped:false};
+ if(gateIds.some(id=>!gs.some(g=>g.product_id===id&&g.name===FIRST_GROUP)||!gs.some(g=>g.product_id===id&&g.name===EXTRA_GROUP)))return {ok:false,code:"pos118_choice_configuration_missing"};
  const opts=await db.from("product_modifier_options").select("id,group_id,name,price_delta").eq("tenant_id",tenantId).eq("branch_id",branchId).eq("is_active",true).in("group_id",gs.map(g=>g.id));
  if(opts.error)return {ok:false,code:"pos118_choice_catalog_unavailable"};
  const optionIds=(opts.data??[]).map(o=>o.id);
@@ -33,7 +36,6 @@ export async function mapPos118ExistingChoices<T extends Item>(tenantId:string,b
  const result:T[]=[];const seen=new Set<string>();
  try{
   for(const item of items){
-   if(!isPos118ChoiceProduct(item.product_id)){result.push(item);continue;}
    const product=(products.data??[]).find(p=>p.id===item.product_id);
    if(!product||!product.is_active||!Number.isSafeInteger(item.quantity)||item.quantity<1||item.quantity>999)throw Error("pos118_invalid_noodle_selection");
    const productGroups=gs.filter(g=>g.product_id===item.product_id);
@@ -44,7 +46,12 @@ export async function mapPos118ExistingChoices<T extends Item>(tenantId:string,b
     return {id:ingredient.id,name:ingredient.name,quantity:Number(r.quantity_per_item)};
    });
    const parsed=parsePosItemNotes(item.notes);
-   const selected=selectExistingPos118Choices({productId:item.product_id,regular:Number(product.price),special:getProductSpecialPrice(product.metadata),claimed:item.unit_price,optionNotes:parsed.optionNotes,ingredients:linked,groups:productGroups,options:productOptions});
+   const isNoodle=isPos118ChoiceProduct(item.product_id);
+   // Existing replace RPC requires every proposed line to carry a snapshot
+   // once any prior line has one. Other items retain their exact catalog
+   // price and normal recipe, with no ingredient modifier deltas.
+   const special=getProductSpecialPrice(product.metadata);
+   const selected=isNoodle?selectExistingPos118Choices({productId:item.product_id,regular:Number(product.price),special,claimed:item.unit_price,optionNotes:parsed.optionNotes,ingredients:linked,groups:productGroups,options:productOptions}):selectPlainPos118Choice({regular:Number(product.price),special,claimed:item.unit_price,groupCount:productGroups.length});
    const cartLineId="pos118-choice:"+createHash("sha256").update(JSON.stringify([item.product_id,selected.price_kind,selected.modifier_option_ids,item.notes??""])).digest("hex");
    if(seen.has(cartLineId))throw Error("pos118_duplicate_noodle_line");seen.add(cartLineId);
    const native_selection:NativeSelectionInput={cart_line_id:cartLineId,price_kind:selected.price_kind,modifier_option_ids:selected.modifier_option_ids,note:null};
