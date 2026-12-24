@@ -590,3 +590,15 @@
   .page { max-width: 680px; margin: 0 auto; border-right: 1px solid #d8e1eb; border-left: 1px solid #d8e1eb; box-shadow: 0 0 44px rgba(17, 53, 89, 0.06); }
   .menuGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* Restaurant pilot only. Existing store menus keep their current geometry. */
+.restaurantMenu { --cp-bg: #fff7ed; }
+.restaurantMenu .hero { border-bottom-color: #fed7aa; }
+.restaurantMenu .menuGrid { gap: 12px; padding-inline: 12px; }
+.restaurantMenu .productCard { border-color: #fed7aa; border-radius: 18px; }
+.restaurantMenu .productVisual { aspect-ratio: 4 / 3; }
+.restaurantMenu .productBody h2 { font-size: 15px; font-weight: 800; }
+.restaurantMenu .productBody > strong { color: #c2410c; font-size: 18px; }
+.restaurantMenu .stepper button { color: #c2410c; min-height: 44px; }
+.restaurantMenu .cartOpenButton { background: #c2410c; color: white; }
+.choiceHint { display: block; color: #9a3412; font-size: 12px; font-weight: 700; margin-top: 4px; }

@@ -9,6 +9,7 @@ import { readEnv } from "@/lib/env";
 import { enqueuePrintJob, loadReceiptSellerName, processPrintJob, renderKitchenTicketTemplate } from "@/lib/printing/print-service";
 import { renderLocalizedReceiptText } from "@/lib/printing/receipt-text-localized";
 import { renderPaymentNoticeHtml, type PaymentNoticeItem } from "@/lib/printing/payment-notice-html-template";
+import { isPos118RestaurantBranch } from "@/lib/pos/pos118-restaurant-presentation";
 import { renderKitchenTicketHtml } from "@/lib/printing/kitchen-ticket-html-template";
 import { renderReceiptHtml } from "@/lib/printing/receipt-html-template";
 import { calculateShiftSalesSummary, shiftCompletedOrderIds, summarizeShiftProducts } from "@/lib/pos-shift-sales-summary";
@@ -523,6 +524,7 @@ export async function queueRoutedKitchenTicketPrint(args: {
     metadata: JsonRecord | null;
   };
   const tableLabel = kitchenTableLabel(row.metadata);
+  const hideTechnicalReferences = isPos118RestaurantBranch({tenant_id:args.auth.tenantId,branch_id:args.auth.branchId});
   const printJobs = [];
   for (const route of routes) {
     const paperWidth = route.printer.paper_width_mm === 80 ? 80 : 58;
@@ -538,6 +540,7 @@ export async function queueRoutedKitchenTicketPrint(args: {
       orderType: row.order_type,
       tableLabel,
       ticketId: row.id,
+      hideTechnicalReferences,
       eventType: row.event_type,
       createdAtIso: row.created_at,
       paperWidthMm: paperWidth,
@@ -561,7 +564,7 @@ export async function queueRoutedKitchenTicketPrint(args: {
       kitchenTicketId: row.id,
       idempotencyKey: args.forceReprint ? null : `kitchen:${row.id}:${route.printer.id}`,
       printerRole: windowsCore&&route.printer.printer_role==="receipt"?"receipt":"kitchen",
-      payloadText: `[${zoneCode}] ${row.order_no} ${language==="en"?"Table":language==="lo"?"ໂຕະ":"โต๊ะ"} ${tableLabel ?? "-"} ${language==="en"?"Queue":language==="lo"?"ຄິວ":"คิว"} ${row.queue_no ?? "-"} ${language==="en"?"Round":language==="lo"?"ຮອບ":"รอบ"} ${row.round_no ?? 1}`,
+      payloadText: `[${zoneCode}] ${hideTechnicalReferences ? "" : row.order_no + " "}${language==="en"?"Table":language==="lo"?"ໂຕະ":"โต๊ะ"} ${tableLabel ?? "-"} ${language==="en"?"Queue":language==="lo"?"ຄິວ":"คิว"} ${row.queue_no ?? "-"} ${language==="en"?"Round":language==="lo"?"ຮອບ":"รอบ"} ${row.round_no ?? 1}`,
       payloadJson: {
         ...storePayload(storeProfile),
         document_type: "kitchen_ticket",

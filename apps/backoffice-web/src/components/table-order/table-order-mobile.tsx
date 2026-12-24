@@ -1,6 +1,7 @@
 "use client";
 
 import { type WheelEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { tableQrVariantKey, tableQrProductId, tableQrProductQuantity, tableQrLineQuantity } from "@/lib/pos/table-qr-cart-variants";
 import { mergeCategoryNames } from "@/lib/pos/category-normalization";
 import styles from "./table-order-mobile.module.css";
 
@@ -44,6 +45,7 @@ type MenuResponse = {
     table_name: string | null;
     expires_at: string;
     categories?: string[];
+    restaurant_variant_ordering?: boolean;
     products?: MenuProduct[];
     can_order?: boolean;
     order_status?: string | null;
@@ -173,12 +175,12 @@ function buildCustomerIngredientNote(product: MenuProduct, selectedIngredientIds
 }
 
 function buildSubmitItems(
-  cartItems: Array<MenuProduct & { quantity: number }>,
+  cartItems: Array<MenuProduct & { quantity: number; lineKey: string }>,
   customerIngredientChoices: Record<string, string[]>
 ): SubmitItem[] {
   return cartItems
     .map((item) => {
-      const selectedIngredientIds = selectedCustomerIngredientOptions(item, customerIngredientChoices[item.id])
+      const selectedIngredientIds = selectedCustomerIngredientOptions(item, customerIngredientChoices[item.lineKey])
         .map((option) => option.ingredient_id);
       return {
         product_id: String(item.id ?? "").trim(),
@@ -394,17 +396,19 @@ export function TableOrderMobile({ token }: { token: string }) {
   }, [activeCategory, menu?.products, search]);
 
   const catalog = useMemo(() => new Map((menu?.products ?? []).map((product) => [product.id, product])), [menu?.products]);
-  const cartItems = useMemo(() => Object.entries(cart).flatMap(([productId, quantity]) => {
-    const product = catalog.get(productId);
-    return product && quantity > 0 ? [{ ...product, quantity }] : [];
+  const restaurantVariants = menu?.restaurant_variant_ordering === true;
+  const cartItems = useMemo(() => Object.entries(cart).flatMap(([lineKey, quantity]) => {
+    const product = catalog.get(tableQrProductId(lineKey));
+    return product && quantity > 0 ? [{ ...product, quantity, lineKey }] : [];
   }), [cart, catalog]);
 
   const cartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
   const cartTotal = cartItems.reduce((sum, item) => sum + item.quantity * item.price, 0);
   const canRequestCheckout = hasSubmittedFoodOrder || Boolean(successOrderNo) || hasExistingSubmittedFoodOrder(menu);
 
-  function changeQuantity(productId: string, delta: number) {
+  function changeQuantity(lineKey: string, delta: number) {
     if (submitting || serviceSubmitting || !canOrder) return;
+    const productId = tableQrProductId(lineKey);
     const product = catalog.get(productId);
     if (!product) return;
     if (delta > 0 && !productAvailable(product)) {
@@ -413,10 +417,10 @@ export function TableOrderMobile({ token }: { token: string }) {
     }
     setCart((current) => {
       const maximum = productMaxQuantity(product);
-      const nextQuantity = Math.max(0, Math.min(maximum, (current[productId] ?? 0) + delta));
+      const nextQuantity = tableQrLineQuantity(current, lineKey, delta, maximum);
       const next = { ...current };
-      if (nextQuantity === 0) delete next[productId];
-      else next[productId] = nextQuantity;
+      if (nextQuantity === 0) delete next[lineKey];
+      else next[lineKey] = nextQuantity;
       return next;
     });
   }
@@ -424,10 +428,10 @@ export function TableOrderMobile({ token }: { token: string }) {
   function addProduct(product: MenuProduct) {
     if (submitting || serviceSubmitting || !canOrder) return;
     const options = product.customer_ingredient_options ?? [];
-    if (product.customer_ingredient_selection_enabled && options.length > 0 && (cart[product.id] ?? 0) === 0) {
+    if (product.customer_ingredient_selection_enabled && options.length > 0 && (restaurantVariants || (cart[product.id] ?? 0) === 0)) {
       const selectionMax = customerIngredientSelectionMax(product);
       setIngredientPickerProduct(product);
-      setIngredientPickerSelection((customerIngredientChoices[product.id] ?? []).slice(0, selectionMax));
+      setIngredientPickerSelection(restaurantVariants ? [] : (customerIngredientChoices[product.id] ?? []).slice(0, selectionMax));
       return;
     }
     changeQuantity(product.id, 1);
@@ -443,9 +447,10 @@ export function TableOrderMobile({ token }: { token: string }) {
     const productId = ingredientPickerProduct.id;
     const selectionMax = customerIngredientSelectionMax(ingredientPickerProduct);
     const cleanSelection = ingredientPickerSelection.slice(0, selectionMax);
-    setCustomerIngredientChoices((current) => ({ ...current, [productId]: cleanSelection }));
+    const lineKey = restaurantVariants ? tableQrVariantKey(productId, cleanSelection) : productId;
+    setCustomerIngredientChoices((current) => ({ ...current, [lineKey]: cleanSelection }));
     closeIngredientPicker();
-    changeQuantity(productId, 1);
+    changeQuantity(lineKey, 1);
   }
 
   function removeItem(productId: string) {
@@ -467,7 +472,7 @@ export function TableOrderMobile({ token }: { token: string }) {
   async function submitOrder() {
     if (!menu || submitting || serviceSubmitting || cartItems.length === 0) return;
     if (!canOrder) return showLinkClosedPopup();
-    const unavailable = cartItems.find((item) => !productAvailable(item) || item.quantity > productMaxQuantity(item));
+    const unavailable = cartItems.find((item) => !productAvailable(item) || tableQrProductQuantity(cart, item.id) > productMaxQuantity(item));
     if (unavailable) {
       setToast({ kind: "warning", title: "สต๊อกเมนูเปลี่ยนแปลง", detail: `${unavailable.name} กรุณาเลือกใหม่` });
       return;
@@ -553,7 +558,7 @@ export function TableOrderMobile({ token }: { token: string }) {
   if (!menu) return <main className={styles.statePage}>{toast ? <div className={`${styles.toast} ${styles[`toast${toast.kind}`]}`}><strong>{toast.title}</strong>{toast.detail ? <span>{toast.detail}</span> : null}</div> : null}<strong>ไม่สามารถสั่งอาหารผ่านลิงก์นี้ได้</strong>{!linkClosed ? <p>{error || "QR อาจหมดอายุหรือโต๊ะปิดบิลแล้ว กรุณาติดต่อพนักงาน"}</p> : null}</main>;
 
   return (
-    <main className={styles.page}>
+    <main className={restaurantVariants ? `${styles.page} ${styles.restaurantMenu}` : styles.page}>
       <header className={styles.hero}>
         <div><p className={styles.brand}>{menu.store_name}</p><h1>สั่งอาหารที่โต๊ะ {menu.table_code}</h1><p>{menu.branch_name}{menu.table_name ? ` · ${menu.table_name}` : ""}</p></div>
         {submittedItems.length > 0 ? (
@@ -587,16 +592,17 @@ export function TableOrderMobile({ token }: { token: string }) {
 
       <section className={styles.menuGrid} aria-label="รายการอาหาร">
         {filteredProducts.map((product, index) => {
-          const quantity = cart[product.id] ?? 0;
+          const quantity = tableQrProductQuantity(cart, product.id);
+          const hasChoices = restaurantVariants && product.customer_ingredient_selection_enabled && (product.customer_ingredient_options?.length ?? 0) > 0;
           const available = productAvailable(product);
           const productImage = product.thumbnail_url || product.image_url;
           return <article className={`${styles.productCard} ${!available ? styles.productCardUnavailable : ""}`} key={product.id}>
             <button type="button" className={styles.productPickButton} onClick={() => addProduct(product)} disabled={submitting || Boolean(serviceSubmitting) || !canOrder || !available} aria-label={available ? `เพิ่ม ${product.name} ลงตะกร้า` : `${product.name} สต๊อกไม่เพียงพอ`}>
               <div className={`${styles.productVisual} ${styles[`tone${index % 5}`]}`}>{productImage ? <img src={productImage} alt="" loading="lazy" decoding="async" style={{ width: "100%", height: "100%", display: "block", objectFit: "cover" }} /> : <span>{productMark(product.name)}</span>}</div>
-              <div className={styles.productBody}><p className={styles.productCategory}>{product.category}</p>{product.is_recommended ? <span className={styles.recommendedBadge}>แนะนำ</span> : null}<h2>{product.name}</h2><strong>{money(product.price)}</strong>{!available ? <small className={styles.stockNotice}>สต๊อกไม่เพียงพอ</small> : null}</div>
+              <div className={styles.productBody}><p className={styles.productCategory}>{product.category}</p>{product.is_recommended ? <span className={styles.recommendedBadge}>แนะนำ</span> : null}<h2>{product.name}</h2><strong>{money(product.price)}</strong>{hasChoices ? <small className={styles.choiceHint}>เลือกเส้น / ตัวเลือก</small> : null}{!available ? <small className={styles.stockNotice}>สต๊อกไม่เพียงพอ</small> : null}</div>
             </button>
             <div className={styles.productActions}><div className={styles.stepper}>
-              <button type="button" onClick={() => changeQuantity(product.id, -1)} disabled={quantity === 0 || submitting || Boolean(serviceSubmitting)}>−</button>
+              <button type="button" onClick={() => { if (hasChoices) setCartOpen(true); else changeQuantity(product.id, -1); }} disabled={quantity === 0 || submitting || Boolean(serviceSubmitting)}>−</button>
               <span>{quantity}</span>
               <button type="button" onClick={() => addProduct(product)} disabled={submitting || Boolean(serviceSubmitting) || !canOrder || !available || quantity >= productMaxQuantity(product)}>+</button>
             </div></div>
@@ -617,8 +623,8 @@ export function TableOrderMobile({ token }: { token: string }) {
       {cartOpen ? <div className={styles.cartModalBackdrop} role="presentation" onMouseDown={() => setCartOpen(false)}><section className={styles.cartModal} role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
         <header className={styles.cartModalHead}><div><strong>รายการก่อนส่งเข้าครัว</strong><span>{cartCount} รายการ</span></div><button type="button" onClick={() => setCartOpen(false)}>×</button></header>
         <div className={styles.cartRows}>{cartItems.map((item) => {
-          const selectedNames = selectedCustomerIngredientOptions(item, customerIngredientChoices[item.id]).map((option) => option.name);
-          return <article className={styles.cartRow} key={item.id}><div className={styles.cartRowMeta}><strong>{item.name}</strong>{selectedNames.length > 0 ? <small>ท็อปปิ้ง: {selectedNames.join(", ")}</small> : null}<span>{money(item.price * item.quantity)}</span></div><div className={styles.cartRowControls}><div className={styles.stepper}><button type="button" onClick={() => changeQuantity(item.id, -1)}>−</button><span>{item.quantity}</span><button type="button" onClick={() => changeQuantity(item.id, 1)} disabled={!productAvailable(item) || item.quantity >= productMaxQuantity(item)}>+</button></div><button type="button" className={styles.deleteItemButton} onClick={() => removeItem(item.id)}>ลบ</button></div></article>;
+          const selectedNames = selectedCustomerIngredientOptions(item, customerIngredientChoices[item.lineKey]).map((option) => option.name);
+          return <article className={styles.cartRow} key={item.lineKey}><div className={styles.cartRowMeta}><strong>{item.name}</strong>{selectedNames.length > 0 ? <small>{restaurantVariants ? "ตัวเลือก: " : "ท็อปปิ้ง: "}{selectedNames.join(", ")}</small> : null}<span>{money(item.price * item.quantity)}</span></div><div className={styles.cartRowControls}><div className={styles.stepper}><button type="button" onClick={() => changeQuantity(item.lineKey, -1)}>−</button><span>{item.quantity}</span><button type="button" onClick={() => changeQuantity(item.lineKey, 1)} disabled={!productAvailable(item) || tableQrProductQuantity(cart, item.id) >= productMaxQuantity(item)}>+</button></div><button type="button" className={styles.deleteItemButton} onClick={() => removeItem(item.lineKey)}>ลบ</button></div></article>;
         })}</div>
         <footer className={styles.cartModalFooter}><span>ยอดชำระ</span><strong>{money(cartTotal)}</strong><button type="button" className={styles.submitButton} onClick={() => void submitOrder()} disabled={submitting || cartCount === 0 || !canOrder}>{submitting ? "กำลังส่งรายการ..." : "ยืนยันสั่งอาหาร"}</button><button type="button" className={styles.keepShoppingButton} onClick={() => setCartOpen(false)} disabled={submitting}>เลือกเมนูต่อ</button></footer>
       </section></div> : null}
@@ -654,7 +660,7 @@ export function TableOrderMobile({ token }: { token: string }) {
         <div className={styles.ingredientPickerBackdrop} role="presentation" onMouseDown={closeIngredientPicker}>
           <section className={styles.ingredientPicker} role="dialog" aria-modal="true" aria-label={`เลือกวัตถุดิบ ${ingredientPickerProduct.name}`} onMouseDown={(event) => event.stopPropagation()}>
             <header className={styles.ingredientPickerHead}>
-              <div><strong>เลือกท็อปปิ้ง</strong><span>{ingredientPickerProduct.name}</span></div>
+              <div><strong>{restaurantVariants ? "เลือกเส้น / ตัวเลือกอาหาร" : "เลือกท็อปปิ้ง"}</strong><span>{ingredientPickerProduct.name}</span></div>
               <button type="button" onClick={closeIngredientPicker} aria-label="ปิด">×</button>
             </header>
             <p className={styles.ingredientPickerHint}>{Number(ingredientPickerProduct.customer_ingredient_selection_max ?? 0) > 0 ? `เลือกได้สูงสุด ${customerIngredientSelectionMax(ingredientPickerProduct)} อย่าง · ฟรี ไม่เพิ่มราคา` : "เลือกได้ตามต้องการ · ไม่มีการเพิ่มราคาและไม่มีการแก้จำนวนสูตร"}</p>

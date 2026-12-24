@@ -1,3 +1,5 @@
+import { aggregateTableQrProductQuantities } from "@/lib/pos/table-qr-cart-variants";
+import { isPos118RestaurantBranch } from "@/lib/pos/pos118-restaurant-presentation";
 import { fail, ok } from "@/lib/http";
 import { loadProductMediaMap } from "@/lib/product-media";
 import { PosTimeoutError, withTimeout } from "@/lib/pos-resilience";
@@ -168,6 +170,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       ]);
       return {
         ...menu,
+        restaurant_variant_ordering: isPos118RestaurantBranch(qrContext),
         buffet: buffetMenu.buffet,
         categories: Array.from(new Set(buffetMenu.products.map((product) => product.category).filter(Boolean))),
         products: buffetMenu.products.map((product) => {
@@ -242,7 +245,9 @@ export async function POST(request: Request, context: { params: Promise<{ token:
 
     const qrContext = await resolveTableQrContext(token);
     await assertTableQrBuffetItemsAllowed({ context: qrContext, items });
-    await assertTableQrStockAvailable({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, items });
+    // POS118 variants are separate order lines but share the same product stock.
+    const stockItems = isPos118RestaurantBranch(qrContext) ? aggregateTableQrProductQuantities(items) : items;
+    await assertTableQrStockAvailable({ tenantId: qrContext.tenant_id, branchId: qrContext.branch_id, items: stockItems });
     const result = await submitTableQrOrder({ context: qrContext, requestId, items, note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : null, clientId });
     if (!result.duplicate_request) {
       after(() => dispatchNativeQrFcm({
