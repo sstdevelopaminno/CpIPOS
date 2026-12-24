@@ -1,7 +1,6 @@
-import { POS118_CHOICE_SCOPE } from "./pos118-existing-choice";
 import { parsePosOrientation, type PosOrientation } from "../hua-pos-orientation";
 
-export const POS118_CUSTOM_UI_SCOPE_KEY = `cpipos:hua-orientation:v1:${POS118_CHOICE_SCOPE.tenant_id}:${POS118_CHOICE_SCOPE.branch_id}:${POS118_CHOICE_SCOPE.device_id}`;
+export const POS118_CUSTOM_UI_SCOPE_KEY = "cpipos:hua-orientation:v1:81c69db0-930a-4312-9319-80fcf61b4449:98845064-c288-42ad-bf7c-80185e40c90b:03af6b52-18e3-4a55-a480-8d10ba51d354";
 export const POS118_LOGIN_ORIENTATION_MARKER = "cpipos:pos118-login-orientation:v1";
 
 type PreferenceStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;

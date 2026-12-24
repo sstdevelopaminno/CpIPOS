@@ -9,7 +9,9 @@ const css = read(root+"app/preview/pos/hua-pos-orientation.css");
 const scope = "cpipos:hua-orientation:v1:81c69db0-930a-4312-9319-80fcf61b4449:98845064-c288-42ad-bf7c-80185e40c90b:03af6b52-18e3-4a55-a480-8d10ba51d354";
 const scopedRules = css.slice(css.indexOf("/* HUA 002 / registered POS-118"));
 test("POS-118 presentation opt-in is exact server-issued Custom scope, independent of orientation", () => {
-  assert.ok(ui.includes('const POS118_CUSTOM_UI_SCOPE_KEY = "'+scope+'"'));
+  const preference = read(root+"lib/pos/pos118-login-orientation.ts");
+  assert.ok(preference.includes('const POS118_CUSTOM_UI_SCOPE_KEY = "'+scope+'"'));
+  assert.match(ui,/import \{ POS118_CUSTOM_UI_SCOPE_KEY, rememberPos118LoginScope \} from "@\/lib\/pos\/pos118-login-orientation"/);
   assert.match(ui,/data-hua-pos118-ui=\{scopeKey === POS118_CUSTOM_UI_SCOPE_KEY \? "true" : undefined\}/);
   const layout=read(root+"app/preview/pos/layout.tsx");
   assert.match(layout,/devicePolicy.status === "active" \? await loadHuaOrientationKey\(scope.session\)/);
