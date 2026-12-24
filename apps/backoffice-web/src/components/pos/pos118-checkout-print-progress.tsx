@@ -171,7 +171,7 @@ export function Pos118CheckoutPrintProgress({ document, current, onDismiss, inli
   }[drawerStatus] : null;
   const done = TERMINAL.has(status) && (!drawerStatus || TERMINAL.has(drawerStatus));
   const card = (
-    <div className={inline ? "my-2 rounded-xl border border-slate-200 bg-white p-3 text-slate-900" : "pointer-events-none fixed bottom-4 right-4 z-[10020] w-[min(330px,calc(100vw-32px))] rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-2xl"} role="status" aria-live="polite" data-pos118-checkout-print={document} data-print-status={status}>
+    <div className={inline ? "my-2 rounded-xl border border-slate-200 bg-white p-3 text-slate-900" : "pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-[10020] w-[min(330px,calc(100vw-32px))] rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-2xl"} role="status" aria-live="polite" data-pos118-checkout-print={document} data-print-status={status}>
        <div className="flex items-center gap-4">
          <svg className="h-14 w-14 shrink-0 text-blue-700" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
            <path d="M12 16V6h24v10M12 35H7V16h34v19h-5M12 28h24v14H12zM31 22h3M18 34h12"/>
@@ -183,7 +183,7 @@ export function Pos118CheckoutPrintProgress({ document, current, onDismiss, inli
          <div className="text-sm"><strong>เก๊ะเก็บเงิน</strong><div>{drawerLabel}</div></div>
        </div> : null}
        {!done ? <div className="mt-3 h-1 animate-pulse rounded bg-blue-500" aria-hidden="true"/> : null}
-       {!preparingOrderNo && (!inline || done) ? <button type="button" onClick={onDismiss} className="pointer-events-auto mt-3 w-full rounded-lg border border-slate-300 py-2 text-sm font-semibold">ปิด</button> : null}
+       {!preparingOrderNo && (!inline || done) ? <button type="button" onClick={onDismiss} className="pointer-events-auto mt-3 ml-auto block w-fit rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold">ปิด</button> : null}
     </div>
   );
   return inline ? card : createPortal(card, window.document.body);
