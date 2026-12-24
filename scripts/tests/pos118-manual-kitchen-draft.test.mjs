@@ -63,14 +63,14 @@ function cashierFixture(overrides = {}) {
   let pending;
   let renderedOrder = null, renderedSignature = null, wakes = 0, timers = 0;
   const ctx = {
-    pos118ManualKitchen:true, suppressCashierAutoSend:true, restaurantQrKitchenHardeningActive:false,
+    Error, pos118ManualKitchen:true, suppressCashierAutoSend:true, restaurantQrKitchenHardeningActive:false,
     orderType:"dine_in", selectedTable:table, selectedTableRef:ref(table), activeOrder:null,
     cart:items, cartRef:ref(items), shift:{id:"fixture-shift",status:"open"}, isOnline:true,
     deviceSalesBlocked:false, isBusy:false, hasBlockingPaymentOverlay:false, showTableBrowser:false,
     subtotal:40,summaryDiscount:0,taxBaseTotal:40,taxSettings:{},selectedMember:null,
     lastCommittedCartSignature:null,
     dineInCommittedMutationVersionRef:ref({}),dineInCashierMutationVersionRef:ref({}),
-    committedDineInCartByTableIdRef:ref({}),manualKitchenCommittedRef:ref(new Map()),
+    committedDineInCartByTableIdRef:ref({}),manualKitchenCommittedRef:ref(new Map()),manualKitchenPendingCreateRef:ref(new Map()),
     suppressCashierAutoSendRef:ref(true),manualKitchenLockRef:ref(false),checkoutRequestLockRef:ref(false),
     dineInAutoSendJobsRef:ref(new Map()),dineInAutoSendInFlightRef:ref(new Set()),dineInAutoSendTimersRef:ref(new Map()),
     dineInMutationNamespaceRef:ref(null),crypto:{randomUUID:()=> "fixture-namespace"},
@@ -94,7 +94,7 @@ function cashierFixture(overrides = {}) {
   };
   runInNewContext(cashierCode,ctx,{timeout:1000});
   return {ctx,calls,messages,drafts,get wakes(){return wakes;},get timers(){return timers;},
-    settle:order=>pending.resolve(order),reject:()=>pending.reject(new Error("fixture timeout")),
+    settle:order=>pending.resolve(order),reject:(message="fixture timeout")=>pending.reject(new Error(message)),
     render:()=>{ctx.activeOrder=renderedOrder;ctx.lastCommittedCartSignature=renderedSignature;}};
 }
 const queued = {id:"fixture-order",status:"queued",table_id:"fixture-table"};
@@ -161,4 +161,64 @@ test("other device keeps the existing policy gate; exact manual action and offli
   assert.equal(f.ctx.buildDineInAutoSendJob(),null);
   const offline=cashierFixture({isOnline:false});
   await offline.ctx.confirmPos118Kitchen();assert.equal(offline.calls.length,0);
+});
+
+test("timeout followed by cart edit: recover the exact previous payload and only then explicitly submit changed items",async()=>{
+  const f=cashierFixture();
+  const first=f.ctx.confirmPos118Kitchen();
+  f.reject();await first;
+  const original=f.calls[0].payload;
+  const added=[...f.ctx.cart,{product_id:"new-product",quantity:1,price:20,name:"Fixture 2"}];
+  f.ctx.cart=added;f.ctx.cartRef.current=added;
+  f.ctx.dineInCashierMutationVersionRef.current["fixture-table"]=2;
+  f.ctx.subtotal=60;f.ctx.taxBaseTotal=60;
+  assert.equal(f.ctx.hasUnconfirmedPos118KitchenCart(),true);
+  const recover=f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,2);
+  assert.equal(f.calls[1].payload,original);
+  assert.equal(f.calls[1].payload.payload.items.length,1);
+  f.settle(queued);await recover;f.render();
+  assert.equal(f.drafts.at(-1).length,2);
+  assert.equal(f.calls.length,2);assert.equal(f.timers,0);
+  const second=f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,3);
+  assert.equal(f.calls[2].payload.payload.order_id,"fixture-order");
+  assert.equal(f.calls[2].payload.payload.items.length,2);
+  f.settle(queued);await second;f.render();
+  assert.equal(f.ctx.hasUnconfirmedPos118KitchenCart(),false);
+});
+test("definite first catalog rejection permits correction; unresolved request never carries over to another shift",async()=>{
+  const f=cashierFixture();
+  const first=f.ctx.confirmPos118Kitchen();
+  f.reject("pos_order_tx_failed: HTTP 500: POS order transaction failed: UNTRUSTED_UNIT_PRICE:fixture-product");await first;
+  assert.equal(f.ctx.manualKitchenPendingCreateRef.current.size,0);
+  f.ctx.dineInCashierMutationVersionRef.current["fixture-table"]=2;
+  const retry=f.ctx.confirmPos118Kitchen();assert.notEqual(f.calls[0].payload.idempotencyKey,f.calls[1].payload.idempotencyKey);
+  f.reject();await retry;
+  f.ctx.shift={id:"new-shift",status:"open"};
+  await f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,2);
+});
+
+test("first explicit validation rejection releases the snapshot; a rejection after timeout does not",async()=>{
+  for(const error of [
+    "product_not_found: HTTP 422: One or more products are invalid.",
+    "invalid_quantity: HTTP 422: Order item quantity must be greater than zero.",
+    "table_not_available: HTTP 409: Selected table is not available.",
+    "order_queue_overloaded: HTTP 429: Queue overloaded."
+  ]){
+    const f=cashierFixture();
+    const first=f.ctx.confirmPos118Kitchen();f.reject(error);await first;
+    assert.equal(f.ctx.manualKitchenPendingCreateRef.current.size,0,error);
+    f.ctx.dineInCashierMutationVersionRef.current["fixture-table"]=2;
+    const correction=f.ctx.confirmPos118Kitchen();
+    assert.notEqual(f.calls[0].payload.idempotencyKey,f.calls[1].payload.idempotencyKey);
+    f.settle(queued);await correction;
+  }
+  const f=cashierFixture();
+  const first=f.ctx.confirmPos118Kitchen();f.reject();await first;
+  const recovery=f.ctx.confirmPos118Kitchen();
+  f.reject("product_not_found: HTTP 422: One or more products are invalid.");await recovery;
+  assert.equal(f.ctx.manualKitchenPendingCreateRef.current.size,1);
+  assert.equal(f.calls[0].payload,f.calls[1].payload);
 });
