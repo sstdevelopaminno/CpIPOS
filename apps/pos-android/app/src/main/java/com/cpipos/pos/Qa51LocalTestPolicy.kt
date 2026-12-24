@@ -13,8 +13,15 @@ internal object Qa51LocalTestPolicy {
     const val DEVICE_CODE = "POS-118"
 
     fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59, 60, 61)
-    // QA62 is an isolated successor for the actual single-printer branch, not the old private target.
-    fun isSinglePrinterBuild(version: String, code: Int) = version == "1.0.36" && code == 62
+    // QA62/63 share the same isolated claim and exact single-printer allowlist.
+    fun isSinglePrinterBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(62, 63)
+    fun isQa63FlowBuild(version: String, code: Int) = version == "1.0.36" && code == 63
+    data class Qa63Options(val grouped: Boolean, val warm: Boolean)
+    fun qa63Options(version: String, code: Int, eligible: Boolean, stableFinishing: Boolean,
+        groupedFlag: Boolean, warmFlag: Boolean): Qa63Options {
+        val allowed = isQa63FlowBuild(version, code) && eligible
+        return Qa63Options(allowed && groupedFlag && !stableFinishing, allowed && warmFlag)
+    }
     fun allowsSinglePrinter(deviceCode: String?, profile: String, address: String, alias: String,
         connection: String, mode: String, enabled: Boolean, paperWidth: Int): Boolean =
         deviceCode == DEVICE_CODE && profile == MAIN_PROFILE && address.trim().equals(MAIN_MAC, true) &&

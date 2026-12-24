@@ -5,6 +5,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Qa51LocalTestPolicyTest {
+    @Test fun qa63WarmExperimentDoesNotAlterStableFinishingOrOtherBuild() {
+        val select = Qa51LocalTestPolicy::qa63Options
+        assertEquals(Qa51LocalTestPolicy.Qa63Options(false,true), select("1.0.36",63,true,true,true,true))
+        assertEquals(Qa51LocalTestPolicy.Qa63Options(true,true), select("1.0.36",63,true,false,true,true))
+        assertEquals(Qa51LocalTestPolicy.Qa63Options(false,true), select("1.0.36",63,true,false,false,true))
+        assertEquals(Qa51LocalTestPolicy.Qa63Options(false,false), select("1.0.36",62,true,false,true,true))
+        assertEquals(Qa51LocalTestPolicy.Qa63Options(false,false), select("1.0.36",63,false,false,true,true))
+        assertEquals(Qa51LocalTestPolicy.Qa63Options(false,false), select("1.0.36",63,true,false,false,false))
+    }
+    @Test fun qa63RemainsExactSinglePrinterBuildAndDoesNotEnableLegacyQa() {
+        assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",62))
+        assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",63))
+        assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",64))
+        assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.37",63))
+        assertTrue(Qa51LocalTestPolicy.isQa63FlowBuild("1.0.36",63))
+        assertFalse(Qa51LocalTestPolicy.isQa63FlowBuild("1.0.36",62))
+        assertFalse(Qa51LocalTestPolicy.isBuild("1.0.36",63))
+        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",63,"POS-118"))
+    }
+
     private val policy = Qa51LocalTestPolicy
 
     @Test fun scopeRequiresEveryIdentifierAndRole() {
