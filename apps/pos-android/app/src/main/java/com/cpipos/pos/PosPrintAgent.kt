@@ -587,6 +587,7 @@ class PosPrintAgent(
                     .put("bytes_sent", result.bytesSent)
                     .put("dedupe_replay", false)
             )
+            if (!acked && Qa51LocalTestPolicy.isQa63FlowBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) transport.closeRetainedBluetooth()
             if (acked) {
                 lastTransport = result.transport
                 lastSuccessAtMs = System.currentTimeMillis()
@@ -614,14 +615,16 @@ class PosPrintAgent(
         } catch (error: Throwable) {
             lastFailureAtMs = System.currentTimeMillis()
             lastPrintDurationMs = (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L)
+            val qa63 = Qa51LocalTestPolicy.isQa63FlowBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+            if (qa63) transport.closeRetainedBluetooth()
             lastError = error.message ?: "native_print_failed"
             reportFailure(
                 agentKey,
                 jobId,
                 attemptId,
-                "native_print_failed",
-                error.message ?: "Native print failed",
-                true,
+                if (qa63) "bluetooth_print_outcome_unknown" else "native_print_failed",
+                error.message ?: "Native print failed; inspect physical paper before repeating",
+                !qa63,
                 JSONObject()
                     .put("runtime", "android_native")
                     .put("device_model", Build.MODEL)
