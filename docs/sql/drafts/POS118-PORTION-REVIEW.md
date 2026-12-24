@@ -85,3 +85,19 @@ Disposable PostgreSQL workflow 51660634862 / job 159688717499 PASS.
   SQL transaction refuses that case without stock/print changes. Do not enable
   until the race and native settlement/cancellation/print paths have been
   verified and there is a controlled cutover. Nothing here changes production.
+
+
+### Read-only cancellation review (blocking release)
+The live app.void_order_and_restore_stock_tx definition MD5
+83b8d20979046817941f4d0555fbaa2e totals negative sale deductions without
+subtracting prior sale_void_restore movements. With 3 portions deducted and
+1 restored by a line edit, a later whole-bill void would restore 3 (stock 101
+from initial 100) rather than 2. The live payment routine MD5
+97d294cd48f4fd3c8038a9542f34619e already skips a second Table QR recipe
+deduction if a sale deduction exists, but full payment/void lifecycle testing
+remains required. New draft candidate preserves original routine and changes
+only the net calculation for exact POS118 + server-owned portion order marker;
+the baseline definition is preserved for a disposable reproduction and strict
+hash guard. No change to the live function or stock data. Verify all public
+void/manager approval entry points, ACLs, payment and print paths before
+requesting release; never relax existing CI fingerprints to activate.

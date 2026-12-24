@@ -371,7 +371,8 @@ begin
       grand_total = v_grand_total,
       metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object(
         'tax_lines', v_tax_lines,
-        'last_table_qr_order_at', now()
+        'last_table_qr_order_at', now(),
+        'pos118_qr_portion_contract', 'pos118_v1'
       )
   where id = v_order_id
     and tenant_id = v_qr.tenant_id

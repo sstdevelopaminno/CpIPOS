@@ -35,3 +35,5 @@ jobs:
       - run: psql -X -v ON_ERROR_STOP=1 -f docs/sql/drafts/pos118_qr_portion_pricing.test.sql
 
       - run: psql -X -v ON_ERROR_STOP=1 -f docs/sql/drafts/pos118_qr_portion_transaction.test.sql
+
+      - run: psql -X -v ON_ERROR_STOP=1 -f docs/sql/drafts/pos118_qr_portion_void.test.sql
