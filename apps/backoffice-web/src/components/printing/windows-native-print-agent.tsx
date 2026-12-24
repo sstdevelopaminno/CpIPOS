@@ -2,10 +2,11 @@
 
 import { useEffect } from "react";
 import { withWindowsAgentDeadline } from "@/lib/printing/windows-agent-request";
+import { WindowsBridgeTokenRejectedError } from "@/lib/printing/windows-bridge-readiness";
 import type { WindowsThermalProfile } from "@/lib/printing/windows-thermal-profile";
 import { confirmWindowsSpoolAck } from "@/lib/printing/windows-spool-ack-recovery";
 import { RW_WINDOWS_DOCUMENT_RESULT_EVENT } from "@/lib/printing/rw-checkout-print-progress";
-import { hasLocalWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup, setCoreWindowsPrintAcceleration, prepareCoreWindowsReceiptLogo, prepareRwWindowsReceiptLogo, primeCoreSaleReceiptLogo } from "@/lib/printing/windows-local-printer-test";
+import { hasLocalWindowsPrintBridge, hasReadyWindowsPrintBridge, openWindowsCashDrawerJob, prewarmWindowsHtmlRenderer, printWindowsReceiptHtml, resetWindowsHtmlWarmup, setCoreWindowsPrintAcceleration, prepareCoreWindowsReceiptLogo, prepareRwWindowsReceiptLogo, primeCoreSaleReceiptLogo } from "@/lib/printing/windows-local-printer-test";
 
 type Job = {
   id: string;
@@ -68,7 +69,9 @@ function markAttempted(jobId: string) {
 export function WindowsNativePrintAgent() {
   useEffect(() => {
     if (!hasLocalWindowsPrintBridge()) return;
+    if (!hasReadyWindowsPrintBridge()) return;
     let stopped = false;
+    let bridgeAuthorizationRejected = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let inFlight = false;
     let idlePolls = 0;
@@ -99,6 +102,20 @@ export function WindowsNativePrintAgent() {
       // any job. Idle stations retain the original low-frequency polling.
       let nextMs = Date.now() < priorityPollUntil ? 1_000 : (idlePolls > 7 ? 30_000 : 12_000);
       try {
+        // Never lease a print job when this runtime does not own a usable bridge.
+        if (bridgeAuthorizationRejected || !hasReadyWindowsPrintBridge()) {
+          priorityPollUntil = 0;
+          immediateBurstUntil = 0;
+          checkoutWakePendingUntil = 0;
+          urgentWakePending = false;
+          enrolledFastPrinter = false;
+          authenticatedClaimReady = false;
+          authenticatedCoreWarmRenderer = false;
+          authenticatedFastIdlePollMs = null;
+          setCoreWindowsPrintAcceleration(false);
+          nextMs = 15_000;
+          return;
+        }
         const claimStarted=performance.now();
         const data = await command({ action: "claim" }, abort.signal);
         const claimMs=performance.now()-claimStarted;
@@ -208,6 +225,23 @@ export function WindowsNativePrintAgent() {
               // A lost ACK is not a failed physical submission. Never send fail
               // or replay after the bridge accepted the spool job.
               if (spoolAccepted) throw error;
+              // An explicit token rejection means this WebView must not claim
+              // additional jobs. Preserve the original failure/attempt ledger;
+              // recovery requires reopening the owning runtime, never replay.
+              if (error instanceof WindowsBridgeTokenRejectedError) {
+                bridgeAuthorizationRejected = true;
+                enrolledFastPrinter = false;
+                authenticatedCoreWarmRenderer = false;
+                authenticatedClaimReady = false;
+                authenticatedFastIdlePollMs = null;
+                priorityPollUntil = 0;
+                immediateBurstUntil = 0;
+                checkoutWakePendingUntil = 0;
+                urgentWakePending = false;
+                setCoreWindowsPrintAcceleration(false);
+                resetWindowsHtmlWarmup();
+                warmRequested = false;
+              }
               await command({
                 action: "fail", job_id: job.id, agent_attempt_id: job.agent_attempt_id,
                 error_code: "windows_spool_failed_or_unknown",
@@ -248,7 +282,7 @@ export function WindowsNativePrintAgent() {
         nextMs = 15_000;
       } finally {
         inFlight = false;
-        if (!stopped) {
+        if (!stopped && !bridgeAuthorizationRejected) {
           if (Date.now() < priorityPollUntil) nextMs = Math.min(nextMs, 1_000);
           else if (enrolledFastPrinter && authenticatedFastIdlePollMs === 5000 &&
                    document.visibilityState === "visible" &&
@@ -279,7 +313,7 @@ export function WindowsNativePrintAgent() {
       wake(new Event("cpi-windows-print-agent-wake"));
     }
     function wake(event?: Event) {
-      if (stopped) return;
+      if (stopped || bridgeAuthorizationRejected) return;
       fastPollingActiveUntil = Date.now() + 120_000;
       priorityPollUntil = Date.now() + 16_000;
       idlePolls = 0;
@@ -298,6 +332,7 @@ export function WindowsNativePrintAgent() {
       timer = setTimeout(() => { void poll(); }, urgent ? 0 : 150);
     }
     function wakeCommittedSale() {
+      if (stopped || bridgeAuthorizationRejected) return;
       // Checkout responses may precede durable receipt enqueue. Retain the
       // existing single-flight 250ms burst a little longer for enrolled printers only.
       if (!stopped && document.visibilityState === "visible") checkoutWakePendingUntil = Date.now() + 16_000;

@@ -417,7 +417,36 @@ jobs:
           else:
               p.write_text(s + "\n[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n")
           PY
-          "${cli[@]}" start >"$work/start.log" 2>&1 || { echo 'Local Supabase start failed (raw output withheld to avoid credentials)'; exit 1; }
+          # Retry only isolated infrastructure startup, before any fixture or auth operation.
+          # Keep raw CLI logs private. Report only a fixed, non-secret failure category.
+          for startup_attempt in 1 2; do
+            if timeout --kill-after=10s 180s "${cli[@]}" start >"$work/start.log" 2>&1; then
+              printf 'Local Supabase ready (startup attempt %s)\n' "$startup_attempt"
+              break
+            fi
+            startup_reason=unclassified
+            if grep -Eqi 'no space left on device|disk quota exceeded' "$work/start.log"; then
+              startup_reason=disk
+            elif grep -Eqi 'address already in use|port is already allocated|bind:.*already in use' "$work/start.log"; then
+              startup_reason=port_conflict
+            elif grep -Eqi 'pull access denied|manifest unknown|toomanyrequests|rate limit|failed to pull' "$work/start.log"; then
+              startup_reason=image_pull
+            elif grep -Eqi 'unhealthy|health check|healthcheck|not healthy' "$work/start.log"; then
+              startup_reason=container_health
+            elif grep -Eqi 'timeout|timed out|deadline exceeded|connection refused|network is unreachable' "$work/start.log"; then
+              startup_reason=network_or_timeout
+            fi
+            printf 'Local Supabase startup failed (attempt %s, category %s; raw output withheld)\n' "$startup_attempt" "$startup_reason"
+            if [ "$startup_attempt" -eq 2 ]; then
+              exit 1
+            fi
+            # Fresh local stack only; no fixture has been created. Never retry a test assertion.
+            if ! timeout --kill-after=10s 60s "${cli[@]}" stop --no-backup >"$work/retry-stop.log" 2>&1; then
+              echo 'Local Supabase startup recovery cleanup failed (raw output withheld)'
+              exit 1
+            fi
+            sleep 10
+          done
           "${cli[@]}" status -o json >"$work/status.json" 2>"$work/status.err"
           python3 - <<'PY'
           import base64, hashlib, hmac, json, secrets, struct, subprocess, time, urllib.error, urllib.parse, urllib.request

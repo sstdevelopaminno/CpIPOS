@@ -2416,6 +2416,9 @@ export function PosSalesModule({
   const [seenTableQrActivity, setSeenTableQrActivity] = useState<Record<string, string>>(() => readStoredJson<Record<string, string>>(TABLE_QR_ACTIVITY_SEEN_KEY) ?? {});
   const [devicePolicy, setDevicePolicy] = useState<PosSalesDevicePolicy | null>(null);
   const pos118CheckoutPrintEnabled = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code }) && hasPos118NativePrintBridge();
+  // Visual-only rollout; do not change the drawer command or POS-118 eligibility.
+  const suphalakDrawerVisualEnabled = retailWholesale && isSuphalakCounterScope(posScope.tenantId, posScope.branchId) && devicePolicy?.code === "0001985" && hasLocalWindowsPrintBridge();
+  const drawerIllustrationEnabled = pos118CheckoutPrintEnabled || suphalakDrawerVisualEnabled;
   // Explicit cashier confirmation is a pilot-only behavior, not a customer QR policy.
   const pos118ManualKitchen = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code });
   const pos118KitchenScopeLoading = posScope.tenantId === POS118_PRINT_SCOPE.tenant_id &&
@@ -4420,7 +4423,7 @@ export function PosSalesModule({
         throw new Error(mapCashDrawerError(body, text.cashDrawerOpenFailed));
       }
       const suffix = body.data?.physical_status === "unsupported" ? ` (${text.cashDrawerUnsupportedStatus})` : "";
-      const message = pos118CheckoutPrintEnabled
+      const message = drawerIllustrationEnabled
         ? body.data?.command_queued === true
           ? localSaleLabel("ส่งคำสั่งเปิดเก๊ะเข้าคิวแล้ว · โปรดตรวจเก๊ะจริง", "Drawer command queued · inspect the drawer")
           : body.data?.command_sent === true
@@ -4430,7 +4433,7 @@ export function PosSalesModule({
       pushSubmitMessage(message);
       const eventId = body.data?.event_id;
       const observeQueued = pos118CheckoutPrintEnabled && body.data?.command_queued === true && typeof eventId === "string" && POS118_UUID.test(eventId);
-      const command = observeQueued ? "queued" : body.data?.command_sent === true ? "sent" : "unknown";
+      const command = observeQueued || (suphalakDrawerVisualEnabled && body.data?.command_queued === true) ? "queued" : body.data?.command_sent === true ? "sent" : "unknown";
       setCashDrawerModal({ open: true, status: "success", message, command, eventId: observeQueued ? eventId : undefined });
       if (observeQueued) wakeNativePrintAgent();
       setCashDrawerCoolingDown(true);
@@ -4441,7 +4444,7 @@ export function PosSalesModule({
     } catch (error) {
       const message = error instanceof Error ? error.message : text.cashDrawerOpenFailed;
       pushSubmitMessage(message);
-      setCashDrawerModal({ open: true, status: "error", message: pos118CheckoutPrintEnabled ? `${message} · ${localSaleLabel("โปรดตรวจเก๊ะก่อนสั่งซ้ำ", "Inspect the drawer before retrying")}` : message });
+      setCashDrawerModal({ open: true, status: "error", message: drawerIllustrationEnabled ? `${message} · ${localSaleLabel("โปรดตรวจเก๊ะก่อนสั่งซ้ำ", "Inspect the drawer before retrying")}` : message });
     } finally {
       setCashDrawerOpening(false);
     }
@@ -9981,7 +9984,7 @@ export function PosSalesModule({
           onTableQrOrder={() => setTableQrModalOpen(true)}
           onPromotion={openDiscountPopup}
           onOpenCashDrawer={cashDrawerReady ? openCashDrawerManually : undefined}
-          cashDrawerIcon={pos118CheckoutPrintEnabled ? <Pos118DrawerIllustration phase={cashDrawerOpening ? "sending" : "ready"} className="h-9 w-12"/> : undefined}
+          cashDrawerIcon={drawerIllustrationEnabled ? <Pos118DrawerIllustration phase={cashDrawerOpening ? "sending" : "ready"} className="h-9 w-12"/> : undefined}
           serverCashDrawerOnly={pos118CheckoutPrintEnabled}
           manualKitchenConfirmation={pos118ManualKitchen && orderType === "dine_in" && selectedTable?.active_session_id && !showTableBrowser ? (
             <div className="grid gap-1">
@@ -10882,11 +10885,11 @@ export function PosSalesModule({
                 </button>
               )}
             </header>
-            {pos118CheckoutPrintEnabled ? <div className="flex justify-center p-3"><Pos118DrawerIllustration phase={cashDrawerModal.status === "opening" || cashDrawerModal.command === "queued" ? "sending" : cashDrawerModal.command === "sent" ? "sent" : "unknown"} className="h-28 w-44"/></div> : null}
+            {drawerIllustrationEnabled ? <div className="flex justify-center p-3"><Pos118DrawerIllustration phase={cashDrawerModal.status === "opening" || cashDrawerModal.command === "queued" ? "sending" : cashDrawerModal.command === "sent" ? "sent" : "unknown"} className="h-28 w-44"/></div> : null}
             <p className="posui-payment-modal__hint">
-              {cashDrawerModal.status === "opening" ? (pos118CheckoutPrintEnabled ? localSaleLabel("กำลังเปิดลิ้นชัก… กำลังส่งคำสั่งไปยังอุปกรณ์", "Opening drawer… sending command to the device") : text.openingCashDrawer) : cashDrawerModal.message}
+              {cashDrawerModal.status === "opening" ? (drawerIllustrationEnabled ? localSaleLabel("กำลังเปิดลิ้นชัก… กำลังส่งคำสั่งไปยังอุปกรณ์", "Opening drawer… sending command to the device") : text.openingCashDrawer) : cashDrawerModal.message}
             </p>
-            {cashDrawerModal.status === "opening" && !pos118CheckoutPrintEnabled ? <div className="posui-loading-strip" aria-hidden="true" /> : null}
+            {cashDrawerModal.status === "opening" && !drawerIllustrationEnabled ? <div className="posui-loading-strip" aria-hidden="true" /> : null}
             {cashDrawerModal.status === "error" ? (
               <div className="posui-payment-modal__actions posui-payment-modal__actions--cash">
                 {!pos118CheckoutPrintEnabled ? <button type="button" className="posui-btn posui-btn--primary" onClick={() => void openCashDrawerManually()} disabled={cashDrawerOpening || cashDrawerCoolingDown}>

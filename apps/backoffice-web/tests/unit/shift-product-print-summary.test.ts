@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { shiftCompletedOrderIds, summarizeShiftProducts, type ShiftSalesOrder } from "@/lib/pos-shift-sales-summary";
 
 describe("shift close product report", () => {
@@ -27,6 +28,25 @@ describe("shift close product report", () => {
     expect(summarizeShiftProducts([item("a",1,199,199,id)],["a"])).toEqual([{name:"",sku:"",quantity:1,total:199}]);
     expect(summarizeShiftProducts([item("a",1,199,199,"USB snapshot")],["a"],catalog)[0]?.name).toBe("USB snapshot");
     expect(summarizeShiftProducts([],[])).toEqual([]);
+  });
+  it("suppresses only the authorized Suphalak 001 sold-product appendix, not totals or other branches", () => {
+    const tenant = "5abc8248-7218-43fa-8e93-a3c64b74b81e";
+    const branch = "deb0edfd-28eb-4e4f-ac2b-b31521818f71";
+    expect(isSuphalakCounterScope(tenant, branch)).toBe(true);
+    expect(isSuphalakCounterScope(tenant, "other-branch")).toBe(false);
+    expect(isSuphalakCounterScope("other-tenant", branch)).toBe(false);
+    expect(isSuphalakCounterScope(tenant, null)).toBe(false);
+    const routed=readFileSync(new URL("../../src/lib/printing/routed-print-service.ts", import.meta.url), "utf8");
+    expect(routed).toContain("!isSuphalakCounterScope(args.auth.tenantId, args.auth.branchId)");
+    const gate = routed.indexOf("!isSuphalakCounterScope(args.auth.tenantId, args.auth.branchId)");
+    expect(gate).toBeGreaterThan(routed.indexOf("const salesTotal = completed.reduce"));
+    expect(gate).toBeLessThan(routed.indexOf("const lines = await collectShiftRowsForIds(completedIds", gate));
+    expect(routed).toContain("let productRows: ReturnType<typeof summarizeShiftProducts> | null = null");
+    expect(routed).toContain("const productText = productRows ?");
+    expect(routed).toContain("const productHtml = productRows ?");
+    expect(routed).toContain("orderCount: rwSummary?.order_count??completed.length");
+    expect(routed).toContain("salesTotal:rwSummary?.sales_total??salesTotal");
+    expect(routed).toContain("cashTotal:rwSummary?.cash_total,transferTotal:rwSummary?.transfer_total");
   });
   it("preserves scope, recycling isolation and print safety", () => {
     const src=(path:string)=>readFileSync(new URL("../../src/"+path,import.meta.url),"utf8");

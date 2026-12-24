@@ -1,12 +1,12 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
 const mocks=vi.hoisted(()=>({
  cleanup:undefined as undefined|(()=>void),
- bridge:vi.fn(()=>true),spool:vi.fn(async()=>({spoolJobId:"fixture-spool"})),
+ bridge:vi.fn(()=>true),ready:vi.fn(()=>true),spool:vi.fn(async()=>({spoolJobId:"fixture-spool"})),
  drawer:vi.fn(async()=>({spoolJobId:"fixture-drawer"}))
 }));
 vi.mock("react",()=>({useEffect:(fn:()=>undefined|(()=>void))=>{mocks.cleanup=fn();}}));
 vi.mock("@/lib/printing/windows-local-printer-test",()=>({
- hasLocalWindowsPrintBridge:mocks.bridge,printWindowsReceiptHtml:mocks.spool,
+ hasLocalWindowsPrintBridge:mocks.bridge,hasReadyWindowsPrintBridge:mocks.ready,printWindowsReceiptHtml:mocks.spool,
  openWindowsCashDrawerJob:mocks.drawer,prewarmWindowsHtmlRenderer:vi.fn(async()=>{}),
  resetWindowsHtmlWarmup:vi.fn(),setCoreWindowsPrintAcceleration:vi.fn(),
  prepareCoreWindowsReceiptLogo:vi.fn(),prepareRwWindowsReceiptLogo:vi.fn(),primeCoreSaleReceiptLogo:vi.fn()
@@ -29,10 +29,16 @@ beforeEach(()=>{
  requests=[];storage=new Map();events=new EventTarget();
  vi.stubGlobal("window",Object.assign(events,{localStorage:{getItem:(k:string)=>storage.get(k)??null,setItem:(k:string,v:string)=>storage.set(k,v)}}));
  vi.stubGlobal("document",Object.assign(new EventTarget(),{visibilityState:"visible"}));
- mocks.bridge.mockReturnValue(true);mocks.spool.mockClear();mocks.drawer.mockClear();
+ mocks.bridge.mockReturnValue(true);mocks.ready.mockReturnValue(true);mocks.spool.mockClear();mocks.drawer.mockClear();
 });
 afterEach(()=>{mocks.cleanup?.();mocks.cleanup=undefined;vi.clearAllTimers();vi.useRealTimers();vi.unstubAllGlobals();});
 describe("727 real Windows agent effect with isolated queue and spool stubs",()=>{
+ it("does not claim or spool when a native runtime exists but its bridge is not ready",async()=>{
+  mocks.ready.mockReturnValue(false);
+  mount(async()=>reply(fast));wake();await tick(30_000);
+  expect(requests).toHaveLength(0);
+  expect(mocks.spool).not.toHaveBeenCalled();expect(mocks.drawer).not.toHaveBeenCalled();
+ });
  it("retains checkout wake arriving before slow first authenticated claim, without concurrent claims",async()=>{
   let finish!:(r:Response)=>void;
   mount(async()=>requests.length===1?new Promise<Response>(r=>{finish=r;}):reply(fast));

@@ -11,10 +11,13 @@
  */
 import {applyWindowsThermalDocumentGeometry,calibratedWindowsThermalLayout,type WindowsThermalProfile} from "./windows-thermal-profile";
 
-type Runtime = {
-  bridge_health_url?: string;
-  bridge_token?: string;
-};
+import { isWindowsBridgeReady, isWindowsBridgeTokenRejection, WindowsBridgeTokenRejectedError, type WindowsBridgeRuntime } from "./windows-bridge-readiness";
+
+type Runtime = WindowsBridgeRuntime;
+
+// Page-lifetime latch tied to the native-injected runtime object, not a
+// stored token. A component remount must not resume using a rejected bridge.
+const rejectedWindowsBridgeRuntimes = new WeakSet<Runtime>();
 
 type BridgeResponse<T> = {
   ok?: boolean;
@@ -157,8 +160,30 @@ export function hasLocalWindowsPrintBridge(): boolean {
   return windowsRuntime() !== null;
 }
 
+// Keep runtime identity for routing/UI, even when the local listener failed.
+export function hasReadyWindowsPrintBridge(): boolean {
+  const runtime = windowsRuntime();
+  return isWindowsBridgeReady(runtime) && runtime !== null && !rejectedWindowsBridgeRuntimes.has(runtime);
+}
+
+function rememberWindowsBridgeTokenRejection(runtime: Runtime): WindowsBridgeTokenRejectedError {
+  rejectedWindowsBridgeRuntimes.add(runtime);
+  // Do not invalidate a replacement runtime because an old request completed late.
+  if (windowsRuntime() === runtime) {
+    setCoreWindowsPrintAcceleration(false);
+    resetWindowsHtmlWarmup();
+  }
+  return new WindowsBridgeTokenRejectedError();
+}
+
+function assertWindowsBridgeNotRejected(runtime: Runtime | null): void {
+  if (runtime && rejectedWindowsBridgeRuntimes.has(runtime)) throw new WindowsBridgeTokenRejectedError();
+}
+
 export async function testInstalledWindowsPrinter(printerName: string): Promise<{ printer: string; spoolJobId: string | null }> {
   const runtime = windowsRuntime();
+  if (runtime?.native_bridge_available === false) throw new Error("Windows Print Bridge ยังไม่พร้อม กรุณาตรวจว่ามี CpiPOS เปิดซ้ำอยู่หรือไม่");
+  assertWindowsBridgeNotRejected(runtime);
   if (!runtime?.bridge_token || !runtime.bridge_health_url) {
     throw new Error("กรุณาเปิดหน้าเครื่องพิมพ์ในโปรแกรม CpiPOS Windows Web POS ไม่ใช่ Chrome หรือแท็บเบราว์เซอร์");
   }
@@ -184,6 +209,7 @@ export async function testInstalledWindowsPrinter(printerName: string): Promise<
       resolved_printer?: string;
       printers?: Array<{ name: string; is_valid?: boolean }>;
     }>;
+    if (isWindowsBridgeTokenRejection(printersResponse.status, printers?.error?.code)) throw rememberWindowsBridgeTokenRejection(runtime);
     if (!printersResponse.ok || printers.ok !== true || !printers.data) {
       throw new Error("Windows Print Bridge ไม่สามารถอ่านรายชื่อเครื่องพิมพ์ได้");
     }
@@ -201,6 +227,7 @@ export async function testInstalledWindowsPrinter(printerName: string): Promise<
       signal: controller.signal
     });
     const result = (await response.json()) as BridgeResponse<{ printed?: boolean; printer_name?: string; job_id?: string }>;
+    if (isWindowsBridgeTokenRejection(response.status, result?.error?.code)) throw rememberWindowsBridgeTokenRejection(runtime);
     if (!response.ok || result.ok !== true || result.data?.printed !== true || result.data.printer_name !== selected.name) {
       throw new Error(result.error?.message ?? "Windows Print Bridge ไม่ได้รับงานพิมพ์ทดสอบ");
     }
@@ -275,6 +302,8 @@ export async function printWindowsReceiptHtml(
   options: { orderNo?: string | null; reprint?: boolean; plainText?: string | null; renderMode?: "html" | "native_text"; fastHtml?: boolean; verifiedCoreWarm?:boolean; verifiedRwWarm?:boolean; verifiedCoreSale?:boolean; thermalProfile?:WindowsThermalProfile|null; thermalPaper?:58|80; thermalDocument?:"receipt"|"report"|"shift" } = {}
 ): Promise<{ printer: string; spoolJobId: string | null; saleLogoEmbedded?:boolean }> {
   const runtime = windowsRuntime();
+  if (runtime?.native_bridge_available === false) throw new Error("Windows Print Bridge ยังไม่พร้อม กรุณาตรวจว่ามี CpiPOS เปิดซ้ำอยู่หรือไม่");
+  assertWindowsBridgeNotRejected(runtime);
   if (!runtime?.bridge_token || !runtime.bridge_health_url) {
     throw new Error("กรุณาเปิดหน้าขายในโปรแกรม CpiPOS Windows Web POS เพื่อใช้เครื่องพิมพ์ XP-80C");
   }
@@ -305,6 +334,7 @@ export async function printWindowsReceiptHtml(
     if(!calibratedWindowsThermalLayout(profile.paper,profile,selected)){
       const health=await fetch(bridge.toString(),{headers,cache:"no-store",signal:AbortSignal.timeout(3000)});
       const reply=await health.json() as BridgeResponse<{resolved_printer?:string;selected_printer_valid?:boolean}>;
+      if (isWindowsBridgeTokenRejection(health.status, reply?.error?.code)) throw rememberWindowsBridgeTokenRejection(runtime);
       selected=health.ok&&reply.ok&&reply.data?.selected_printer_valid===true?reply.data.resolved_printer??null:null;
     }
     const layout=calibratedWindowsThermalLayout(profile.paper,profile,selected);
@@ -353,6 +383,8 @@ export async function printWindowsReceiptHtml(
   // PIN-authorized and may intentionally print a second copy.
   // This also prevents the manual button racing with the Windows cloud worker
   // for the same paid order; the native spool request is attempted at most once.
+  // A concurrent warmup may have received a rejection during HTML preparation.
+  assertWindowsBridgeNotRejected(runtime);
   if (options.orderNo && options.reprint !== true) reserveUniqueWindowsSaleReceipt(options.orderNo);
   const controller = new AbortController();
   // WinForms HTML print can consume most of the native 30s HTTP timeout.
@@ -385,6 +417,7 @@ export async function printWindowsReceiptHtml(
       printer_name?: string;
       job_id?: string;
     }> | null;
+    if (isWindowsBridgeTokenRejection(response.status, payload?.error?.code)) throw rememberWindowsBridgeTokenRejection(runtime);
     if (!response.ok || payload?.ok !== true || payload.data?.printed !== true ||
         !(nativeText
           ? payload.data?.provider === "native_dotnet_print_document"
@@ -433,7 +466,7 @@ export async function printWindowsReceiptHtml(
  */
 export async function prewarmWindowsHtmlRenderer(): Promise<void> {
   const runtime = windowsRuntime();
-  if (!runtime?.bridge_token || !runtime.bridge_health_url) return;
+  if (runtime?.native_bridge_available === false || !runtime?.bridge_token || !runtime.bridge_health_url || rejectedWindowsBridgeRuntimes.has(runtime)) return;
   let url: URL;
   try { url = new URL(runtime.bridge_health_url); } catch { return; }
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" ||
@@ -454,6 +487,10 @@ export async function prewarmWindowsHtmlRenderer(): Promise<void> {
       body: "{}"
     });
     const result = await response.json().catch(() => null) as BridgeResponse<{ warmed?: boolean }> | null;
+    if (isWindowsBridgeTokenRejection(response.status, result?.error?.code)) {
+      rememberWindowsBridgeTokenRejection(runtime);
+      return;
+    }
     if (response.ok && result?.ok === true && result.data?.warmed === true &&
         generation === warmupGeneration && windowsRuntime()?.bridge_token === token) {
       warmedRuntimeToken = token;
@@ -477,6 +514,8 @@ export async function openWindowsCashDrawerJob(
   drawer?: { kickPin: 0 | 1; pulseOnMs: number; pulseOffMs: number } | null
 ): Promise<{ printer: string; spoolJobId: string | null }> {
   const runtime = windowsRuntime() as (Runtime & { windows_printer?: string }) | null;
+  if (runtime?.native_bridge_available === false) throw new Error("Windows Print Bridge ยังไม่พร้อม กรุณาตรวจว่ามี CpiPOS เปิดซ้ำอยู่หรือไม่");
+  assertWindowsBridgeNotRejected(runtime);
   if (!drawer || ![0, 1].includes(drawer.kickPin) ||
       !Number.isInteger(drawer.pulseOnMs) || drawer.pulseOnMs < 20 || drawer.pulseOnMs > 500 ||
       !Number.isInteger(drawer.pulseOffMs) || drawer.pulseOffMs < 20 || drawer.pulseOffMs > 500) {
@@ -513,6 +552,7 @@ export async function openWindowsCashDrawerJob(
     const body = await response.json().catch(() => null) as BridgeResponse<{
       opened?: boolean; provider?: string; printer_name?: string; job_id?: string;
     }> | null;
+    if (isWindowsBridgeTokenRejection(response.status, body?.error?.code)) throw rememberWindowsBridgeTokenRejection(runtime);
     if (!response.ok || body?.ok !== true || body.data?.opened !== true ||
         body.data.provider !== "windows_raw_escpos_cash_drawer" ||
         (printerName && body.data.printer_name !== printerName)) {
