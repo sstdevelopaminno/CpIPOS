@@ -1146,3 +1146,117 @@ begin
 end;$$;
 reset role;
 select 'POS118 revision-bound cash/cancel, PIN, no direct bypass, exact replay and new table isolation PASS' as result;
+
+-- Stage 10: owner-confirmed kitchen continues after cash. Real live trigger
+-- definitions, minimal synthetic kitchen/print tables; no physical printer.
+create table public.kitchen_tickets(
+ id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null,order_id uuid not null,
+ event_key text not null,event_type text not null,status text not null,
+ metadata jsonb not null default '{}',updated_at timestamptz not null default now(),
+ unique(tenant_id,branch_id,event_key)
+);
+create table public.print_jobs(
+ id uuid primary key default gen_random_uuid(),tenant_id uuid not null,branch_id uuid not null,order_id uuid not null,
+ kitchen_ticket_id uuid,status text not null,failed_at timestamptz,last_error text,claimed_by_agent_id uuid,
+ claimed_at timestamptz,claim_expires_at timestamptz,updated_at timestamptz not null default now(),metadata jsonb not null default '{}'
+);
+grant select,insert,update on public.kitchen_tickets,public.print_jobs to service_role;
+\ir ../../docs/ops/POS118-PORTION-KITCHEN-BASELINE-FIXTURE.sql
+create trigger trg_orders_cancel_approval before update on public.orders
+ for each row execute function app.enforce_order_cancellation_approval();
+create trigger trg_order_cancel_kitchen_route after update of status on public.orders
+ for each row execute function app.route_cancelled_order_to_kitchen();
+create trigger trg_orders_finalize_dine_in_kitchen after update of status on public.orders
+ for each row execute function app.finalize_dine_in_kitchen_on_order_terminal();
+create trigger trg_kitchen_ticket_terminal_dine_in_guard before insert or update of status on public.kitchen_tickets
+ for each row execute function app.guard_terminal_dine_in_kitchen_ticket();
+-- Mock ONLY router persistence. Production enqueue also chooses routing/zone
+-- and stores item snapshots; physical routing is a separate real UAT gate.
+create or replace function app.enqueue_kitchen_order(p_tenant_id uuid,p_branch_id uuid,p_order_id uuid,p_event_key text,p_action text,p_order_item_ids uuid[])
+returns table(kitchen_ticket_id uuid,zone_id uuid,print_job_id uuid,queue_no integer,round_no integer)
+language plpgsql as $$
+declare v_tid uuid;
+begin
+ insert into app.synthetic_kitchen_events values(p_order_id,p_event_key,p_action,p_order_item_ids) on conflict do nothing;
+ insert into public.kitchen_tickets(tenant_id,branch_id,order_id,event_key,event_type,status)
+  values(p_tenant_id,p_branch_id,p_order_id,p_event_key,p_action,'queued') on conflict(tenant_id,branch_id,event_key) do nothing;
+ select k.id into v_tid from public.kitchen_tickets k where k.tenant_id=p_tenant_id and k.branch_id=p_branch_id and k.event_key=p_event_key;
+ return query select v_tid,gen_random_uuid(),null::uuid,1,1;
+end;$$;
+\ir ../../docs/ops/POS118-PORTION-KITCHEN-TERMINAL-CANDIDATE.sql
+do $$begin
+ if has_function_privilege('authenticated','app.pos118_portion_kitchen_terminal_mode_v1(uuid,uuid,uuid)','EXECUTE')
+  or has_function_privilege('anon','app.pos118_portion_kitchen_terminal_mode_v1(uuid,uuid,uuid)','EXECUTE')
+  or has_function_privilege('service_role','app.pos118_portion_kitchen_terminal_mode_v1(uuid,uuid,uuid)','EXECUTE')
+ then raise exception 'kitchen mode helper exposed';end if;
+end;$$;
+set role service_role;
+do $$
+declare
+ t uuid:='81c69db0-930a-4312-9319-80fcf61b4449'; b uuid:='98845064-c288-42ad-bf7c-80185e40c90b';
+ actor uuid:='00000000-0000-4000-8000-000000000003'; sid uuid:='00000000-0000-4000-8000-000000000022';
+ sh uuid:='00000000-0000-4000-8000-000000000021'; tab uuid:='00000000-0000-4000-8000-000000000034';
+ tab2 uuid:='00000000-0000-4000-8000-000000000035'; fo uuid:='44932e7d-5c5e-44d2-a8d2-c610539b042f';
+ flat uuid:='f17d5446-abdf-4ad2-a64e-c02c4df7acc2'; l1 uuid:='00000000-0000-4000-8000-000000000101';
+ approval uuid:='00000000-0000-4000-8000-000000000102';
+ ot uuid:='00000000-0000-4000-8000-000000000080'; ob uuid:='00000000-0000-4000-8000-000000000081';
+ oid uuid; oid2 uuid; old_ticket uuid; cancel_ticket uuid; paid_ticket uuid; pending_job uuid; legacy_id uuid; legacy_ticket uuid;
+ receipt jsonb; items jsonb; req text; req2 text;
+begin
+ insert into public.dining_tables values(tab,t,b,true,'available'),(tab2,t,b,true,'available');
+ insert into public.table_bill_sessions(tenant_id,branch_id,table_id) values(t,b,tab),(t,b,tab2);
+ items:=jsonb_build_array(jsonb_build_object('lineId',l1,'productId',fo,'quantity',1,'claimedUnitPriceSatang',8250,'priceKind','special',
+ 'primaryIngredientId',flat,'selections',jsonb_build_array(jsonb_build_object('ingredientId',flat,'portions',2)),'note',null));
+ receipt:=public.pos118_commit_portion_dine_in_v1(t,b,sid,actor,sh,tab,null,0,'pos118-portions-00000000-0000-4000-8000-000000000103',items,82.5,0,0,82.5);
+ oid:=(receipt->>'orderId')::uuid;req:='pos118-close-'||oid::text||'-1';
+ select id into strict paid_ticket from public.kitchen_tickets where order_id=oid and event_type='new';
+ insert into public.print_jobs(tenant_id,branch_id,order_id,kitchen_ticket_id,status) values(t,b,oid,paid_ticket,'pending') returning id into pending_job;
+ receipt:=public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid,1,req,'cash',8250,10000,null,null);
+ if receipt->>'status'<>'completed' or (select status from public.kitchen_tickets where id=paid_ticket)<>'queued'
+  or (select status from public.print_jobs where id=pending_job)<>'pending'
+ then raise exception 'paid bill erased pending kitchen work';end if;
+ -- Existing kitchen progress continues independently after settlement.
+ update public.kitchen_tickets set status='acknowledged' where id=paid_ticket;
+ update public.kitchen_tickets set status='preparing' where id=paid_ticket;
+ if (select status from public.kitchen_tickets where id=paid_ticket)<>'preparing' then raise exception 'paid ticket preparation blocked';end if;
+ update public.kitchen_tickets set status='ready' where id=paid_ticket;
+ if (select status from public.kitchen_tickets where id=paid_ticket)<>'ready' then raise exception 'paid ticket readiness blocked';end if;
+ -- Never allow new food to be appended after payment via a new kitchen event.
+ insert into public.kitchen_tickets(tenant_id,branch_id,order_id,event_key,event_type,status) values(t,b,oid,'fixture-late-new','new','queued');
+ if (select status from public.kitchen_tickets where event_key='fixture-late-new')<>'cancelled' then raise exception 'new paid ticket allowed';end if;
+ insert into public.kitchen_tickets(tenant_id,branch_id,order_id,event_key,event_type,status) values(t,b,oid,'fixture-late-ready','new','ready');
+ if (select status from public.kitchen_tickets where event_key='fixture-late-ready')<>'cancelled' then raise exception 'ready paid ticket allowed';end if;
+ receipt:=public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid,1,req,'cash',8250,10000,null,null);
+ if not (receipt->>'duplicate_request')::boolean or (select status from public.kitchen_tickets where id=paid_ticket)<>'ready'
+  or (select status from public.print_jobs where id=pending_job)<>'pending' then raise exception 'cash replay affected kitchen';end if;
+ receipt:=public.pos118_commit_portion_dine_in_v1(t,b,sid,actor,sh,tab2,null,0,'pos118-portions-00000000-0000-4000-8000-000000000104',items,82.5,0,0,82.5);
+ oid2:=(receipt->>'orderId')::uuid;req2:='pos118-close-'||oid2::text||'-1';
+ select id into strict old_ticket from public.kitchen_tickets where order_id=oid2 and event_type='new';
+ insert into public.print_jobs(tenant_id,branch_id,order_id,kitchen_ticket_id,status) values(t,b,oid2,old_ticket,'pending');
+ insert into public.manager_pin_approvals values(approval,t,b,'cancel_bill','orders',oid2,now()+interval '1 hour',null,actor);
+ receipt:=public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid2,1,req2,'cancel',8250,null,approval,'fixture');
+ select id into strict cancel_ticket from public.kitchen_tickets where order_id=oid2 and event_key='order:'||oid2::text||':cancel';
+ if receipt->>'status'<>'cancelled' or (select status from public.kitchen_tickets where id=old_ticket)<>'cancelled'
+  or (select status from public.print_jobs where kitchen_ticket_id=old_ticket)<>'failed'
+  or (select status from public.kitchen_tickets where id=cancel_ticket)<>'queued'
+ then raise exception 'cancel did not preserve canonical cancel ticket and suppress old work';end if;
+ -- Fresh API dispatch uses canonical event key; duplicate router returns same ticket.
+ perform * from app.enqueue_kitchen_order(t,b,oid2,'order:'||oid2::text||':cancel','cancel',null);
+ if (select count(*) from public.kitchen_tickets where order_id=oid2 and event_type='cancel')<>1
+ then raise exception 'duplicate cancel event';end if;
+ insert into public.print_jobs(tenant_id,branch_id,order_id,kitchen_ticket_id,status) values(t,b,oid2,cancel_ticket,'pending');
+ receipt:=public.pos118_close_portion_bill_v1(t,b,sid,actor,sh,oid2,1,req2,'cancel',8250,null,approval,'fixture');
+ if not (receipt->>'duplicate_request')::boolean or (select status from public.print_jobs where kitchen_ticket_id=cancel_ticket)<>'pending'
+ then raise exception 'cancel replay changed new print job';end if;
+ -- Unrelated tenant retains original terminalization behavior.
+ insert into public.orders(tenant_id,branch_id,shift_id,order_no,order_type,channel,subtotal,total_amount,status,created_by)
+ values(ot,ob,sh,'OTHER-KITCHEN-TERMINAL','dine_in','storefront',10,10,'queued',actor) returning id into legacy_id;
+ insert into public.kitchen_tickets(tenant_id,branch_id,order_id,event_key,event_type,status) values(ot,ob,legacy_id,'other-fixture-new','new','queued') returning id into legacy_ticket;
+ insert into public.print_jobs(tenant_id,branch_id,order_id,kitchen_ticket_id,status) values(ot,ob,legacy_id,legacy_ticket,'pending');
+ update public.orders set status='completed' where id=legacy_id;
+ if (select status from public.kitchen_tickets where id=legacy_ticket)<>'cancelled'
+ or (select status from public.print_jobs where kitchen_ticket_id=legacy_ticket)<>'failed'
+ then raise exception 'nonpilot behavior changed';end if;
+end;$$;
+reset role;
+select 'POS118 paid kitchen continuation, canonical cancel event, pending print preservation, and nonpilot isolation PASS' as result;

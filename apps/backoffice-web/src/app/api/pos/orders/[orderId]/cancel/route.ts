@@ -35,6 +35,7 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
 
     const terminalFailure=(message:string)=>{const e=mapPos118TerminalError(message);return fail(e.code,e.message,e.status);};
     let portionArgs:ReturnType<typeof buildPos118TerminalRpcArgs>|null=null;
+    let portionSession:Awaited<ReturnType<typeof requirePosSession>>["session"]|undefined;
     let enrolledRevision:number|null=null;
     if(auth.tenantId===POS118_INGREDIENT_SCOPE.tenant_id&&auth.branchId===POS118_INGREDIENT_SCOPE.branch_id){
       const {data,error}=await supabase.from("orders").select("metadata").eq("id",orderId)
@@ -62,6 +63,7 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
           {action:"cancel",orderId,revision:body.portion_revision,requestId:req.headers.get("x-idempotency-key"),
             total:body.portion_total,approvalId:cancellationApprovalId,reason:body.reason??"Cancelled POS bill"},
           process.env.POS118_INGREDIENT_LIFECYCLE_ENABLED);
+        portionSession=scope.session;
       }catch(error){return terminalFailure(error instanceof Error?error.message:"PORTION_SCOPE_FORBIDDEN");}
     }
     // The scoped transaction itself checks and consumes the exact approval. On
@@ -211,6 +213,7 @@ export async function POST(req: Request, context: { params: Promise<{ orderId: s
             branchId: auth.branchId!,
             orderId,
             eventKey: `pos_cancel:${orderId}:${cancellationApprovalId}`,
+            ...(portionArgs?{eventKey:`order:${orderId}:cancel`,session:portionSession}:{}),
             action: "cancel",
             actorUserId: auth.userId,
             actorRole: auth.branchRole ?? auth.platformRole

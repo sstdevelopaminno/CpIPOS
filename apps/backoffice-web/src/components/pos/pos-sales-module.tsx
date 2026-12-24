@@ -8937,8 +8937,9 @@ export function PosSalesModule({
       setCashNoticeMessage(text.cashInsufficient);
       return;
     }
+    primeWindowsCheckoutPrint();
     const portionRev=portionRevision(cashReviewOrder.portion_revision);
-    const paymentPayload={order_id:cashReviewOrder.order_id,payment_lines:[{method:"cash",amount:cashReviewOrder.total_amount}],
+    const paymentPayload={order_id:cashReviewOrder.order_id,payment_lines: [{ method: "cash", amount: cashReviewOrder.total_amount }],
       cash_received:received,change_amount:Math.max(0,received-cashReviewOrder.total_amount),
       ...(portionRev!==null?{portion_revision:portionRev}:{})};
     let terminalJournal:ReturnType<typeof persistPortionTerminalRequest>|null=null;
@@ -8951,7 +8952,6 @@ export function PosSalesModule({
         terminalJournal=persistPortionTerminalRequest(localStorage,cashReviewOrder.order_id,portionRev,"cash",paymentPayload);
       }catch{setCashError(localSaleLabel("กรุณาตรวจสอบคำขอเดิมและยอดเงินสดเดิม ห้ามชำระซ้ำ","Recover the original cash request with the same tender; do not pay twice."));return;}
     }
-    primeWindowsCheckoutPrint();
     const nextReceiptSession: ReceiptSession = {
       ...cashReviewOrder,
       payment_method: "cash",
