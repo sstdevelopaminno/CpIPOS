@@ -265,6 +265,62 @@ internal object ThermalCompatibility {
         pause(timing.cutWaitMs)
     }
 
+    // QA63 hardware hypothesis: larger logical image commands, but the same max 584-byte
+    // transport write and 25ms pacing as the baseline. No arbitrary device-supplied timing.
+    // A firmware may still reject larger logical frames; explicit opt-in and UAT are mandatory.
+    const val QA63_GROUP_ROWS = 32
+    private const val QA63_PACKET_ROWS = 8
+    private const val QA63_PAUSE_MS = 25L
+    fun qa63FlowTiming(payload: ByteArray): Pos118StableTiming {
+        val ends = validateRasterBudget(payload, true, true, QA63_GROUP_ROWS)
+        require(payload.copyOfRange(ends.last(), payload.size).contentEquals(
+            byteArrayOf(10, 10, 10) + separateFinishingSuffix(true, "full", "feed")))
+        var start = 5
+        var packets = 0
+        for (end in ends) {
+            val rows = (end - start - 8) / WIDTH_BYTES
+            packets += (rows + QA63_PACKET_ROWS - 1) / QA63_PACKET_ROWS
+            start = end
+        }
+        val rows = (ends.last() - 5 - ends.size * 8) / WIDTH_BYTES
+        val timing = Pos118StableTiming(rows, (rows * 2L).coerceIn(1400L, 4500L),
+            if (rows <= 320) 1000L else 1500L, if (rows <= 320) 1600L else 2200L)
+        require(packets <= 900 && 200L + QA63_PAUSE_MS * packets + timing.drainMs +
+            timing.feedWaitMs + timing.cutWaitMs <= 21000L)
+        return timing
+    }
+
+    fun writeQa63FlowRaster(output: OutputStream, payload: ByteArray,
+        onRasterSent: (() -> Unit)? = null, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        val timing = qa63FlowTiming(payload) // validate everything before any I/O
+        val ends = validateRasterBudget(payload, true, true, QA63_GROUP_ROWS)
+        output.write(payload, 0, 5)
+        output.flush()
+        pause(200L)
+        var start = 5
+        for (end in ends) {
+            var first = true
+            while (start < end) {
+                val count = minOf(end - start, WIDTH_BYTES * QA63_PACKET_ROWS + if (first) 8 else 0)
+                output.write(payload, start, count)
+                output.flush()
+                start += count
+                first = false
+                pause(QA63_PAUSE_MS)
+            }
+        }
+        onRasterSent?.invoke()
+        pause(timing.drainMs)
+        val feedEnd = start + 3 + SEPARATE_FEED.size
+        output.write(payload, start, feedEnd - start)
+        output.write(ByteArray(POS118_STABLE_EXTRA_FEED_LINES) { 10.toByte() })
+        output.flush()
+        pause(timing.feedWaitMs)
+        output.write(payload, feedEnd, payload.size - feedEnd)
+        output.flush()
+        pause(timing.cutWaitMs)
+    }
+
     // Preserve exact raster bytes and use separate paced finishing writes on the same connection.
     // Reset settle + slower framed writes reduce pressure; physical firmware acceptance is still required.
     // No retries, no duplicate cut, no second socket. Caller enforces the 30s transport timeout.
