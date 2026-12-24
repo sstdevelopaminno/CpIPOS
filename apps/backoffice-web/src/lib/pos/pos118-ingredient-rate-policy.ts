@@ -312,3 +312,61 @@ export function mapPos118AtomicOrderError(message:string) {
     return {code:"invalid_ingredient_order",status:422,message:"Invalid ingredient order request."};
   return {code:"ingredient_order_unavailable",status:503,message:"Order result is uncertain. Recover or retry only with the same request ID."};
 }
+
+// Lifecycle candidate: only cash and authorized queued cancellation. A
+// terminal operation must have a stable order/revision key; never regenerate
+// it after an uncertain response. Treat malformed enrollment as a conflict.
+export function pos118TerminalRevision(metadata:unknown):number|null {
+  if (metadata===null || metadata===undefined) return null;
+  const value=record(metadata);
+  if (!Object.hasOwn(value,"pos118_portion_revision")) return null;
+  return boundedInteger(value.pos118_portion_revision,1,2147483647);
+}
+export function pos118TerminalKey(orderId:unknown,revision:unknown) {
+  return "pos118-close-"+requireUuid(orderId)+"-"+boundedInteger(revision,1,2147483647);
+}
+function unsignedMoneySatang(value:unknown) {
+  if(typeof value!=="number") throw new Error("PORTION_TERMINAL_INVALID");
+  const satang=toSignedSatang(value);
+  if(satang<0) throw new Error("PORTION_TERMINAL_INVALID");
+  return satang;
+}
+type TerminalInput={
+  orderId:unknown; revision:unknown; requestId:unknown; total:unknown;
+} & ({action:"cash";cash:unknown}|{action:"cancel";approvalId:unknown;reason:unknown});
+export function buildPos118TerminalRpcArgs(scope:AtomicScope,enrolledRevision:number,input:TerminalInput,enabled:string|undefined) {
+  if(!pos118IngredientQuoteAllowed(scope,enabled))throw new Error("PORTION_SCOPE_FORBIDDEN");
+  const orderId=requireUuid(input.orderId),revision=boundedInteger(input.revision,1,2147483647);
+  const requestId=pos118TerminalKey(orderId,revision);
+  if(input.requestId!==requestId||revision!==enrolledRevision)throw new Error("PORTION_TERMINAL_CONFLICT");
+  const total=unsignedMoneySatang(input.total);
+  const cash=input.action==="cash"?unsignedMoneySatang(input.cash):null;
+  if(cash!==null&&(total<=0||cash<total))throw new Error("PORTION_TERMINAL_INVALID");
+  const reason=input.action==="cancel"?input.reason:null;
+  if(input.action==="cancel"&&(typeof reason!=="string"||!reason.trim()||Array.from(reason).length>200))
+    throw new Error("PORTION_TERMINAL_INVALID");
+  return {p_tenant_id:POS118_INGREDIENT_SCOPE.tenant_id,p_branch_id:POS118_INGREDIENT_SCOPE.branch_id,
+    p_session_id:requireUuid(scope.id),p_actor:requireUuid(scope.user_id),p_shift_id:requireUuid(scope.shift_id),
+    p_order_id:orderId,p_revision:revision,p_request_id:requestId,p_action:input.action,
+    p_total_satang:total,p_cash_satang:cash,p_approval_id:input.action==="cancel"?requireUuid(input.approvalId):null,
+    p_reason:reason as string|null};
+}
+export function parsePos118CashReceipt(raw:unknown,args:ReturnType<typeof buildPos118TerminalRpcArgs>,tableId:string|null) {
+  const receipt=record(raw);
+  if(receipt.id!==args.p_order_id||receipt.status!=="completed"||receipt.order_status!=="completed"||
+     receipt.table_id!==tableId||!tableId||receipt.table_cleanup_ok!==true||
+     receipt.payment_group_id!==args.p_request_id||unsignedMoneySatang(receipt.total_paid)!==args.p_total_satang||
+     typeof receipt.duplicate_request!=="boolean")throw new Error("PORTION_TERMINAL_RESULT_INVALID");
+  return {payment_group_id:args.p_request_id,total_paid:args.p_total_satang/100,status:"completed",duplicate_request:receipt.duplicate_request};
+}
+export function mapPos118TerminalError(message:string) {
+  const code=message.split(":")[0].trim();
+  if(code==="PORTION_SCOPE_FORBIDDEN")return {code:"ingredient_terminal_forbidden",status:403,message:"Active authorized POS-118 session required."};
+  if(code==="CANCELLATION_APPROVAL_INVALID")return {code:"cancellation_approval_invalid",status:403,message:"Targeted PIN approval required."};
+  if(["PORTION_TERMINAL_CONFLICT","PORTION_ORDER_REVISION_CONFLICT","PORTION_STOCK_LEDGER_CONFLICT","TABLE_BILL_NOT_OPEN",
+     "PORTION_ORDER_NOT_QUEUED","PORTION_LEGACY_BILL_NOT_ENROLLED","PORTION_TABLE_UNAVAILABLE"].includes(code))
+    return {code:"ingredient_terminal_conflict",status:409,message:"Bill changed. Reconcile the original request before continuing."};
+  if(["PORTION_TERMINAL_INVALID","INVALID_ID","INVALID_NUMBER","INVALID_TAX_TOTAL","INVALID_REQUEST"].includes(code))
+    return {code:"ingredient_terminal_invalid",status:422,message:"Invalid ingredient bill settlement."};
+  return {code:"ingredient_terminal_unavailable",status:503,message:"Outcome uncertain. Recover only with the original request."};
+}

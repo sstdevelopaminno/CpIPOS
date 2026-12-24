@@ -55,12 +55,14 @@ const routeJs=stripped.replace(/from ["'](@\/[^"']+)["']/g,(_,specifier)=>
 const {POST}=await import(dataUrl(routeJs));
 const oldAtomic=process.env.POS118_INGREDIENT_ATOMIC_ORDER_ENABLED;
 const oldQuote=process.env.POS118_INGREDIENT_QUOTE_ENABLED;
-test.after(()=>{for(const [k,v] of [["POS118_INGREDIENT_ATOMIC_ORDER_ENABLED",oldAtomic],["POS118_INGREDIENT_QUOTE_ENABLED",oldQuote]]){if(v===undefined)delete process.env[k];else process.env[k]=v;}delete globalThis.__pos118RouteTestState;});
+const oldLifecycle=process.env.POS118_INGREDIENT_LIFECYCLE_ENABLED;
+test.after(()=>{for(const [k,v] of [["POS118_INGREDIENT_ATOMIC_ORDER_ENABLED",oldAtomic],["POS118_INGREDIENT_QUOTE_ENABLED",oldQuote],["POS118_INGREDIENT_LIFECYCLE_ENABLED",oldLifecycle]]){if(v===undefined)delete process.env[k];else process.env[k]=v;}delete globalThis.__pos118RouteTestState;});
 const success=data=>({data,error:null});
 const failure=message=>({data:null,error:{message}});
 function fixture(overrides={}){
   process.env.POS118_INGREDIENT_ATOMIC_ORDER_ENABLED="true";
   process.env.POS118_INGREDIENT_QUOTE_ENABLED="true";
+  process.env.POS118_INGREDIENT_LIFECYCLE_ENABLED="true";
   return globalThis.__pos118RouteTestState={session:{...session},shiftId:session.shift_id,calls:[],recoveries:[success(null)],
     commits:[success(receipt)],queueCount:2,tax:{tax_total:0,grand_total:150,lines:[]},...overrides};
 }
@@ -74,6 +76,8 @@ const commitName="pos118_commit_portion_dine_in_v1", recoverName="pos118_recover
 
 test("route closed by independent release flag, nonpilot device, origin, permission and shift",async()=>{
   let s=fixture();delete process.env.POS118_INGREDIENT_ATOMIC_ORDER_ENABLED;
+  assert.equal((await POST(request())).status,403);assert.equal(s.calls.length,0);
+  s=fixture();delete process.env.POS118_INGREDIENT_LIFECYCLE_ENABLED;
   assert.equal((await POST(request())).status,403);assert.equal(s.calls.length,0);
   s=fixture({session:{...session,device_code:"POS-119"}});assert.equal((await POST(request())).status,403);assert.equal(count(s,"db"),0);
   s=fixture();assert.equal((await POST(request(body,{origin:"https://other.test"}))).status,403);assert.equal(s.calls.length,0);

@@ -50,6 +50,7 @@ export type CheckoutReviewOrder = {
   created_at: string;
   items: CheckoutCartItem[];
   total_amount: number;
+  portion_revision?: number | null;
   discount_amount?: number;
   tax_total?: number;
   tax_lines?: Array<{ id: string; label: string; rate_pct: number; mode: string; amount: number }>;
@@ -194,6 +195,7 @@ export function buildReviewOrder(args: {
     created_at: order.created_at ?? createdAt ?? new Date().toISOString(),
     items,
     total_amount: Number(order.total_amount ?? fallbackTotal),
+    ...(order.portion_revision!=null?{portion_revision:order.portion_revision}:{}),
     discount_amount: discountAmount,
     tax_total: taxTotal,
     tax_lines: taxLines

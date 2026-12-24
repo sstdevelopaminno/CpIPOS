@@ -73,3 +73,23 @@ export function parsePortionPending(raw:string|null,tableId:string,sessionId:str
   if(JSON.stringify(verified)!==JSON.stringify(pending.body))throw new Error("PORTION_PENDING_RELOAD_REQUIRED");
   return pending;
 }
+
+// A single local journal per saved bill revision. Never replace an ambiguous
+// cash request with a void or a different amount. Server-side receipt and
+// order/shift validation remain authoritative.
+export function portionTerminalStorageKey(orderId:string,revision:number){
+  if(portionRevision(revision)===null)throw new Error("PORTION_REVISION_INVALID");
+  return "cpi-pos118-terminal-pending-v1:"+ensureId(orderId)+":"+revision;
+}
+export function persistPortionTerminalRequest(
+  storage:Pick<Storage,"getItem"|"setItem">,orderId:string,revision:number,
+  action:"cash"|"cancel",body:object
+){
+  const key=portionTerminalStorageKey(orderId,revision);
+  const serialized=JSON.stringify({action,body});
+  const existing=storage.getItem(key);
+  if(existing!==null&&existing!==serialized)throw new Error("PORTION_TERMINAL_PENDING_CONFLICT");
+  if(existing===null)storage.setItem(key,serialized);
+  if(storage.getItem(key)!==serialized)throw new Error("PORTION_TERMINAL_PENDING_CONFLICT");
+  return {storageKey:key,serialized};
+}

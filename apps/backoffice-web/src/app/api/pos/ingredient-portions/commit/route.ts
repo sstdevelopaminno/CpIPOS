@@ -30,7 +30,7 @@ export async function POST(req:Request) {
   // No individually-enabled quote or admin configuration can turn on commits.
   const flags={atomicEnabled:process.env.POS118_INGREDIENT_ATOMIC_ORDER_ENABLED,
     quoteEnabled:process.env.POS118_INGREDIENT_QUOTE_ENABLED};
-  if (flags.atomicEnabled!=="true" || flags.quoteEnabled!=="true") {
+  if (flags.atomicEnabled!=="true" || flags.quoteEnabled!=="true" || process.env.POS118_INGREDIENT_LIFECYCLE_ENABLED!=="true") {
     return fail("ingredient_order_unreleased","Ingredient order checkout is not released.",403);
   }
   if (req.headers.get("origin")!==new URL(req.url).origin ||

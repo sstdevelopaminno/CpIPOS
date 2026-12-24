@@ -13,7 +13,7 @@ export async function GET() {
   try {
     const scope=await requirePosSession();
     const flags={atomic:process.env.POS118_INGREDIENT_ATOMIC_ORDER_ENABLED,quote:process.env.POS118_INGREDIENT_QUOTE_ENABLED};
-    if (!pos118AtomicOrderAllowed(scope.session,flags.atomic,flags.quote)) return ok({enabled:false,rates:[]});
+    if (process.env.POS118_INGREDIENT_LIFECYCLE_ENABLED!=="true" || !pos118AtomicOrderAllowed(scope.session,flags.atomic,flags.quote)) return ok({enabled:false,rates:[]});
     requirePermission(scope,"sales:enter");
     requirePermission(scope,"sale:create");
     const rates=await loadPos118IngredientRates();
