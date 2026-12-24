@@ -34,3 +34,28 @@ verification. Previous Production main ecaa6dd60cecb56cc2f3be371c8a6ef8031f3df3 
   service-only routine and actual customer data. Do not replay printers or
   revert customer transactions. If customer QR mismatch, disable by reverting
   web deployment; no payment/stock automatic mutation.
+
+## Production database installation evidence (2026-12-25 ICT)
+- Exact reviewed PR #859 commit `aaa709258457a8122df6d27bd7b63f6e79626c46`,
+  tree `5c01c947ccb9ed79d013bf8647898f35a964fc0b`. PR CI 51661854363,
+  RW isolated Auth 51661854359, Suphalak PostgreSQL 51661854431 and POS118
+  PostgreSQL 51661854383 all SUCCESS; push SQL 51661824162 SUCCESS.
+  Local 2,451 web tests, 136 script tests, typecheck and lint (zero errors) passed.
+- Preflight: primary main still ecaa6dd60cecb56cc2f3be371c8a6ef8031f3df3 and
+  production alias on READY dpl_DrXXstn7cEg7d9TGjUyH9eiVxcJE.
+  POS118 active sessions=0, pending payment=0, active other client transactions=0,
+  waiting locks=0. New routine absent. Original app/public functions unchanged.
+- Exact reviewed SQL installed once via apply_migration; success. Live ledger
+  version `20261224203449_pos118_cashier_transfer_qr_lock_20261225` matches
+  repository migration file byte-for-byte with reviewed draft (SHA256
+  `ecd3611343c367aad6996468c4e811e477177b1c118a20ea27d044136a6ebc55`).
+  Ledger 404 → 405, old version/name digest unchanged
+  `70397a6711513c76dc977468d93acf24`. No historical repair or replay.
+  Original app/public lock function definition MD5 unchanged:
+  `f8c2d4cc4990a5a50a813a362ed591a2` /`8de3f97cd1ef2eeaf8e8584fba028867`.
+  New wrapper definition MD5 `6f34d81c3f99639b236f62b0d6b6d6d7`;
+  owner postgres, service_role execute only, anon/authenticated denied.
+  This additive routine is unused by current production runtime.
+- Final ledger-only commit requires a fresh CI pass and exact main/production
+  verification. Physical customer QR/payment method and device checks remain
+  pending until the owner-controlled post-release test.
