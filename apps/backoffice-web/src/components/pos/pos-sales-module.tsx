@@ -10219,6 +10219,23 @@ export function PosSalesModule({
     );
   }
 
+  // Use the existing authenticated drawer action in both table-selection
+  // and selected-table views, including the collapsed sales header.
+  function renderPos118TableDrawerButton() {
+    if (!pos118ManualKitchen || !isTableSalesMode(quickMode)) return null;
+    const pending = cashDrawerOpening || (pos118CheckoutPrintEnabled && cashDrawerModal.command === "queued");
+    return (
+      <button type="button" className="posui-held-bill-btn"
+        data-testid="pos118-table-open-drawer"
+        title={cashDrawerReady ? text.openCashDrawer : text.cashDrawerNotConfigured}
+        aria-busy={pending}
+        disabled={!cashDrawerReady || isBusy || tableSwitching || hasBlockingPaymentOverlay || pending || cashDrawerCoolingDown}
+        onClick={() => void openCashDrawerManually()}>
+        {pending ? text.openingCashDrawer : localSaleLabel("เปิดลิ้นชัก", "Open drawer")}
+      </button>
+    );
+  }
+
   return (
     <section className="posui-page" aria-busy={loading}>
       {error && !hasRenderableData && !needsLogin ? (
@@ -10345,7 +10362,9 @@ export function PosSalesModule({
                         {text.selectTable}
                       </button>
                     ) : null}
+                    {!salesTopbarCollapsed ? renderPos118TableDrawerButton() : null}
                   </div>
+                  {salesTopbarCollapsed ? renderPos118TableDrawerButton() : null}
                 </div>
               </div>
               <div className="posui-filter-group posui-sales-meta-group">
