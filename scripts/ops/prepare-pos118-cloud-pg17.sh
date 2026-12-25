@@ -54,9 +54,7 @@ echo 'POS118_PINNED_PG17_IMAGE_PASS'
 # Actual host PG17 client round trip to the pinned image on runner loopback.
 # Only synthetic rows in an ephemeral container. Port never binds publicly.
 docker run --rm -d --name "$name" -p 127.0.0.1::5432 \
-  -e POSTGRES_PASSWORD=synthetic-pg17-preflight-only "$image" \
-  -c logging_collector=off -c log_destination=stderr -c log_statement=all \
-  -c 'log_line_prefix=%a|' >/dev/null
+  -e POSTGRES_PASSWORD=synthetic-pg17-preflight-only "$image" >/dev/null
 created=true
 port="$(docker port "$name" 5432/tcp | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p')"
 [[ "$port" =~ ^[0-9]+$ ]]
@@ -68,6 +66,18 @@ for _ in {1..60}; do
   sleep 2
 done
 [[ "$ready" == true ]] || { echo 'PG17_PINNED_IMAGE_NOT_READY'; exit 1; }
+# Keep the proven image entrypoint unchanged. Configure statement logging
+# ONLY in the disposable loopback database after it starts.
+"$pg/psql" -Xqw -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET log_statement='all'"
+"$pg/psql" -Xqw -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET log_line_prefix='%a|'"
+"$pg/psql" -Xqw -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET log_destination='stderr'"
+"$pg/psql" -Xqw -v ON_ERROR_STOP=1 -c "SELECT pg_reload_conf()" >/dev/null
+for _ in {1..10}; do
+  if [[ "$("$pg/psql" -XAtw -c 'SHOW log_statement')" == all && "$("$pg/psql" -XAtw -c 'SHOW log_line_prefix')" == '%a|' ]]; then break; fi
+  sleep 1
+done
+[[ "$("$pg/psql" -XAtw -c 'SHOW log_statement')" == all ]]
+[[ "$("$pg/psql" -XAtw -c 'SHOW log_line_prefix')" == '%a|' ]]
 "$pg/psql" -Xw -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA cpi_runner_smoke; CREATE TABLE cpi_runner_smoke.fixture(id integer PRIMARY KEY); INSERT INTO cpi_runner_smoke.fixture VALUES (1);'
 # Mirror the native NOINHERIT login and effective read-only parent on
 # this disposable, loopback-only instance. Only synthetic credentials/data.
@@ -126,7 +136,19 @@ print("POS118_SYNTHETIC_NATIVE_READONLY_ROLE_AND_DENIAL_PASS")
 PY
 # Verify the native client itself used the exact role and READ ONLY transaction
 # using synthetic server logs; do not emit raw log contents.
-docker logs "$name" > "$work/pg-smoke-server.log" 2>&1
+if [[ "$("$pg/psql" -XAtw -c 'SHOW logging_collector')" == on ]]; then
+  # Only files in this synthetic Docker container; never a live server.
+  log_path="$("$pg/psql" -XAtw -c "SELECT pg_current_logfile('stderr')")"
+  [[ "$log_path" =~ ^[A-Za-z0-9_./-]+$ && "$log_path" != *..* ]]
+  if [[ "$log_path" != /* ]]; then
+    pgdata="$("$pg/psql" -XAtw -c 'SHOW data_directory')"
+    [[ "$pgdata" =~ ^/[A-Za-z0-9_./-]+$ && "$pgdata" != *..* ]]
+    log_path="$pgdata/$log_path"
+  fi
+  docker exec "$name" cat "$log_path" > "$work/pg-smoke-server.log"
+else
+  docker logs "$name" > "$work/pg-smoke-server.log" 2>&1
+fi
 grep -Eiq '^cpi-pos118-schema-smoke\|.*statement: SET ROLE "?cpi_runner_schema_parent"?' "$work/pg-smoke-server.log"
 grep -Eiq '^cpi-pos118-schema-smoke\|.*statement: SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY' "$work/pg-smoke-server.log"
 echo 'POS118_SYNTHETIC_PG_DUMP_READONLY_TRANSACTION_PASS'
