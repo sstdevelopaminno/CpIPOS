@@ -51,7 +51,16 @@ describe("table QR ordering isolation", () => {
   });
 
   it("does not trust public prices or scope values", () => {
-    expect(publicRoute).not.toContain("unit_price");
+    // The scoped quantity contract accepts a quoted price only as a stale-price
+    // check. The database recomputes it before the review and at commit.
+    expect(publicRoute).not.toMatch(/(?<!quoted_)unit_price:/);
+    expect(publicRoute).toContain("!pos118QrPortionsEnabled(qrContext)");
+    expect(publicRoute).toContain("normalizePos118QrPortionItem");
+    expect(qrService).toContain("quotePos118QrPortionBasket(args.context,args.portionItems)");
+    const scopedQuote = readFileSync(resolve(workspaceRoot,"docs/sql/drafts/20261225_pos118_qr_portion_rpc_contract.sql"),"utf8");
+    expect(scopedQuote).toContain("app.pos118_qr_portion_snapshot");
+    expect(scopedQuote).toContain("v_price is distinct from (v_item->>'quoted_unit_price')::numeric");
+    expect(scopedQuote).toContain("from public,anon,authenticated");
     expect(publicRoute).not.toContain("tenant_id:");
     expect(publicRoute).not.toContain("branch_id:");
     expect(qrService).toContain('createHmac("sha256"');

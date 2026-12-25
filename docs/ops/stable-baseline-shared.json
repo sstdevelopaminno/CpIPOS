@@ -29,7 +29,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/table-qr-ordering.ts",
-      "blob": "aabaa49a00170104d4a91255f0f81036222163f4"
+      "blob": "c708af4450a04dfbd8ffd8dd1a4847f74de8ad91"
     },
     {
       "path": "apps/backoffice-web/src/lib/services/kitchen-routing-service.ts",
@@ -58,6 +58,14 @@
     {
       "path": "apps/backoffice-web/src/lib/printing/printer-routing-service.ts",
       "blob": "1151a635315164761c7b147c2c01280a0e72bc32"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/server/pos118-qr-portions.ts",
+      "blob": "ecbf77f161668674732b2455a04a3d03eb23cdc6"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos/pos118-qr-portions.ts",
+      "blob": "37d65e5d62d4ba3bfd0fa86342fb304e9bc07869"
     }
   ]
 }

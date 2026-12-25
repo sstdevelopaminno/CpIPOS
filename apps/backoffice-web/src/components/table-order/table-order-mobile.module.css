@@ -635,3 +635,9 @@
 .paymentContent p { margin:0; line-height:1.5; font-size:14px; }
 .paymentQr { width:min(260px,90%); height:auto; margin:auto; object-fit:contain; }
 .paymentNotice { background:#eef5ff; border-radius:10px; padding:10px; color:#102c54; }
+
+/* POS-118 only: keep portion controls readable even on narrow customer phones. */
+.restaurantMenu .portionPickerOptions { grid-template-columns: minmax(0,1fr); max-height:36vh; }
+.portionPickerOption { justify-content:space-between; min-height:58px; cursor:default; }
+.portionPickerOption > span { flex:1 1 auto; min-width:0; }
+.portionPickerOption .stepper { width:132px; flex:0 0 132px; }
