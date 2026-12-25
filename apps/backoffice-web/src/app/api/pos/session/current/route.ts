@@ -405,6 +405,7 @@ export async function GET(request?: Request) {
           role: scope.session.role,
           shift: shiftSummary,
           optical_shift_policy: opticalShiftPolicy.value,
+          pos118_manual_shift: isPos118ChoiceScope(scope.session),
           has_active_shift: shiftSummary?.status === "open",
           shift_lookup_degraded: shiftLookupFallback
         },
@@ -464,6 +465,7 @@ export async function GET(request?: Request) {
         },
         shift: shiftSummary ? { ...shiftSummary, ...(shiftMetricsResult ? { metrics: shiftMetricsResult.metrics } : {}) } : null,
         has_active_shift: shiftSummary?.status === "open",
+        pos118_manual_shift: isPos118ChoiceScope(scope.session),
         shift_lookup_degraded: shiftLookupFallback,
         shift_metrics_degraded: shiftMetricsResult?.degraded ?? false,
         ...(pos118SalesEntry ? { shift_metrics_deferred: true } : {})
