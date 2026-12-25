@@ -14,7 +14,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURE = ROOT/"scripts/ops/pos118-cloud-readonly-schema.py"
-CAPTURE_SHA = "0ea7fc05c0957fc2cd95c7b6af770930ef41351ede39293c9999377495a12327"
+CAPTURE_SHA = "fc2f0e4c262456ae0317ae2ff36c37156926071818a0dbf2b431ae2ef62033dd"
 PROJECT = "deejlitaivfnsbwqdugy"
 ENDPOINT = "https://api.supabase.com/v1/projects/" + PROJECT + "/cli/login-role"
 ROLE = "cli_login_supabase_read_only_user"
@@ -39,7 +39,7 @@ def role_uri(obj):
             "NATIVE_ROLE_PASSWORD_REJECTED")
     return ("postgresql://" + ROLE + "." + PROJECT + ":" +
             urllib.parse.quote(pw, safe="") + "@" + HOST +
-            ":5432/postgres?sslmode=verify-full&sslrootcert=system")
+            ":5432/postgres?sslmode=verify-full")
 
 def check_main():
     require(os.environ.get("GITHUB_ACTIONS") == "true"
