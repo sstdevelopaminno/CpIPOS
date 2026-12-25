@@ -3,6 +3,7 @@ import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { readRequiredEnv } from "@/lib/env";
+import { isPos118RestaurantBranch } from "@/lib/pos/pos118-restaurant-presentation";
 
 // This module is intentionally a dynamic adapter. Supabase's generated fluent
 // builder types cannot express a runtime-selected project, so `any` is contained
@@ -430,6 +431,20 @@ async function tableTarget(table: string, calls: QueryCall[]) {
 async function rpcTarget(fn: string, params: Record<string, unknown>) {
   let tenantId = asString(params.p_tenant_id) ?? asString(params.tenant_id);
   let branchId = asString(params.p_branch_id) ?? asString(params.branch_id);
+
+  // An anonymous POS118 portion order has no cashier session. Resolve its
+  // exact QR object scope, not a cookie or a caller-supplied tenant.
+  if (fn === "pos118_submit_qr_portions_tx") {
+    const qrSessionId = asString(params.p_qr_session_id);
+    const route = qrSessionId ? await lookupObjectRoute("table_qr_sessions", qrSessionId) : null;
+    if (!route || !isPos118RestaurantBranch(route) ||
+        (tenantId && tenantId !== route.tenant_id) ||
+        (branchId && branchId !== route.branch_id)) {
+      throw new TenantDataRoutingError("tenant_data_route_unresolved", `Tenant route unresolved for RPC ${fn}.`);
+    }
+    tenantId = route.tenant_id;
+    branchId = route.branch_id;
+  }
 
   if (!tenantId && fn === "submit_table_qr_order_tx") {
     const qrSessionId = asString(params.p_qr_session_id);
