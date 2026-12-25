@@ -88,16 +88,7 @@ if ! [[ "$("${container_admin[@]}" -qAt -c "SELECT rolsuper FROM pg_roles WHERE 
   sleep 1
 fi
 [[ "$("${container_admin[@]}" -qAt -c "SELECT current_user || ':' || rolsuper::text FROM pg_roles WHERE rolname=current_user")" == 'supabase_admin:true' ]]
-"${container_admin[@]}" -q -c "ALTER SYSTEM SET log_statement='all'"
-"${container_admin[@]}" -q -c "ALTER SYSTEM SET log_line_prefix='%a|'"
-"${container_admin[@]}" -q -c "ALTER SYSTEM SET log_destination='stderr'"
-"${container_admin[@]}" -q -c "SELECT pg_reload_conf()" >/dev/null
-for _ in {1..10}; do
-  if [[ "$("${container_admin[@]}" -qAt -c 'SHOW log_statement')" == all && "$("${container_admin[@]}" -qAt -c 'SHOW log_line_prefix')" == '%a|' ]]; then break; fi
-  sleep 1
-done
-[[ "$("${container_admin[@]}" -qAt -c 'SHOW log_statement')" == all ]]
-[[ "$("${container_admin[@]}" -qAt -c 'SHOW log_line_prefix')" == '%a|' ]]
+echo 'POS118_SYNTHETIC_LOCAL_ADMIN_PASS'
 "$pg/psql" -Xw -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA cpi_runner_smoke; CREATE TABLE cpi_runner_smoke.fixture(id integer PRIMARY KEY); INSERT INTO cpi_runner_smoke.fixture VALUES (1);'
 # Mirror the native NOINHERIT login and effective read-only parent on
 # this disposable, loopback-only instance. Only synthetic credentials/data.
@@ -112,10 +103,23 @@ BEGIN
 END
 $fixture$;
 GRANT cpi_runner_schema_parent TO cpi_runner_schema_login WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+ALTER ROLE cpi_runner_schema_login SET log_statement='all';
 ROLE_SQL
+# Resolve the synthetic server log before the native client runs.
+log_path=""
+if [[ "$("${container_admin[@]}" -qAt -c 'SHOW logging_collector')" == on ]]; then
+  # Only files in this synthetic Docker container; never a live server.
+  log_path="$("${container_admin[@]}" -qAt -c "SELECT pg_current_logfile('stderr')")"
+  [[ "$log_path" =~ ^[A-Za-z0-9_./-]+$ && "$log_path" != *..* ]]
+  if [[ "$log_path" != /* ]]; then
+    pgdata="$("${container_admin[@]}" -qAt -c 'SHOW data_directory')"
+    [[ "$pgdata" =~ ^/[A-Za-z0-9_./-]+$ && "$pgdata" != *..* ]]
+    log_path="$pgdata/$log_path"
+  fi
+fi
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-CPI_SYNTHETIC_WORK="$work" CPI_CAPTURE_PATH="$ROOT/scripts/ops/pos118-cloud-readonly-schema.py" python3 -B - <<'PY'
-import os, pathlib, runpy, subprocess
+CPI_SYNTHETIC_WORK="$work" CPI_CAPTURE_PATH="$ROOT/scripts/ops/pos118-cloud-readonly-schema.py" CPI_SYNTHETIC_CONTAINER="$name" CPI_SYNTHETIC_LOG_PATH="$log_path" python3 -B - <<'PY'
+import os, pathlib, re, runpy, subprocess, time
 assert os.environ["PGHOST"]=="127.0.0.1"
 m=runpy.run_path(os.environ["CPI_CAPTURE_PATH"])
 login="cpi_runner_schema_login"
@@ -145,6 +149,14 @@ try:
 finally:
     subprocess.run(cmd+["REVOKE INSERT ON cpi_runner_smoke.fixture FROM "+parent],check=True)
 assert psql(m["PROOF_SQL"]).stdout.strip()==b"PASS"
+print("POS118_SYNTHETIC_NATIVE_READONLY_ROLE_AND_DENIAL_PASS",flush=True)
+def read_log():
+    name=os.environ["CPI_SYNTHETIC_CONTAINER"]
+    assert re.fullmatch(r"cpi-pos118-runner-smoke-[0-9]+-[0-9]+",name)
+    path=os.environ["CPI_SYNTHETIC_LOG_PATH"]
+    args=["docker","exec",name,"cat",path] if path else ["docker","logs",name]
+    return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,check=True,timeout=15).stdout
+before=read_log()
 archive=pathlib.Path(os.environ["CPI_SYNTHETIC_WORK"])/"synthetic.dump"
 env["PGAPPNAME"]="cpi-pos118-schema-smoke"
 args=[fixture(x) for x in m["schema_dump_args"](archive)]+["--schema=cpi_runner_smoke"]
@@ -152,26 +164,21 @@ res=subprocess.run(args,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE
 if res.returncode:
     print(m["diagnostic"](res.stderr))
     raise SystemExit("SYNTHETIC_NATIVE_SCHEMA_DUMP_FAILED")
-print("POS118_SYNTHETIC_NATIVE_READONLY_ROLE_AND_DENIAL_PASS")
+# The log boundary was taken after psql proof, before native pg_dump.
+role_pattern=rb'(?im)statement:[ \t]*SET ROLE "?cpi_runner_schema_parent"?[ \t]*;?[ \t]*$'
+tx_pattern=rb'(?im)statement:[ \t]*SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY[ \t]*;?[ \t]*$'
+for _ in range(4):
+    after=read_log()
+    if not after.startswith(before):
+        raise SystemExit("SYNTHETIC_SERVER_LOG_BOUNDARY_CHANGED")
+    added=after[len(before):]
+    if re.search(role_pattern,added) and re.search(tx_pattern,added):
+        break
+    time.sleep(0.5)
+else:
+    raise SystemExit("SYNTHETIC_NATIVE_PG_DUMP_READONLY_LOG_PROOF_FAILED")
+print("POS118_SYNTHETIC_PG_DUMP_READONLY_TRANSACTION_PASS")
 PY
-# Verify the native client itself used the exact role and READ ONLY transaction
-# using synthetic server logs; do not emit raw log contents.
-if [[ "$("${container_admin[@]}" -qAt -c 'SHOW logging_collector')" == on ]]; then
-  # Only files in this synthetic Docker container; never a live server.
-  log_path="$("${container_admin[@]}" -qAt -c "SELECT pg_current_logfile('stderr')")"
-  [[ "$log_path" =~ ^[A-Za-z0-9_./-]+$ && "$log_path" != *..* ]]
-  if [[ "$log_path" != /* ]]; then
-    pgdata="$("${container_admin[@]}" -qAt -c 'SHOW data_directory')"
-    [[ "$pgdata" =~ ^/[A-Za-z0-9_./-]+$ && "$pgdata" != *..* ]]
-    log_path="$pgdata/$log_path"
-  fi
-  docker exec "$name" cat "$log_path" > "$work/pg-smoke-server.log"
-else
-  docker logs "$name" > "$work/pg-smoke-server.log" 2>&1
-fi
-grep -Eiq '^cpi-pos118-schema-smoke\|.*statement: SET ROLE "?cpi_runner_schema_parent"?' "$work/pg-smoke-server.log"
-grep -Eiq '^cpi-pos118-schema-smoke\|.*statement: SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY' "$work/pg-smoke-server.log"
-echo 'POS118_SYNTHETIC_PG_DUMP_READONLY_TRANSACTION_PASS'
 "$pg/pg_restore" --list "$work/synthetic.dump" > "$work/synthetic.toc"
 ! grep -Eq '^[0-9]+;.* (TABLE DATA|SEQUENCE SET) ' "$work/synthetic.toc"
 "$pg/psql" -Xw -v ON_ERROR_STOP=1 -c 'CREATE DATABASE cpi_runner_restore'
