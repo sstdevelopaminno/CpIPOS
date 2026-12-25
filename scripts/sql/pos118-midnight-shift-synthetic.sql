@@ -8,8 +8,8 @@ create table public.tenant_data_lifecycle(tenant_id uuid primary key,data_home t
 create table public.branch_devices(id uuid primary key,tenant_id uuid,branch_id uuid,device_code text,is_active boolean);
 create table public.shifts(id uuid primary key,tenant_id uuid not null,branch_id uuid not null,device_code text,status public.shift_status not null,opened_at timestamptz not null,closed_at timestamptz,opening_cash numeric,closing_cash numeric,expected_cash numeric,actual_cash numeric,closed_by uuid,close_override_approval_id uuid,metadata jsonb not null default '{}');
 create unique index uq_shifts_open_device_code_scope on public.shifts(tenant_id,branch_id,upper(device_code)) where status='open' and device_code is not null;
-create table public.orders(id uuid primary key,tenant_id uuid,branch_id uuid,shift_id uuid references public.shifts(id),status public.order_status not null,order_type text,payment_completed_at timestamptz);
-create table public.payments(id uuid primary key,tenant_id uuid,branch_id uuid,order_id uuid references public.orders(id),shift_id uuid references public.shifts(id),status text,created_at timestamptz);
+create table public.orders(id uuid primary key,tenant_id uuid,branch_id uuid,shift_id uuid references public.shifts(id),status public.order_status not null,order_type text,payment_completed_at timestamptz,grand_total numeric default 100,total_amount numeric default 100,paid_total numeric default 100);
+create table public.payments(id uuid primary key,tenant_id uuid,branch_id uuid,order_id uuid references public.orders(id),shift_id uuid references public.shifts(id),status text,created_at timestamptz,amount numeric default 100);
 create table public.pos_sessions(id uuid primary key,tenant_id uuid,branch_id uuid,device_id uuid,device_code text,shift_id uuid references public.shifts(id),status text);
 create table public.table_bill_sessions(id uuid primary key,tenant_id uuid,branch_id uuid,order_id uuid,status text);
 create table public.pos_payment_intents(id uuid primary key,tenant_id uuid,branch_id uuid,order_id uuid not null,status text);
@@ -73,7 +73,7 @@ $function$;
 create trigger trg_shifts_close_guard before update on public.shifts for each row execute function app.enforce_shift_close_rules();
 create function public.pos118_choice_rate_order_lock_v1() returns trigger language plpgsql set search_path=pg_catalog,public as $$begin perform pg_advisory_xact_lock_shared(hashtextextended('pos118-choice-rates:98845064-c288-42ad-bf7c-80185e40c90b',0)); return new; end$$;
 create trigger aa_pos118_choice_rate_orders before insert or update of status on public.orders for each row when(new.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' and new.branch_id='98845064-c288-42ad-bf7c-80185e40c90b') execute function public.pos118_choice_rate_order_lock_v1();
-\ir pos118-midnight-shift-candidate.sql
+\ir ../../supabase/migrations/20261225035630_pos118_midnight_shift_worker_v1.sql
 insert into public.tenant_data_lifecycle values('81c69db0-930a-4312-9319-80fcf61b4449','primary','primary','idle',false);
 insert into public.branch_devices values('03af6b52-18e3-4a55-a480-8d10ba51d354','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','POS-118',true);
 insert into public.shifts(id,tenant_id,branch_id,device_code,status,opened_at,opening_cash) values
@@ -88,6 +88,7 @@ begin
  if has_function_privilege('anon','app.pos118_midnight_shift_candidate_v1()','EXECUTE') or has_function_privilege('authenticated','app.pos118_midnight_shift_candidate_v1()','EXECUTE') or has_function_privilege('service_role','app.pos118_midnight_shift_candidate_v1()','EXECUTE') then raise exception 'ACL'; end if;
  if app.pos118_midnight_shift_candidate_v1()<>0 then raise exception 'UNPAID ORDER CLOSED'; end if;
  update public.orders set status='completed',payment_completed_at=(select opened_at+interval '1 hour' from public.shifts where id='10000000-0000-4000-8000-000000000001') where id='20000000-0000-4000-8000-000000000001';
+ if app.pos118_midnight_shift_candidate_v1()<>0 then raise exception 'UNRECONCILED COMPLETED ORDER CLOSED'; end if;
  insert into public.payments values(gen_random_uuid(),'81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','paid',(select opened_at+interval '1 hour' from public.shifts where id='10000000-0000-4000-8000-000000000001'));
  insert into public.table_bill_sessions values(gen_random_uuid(),'81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','20000000-0000-4000-8000-000000000001','ordering');
  if app.pos118_midnight_shift_candidate_v1()<>0 then raise exception 'OPEN TABLE CLOSED'; end if;
