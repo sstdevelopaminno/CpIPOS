@@ -50,6 +50,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Verify official pinned Supabase CA and exact pooler TLS without credentials
+        run: python3 -B scripts/ops/pos118-cloud-readonly-schema.py --tls-preflight
       - name: Prove native PG17 client and pinned image with synthetic schema only
         run: bash scripts/ops/prepare-pos118-cloud-pg17.sh
   protected-cloud-capture:
@@ -73,6 +75,8 @@ jobs:
           ref: 7ff1f3a349d7e7b06f75dcacaaf66489daf9150d
           path: .pos118-reference-867
           persist-credentials: false
+      - name: Verify official pinned Supabase CA before any credential
+        run: python3 -B scripts/ops/pos118-cloud-readonly-schema.py --tls-preflight
       - name: Prepare and verify PG17 client and pinned image before any credential
         run: bash scripts/ops/prepare-pos118-cloud-pg17.sh
       - name: Capture schema only as expiring read-only role and rehearse disconnected
