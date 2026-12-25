@@ -5,8 +5,15 @@ on:
     paths:
       - '.github/workflows/pos118-cloud-readonly-shift-rehearsal.yml'
       - 'scripts/ops/pos118-cloud-readonly-schema.py'
+      - 'scripts/ops/pos118-issue-readonly-once.py'
       - 'docs/ops/POS118-CLOUD-READONLY-SHIFT-REHEARSAL-20261225.md'
   workflow_dispatch:
+    inputs:
+      issue_readonly_once:
+        type: boolean
+        description: Owner explicitly authorized one native read-only role issuance and token revocation
+        default: false
+        required: true
 permissions:
   contents: read
 concurrency:
@@ -32,6 +39,7 @@ jobs:
           persist-credentials: false
       - name: Validate guarded URI and exact reviewed SQL sources without secrets
         run: |
+          python3 -B scripts/ops/pos118-issue-readonly-once.py --selftest
           python3 -B scripts/ops/pos118-cloud-readonly-schema.py --selftest
           python3 -B scripts/ops/rehearse-pos118-shift-schema.py --selftest --pins
   protected-cloud-capture:
@@ -61,7 +69,15 @@ jobs:
           test -x /usr/lib/postgresql/17/bin/pg_dump
           docker pull supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e
       - name: Capture schema only as expiring read-only role and rehearse disconnected
+        if: inputs.issue_readonly_once != true
         env:
           CPI_SCHEMA_PREFLIGHT_ENABLED: ${{ vars.CPI_SCHEMA_PREFLIGHT_ENABLED }}
           CPI_SCHEMA_DATABASE_URL: ${{ secrets.CPI_SCHEMA_DATABASE_URL }}
         run: python3 -B scripts/ops/pos118-cloud-readonly-schema.py
+      - name: Issue native temporary read-only role once and rehearse with no issuer token
+        if: inputs.issue_readonly_once == true
+        env:
+          CPI_SCHEMA_PREFLIGHT_ENABLED: ${{ vars.CPI_SCHEMA_PREFLIGHT_ENABLED }}
+          CPI_POS118_ISSUE_ONCE_REQUESTED: ${{ inputs.issue_readonly_once }}
+          CPI_POS118_ONE_SHOT_ROLE_ISSUER: ${{ secrets.CPI_POS118_ONE_SHOT_ROLE_ISSUER }}
+        run: python3 -B scripts/ops/pos118-issue-readonly-once.py
