@@ -129,6 +129,21 @@ begin
         where i.tenant_id=v_tenant and i.branch_id=v_branch and o.shift_id=v_shift.id and i.status <> 'paid')
       or exists (select 1 from public.table_qr_orders q where q.tenant_id=v_tenant and q.branch_id=v_branch
         and q.review_status='pending_pos_review')
+      -- Do not close a completed sale whose counted tender is not reconciled.
+      or exists (select 1 from public.orders o where o.tenant_id=v_tenant and o.branch_id=v_branch
+        and o.shift_id=v_shift.id and o.status='completed' and (
+          coalesce(o.grand_total,o.total_amount) is null or coalesce(o.grand_total,o.total_amount)<0
+          or o.paid_total is null or abs(o.paid_total-coalesce(o.grand_total,o.total_amount))>0.005
+          or abs(coalesce((select sum(p.amount) from public.payments p
+            where p.order_id=o.id and p.tenant_id=v_tenant and p.branch_id=v_branch and p.status='paid'),0)
+              -coalesce(o.grand_total,o.total_amount))>0.005))
+      or exists (select 1 from public.orders o join public.payments p
+        on p.order_id=o.id and p.tenant_id=o.tenant_id and p.branch_id=o.branch_id
+        where o.tenant_id=v_tenant and o.branch_id=v_branch and o.shift_id=v_shift.id
+          and o.status='cancelled' and p.status='paid' and p.amount<>0)
+      or exists (select 1 from public.payments p where p.tenant_id=v_tenant and p.branch_id=v_branch
+        and p.shift_id=v_shift.id and not exists (select 1 from public.orders o where o.id=p.order_id
+          and o.tenant_id=v_tenant and o.branch_id=v_branch and o.shift_id=v_shift.id))
     then continue; end if;
     -- No physical cash count: leave counted cash and expected/actual cash NULL,
     -- matching standard overdue-close semantics. Never fabricate balances.
@@ -148,7 +163,7 @@ begin
         and device_code='POS-118' and shift_id=v_shift.id and status='active';
     insert into public.audit_logs (tenant_id,branch_id,device_code,actor_user_id,actor_role,action,target_table,target_id,metadata)
       values (v_tenant,v_branch,'POS-118',null,'system','pos_shift_closed','shifts',v_shift.id,
-      jsonb_build_object('closed_via','pos118_midnight_worker','midnight_cutoff',v_cutoff,
+      jsonb_build_object('closed_via','pos118_midnight_worker','midnight_cutoff',v_shift_cutoff,
         'system_auto_closed',true,'cash_count_required',false));
     v_count := v_count + 1;
   end loop;
