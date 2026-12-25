@@ -38,6 +38,9 @@ class PosPrintAgent(
     private val wakeBurstPending = AtomicBoolean(false)
     private var executor: ScheduledExecutorService? = null
     private var idleBackoffIndex = 0
+    // Tracks only a valid scoped API response, never physical print success.
+    private var qa66HealthyScopedClaim = false
+    @Volatile private var lastScheduledDelaySeconds = 0L
     @Volatile private var bootstrapRetryAfterElapsedMs: Long = 0L
     // Only the controlled QA build opts into the new session-bound bootstrap contract.
     private val sessionBootstrapPilot = BuildConfig.VERSION_NAME == "1.0.34" || BuildConfig.VERSION_NAME == "1.0.35" || BuildConfig.VERSION_NAME == "1.0.36"
@@ -56,6 +59,7 @@ class PosPrintAgent(
     fun start() {
         if (!started.compareAndSet(false, true)) return
         idleBackoffIndex = 0
+        qa66HealthyScopedClaim = false
         executor = Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "cpipos-native-print-agent").apply { isDaemon = true }
         }
@@ -68,6 +72,7 @@ class PosPrintAgent(
         transport.closeRetainedBluetooth()
         executor = null
         idleBackoffIndex = 0
+        qa66HealthyScopedClaim = false
         bootstrapRetryAfterElapsedMs = 0L
         lastHeartbeatElapsedMs = 0L
     }
@@ -82,7 +87,8 @@ class PosPrintAgent(
         .put("last_print_duration_ms", lastPrintDurationMs)
         .put("last_ack_duration_ms", lastAckDurationMs)
         .put("last_error", lastError)
-        .put("idle_backoff_seconds", IDLE_BACKOFF_SECONDS[idleBackoffIndex.coerceIn(0, IDLE_BACKOFF_SECONDS.lastIndex)])
+        .put("idle_backoff_seconds", if (Qa51LocalTestPolicy.isQa66Build(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
+            lastScheduledDelaySeconds else IDLE_BACKOFF_SECONDS[idleBackoffIndex.coerceIn(0, IDLE_BACKOFF_SECONDS.lastIndex)])
         .put("bootstrap_retry_after_ms", (bootstrapRetryAfterElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
         .put("heartbeat_interval_seconds", HEARTBEAT_INTERVAL_SECONDS)
         .put("supported_transports", JSONArray(listOf("lan", "usb", "bluetooth")))
@@ -232,9 +238,14 @@ class PosPrintAgent(
         }
     }
 
+    private fun qa66SessionCurrent(): Boolean =
+        !prefs.getString(PREF_AGENT_KEY, null).isNullOrBlank() &&
+            readBootstrapSession()?.fingerprint?.let { it == prefs.getString(PREF_SESSION_FINGERPRINT, null) } == true
+
     private fun scheduleNext(delaySeconds: Long) {
         val service = executor ?: return
         if (!started.get() || service.isShutdown) return
+        lastScheduledDelaySeconds = delaySeconds
         runCatching {
             service.schedule({
                 if (started.get()) {
@@ -250,7 +261,11 @@ class PosPrintAgent(
                         if (idleBackoffIndex < IDLE_BACKOFF_SECONDS.lastIndex) idleBackoffIndex += 1
                         delay
                     }
-                    scheduleNext(nextDelay)
+                    val qa66Delay = if (Qa51LocalTestPolicy.isQa66Build(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
+                        Qa51LocalTestPolicy.qa66IdleDelay(nextDelay, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+                            prefs.getString(PREF_AGENT_ID, null), prefs.getString(PREF_DEVICE_CODE, null),
+                            qa66SessionCurrent(), qa66HealthyScopedClaim) else nextDelay
+                    scheduleNext(qa66Delay)
                 }
             }, delaySeconds.coerceAtLeast(0L), TimeUnit.SECONDS)
         }.onFailure { error ->
@@ -271,6 +286,7 @@ class PosPrintAgent(
 
     private fun tickOnce(): ThermalCompatibility.ActiveClaim {
         val empty = ThermalCompatibility.ActiveClaim(0, false)
+        qa66HealthyScopedClaim = false
         if (!started.get()) return empty
         val key = getOrBootstrapKey() ?: return empty
         if (Qa51LocalTestPolicy.isSinglePrinterBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
@@ -312,6 +328,8 @@ class PosPrintAgent(
             return empty
         }
         val jobs = data.optJSONArray("jobs") ?: return empty
+        qa66HealthyScopedClaim = Qa51LocalTestPolicy.isQa66Build(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
+            data.optString("claim_scope") == "pos118-single-glprinter-qa62" && jobs.length() <= 1
         var canDrain = jobs.length() == 1
         val deviceCode = prefs.getString(PREF_DEVICE_CODE, null)
         for (index in 0 until jobs.length()) {
@@ -346,7 +364,10 @@ class PosPrintAgent(
                             prefs.getString(PREF_DEVICE_CODE, null) == Qa51LocalTestPolicy.DEVICE_CODE &&
                             readBootstrapSession()?.fingerprint?.let { it == prefs.getString(PREF_SESSION_FINGERPRINT, null) } == true)
                         .put("device_model", Build.MODEL)
-                        .put("claim_poll_policy", "adaptive_1_3_8_15_30s_wake")
+                        .put("claim_poll_policy", if (Qa51LocalTestPolicy.isQa66Build(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
+                            Qa51LocalTestPolicy.allowsQa66Poll(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+                                prefs.getString(PREF_AGENT_ID, null), prefs.getString(PREF_DEVICE_CODE, null), qa66SessionCurrent()))
+                            "pos118_qa66_healthy_1_3s_error_adaptive" else "adaptive_1_3_8_15_30s_wake")
                         .put("print_health_state", if (lastError == null) "healthy" else "degraded")
                         .put("last_print_success_at_ms", lastSuccessAtMs)
                         .put("last_print_failure_at_ms", lastFailureAtMs)
@@ -525,13 +546,13 @@ class PosPrintAgent(
 
         val speedPilot = transport.isPos118SpeedPilot(parsed.printer, deviceCode)
         val qa64Metadata = parsed.metadata
+        val exactOperationalScope = transport.isQa64CheckoutProfile(parsed.printer, deviceCode) &&
+            Qa51LocalTestPolicy.allowsSinglePrinterClaim(prefs.getString(PREF_AGENT_ID, null),
+                row.optString("claimed_by_agent_id"), deviceCode, row.optString("tenant_id"),
+                row.optString("branch_id"), row.optString("printer_id"),
+                readBootstrapSession()?.fingerprint?.let { it == prefs.getString(PREF_SESSION_FINGERPRINT, null) } == true)
         val qa64CheckoutAuthorized = Qa51LocalTestPolicy.allowsQa64Checkout(
-            BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
-            transport.isQa64CheckoutProfile(parsed.printer, deviceCode) &&
-                Qa51LocalTestPolicy.allowsSinglePrinterClaim(prefs.getString(PREF_AGENT_ID, null),
-                    row.optString("claimed_by_agent_id"), deviceCode, row.optString("tenant_id"),
-                    row.optString("branch_id"), row.optString("printer_id"),
-                    readBootstrapSession()?.fingerprint?.let { it == prefs.getString(PREF_SESSION_FINGERPRINT, null) } == true),
+            BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, exactOperationalScope,
             Qa51LocalTestPolicy.Qa64Checkout(
                 row.optString("printer_role"), qa64Metadata.optString("request_source"),
                 qa64Metadata.optString("routing_purpose"), qa64Metadata.optString("payload_format"),
@@ -543,7 +564,18 @@ class PosPrintAgent(
                 qa64Metadata.optInt("drawer_kick_pin", -1), qa64Metadata.optInt("drawer_pulse_on_ms", -1),
                 qa64Metadata.optInt("drawer_pulse_off_ms", -1)
             ))
-        val canDrainCheckout = speedPilot || qa64CheckoutAuthorized
+        val qa66DocumentAuthorized = Qa51LocalTestPolicy.allowsQa66Document(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+            exactOperationalScope, Qa51LocalTestPolicy.Qa66Document(
+                row.optString("printer_role"), qa64Metadata.optString("request_source"),
+                qa64Metadata.optString("routing_purpose"), qa64Metadata.optString("payload_format"),
+                qa64Metadata.optString("document_type"), qa64Metadata.optString("print_format"),
+                qa64Metadata.optString("event_type"),
+                !row.isNull("order_id") && row.optString("order_id").isNotBlank(),
+                !row.isNull("kitchen_ticket_id") && row.optString("kitchen_ticket_id").isNotBlank() ||
+                    qa64Metadata.optString("kitchen_ticket_id").isNotBlank(),
+                qa64Metadata.optString("payload_html").isNotBlank(), qa64Metadata.optBoolean("test_print", false),
+                qa64Metadata.optString("command"), parsed.payloadText))
+        val canDrainCheckout = speedPilot || qa64CheckoutAuthorized || qa66DocumentAuthorized
         if (wasRecentlyPrinted(jobId)) {
             val ack = acknowledgePrintedJob(
                 agentKey = agentKey,
@@ -570,7 +602,7 @@ class PosPrintAgent(
 
         val printStartedAt = SystemClock.elapsedRealtime()
         try {
-            val result = transport.print(parsed, deviceCode, qa55ReceiptAuthorized, qa57DrawerAuthorized,qa58ReuseAuthorized, qa64CheckoutAuthorized)
+            val result = transport.print(parsed, deviceCode, qa55ReceiptAuthorized, qa57DrawerAuthorized,qa58ReuseAuthorized, qa64CheckoutAuthorized, qa66DocumentAuthorized)
             val nativePrintMs = (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L)
             lastPrintDurationMs = nativePrintMs
 
@@ -601,6 +633,7 @@ class PosPrintAgent(
                     .put("android_continuous_pilot", result.continuousPilot)
                     .put("android_pos118_speed_pilot", true.takeIf { speedPilot })
                     .put("qa64_checkout_drain", true.takeIf { qa64CheckoutAuthorized })
+                    .put("qa66_operational_drain", true.takeIf { qa66DocumentAuthorized })
                     .put("raster_tuning_preset", result.rasterTuningPreset)
                     .put("raster_packet_pause_ms", result.rasterPacketPauseMs)
                     .put("raster_phase_ms", result.rasterPhaseMs)
@@ -833,6 +866,7 @@ class PosPrintAgent(
 
     private fun clearAgentKey() {
         transport.closeRetainedBluetooth()
+        qa66HealthyScopedClaim = false
         prefs.edit().remove(PREF_AGENT_KEY).remove(PREF_AGENT_ID).remove(PREF_SESSION_FINGERPRINT).apply()
         lastHeartbeatElapsedMs = 0L
     }
