@@ -516,6 +516,7 @@ type ApiErrorBody = {
 
 type PosPaymentResponseBody = ApiErrorBody & {
   data?: {
+    receipt_mode?: "automatic"|"manual"|"unavailable";
     print_jobs_queued?: number | null;
     print_jobs_deferred?: boolean | null;
     print_warning?: string | null;
@@ -2507,6 +2508,31 @@ export function PosSalesModule({
     setWindowsPrintRuntimeDetected(hasLocalWindowsPrintBridge());
   }, []);
   const [receiptError, setReceiptError] = useState<string | null>(null);
+  const pos118ReceiptModeRef=useRef<"automatic"|"manual"|"unavailable"|null>(null);
+  const [pos118ReceiptMode,setPos118ReceiptMode]=useState<"automatic"|"manual"|"unavailable"|null>(null);
+  const [pos118ManualPrintBusy,setPos118ManualPrintBusy]=useState(false);
+  const pos118ManualPrintLock=useRef(false);
+  function updatePos118ReceiptMode(mode:"automatic"|"manual"|"unavailable"|null){
+    pos118ReceiptModeRef.current=mode;setPos118ReceiptMode(mode);
+  }
+  async function printPos118ManualReceipt(){
+    if(!receiptSession||!receiptSaved||pos118ReceiptModeRef.current!=="manual"||pos118ManualPrintLock.current)return;
+    pos118ManualPrintLock.current=true;setPos118ManualPrintBusy(true);
+    const current=receiptSession;
+    try{
+      const res=await fetch("/api/pos/pos118-shift-features/receipt",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({order_id:current.order_id}),signal:AbortSignal.timeout(12000)});
+      const body=await res.json();
+      if(!res.ok||body.data?.queued!==true)throw new Error(body.error?.message??"ไม่สามารถยืนยันคิวพิมพ์");
+      updatePos118ReceiptMode("automatic");
+      setReceiptAutoPrinted(true);
+      pos118ReceiptPrint.begin(current.order_id,current.order_no);
+      window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
+    }catch(error){
+      updatePos118ReceiptMode("unavailable");
+      const message=(error instanceof Error?error.message:"ไม่สามารถยืนยันคิวพิมพ์")+" — ตรวจสอบเครื่องและประวัติก่อนพิมพ์ซ้ำ";
+      receiptErrorRef.current=message;setReceiptError(message);
+    }finally{pos118ManualPrintLock.current=false;setPos118ManualPrintBusy(false);}
+  }
   const [cancelBillSubmitting, setCancelBillSubmitting] = useState(false);
 
   const updateTableViewMode = useCallback((value: TableViewMode) => {
@@ -8376,6 +8402,7 @@ export function PosSalesModule({
       setTransferSlipPreviewUrl, setTransferSlipParsed, setTransferSlipChecks, setTransferSlipIssues, setTransferSlipVerified,
       setTransferSlipVerifiedAgainst, setTransferSlipVerificationId, setTransferOverrideApprovalId, setReceiptSession, setReceiptSaving,
       setReceiptSaved, setBillPaymentMethod, setReceiptError,
+      onReceiptMode: updatePos118ReceiptMode,
       pushSubmitMessage
     });
   }
@@ -8548,6 +8575,7 @@ export function PosSalesModule({
   }
 
   function closeReceiptPopup() {
+    updatePos118ReceiptMode(null);
     setRwReceiptAttempt(null);
     if (receiptAutoCloseTimerRef.current !== null) {
       window.clearTimeout(receiptAutoCloseTimerRef.current);
@@ -8817,15 +8845,17 @@ export function PosSalesModule({
         throw new Error(body.error?.message ?? "Failed to complete payment.");
       }
 
+      const receiptMode=body.data?.receipt_mode??null;
+      updatePos118ReceiptMode(receiptMode);
       const printQueued = Number(body.data?.print_jobs_queued ?? 0) > 0 || body.data?.print_jobs_deferred === true;
       const windowsManualReceipt = hasLocalWindowsPrintBridge();
       // The server creates an idempotent, device-scoped receipt and drawer
       // print job after payment. Windows agent delivery is the only automatic
       // Windows print path; no manual receipt button or second local dispatch.
-      const printWarning = windowsManualReceipt ? null : (body.data?.print_warning ?? (printQueued ? null : "receipt_print_not_queued"));
+      const printWarning = receiptMode==="manual"?null:receiptMode==="unavailable"?"ชำระเงินสำเร็จ แต่ยังยืนยันโหมดพิมพ์ไม่ได้ กรุณาตรวจสอบก่อนพิมพ์ซ้ำ":windowsManualReceipt ? null : (body.data?.print_warning ?? (printQueued ? null : "receipt_print_not_queued"));
       console.info("[pos-payment] payment_saved", { order_id: cashReviewOrder.order_id, order_no: cashReviewOrder.order_no, payment_method: "cash", print_deferred: body.data?.print_jobs_deferred === true, print_jobs_queued: body.data?.print_jobs_queued ?? 0 });
       setReceiptSaved(true);
-      if (pos118CheckoutPrintEnabled) pos118ReceiptPrint.begin(cashReviewOrder.order_id, cashReviewOrder.order_no, undefined, cashDrawerConfigured);
+      if (pos118CheckoutPrintEnabled && receiptMode!=="manual" && receiptMode!=="unavailable") pos118ReceiptPrint.begin(cashReviewOrder.order_id, cashReviewOrder.order_no, undefined, cashDrawerConfigured);
       setReceiptAutoPrinted(windowsManualReceipt ? false : printQueued);
       receiptErrorRef.current = printWarning;
       setReceiptError(printWarning);
@@ -9048,8 +9078,9 @@ export function PosSalesModule({
       setRwNoticeAttempt(null);
       setRwReceiptAttempt(retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:paidTransferOrder.order_no,startedAt:receiptModalOpenedAtRef.current}:null);
       receiptErrorRef.current = null;
+      updatePos118ReceiptMode(null);
       await submitTransferPayment(pendingPaymentEntry, true);
-      if (pos118CheckoutPrintEnabled) pos118ReceiptPrint.begin(paidTransferOrder.order_id, paidTransferOrder.order_no);
+      if (pos118CheckoutPrintEnabled && pos118ReceiptModeRef.current!=="manual" && pos118ReceiptModeRef.current!=="unavailable") pos118ReceiptPrint.begin(paidTransferOrder.order_id, paidTransferOrder.order_no);
       runPostPaymentSideEffects({
         ...paidTransferOrder,
         payment_method: "bank_transfer",
@@ -9794,7 +9825,7 @@ export function PosSalesModule({
     }
     // The installed Windows print agent reports spool status asynchronously.
     // Preserve its popup until the operator sees the result, without printing again.
-    if (hasLocalWindowsPrintBridge()) return;
+    if (hasLocalWindowsPrintBridge() || pos118ReceiptModeRef.current==="manual" || pos118ReceiptModeRef.current==="unavailable") return;
     const elapsedMs = Math.max(0, Date.now() - (receiptModalOpenedAtRef.current || Date.now()));
     const minimumWaitMs = Math.max(0, RECEIPT_MODAL_MIN_VISIBLE_MS - elapsedMs);
     const closeDelayMs = options.printQueued ? minimumWaitMs : RECEIPT_MODAL_SAFE_TIMEOUT_MS;
@@ -10962,6 +10993,9 @@ export function PosSalesModule({
           receiptSaved={receiptSaved}
           receiptAutoPrinted={receiptAutoPrinted}
           receiptError={receiptError}
+          pos118ReceiptMode={pos118ReceiptMode}
+          pos118ManualPrintBusy={pos118ManualPrintBusy}
+          onPos118ManualPrint={printPos118ManualReceipt}
           windowsNativeReceipt={windowsPrintRuntimeDetected}
           rwTransferAmount={retailWholesale}
           rwCheckoutPrint={retailWholesale&&windowsPrintRuntimeDetected}

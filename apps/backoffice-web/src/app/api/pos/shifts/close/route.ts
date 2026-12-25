@@ -1,3 +1,5 @@
+import { isPos118FeatureSession } from "@/lib/server/pos118-shift-features";
+import { readPos118ExpenseSnapshot } from "@/lib/pos/pos118-expense-snapshot";
 import { NextResponse } from "next/server";
 import { appendAuditLog } from "@/lib/audit-log";
 import { clearShiftOpenBills, getShiftOpenBillBlockers, ShiftOpenBillsBlockedError, type ShiftOpenBillBlocker } from "@/lib/pos-shift-open-bills";
@@ -619,11 +621,13 @@ export async function POST(request: Request) {
       endAt: shiftSummaryEndAt
     });
 
-    const finalExpectedCash = autoCloseWithoutCashCount ? null : recyclingShift
+    const expenseSnapshot = isPos118FeatureSession(scope.session) ? readPos118ExpenseSnapshot(closedShift.metadata) : null;
+    const finalExpectedCash = autoCloseWithoutCashCount ? null : expenseSnapshot
+      ? expenseSnapshot.net_cash : recyclingShift
       ? recyclingShift.expectedCashMinor/100 : opticalPolicy.enabled
       ? opticalExpectedCash : Number((openingCashValue + cashTotal).toFixed(2));
     const finalActualCash = autoCloseWithoutCashCount ? null : closingCash ?? 0;
-    const closeTotalsUpdate = recyclingShift || opticalPolicy.enabled ? {error:null} : await supabase
+    const closeTotalsUpdate = expenseSnapshot || recyclingShift || opticalPolicy.enabled ? {error:null} : await supabase
       .from("shifts")
       .update({
         expected_cash: finalExpectedCash,
@@ -692,6 +696,7 @@ export async function POST(request: Request) {
           sales_total: salesTotal,
           cash_total: cashTotal,
           transfer_total: transferTotal,
+          ...(expenseSnapshot?{expense_total:expenseSnapshot.expense_total,net_cash:expenseSnapshot.net_cash}:{}),
           ...(opticalSnapshot?{optical_reconciliation:opticalSnapshot}:{}),
           ...(recyclingShift ? {
             recycling_buy_count:recyclingShift.buyCount,
@@ -713,6 +718,7 @@ export async function POST(request: Request) {
           closing_cash: closingCash ?? 0,
           expected_cash: finalExpectedCash,
           actual_cash: finalActualCash,
+          ...(expenseSnapshot?{expense_total:expenseSnapshot.expense_total,net_cash:expenseSnapshot.net_cash}:{}),
           auto_closed_without_cash_count: autoCloseWithoutCashCount,
           ...(recyclingShift ? {
             recycling_cash_in:recyclingShift.cashInMinor/100,

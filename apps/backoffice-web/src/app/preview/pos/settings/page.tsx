@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { isPos118FeatureSession } from "@/lib/server/pos118-shift-features";
 import {isAuthorizedRecyclingTenant} from "@/lib/server/recycling-pos-service";
 import { assertPosMenuPageAllowed, getTenantPosMenuOverrides, isTenantCustomPosPackage } from "@/lib/server/pos-menu-policy-service";
 import { PrintersModule } from "@/components/backoffice/printers-module";
@@ -18,6 +20,8 @@ export default async function PosLanguageSettingsPage() {
   const lang = await getCurrentLanguage();
 
   const sessionRole = String(sessionScope.session.role ?? "").trim().toLowerCase();
+  const pos118FeatureLink = isPos118FeatureSession(sessionScope.session)
+    ? <Link href="/preview/pos/settings/pos118-shift-features" className="m-2 block rounded-xl border bg-white p-4 font-semibold text-slate-900">รายจ่ายของร้าน{sessionRole==="owner"||sessionRole==="manager"?" / ตั้งค่าพิมพ์ใบเสร็จ":""}</Link> : null;
 
   if (sessionRole === "staff" || sessionRole === "kitchen") {
     const [menuPolicy, isCustom] = await Promise.all([
@@ -34,6 +38,7 @@ export default async function PosLanguageSettingsPage() {
     return (
       <div className="h-full min-h-0 flex-1 overflow-y-auto bg-slate-50 p-3 md:p-5">
         <div className="mx-auto grid w-full max-w-5xl gap-4">
+          {pos118FeatureLink}
           {sessionRole === "staff" && isCustom && isCustomPosMenuVisible("settings.placement", menuPolicy, true) ? <HuaOrientationSettings th={lang === "th"} /> : null}
           <PosPersonalSettings
             initialLanguage={lang}
@@ -68,6 +73,7 @@ export default async function PosLanguageSettingsPage() {
 
   return (
     <div className="h-full min-h-0 flex-1 bg-slate-50">
+      {pos118FeatureLink}
       <PosSettingsWorkspace lang={lang} initialData={initialData} initialIsCustom={isCustom} canManageTableQr={canManageTableQr} timelineEnabled={timelineEnabled} canManageReceiptLayout={canManageTableQr&&isCustom} canManageRecyclingCashierDate={canManageTableQr&&isCustom&&await isAuthorizedRecyclingTenant(scope.session.tenant_id)}/>
     </div>
   );

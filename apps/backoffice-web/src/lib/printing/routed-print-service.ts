@@ -12,6 +12,7 @@ import { renderPaymentNoticeHtml, type PaymentNoticeItem } from "@/lib/printing/
 import { renderKitchenTicketHtml } from "@/lib/printing/kitchen-ticket-html-template";
 import { renderReceiptHtml } from "@/lib/printing/receipt-html-template";
 import { calculateShiftSalesSummary, shiftCompletedOrderIds, summarizeShiftProducts } from "@/lib/pos-shift-sales-summary";
+import { readPos118ExpenseSnapshot } from "@/lib/pos/pos118-expense-snapshot";
 import { buildPos118ShiftCategoryAppendix } from "@/lib/pos/pos118-shift-category-report";
 import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
 import { nextOpticalMidnightUtc } from "@/lib/pos-optical-daily-shift";
@@ -967,6 +968,12 @@ export async function queueRoutedShiftReport(args: {
         .in("id",batch).order("id",{ascending:true}).range(from,to));
       if (catalog.error) throw new Error(catalog.error.message);
       categoryAppendix = buildPos118ShiftCategoryAppendix(soldLines,completedIds,catalog.data??[]);
+      const expense = readPos118ExpenseSnapshot(shift.metadata);
+      if (expense) {
+        const expenseText = `รายจ่ายในกะ: ${expense.expense_total.toFixed(2)} บาท\nเงินสดสุทธิที่ควรมี: ${expense.net_cash.toFixed(2)} บาท`;
+        categoryAppendix.text += "\n"+expenseText;
+        categoryAppendix.html += `<section style="border-top:1px dashed #333;padding-top:1mm"><div>รายจ่ายในกะ: ${expense.expense_total.toFixed(2)} บาท</div><div>เงินสดสุทธิที่ควรมี: ${expense.net_cash.toFixed(2)} บาท</div></section>`;
+      }
     } else {
     const lines = await collectShiftRowsForIds(completedIds,async(batch,from,to)=>supabase.from("order_items")
       .select("order_id,product_id,name,quantity,unit_price,line_total")
