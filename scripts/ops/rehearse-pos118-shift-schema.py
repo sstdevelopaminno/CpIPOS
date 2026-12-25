@@ -3,7 +3,7 @@
 import argparse
 import datetime as dt
 import hashlib
-import importlib.util
+import types
 import os
 from pathlib import Path
 import re
@@ -43,6 +43,20 @@ def checked(data, expected, code):
     require(sha(data) == expected, code)
     return data
 
+def checked_python_source(path, expected, code):
+    # Windows Git may check out CRLF. Canonicalize only CRLF to the pinned LF
+    # bytes, and still reject any content change or lone carriage return.
+    data=path.read_bytes().replace(b"\r\n",b"\n")
+    return checked(data,expected,code)
+
+def load_pinned_python(path, expected, code, name):
+    data=checked_python_source(path,expected,code)
+    module=types.ModuleType(name)
+    module.__file__=str(path)
+    sys.dont_write_bytecode=True
+    exec(compile(data,str(path),"exec"),module.__dict__)
+    return module
+
 def body(sql):
     # Exact pinned SQL only; strip top-level single transaction boundary.
     lines = sql.splitlines(keepends=True)
@@ -73,21 +87,12 @@ def gitfile(commit, path, digest):
 
 def load_helper():
     path = ROOT / HELPER_PATH
-    checked(path.read_bytes(),HELPER_HASH,"BUNDLE_HELPER_HASH_MISMATCH")
-    # Do not create bytecode files in repository.
-    sys.dont_write_bytecode=True
-    spec=importlib.util.spec_from_file_location("trusted_bundle_helper",path)
-    helper=importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
+    return load_pinned_python(path,HELPER_HASH,"BUNDLE_HELPER_HASH_MISMATCH","trusted_bundle_helper")
 
 def capture_local_windows(helper):
     require(os.name == "nt" and sys.stderr.isatty() and not (os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")), "TRUSTED_WINDOWS_ADMIN_REQUIRED")
     path = ROOT / WIN_EXPORT_PATH
-    checked(path.read_bytes(), WIN_EXPORT_HASH, "WINDOWS_EXPORTER_HASH_MISMATCH")
-    spec = importlib.util.spec_from_file_location("trusted_windows_exporter", path)
-    win = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(win)
+    win=load_pinned_python(path,WIN_EXPORT_HASH,"WINDOWS_EXPORTER_HASH_MISMATCH","trusted_windows_exporter")
     pg = Path(os.environ["USERPROFILE"]) / "Downloads" / "CPI-PG17" / "pgsql" / "bin"
     with tempfile.TemporaryDirectory(prefix="CPI-POS118-LOCAL-", dir=os.environ["LOCALAPPDATA"]) as directory:
         work=Path(directory)
@@ -120,7 +125,7 @@ def selftest():
         except RehearsalError: pass
         else: raise RehearsalError("SELFTEST_UNSAFE_TRANSACTION")
     load_helper()
-    checked((ROOT / WIN_EXPORT_PATH).read_bytes(),WIN_EXPORT_HASH,"WINDOWS_EXPORTER_HASH_MISMATCH")
+    checked_python_source(ROOT / WIN_EXPORT_PATH,WIN_EXPORT_HASH,"WINDOWS_EXPORTER_HASH_MISMATCH")
     print("POS118_REHEARSAL_SOURCE_VALIDATION_PASS")
 
 def main():
