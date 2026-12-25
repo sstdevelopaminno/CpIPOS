@@ -12,6 +12,7 @@ import { renderPaymentNoticeHtml, type PaymentNoticeItem } from "@/lib/printing/
 import { renderKitchenTicketHtml } from "@/lib/printing/kitchen-ticket-html-template";
 import { renderReceiptHtml } from "@/lib/printing/receipt-html-template";
 import { calculateShiftSalesSummary, shiftCompletedOrderIds, summarizeShiftProducts } from "@/lib/pos-shift-sales-summary";
+import { buildPos118ShiftCategoryAppendix } from "@/lib/pos/pos118-shift-category-report";
 import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
 import { nextOpticalMidnightUtc } from "@/lib/pos-optical-daily-shift";
 import { collectPagedShiftRows, collectShiftRowsForIds } from "@/lib/pos-shift-query-pagination";
@@ -877,7 +878,7 @@ export async function queueRoutedShiftReport(args: {
   const [language,supabase] = await Promise.all([getCurrentLanguage(),Promise.resolve(getSupabaseServiceClient())]);
   const shiftQuery = supabase
     .from("shifts")
-    .select("id,status,opening_cash,expected_cash,actual_cash,opened_at,closed_at,metadata,opened_by,closed_by")
+    .select("id,status,opening_cash,expected_cash,actual_cash,opened_at,closed_at,metadata,opened_by,closed_by,device_code")
     .eq("tenant_id", args.auth.tenantId!)
     .eq("branch_id", args.auth.branchId!)
     .eq("id", args.shiftId);
@@ -923,6 +924,9 @@ export async function queueRoutedShiftReport(args: {
   // Read product snapshots only for a finalized ordinary/RW shift. Recycling
   // uses a separate settlement ledger and must not mix general POS orders.
   let productRows: ReturnType<typeof summarizeShiftProducts> | null = null;
+  let categoryAppendix: ReturnType<typeof buildPos118ShiftCategoryAppendix> | null = null;
+  const pos118CategoryReport = !args.opening && shift.device_code === "POS-118" &&
+    isHuaPos118ShiftReplacementScope(args.auth, args.session, args.runtimeDeviceCode);
   let productHeading = "";
   let productColumns = "";
   let skuLabel = "รหัสสินค้า", quantityLabel = "จำนวนขาย", totalLabel = "ยอดขาย", countLabel = "รวมจำนวนขาย";
@@ -950,6 +954,20 @@ export async function queueRoutedShiftReport(args: {
       ? Date.parse(rwSummary.cutoffAt) : opticalMidnight ? opticalMidnight.getTime()-1 : bangkokEnd));
     if (!Number.isFinite(endAt.getTime())) throw new Error("shift_product_cutoff_unavailable");
     const completedIds = completedOrderIds ?? shiftCompletedOrderIds(orderPage.data??[],shift.opened_at,endAt);
+    if (pos118CategoryReport) {
+      const lines = await collectShiftRowsForIds(completedIds,async(batch,from,to)=>supabase.from("order_items")
+        .select("order_id,product_id,quantity,line_total,metadata")
+        .eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!)
+        .in("order_id",batch).order("id",{ascending:true}).range(from,to));
+      if (lines.error) throw new Error(lines.error.message);
+      const soldLines = lines.data??[];
+      const productIds = [...new Set(soldLines.flatMap(line=>line.product_id ? [line.product_id] : []))];
+      const catalog = await collectShiftRowsForIds(productIds,async(batch,from,to)=>supabase.from("products")
+        .select("id,category").eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!)
+        .in("id",batch).order("id",{ascending:true}).range(from,to));
+      if (catalog.error) throw new Error(catalog.error.message);
+      categoryAppendix = buildPos118ShiftCategoryAppendix(soldLines,completedIds,catalog.data??[]);
+    } else {
     const lines = await collectShiftRowsForIds(completedIds,async(batch,from,to)=>supabase.from("order_items")
       .select("order_id,product_id,name,quantity,unit_price,line_total")
       .eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!)
@@ -969,15 +987,16 @@ export async function queueRoutedShiftReport(args: {
     else if(language==="lo"){skuLabel="ລະຫັດ";quantityLabel="ຈຳນວນຂາຍ";totalLabel="ຍອດຂາຍ";countLabel="ຈຳນວນລວມ";}
     emptyProducts = language==="en" ? "No products sold" : language==="lo" ? "ບໍ່ມີສິນຄ້າຂາຍ" : "ไม่มีรายการขายสินค้า";
     unknownProduct = language==="en" ? "Product name unavailable" : language==="lo" ? "ບໍ່ພົບຊື່ສິນຄ້າ" : "ไม่พบชื่อสินค้า";
+    }
   }
   const productMoney = (value:number) => new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}).format(value);
   const escapeProduct = (value:unknown) => String(value).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
   const totalQuantity=productRows?.reduce((sum,row)=>sum+row.quantity,0)??0;
   const quantityText=(value:number)=>String(Number(value.toFixed(6)));
-  const productText = productRows ? ["",productHeading,productColumns,...(productRows.length
+  const productText = categoryAppendix?.text ?? (productRows ? ["",productHeading,productColumns,...(productRows.length
     ? productRows.flatMap((row,i)=>[`${i+1}. ${row.name||unknownProduct}`,skuLabel+": "+(row.sku||"—"),quantityLabel+": "+quantityText(row.quantity)+" | "+totalLabel+": "+productMoney(row.total)])
-    : [emptyProducts]),countLabel+": "+quantityText(totalQuantity)].join("\n") : "";
-  const productHtml = productRows ? `<section style="margin-top:2mm;border-top:1px dashed #333;padding-top:2mm;overflow-wrap:anywhere"><div style="font-weight:700;text-align:center;font-size:13px">${escapeProduct(productHeading)}</div><div style="font-size:10px;text-align:center;margin:1mm 0">${escapeProduct(quantityLabel)} / ${escapeProduct(totalLabel)}</div>${productRows.length ? productRows.map((row,i)=>`<div style="border-bottom:1px dotted #777;padding:1.5mm 0;break-inside:avoid"><div style="font-weight:700;overflow-wrap:anywhere">${i+1}. ${escapeProduct(row.name)||escapeProduct(unknownProduct)}</div><div style="font-size:10px;overflow-wrap:anywhere">${escapeProduct(skuLabel)}: ${escapeProduct(row.sku||"—")}</div><div style="display:flex;justify-content:space-between;gap:2mm;font-variant-numeric:tabular-nums"><span style="min-width:0;overflow-wrap:anywhere">${escapeProduct(quantityLabel)}: <b>${quantityText(row.quantity)}</b></span><strong style="text-align:right;min-width:0;overflow-wrap:anywhere">${productMoney(row.total)}</strong></div></div>`).join("") : `<p>${escapeProduct(emptyProducts)}</p>`}<div style="display:flex;justify-content:space-between;font-weight:700;padding:1.5mm 0;border-bottom:1px dashed #333"><span>${escapeProduct(countLabel)}</span><span>${quantityText(totalQuantity)}</span></div></section>` : "";
+    : [emptyProducts]),countLabel+": "+quantityText(totalQuantity)].join("\n") : "");
+  const productHtml = categoryAppendix?.html ?? (productRows ? `<section style="margin-top:2mm;border-top:1px dashed #333;padding-top:2mm;overflow-wrap:anywhere"><div style="font-weight:700;text-align:center;font-size:13px">${escapeProduct(productHeading)}</div><div style="font-size:10px;text-align:center;margin:1mm 0">${escapeProduct(quantityLabel)} / ${escapeProduct(totalLabel)}</div>${productRows.length ? productRows.map((row,i)=>`<div style="border-bottom:1px dotted #777;padding:1.5mm 0;break-inside:avoid"><div style="font-weight:700;overflow-wrap:anywhere">${i+1}. ${escapeProduct(row.name)||escapeProduct(unknownProduct)}</div><div style="font-size:10px;overflow-wrap:anywhere">${escapeProduct(skuLabel)}: ${escapeProduct(row.sku||"—")}</div><div style="display:flex;justify-content:space-between;gap:2mm;font-variant-numeric:tabular-nums"><span style="min-width:0;overflow-wrap:anywhere">${escapeProduct(quantityLabel)}: <b>${quantityText(row.quantity)}</b></span><strong style="text-align:right;min-width:0;overflow-wrap:anywhere">${productMoney(row.total)}</strong></div></div>`).join("") : `<p>${escapeProduct(emptyProducts)}</p>`}<div style="display:flex;justify-content:space-between;font-weight:700;padding:1.5mm 0;border-bottom:1px dashed #333"><span>${escapeProduct(countLabel)}</span><span>${quantityText(totalQuantity)}</span></div></section>` : "");
   const [branchName,rwStore,rwOperator,currencyCode]=await Promise.all([
     loadBranchName(args.auth),
     thermalShift?loadReceiptStoreProfile(args.auth.tenantId!):Promise.resolve(null),
