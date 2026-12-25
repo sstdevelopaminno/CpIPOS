@@ -36,3 +36,11 @@ test("worker candidate is non-activated, past Bangkok days only, exact scoped an
  assert.doesNotMatch(sql,/^\s*(?:delete from|update public\.(?:orders|payments|table_bill_sessions)|select cron\.schedule)/im);
  assert.match(sql,/revoke all on function .* from public, anon, authenticated, service_role/);
 });
+
+test("canonical install matches reviewed worker and does not schedule cron",()=>{
+ const migration=read("supabase/migrations/20261225035630_pos118_midnight_shift_worker_v1.sql");
+ const candidate=read("scripts/sql/pos118-midnight-shift-candidate.sql");
+ assert.ok(migration.includes(candidate));
+ assert.match(migration,/SET LOCAL lock_timeout/);
+ assert.doesNotMatch(migration,/^\s*select cron\.schedule/im);
+});
