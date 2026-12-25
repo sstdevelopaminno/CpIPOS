@@ -2465,6 +2465,9 @@ export function PosSalesModule({
   const pos118PaymentLockTail = useRef<Promise<void>>(Promise.resolve());
   const [cashError, setCashError] = useState<string | null>(null);
   const cashDrawerAttemptRef = useRef(0);
+  // POS-118 shares one physical printer for drawer, receipt and kitchen.
+  // Lock only the drawer action, not the cashier workspace, until it resolves.
+  const pos118DrawerCommandRef = useRef<{ attempt: number; deadline: number; wakes: number; lastWakeAt: number } | null>(null);
   const [cashDrawerOpening, setCashDrawerOpening] = useState(false);
   const [cashDrawerCoolingDown, setCashDrawerCoolingDown] = useState(false);
   const [cashDrawerConfigured, setCashDrawerConfigured] = useState(false);
@@ -4409,7 +4412,7 @@ export function PosSalesModule({
     return body?.error?.message ?? fallback;
   }
   async function openCashDrawerManually() {
-    if (cashDrawerOpening || cashDrawerCoolingDown) return;
+    if (cashDrawerOpening || cashDrawerCoolingDown || (pos118CheckoutPrintEnabled && (pos118DrawerCommandRef.current || cashDrawerModal.command === "queued"))) return;
     if (!cashDrawerReady) {
       pushSubmitMessage(text.cashDrawerNotConfigured);
       setCashDrawerModal({ open: true, status: "error", message: text.cashDrawerNotConfigured });
@@ -4417,6 +4420,7 @@ export function PosSalesModule({
     }
     const normalizedReason = text.cashDrawerReasonDefault;
     const drawerAttempt = ++cashDrawerAttemptRef.current;
+    if (pos118CheckoutPrintEnabled) pos118DrawerCommandRef.current = { attempt: drawerAttempt, deadline: 0, wakes: 0, lastWakeAt: 0 };
 
     setCashDrawerOpening(true);
     setCashDrawerModal({ open: true, status: "opening", message: text.openingCashDrawer });
@@ -4448,12 +4452,19 @@ export function PosSalesModule({
       const command = observeQueued || (suphalakDrawerVisualEnabled && body.data?.command_queued === true) ? "queued" : body.data?.command_sent === true ? "sent" : "unknown";
       setCashDrawerModal({ open: true, status: "success", message, command, eventId: observeQueued ? eventId : undefined });
       if (observeQueued) wakeNativePrintAgent();
+      if (pos118DrawerCommandRef.current?.attempt === drawerAttempt) {
+        if (observeQueued) {
+          const now = Date.now();
+          pos118DrawerCommandRef.current = { attempt: drawerAttempt, deadline: now + 24000, wakes: 1, lastWakeAt: now };
+        } else pos118DrawerCommandRef.current = null;
+      }
       setCashDrawerCoolingDown(true);
       window.setTimeout(() => setCashDrawerCoolingDown(false), 3100);
       if (!observeQueued) window.setTimeout(() => {
         if (!pos118CheckoutPrintEnabled || cashDrawerAttemptRef.current === drawerAttempt) setCashDrawerModal((current) => current.status === "success" ? { ...current, open: false } : current);
       }, pos118CheckoutPrintEnabled ? 6000 : 400);
     } catch (error) {
+      if (pos118DrawerCommandRef.current?.attempt === drawerAttempt) pos118DrawerCommandRef.current = null;
       const message = error instanceof Error ? error.message : text.cashDrawerOpenFailed;
       pushSubmitMessage(message);
       setCashDrawerModal({ open: true, status: "error", message: drawerIllustrationEnabled ? `${message} · ${localSaleLabel("โปรดตรวจเก๊ะก่อนสั่งซ้ำ", "Inspect the drawer before retrying")}` : message });
@@ -4464,10 +4475,22 @@ export function PosSalesModule({
   // Observe only the command returned by this manual POST. No second POST or
   // automatic replay; stale status and unacknowledged hardware are unknown.
   useEffect(() => {
-    if (!pos118CheckoutPrintEnabled || !cashDrawerModal.open || cashDrawerModal.command !== "queued" || !cashDrawerModal.eventId) return;
+    if (!pos118CheckoutPrintEnabled) {
+      pos118DrawerCommandRef.current = null;
+      return;
+    }
+    if (cashDrawerModal.command !== "queued" || !cashDrawerModal.eventId) return;
     const eventId = cashDrawerModal.eventId;
     const attempt = cashDrawerAttemptRef.current;
-    const deadline = Date.now() + 24000;
+    const observation = pos118DrawerCommandRef.current;
+    if (!observation || observation.attempt !== attempt || observation.deadline <= 0) {
+      // A station/language transition must not leave an unobservable queued lock.
+      setCashDrawerModal(current => current.eventId === eventId && current.command === "queued"
+        ? { ...current, command: "unknown", message: lang === "en" ? "Drawer outcome unconfirmed · inspect before retrying" : "ยังยืนยันผลเก๊ะไม่ได้ · โปรดตรวจเก๊ะก่อนสั่งซ้ำ" }
+        : current);
+      return;
+    }
+    const deadline = observation.deadline;
     const scopeLang = lang;
     const label = (th: string, en: string) => scopeLang === "en" ? en : th;
     let stopped = false;
@@ -4479,7 +4502,8 @@ export function PosSalesModule({
       const message = command === "sent" ? label("ส่งคำสั่งเปิดเก๊ะแล้ว · โปรดตรวจเก๊ะจริง", "Drawer command sent · inspect the drawer") :
         command === "failed" ? label("ส่งคำสั่งไม่สำเร็จ · ตรวจเก๊ะก่อนสั่งซ้ำ", "Drawer command failed · inspect before retrying") :
         label("ยังยืนยันผลเก๊ะไม่ได้ · โปรดตรวจเก๊ะก่อนสั่งซ้ำ", "Drawer outcome unconfirmed · inspect before retrying");
-      setCashDrawerModal(current => current.eventId === eventId && current.open ? { ...current, command, message } : current);
+      if (pos118DrawerCommandRef.current?.attempt === attempt) pos118DrawerCommandRef.current = null;
+      setCashDrawerModal(current => current.eventId === eventId ? { ...current, command, message } : current);
       if (command === "sent") window.setTimeout(() => {
         if (cashDrawerAttemptRef.current === attempt) setCashDrawerModal(current => current.eventId === eventId && current.command === "sent" ? { ...current, open: false } : current);
       }, 6000);
@@ -4500,6 +4524,15 @@ export function PosSalesModule({
           if (Date.now() >= deadline) { finish("unknown"); return; }
           const status = body?.data?.status;
           if (status === "sent" || status === "failed" || status === "unknown") { finish(status); return; }
+          // Only wake the existing native claimant after the authenticated read
+          // confirms this exact command is pending. No new job or pulse is sent.
+          const now = Date.now();
+          if (status === "pending" && pos118DrawerCommandRef.current === observation &&
+              observation.wakes < 5 && now - observation.lastWakeAt >= 2500) {
+            observation.wakes += 1;
+            observation.lastWakeAt = now;
+            wakeNativePrintAgent();
+          }
         }
       } catch { /* No inference from a failed read; wait within deadline. */ }
       finally { if (requestTimer !== undefined) window.clearTimeout(requestTimer); }
@@ -4512,7 +4545,7 @@ export function PosSalesModule({
       if (requestTimer !== undefined) window.clearTimeout(requestTimer);
       controller?.abort();
     };
-  }, [pos118CheckoutPrintEnabled, cashDrawerModal.open, cashDrawerModal.command, cashDrawerModal.eventId, lang]);
+  }, [pos118CheckoutPrintEnabled, cashDrawerModal.command, cashDrawerModal.eventId, lang]);
   useEffect(() => {
     if (!isHydrated || typeof window === "undefined") return;
     let active = true;
@@ -10082,7 +10115,7 @@ export function PosSalesModule({
           openCashDrawerLabel={text.openCashDrawer}
           openingCashDrawerLabel={text.openingCashDrawer}
           openingCashDrawer={cashDrawerOpening}
-          openCashDrawerDisabled={isBusy || cashDrawerCoolingDown}
+          openCashDrawerDisabled={isBusy || cashDrawerCoolingDown || (pos118CheckoutPrintEnabled && cashDrawerModal.command === "queued")}
           cancelBillDisabled={!canCancelFromSidebar}
           cancelLabel={undefined}
           transferVerificationLabel={text.transferVerificationSummaryLabel}
@@ -10183,6 +10216,23 @@ export function PosSalesModule({
           <TableZoneTabs zones={tableZones} activeZoneId={tableZoneFilter} onChange={setTableZoneFilter} lang={lang} />
         </div>
       </div>
+    );
+  }
+
+  // Use the existing authenticated drawer action in both table-selection
+  // and selected-table views, including the collapsed sales header.
+  function renderPos118TableDrawerButton() {
+    if (!pos118ManualKitchen || !isTableSalesMode(quickMode)) return null;
+    const pending = cashDrawerOpening || (pos118CheckoutPrintEnabled && cashDrawerModal.command === "queued");
+    return (
+      <button type="button" className="posui-held-bill-btn"
+        data-testid="pos118-table-open-drawer"
+        title={cashDrawerReady ? text.openCashDrawer : text.cashDrawerNotConfigured}
+        aria-busy={pending}
+        disabled={!cashDrawerReady || isBusy || tableSwitching || hasBlockingPaymentOverlay || pending || cashDrawerCoolingDown}
+        onClick={() => void openCashDrawerManually()}>
+        {pending ? text.openingCashDrawer : localSaleLabel("เปิดลิ้นชัก", "Open drawer")}
+      </button>
     );
   }
 
@@ -10312,7 +10362,9 @@ export function PosSalesModule({
                         {text.selectTable}
                       </button>
                     ) : null}
+                    {!salesTopbarCollapsed ? renderPos118TableDrawerButton() : null}
                   </div>
+                  {salesTopbarCollapsed ? renderPos118TableDrawerButton() : null}
                 </div>
               </div>
               <div className="posui-filter-group posui-sales-meta-group">
@@ -10913,7 +10965,22 @@ export function PosSalesModule({
           setTransferError(null);
         }}
       />
-      {cashDrawerModal.open ? (
+      {cashDrawerModal.open && pos118CheckoutPrintEnabled ? (
+        <aside className="pointer-events-none fixed bottom-4 right-4 z-[10020] w-[min(340px,calc(100vw-32px))] rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-xl" role="status" aria-live="polite" data-pos118-manual-drawer-status>
+          <div className="flex items-center gap-3">
+            <Pos118DrawerIllustration phase={cashDrawerModal.status === "opening" || cashDrawerModal.command === "queued" ? "sending" : cashDrawerModal.command === "sent" ? "sent" : "unknown"} className="h-14 w-20"/>
+            <div className="min-w-0">
+              <div className="font-bold">{text.openCashDrawer}</div>
+              <p className="mt-1 text-sm">{cashDrawerModal.status === "opening" ? text.openingCashDrawer : cashDrawerModal.message}</p>
+            </div>
+          </div>
+          {cashDrawerModal.status === "opening" || cashDrawerModal.command === "queued" ? (
+            <div className="mt-3 h-1 animate-pulse rounded bg-blue-500" aria-hidden="true"/>
+          ) : (
+            <button type="button" className="pointer-events-auto mt-3 ml-auto block rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold" onClick={() => setCashDrawerModal(current => ({ ...current, open: false }))}>{text.close}</button>
+          )}
+        </aside>
+      ) : cashDrawerModal.open ? (
         <div className="posui-payment-modal-backdrop" role="dialog" aria-modal="true" aria-label={text.openCashDrawer}>
           <section className="posui-payment-modal posui-payment-modal--cash-drawer" onClick={(event) => event.stopPropagation()}>
             <header className="posui-payment-modal__header">

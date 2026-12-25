@@ -66,22 +66,42 @@ for _ in {1..60}; do
   sleep 2
 done
 [[ "$ready" == true ]] || { echo 'PG17_PINNED_IMAGE_NOT_READY'; exit 1; }
-# Keep the proven image entrypoint unchanged. Configure statement logging
-# ONLY in the disposable loopback database after it starts.
-"$pg/psql" -Xqw -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET log_statement='all'"
-"$pg/psql" -Xqw -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET log_line_prefix='%a|'"
-"$pg/psql" -Xqw -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET log_destination='stderr'"
-"$pg/psql" -Xqw -v ON_ERROR_STOP=1 -c "SELECT pg_reload_conf()" >/dev/null
+# This pinned image intentionally does not make the normal postgres login
+# a superuser. Statement logging and creating a BYPASSRLS synthetic role
+# require the image's local-only bootstrap administrator. Do not use this
+# administrator through the mapped port or in the production capture.
+container_admin=(docker exec -i -u postgres "$name" psql -Xw -v ON_ERROR_STOP=1 -U supabase_admin -d postgres)
+# The only fallback changes authentication inside this disposable container
+# for the local Unix socket, never a TCP connection or any live database.
+if ! [[ "$("${container_admin[@]}" -qAt -c "SELECT rolsuper FROM pg_roles WHERE rolname=current_user" 2>/dev/null)" == t ]]; then
+  hba="$("$pg/psql" -XAtw -v ON_ERROR_STOP=1 -c 'SHOW hba_file')"
+  data="$("$pg/psql" -XAtw -v ON_ERROR_STOP=1 -c 'SHOW data_directory')"
+  [[ "$hba" =~ ^/[A-Za-z0-9_./-]+$ && "$hba" != *..* && "$data" =~ ^/[A-Za-z0-9_./-]+$ && "$data" != *..* ]]
+  docker exec -u postgres "$name" sh -eu -c '
+    test -f "$1"
+    tmp="$(mktemp "${1}.cpi-smoke.XXXXXX")"
+    { printf "%s\n" "local all supabase_admin trust"; cat "$1"; } >"$tmp"
+    chmod 0600 "$tmp"
+    mv "$tmp" "$1"
+    pg_ctl -D "$2" reload
+  ' sh "$hba" "$data" >/dev/null
+  sleep 1
+fi
+[[ "$("${container_admin[@]}" -qAt -c "SELECT current_user || ':' || rolsuper::text FROM pg_roles WHERE rolname=current_user")" == 'supabase_admin:true' ]]
+"${container_admin[@]}" -q -c "ALTER SYSTEM SET log_statement='all'"
+"${container_admin[@]}" -q -c "ALTER SYSTEM SET log_line_prefix='%a|'"
+"${container_admin[@]}" -q -c "ALTER SYSTEM SET log_destination='stderr'"
+"${container_admin[@]}" -q -c "SELECT pg_reload_conf()" >/dev/null
 for _ in {1..10}; do
-  if [[ "$("$pg/psql" -XAtw -c 'SHOW log_statement')" == all && "$("$pg/psql" -XAtw -c 'SHOW log_line_prefix')" == '%a|' ]]; then break; fi
+  if [[ "$("${container_admin[@]}" -qAt -c 'SHOW log_statement')" == all && "$("${container_admin[@]}" -qAt -c 'SHOW log_line_prefix')" == '%a|' ]]; then break; fi
   sleep 1
 done
-[[ "$("$pg/psql" -XAtw -c 'SHOW log_statement')" == all ]]
-[[ "$("$pg/psql" -XAtw -c 'SHOW log_line_prefix')" == '%a|' ]]
+[[ "$("${container_admin[@]}" -qAt -c 'SHOW log_statement')" == all ]]
+[[ "$("${container_admin[@]}" -qAt -c 'SHOW log_line_prefix')" == '%a|' ]]
 "$pg/psql" -Xw -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA cpi_runner_smoke; CREATE TABLE cpi_runner_smoke.fixture(id integer PRIMARY KEY); INSERT INTO cpi_runner_smoke.fixture VALUES (1);'
 # Mirror the native NOINHERIT login and effective read-only parent on
 # this disposable, loopback-only instance. Only synthetic credentials/data.
-"$pg/psql" -Xqw -v ON_ERROR_STOP=1 <<'ROLE_SQL'
+"${container_admin[@]}" -q <<'ROLE_SQL'
 CREATE ROLE cpi_runner_schema_parent INHERIT BYPASSRLS;
 GRANT pg_read_all_data, pg_monitor TO cpi_runner_schema_parent;
 ALTER ROLE cpi_runner_schema_parent SET default_transaction_read_only=on;
@@ -136,12 +156,12 @@ print("POS118_SYNTHETIC_NATIVE_READONLY_ROLE_AND_DENIAL_PASS")
 PY
 # Verify the native client itself used the exact role and READ ONLY transaction
 # using synthetic server logs; do not emit raw log contents.
-if [[ "$("$pg/psql" -XAtw -c 'SHOW logging_collector')" == on ]]; then
+if [[ "$("${container_admin[@]}" -qAt -c 'SHOW logging_collector')" == on ]]; then
   # Only files in this synthetic Docker container; never a live server.
-  log_path="$("$pg/psql" -XAtw -c "SELECT pg_current_logfile('stderr')")"
+  log_path="$("${container_admin[@]}" -qAt -c "SELECT pg_current_logfile('stderr')")"
   [[ "$log_path" =~ ^[A-Za-z0-9_./-]+$ && "$log_path" != *..* ]]
   if [[ "$log_path" != /* ]]; then
-    pgdata="$("$pg/psql" -XAtw -c 'SHOW data_directory')"
+    pgdata="$("${container_admin[@]}" -qAt -c 'SHOW data_directory')"
     [[ "$pgdata" =~ ^/[A-Za-z0-9_./-]+$ && "$pgdata" != *..* ]]
     log_path="$pgdata/$log_path"
   fi
