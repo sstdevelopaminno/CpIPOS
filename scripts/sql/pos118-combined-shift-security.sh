@@ -19,6 +19,12 @@ db -f "$tmp/reference-schema.sql"
 db -f "$root/scripts/sql/pos118-combined-shift-security.fixture.sql"
 db -f "$midnight/supabase/migrations/20261225035630_pos118_midnight_shift_worker_v1.sql"
 db -f "$root/docs/sql/drafts/20261225_pos118_shift_expenses_receipt_mode.sql"
+# Pre-activation rollback rehearsal (empty candidate tables only). Verify the
+# existing shift guard and midnight writer fence are not removed, then reinstall.
+db -f "$root/docs/sql/drafts/pos118_shift_features_pre_activation_rollback.sql"
+[[ "$(db -c "SELECT to_regclass('public.pos118_shift_expenses') IS NULL AND to_regclass('public.pos118_receipt_decisions') IS NULL AND to_regprocedure('app.pos118_snapshot_settlement_fence_v1()') IS NULL AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='trg_shifts_close_guard') AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='a0_pos118_midnight_orders_fence')")" == t ]]
+printf 'PASS pre-activation install and rollback preserves prior guards\n'
+db -f "$root/docs/sql/drafts/20261225_pos118_shift_expenses_receipt_mode.sql"
 db -f "$root/scripts/sql/pos118-combined-shift-security.seed.sql"
 tenant=81c69db0-930a-4312-9319-80fcf61b4449
 branch=98845064-c288-42ad-bf7c-80185e40c90b
@@ -147,11 +153,29 @@ new_case
 start_tx close_first_expense "$(close_sql 100)" || { cat "$tmp/close_first_expense.log"; exit 2; }
 res="$(try_tx late_expense "SET LOCAL ROLE service_role; SELECT public.pos118_shift_expenses_v1('$ss','$shift','add','$expense','ice',1,25);")"; finish_tx close_first_expense
 check 'close first -> late expense rejected' "$res" rejected
+# 7: First receipt decision must commit with payment, before shift close clears
+# the session. A changed setting is for future sales, not this paid bill.
+new_case; queued_order
+db -c "SET ROLE service_role; SELECT public.pos118_receipt_mode_v1('$os','manual'); RESET ROLE; BEGIN; $(payment_sql "$before") COMMIT;" >/dev/null
+check 'manual receipt decision persisted at payment commit' "$(db -c "SELECT mode FROM public.pos118_receipt_decisions WHERE order_id='$order'")" manual
+db -c "SET ROLE service_role; SELECT public.pos118_receipt_mode_v1('$os','automatic'); RESET ROLE; $(close_sql 300) UPDATE pos_sessions SET shift_id=NULL WHERE shift_id='$shift';" >/dev/null
+check 'manual receipt resolve survives session clear and setting change' "$(db -c "SET ROLE service_role; SELECT public.pos118_receipt_decision_v1('$ss','$order','resolve',250,50)->>'mode';")" manual
+check 'another cashier cannot claim closed-shift manual receipt' "$(try_tx wrong_cashier "SET ROLE service_role; SELECT public.pos118_receipt_decision_v1('$os','$order','claim');")" rejected
+check 'original cashier can claim recent closed-shift manual receipt once' "$(db -c "SET ROLE service_role; SELECT public.pos118_receipt_decision_v1('$ss','$order','claim')->>'mode';")" manual
+check 'closed-shift manual receipt cannot be claimed twice' "$(try_tx duplicate_claim "SET ROLE service_role; SELECT public.pos118_receipt_decision_v1('$ss','$order','claim');")" rejected
+new_case; queued_order
+db -c "BEGIN; $(payment_sql "$before") COMMIT; $(close_sql 300) UPDATE pos_sessions SET shift_id=NULL WHERE shift_id='$shift';" >/dev/null
+check 'automatic receipt resolve survives session clear' "$(db -c "SET ROLE service_role; SELECT public.pos118_receipt_decision_v1('$ss','$order','resolve',200,0)->>'mode';")" automatic
 # Branch-local other device and different tenant with identical terminal label:
 # no new snapshot or immutability restriction for these scopes.
 new_case
 db -c "UPDATE shifts SET device_code='POS-119' WHERE id='$shift'; $(close_sql 100)" >/dev/null
 check 'other terminal does not receive POS118 snapshot' "$(db -c "SELECT NOT (metadata?'pos118_expense_close_v1') FROM shifts WHERE id='$shift'")" t
 check 'other terminal financial write unaffected' "$(try_tx other_device "INSERT INTO public.orders(id,tenant_id,branch_id,shift_id,status,order_type,grand_total,total_amount,paid_total,created_at) VALUES ('$order','$tenant','$branch','$shift','queued','takeaway',200,200,0,'$before');")" accepted
+# The rollback must refuse after activation: no paid receipt or expense loss.
+new_case
+db -c "SET ROLE service_role; SELECT public.pos118_shift_expenses_v1('$ss','$shift','add','$expense','ice',1,25);" >/dev/null
+if db -f "$root/docs/sql/drafts/pos118_shift_features_pre_activation_rollback.sql" >"$tmp/rollback_active.log" 2>&1; then res=accepted; else res=rejected; fi
+check 'rollback refuses after actual expense data exists' "$res/$(db -c "SELECT count(*) FROM public.pos118_shift_expenses WHERE id='$expense'")" rejected/1
 printf 'POS118_COMBINED_SECURITY_GATE failures=%s\n' "$failures"
 [[ "$failures" -eq 0 ]]

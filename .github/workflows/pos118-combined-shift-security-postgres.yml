@@ -5,6 +5,7 @@ on:
     paths:
       - 'scripts/sql/pos118-combined-shift-security*'
       - 'docs/sql/drafts/20261225_pos118_shift_expenses_receipt_mode.sql'
+      - 'docs/sql/drafts/pos118_shift_features_pre_activation_rollback.sql'
       - '.github/workflows/pos118-combined-shift-security-postgres.yml'
 permissions:
   contents: read

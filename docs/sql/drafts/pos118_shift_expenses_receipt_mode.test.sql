@@ -27,6 +27,7 @@ INSERT INTO public.shifts VALUES
 INSERT INTO public.pos_sessions SELECT
 CASE WHEN role='staff' THEN '00000000-0000-0000-0000-000000000020'::uuid ELSE '00000000-0000-0000-0000-000000000021'::uuid END,
 tenant_id,branch_id,user_id,role,'03af6b52-18e3-4a55-a480-8d10ba51d354','POS-118','00000000-0000-0000-0000-000000000010','active',now()+interval '1h' FROM public.user_branch_roles;
+SELECT public.pos118_receipt_mode_v1('00000000-0000-0000-0000-000000000021','manual');
 INSERT INTO public.orders VALUES
 ('00000000-0000-0000-0000-000000000030','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','00000000-0000-0000-0000-000000000010','completed',200,200,now()-interval '47 hours',200),
 ('00000000-0000-0000-0000-000000000031','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','00000000-0000-0000-0000-000000000010','completed',120,120,now()-interval '47 hours',120);
@@ -39,7 +40,7 @@ DECLARE staff uuid:='00000000-0000-0000-0000-000000000020'; owner uuid:='0000000
 BEGIN
   ASSERT NOT has_function_privilege('anon','public.pos118_shift_expenses_v1(uuid,uuid,text,uuid,text,numeric,numeric,text)','execute');
   ASSERT NOT has_table_privilege('authenticated','public.pos118_shift_expenses','select');
-  ASSERT public.pos118_receipt_mode_v1(staff)='automatic';
+  ASSERT public.pos118_receipt_mode_v1(staff)='manual';
   BEGIN PERFORM public.pos118_receipt_mode_v1(staff,'manual'); RAISE EXCEPTION 'expected denied'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   ASSERT public.pos118_receipt_mode_v1(owner,'manual')='manual';
   r:=public.pos118_shift_expenses_v1(staff,sh,'add',exp,'ice',2,35.50);

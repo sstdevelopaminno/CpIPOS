@@ -10344,6 +10344,14 @@ export function PosSalesModule({
                         {text.selectTable}
                       </button>
                     ) : null}
+                    {pos118ManualKitchen && isTableSalesMode(quickMode) && selectedTable && !tableBrowserOpen ? (
+                      <button type="button" className="posui-held-bill-btn"
+                        title={cashDrawerReady ? text.openCashDrawer : text.cashDrawerNotConfigured}
+                        disabled={!cashDrawerReady || isBusy || cashDrawerOpening || cashDrawerCoolingDown}
+                        onClick={() => void openCashDrawerManually()}>
+                        {cashDrawerOpening ? text.openingCashDrawer : localSaleLabel("เปิดลิ้นชัก", "Open drawer")}
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               </div>

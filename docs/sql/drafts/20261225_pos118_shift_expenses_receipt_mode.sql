@@ -294,6 +294,50 @@ CREATE TABLE public.pos118_receipt_decisions(
 ALTER TABLE public.pos118_receipt_decisions ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.pos118_receipt_decisions FROM PUBLIC,anon,authenticated,service_role;
 GRANT SELECT,INSERT,UPDATE ON public.pos118_receipt_decisions TO service_role;
+-- Persist the print decision at settlement commit, before a concurrent close
+-- can clear pos_sessions.shift_id. Deferred triggers see all tender lines in
+-- the payment transaction, including legacy nullable payments.shift_id.
+-- No print job or physical command is created by these triggers.
+CREATE FUNCTION app.pos118_record_paid_receipt_decision_v1()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+DECLARE o public.orders; v_order uuid; v_method text; v_methods integer;
+  v_total numeric; v_receivers integer; v_actor uuid; v_bad integer; v_mode text;
+BEGIN
+  IF TG_TABLE_NAME='orders' THEN v_order:=NEW.id; ELSE v_order:=NEW.order_id; END IF;
+  SELECT q.* INTO o FROM public.orders q JOIN public.shifts sh
+    ON sh.id=q.shift_id AND sh.tenant_id=q.tenant_id AND sh.branch_id=q.branch_id
+    WHERE q.id=v_order AND q.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'
+      AND q.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' AND q.status='completed'
+      AND sh.device_code='POS-118' AND sh.status='open'
+      AND coalesce(sh.metadata->>'business_shift_mode','') NOT IN ('optical_daily','recycling_daily');
+  IF NOT FOUND OR EXISTS(SELECT 1 FROM public.pos118_receipt_decisions d WHERE d.order_id=v_order) THEN RETURN NEW; END IF;
+  SELECT min(p.method::text),count(DISTINCT p.method),sum(p.amount),
+    count(DISTINCT p.received_by),min(p.received_by::text)::uuid,
+    count(*) FILTER(WHERE p.received_by IS NULL OR p.method IS NULL OR p.amount IS NULL OR p.amount<=0)
+    INTO v_method,v_methods,v_total,v_receivers,v_actor,v_bad
+    FROM public.payments p WHERE p.order_id=o.id AND p.tenant_id=o.tenant_id AND p.branch_id=o.branch_id AND p.status='paid';
+  -- Unsupported/partial tender is not a receipt decision. Payment itself is
+  -- not failed; the existing authoritative receipt RPC handles valid fallback.
+  IF v_methods<>1 OR v_method NOT IN ('cash','bank_transfer') OR v_receivers<>1 OR v_bad<>0
+    OR v_total IS DISTINCT FROM coalesce(o.grand_total,o.total_amount)
+    OR NOT EXISTS(SELECT 1 FROM public.users_profiles u WHERE u.id=v_actor) THEN RETURN NEW; END IF;
+  SELECT mode INTO v_mode FROM public.pos118_receipt_setting
+    WHERE tenant_id=o.tenant_id AND branch_id=o.branch_id;
+  INSERT INTO public.pos118_receipt_decisions(order_id,tenant_id,branch_id,shift_id,user_id,mode,method)
+    VALUES(o.id,o.tenant_id,o.branch_id,o.shift_id,v_actor,coalesce(v_mode,'automatic'),v_method)
+    ON CONFLICT(order_id) DO NOTHING;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.pos118_record_paid_receipt_decision_v1() FROM PUBLIC,anon,authenticated,service_role;
+CREATE CONSTRAINT TRIGGER pos118_paid_receipt_order AFTER INSERT OR UPDATE OF status,paid_total ON public.orders
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+  WHEN (NEW.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' AND NEW.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' AND NEW.status='completed')
+  EXECUTE FUNCTION app.pos118_record_paid_receipt_decision_v1();
+CREATE CONSTRAINT TRIGGER pos118_paid_receipt_tender AFTER INSERT OR UPDATE OF status,amount,method,order_id ON public.payments
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+  WHEN (NEW.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' AND NEW.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' AND NEW.status='paid')
+  EXECUTE FUNCTION app.pos118_record_paid_receipt_decision_v1();
+
 CREATE FUNCTION public.pos118_receipt_decision_v1(p_session uuid,p_order uuid,p_action text,
   p_received numeric DEFAULT NULL,p_change numeric DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public,app AS $$
@@ -307,7 +351,20 @@ BEGIN
     AND (s.role IN ('owner','manager') OR EXISTS(SELECT 1 FROM public.payments pp WHERE pp.order_id=q.id AND pp.tenant_id=q.tenant_id AND pp.branch_id=q.branch_id AND pp.status='paid' AND pp.received_by=s.user_id));
   IF NOT FOUND THEN RAISE EXCEPTION 'POS118_RECEIPT_ORDER_DENIED' USING ERRCODE='42501'; END IF;
   IF p_action='resolve' THEN
-    -- Do not create a new decision for historical orders/duplicate payment requests.
+    SELECT * INTO x FROM public.pos118_receipt_decisions d WHERE d.order_id=o.id
+      AND d.tenant_id=s.tenant_id AND d.branch_id=s.branch_id FOR UPDATE;
+    IF FOUND THEN
+      IF o.shift_id IS DISTINCT FROM s.shift_id AND x.user_id IS DISTINCT FROM s.user_id THEN
+        RAISE EXCEPTION 'POS118_RECEIPT_SHIFT_MISMATCH'; END IF;
+      -- Immutable mode/method, fill cash presentation amounts only once from
+      -- the verified payment call. Never change actual settlement.
+      IF x.method='cash' AND x.cash_received IS NULL AND x.change_amount IS NULL
+        AND p_received>=0 AND p_change>=0 AND p_received-p_change=coalesce(o.grand_total,o.total_amount)
+      THEN UPDATE public.pos118_receipt_decisions SET cash_received=p_received,change_amount=p_change
+        WHERE order_id=o.id RETURNING * INTO x; END IF;
+      RETURN jsonb_build_object('mode',x.mode,'method',x.method,'cash_received',x.cash_received,'change_amount',x.change_amount);
+    END IF;
+    -- No new decision for historical orders/duplicate requests.
     IF o.shift_id IS DISTINCT FROM s.shift_id THEN RAISE EXCEPTION 'POS118_RECEIPT_SHIFT_MISMATCH'; END IF;
     SELECT min(p.method::text),count(DISTINCT p.method),sum(p.amount) INTO v_method,v_method_count,v_total
       FROM public.payments p WHERE p.order_id=o.id AND p.tenant_id=o.tenant_id AND p.branch_id=o.branch_id AND p.status='paid';
@@ -323,7 +380,16 @@ BEGIN
   SELECT * INTO x FROM public.pos118_receipt_decisions WHERE order_id=o.id AND tenant_id=s.tenant_id AND branch_id=s.branch_id FOR UPDATE;
   IF NOT FOUND THEN RETURN NULL; END IF;
   IF p_action='claim' THEN
-    IF x.mode<>'manual' OR s.shift_id IS DISTINCT FROM x.shift_id OR (s.role='staff' AND x.user_id<>s.user_id) THEN
+    -- A paid manual receipt is still claimable by its original cashier just
+    -- after concurrent close cleared their session. Never open a historical
+    -- receipt to another cashier or to a session bound to a different shift.
+    IF x.mode<>'manual' OR (s.shift_id IS DISTINCT FROM x.shift_id AND NOT(
+      s.shift_id IS NULL AND x.user_id=s.user_id AND EXISTS(
+        SELECT 1 FROM public.shifts sh WHERE sh.id=x.shift_id AND sh.tenant_id=x.tenant_id
+          AND sh.branch_id=x.branch_id AND sh.device_code='POS-118' AND sh.status='closed'
+          AND sh.metadata?'pos118_expense_close_v1' AND sh.closed_at>=now()-interval '10 minutes'
+          AND sh.closed_at<=now()
+      ))) OR (s.role='staff' AND x.user_id<>s.user_id) THEN
       RAISE EXCEPTION 'POS118_MANUAL_RECEIPT_DENIED' USING ERRCODE='42501'; END IF;
     IF x.manual_claimed_at IS NOT NULL OR EXISTS(
       SELECT 1 FROM public.print_jobs j WHERE j.tenant_id=s.tenant_id AND j.branch_id=s.branch_id AND j.order_id=o.id AND j.idempotency_key LIKE 'sales-receipt:'||o.id::text||':%'

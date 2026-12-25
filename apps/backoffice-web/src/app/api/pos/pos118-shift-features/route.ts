@@ -7,8 +7,15 @@ function denied(error:unknown){return error instanceof PosGuardError?fail(error.
 export async function GET(request:Request){
   try{
     const scope=await requirePosSession();requirePermission(scope,"shift:join");assertPos118FeatureSession(scope.session);
-    const shiftId=new URL(request.url).searchParams.get("shift_id");
+    const query=new URL(request.url).searchParams;
+    const can_manage=scope.session.role==="owner"||scope.session.role==="manager";
+    if(query.get("view")==="receipt"){
+      if(!can_manage)return fail("forbidden","Owner/manager only.",403);
+      return ok({mode:await pos118ReceiptSetting(scope.session),can_manage});
+    }
+    const shiftId=query.get("shift_id");
     if(shiftId&&!uuid.test(shiftId))return fail("invalid_shift","Invalid shift.",422);
+    if(query.get("view")==="expense")return ok({expense:await pos118ExpenseOperation(scope.session,{action:"read",shiftId}),can_manage});
     const [expense,mode]=await Promise.all([pos118ExpenseOperation(scope.session,{action:"read",shiftId}),pos118ReceiptSetting(scope.session)]);
     return ok({expense,mode,can_manage:scope.session.role==="owner"||scope.session.role==="manager"});
   }catch(error){return denied(error);}

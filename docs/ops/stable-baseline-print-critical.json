@@ -119,7 +119,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/close/route.ts",
-      "blob": "9a5d448271ed17ee4ed72878d0e0f71af98ed06c"
+      "blob": "332d80f9d5298986143d6f8a45167171b86edb4f"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/current/route.ts",
@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "ad40b768a00a547e26566acb641e085458c4a49c"
+      "blob": "6967ed8b49ec47dd95c034e8abf99cf8f840f1c1"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -191,7 +191,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
-      "blob": "f70f4c517ea143d8c3536a856babcdbdf75b3573"
+      "blob": "da56831b5b7c58bd6926d4b44855652349f49ba1"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/recycling-batch-print.tsx",
