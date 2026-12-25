@@ -1,0 +1,100 @@
+name: POS118 protected shift schema rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/pos118-protected-shift-schema-rehearsal.yml'
+      - 'scripts/ops/rehearse-pos118-shift-schema.py'
+      - 'docs/ops/POS118-PROTECTED-SHIFT-REHEARSAL-20261225.md'
+  workflow_dispatch:
+    inputs:
+      bundle_sha256:
+        description: Owner's independently recorded fresh schema-only bundle SHA256 (no secrets)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: cpi-primary-restaurant-schema-readonly
+  cancel-in-progress: false
+jobs:
+  source-pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: be524c897327123d8d4e6de4d7baee0e8608ed9b
+          path: .pos118-reference-862
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7ff1f3a349d7e7b06f75dcacaaf66489daf9150d
+          path: .pos118-reference-867
+          persist-credentials: false
+      - name: Validate exact SQL sources without protected secrets
+        run: python3 scripts/ops/rehearse-pos118-shift-schema.py --selftest --pins
+  protected-rehearsal:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'sstdevelopaminno/CpIPOS'
+    needs: source-pins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pos-schema-readonly
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: be524c897327123d8d4e6de4d7baee0e8608ed9b
+          path: .pos118-reference-862
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7ff1f3a349d7e7b06f75dcacaaf66489daf9150d
+          path: .pos118-reference-867
+          persist-credentials: false
+      - name: Pull only the previously pinned isolated Postgres image (no archive secrets)
+        run: docker pull supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e
+      - name: Rehearse exact shift migrations with no database login or network access
+        env:
+          CPI_SCHEMA_PREFLIGHT_ENABLED: ${{ vars.CPI_SCHEMA_PREFLIGHT_ENABLED }}
+          CPI_POS118_PRIVATE_EXPORT_ENABLED: ${{ vars.CPI_POS118_PRIVATE_EXPORT_ENABLED }}
+          CPI_POS118_EXPORT_SHA256: ${{ inputs.bundle_sha256 }}
+          CPI_POS118_SCHEMA_EXPORT_01: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_01 }}
+          CPI_POS118_SCHEMA_EXPORT_02: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_02 }}
+          CPI_POS118_SCHEMA_EXPORT_03: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_03 }}
+          CPI_POS118_SCHEMA_EXPORT_04: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_04 }}
+          CPI_POS118_SCHEMA_EXPORT_05: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_05 }}
+          CPI_POS118_SCHEMA_EXPORT_06: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_06 }}
+          CPI_POS118_SCHEMA_EXPORT_07: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_07 }}
+          CPI_POS118_SCHEMA_EXPORT_08: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_08 }}
+          CPI_POS118_SCHEMA_EXPORT_09: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_09 }}
+          CPI_POS118_SCHEMA_EXPORT_10: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_10 }}
+          CPI_POS118_SCHEMA_EXPORT_11: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_11 }}
+          CPI_POS118_SCHEMA_EXPORT_12: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_12 }}
+          CPI_POS118_SCHEMA_EXPORT_13: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_13 }}
+          CPI_POS118_SCHEMA_EXPORT_14: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_14 }}
+          CPI_POS118_SCHEMA_EXPORT_15: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_15 }}
+          CPI_POS118_SCHEMA_EXPORT_16: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_16 }}
+          CPI_POS118_SCHEMA_EXPORT_17: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_17 }}
+          CPI_POS118_SCHEMA_EXPORT_18: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_18 }}
+          CPI_POS118_SCHEMA_EXPORT_19: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_19 }}
+          CPI_POS118_SCHEMA_EXPORT_20: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_20 }}
+          CPI_POS118_SCHEMA_EXPORT_21: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_21 }}
+          CPI_POS118_SCHEMA_EXPORT_22: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_22 }}
+          CPI_POS118_SCHEMA_EXPORT_23: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_23 }}
+          CPI_POS118_SCHEMA_EXPORT_24: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_24 }}
+          CPI_POS118_SCHEMA_EXPORT_25: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_25 }}
+          CPI_POS118_SCHEMA_EXPORT_26: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_26 }}
+          CPI_POS118_SCHEMA_EXPORT_27: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_27 }}
+          CPI_POS118_SCHEMA_EXPORT_28: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_28 }}
+          CPI_POS118_SCHEMA_EXPORT_29: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_29 }}
+          CPI_POS118_SCHEMA_EXPORT_30: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_30 }}
+          CPI_POS118_SCHEMA_EXPORT_31: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_31 }}
+          CPI_POS118_SCHEMA_EXPORT_32: ${{ secrets.CPI_POS118_SCHEMA_EXPORT_32 }}
+        run: python3 scripts/ops/rehearse-pos118-shift-schema.py --protected-export
