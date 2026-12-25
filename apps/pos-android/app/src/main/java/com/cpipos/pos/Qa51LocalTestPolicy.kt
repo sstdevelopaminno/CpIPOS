@@ -13,13 +13,40 @@ internal object Qa51LocalTestPolicy {
     const val DEVICE_CODE = "POS-118"
 
     fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59, 60, 61)
-    // QA62/63 share the same isolated claim and exact single-printer allowlist.
-    fun isSinglePrinterBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(62, 63)
+    // QA62/63/64 share the same isolated claim and exact single-printer allowlist.
+    fun isSinglePrinterBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(62, 63, 64)
     fun isQa63FlowBuild(version: String, code: Int) = version == "1.0.36" && code == 63
+    fun isQa64Build(version: String, code: Int) = version == "1.0.36" && code == 64
+    fun usesGuardedWarmConnection(version: String, code: Int) =
+        isQa63FlowBuild(version, code) || isQa64Build(version, code)
+
+    data class Qa64Checkout(
+        val role: String?, val source: String?, val purpose: String?, val format: String?,
+        val orderPresent: Boolean, val htmlPresent: Boolean, val testPrint: Boolean,
+        val command: String?, val payloadText: String?, val drawerEnabled: Boolean,
+        val eventId: String?, val trigger: String?, val pin: Int, val onMs: Int, val offMs: Int
+    )
+
+    // Only production payment receipts and exact payment-triggered cash drawer pulses
+    // may share checkout's short-lived socket and request an immediate serial next lease.
+    fun allowsQa64Checkout(version: String, code: Int, exactScope: Boolean, s: Qa64Checkout): Boolean {
+        if (!isQa64Build(version, code) || !exactScope || s.role != "receipt" ||
+            !s.orderPresent || s.testPrint) return false
+        if (s.source == "pos_payment")
+            return s.purpose == "receipt" && s.format == "receipt_html_v1" && s.htmlPresent &&
+                s.command.isNullOrBlank() && s.payloadText?.trim() != "OPEN_CASH_DRAWER"
+        return s.source == "cash_drawer_controller" && s.trigger == "cash_payment" &&
+            s.drawerEnabled && !s.htmlPresent && s.command == "open_cash_drawer" &&
+            s.payloadText == "OPEN_CASH_DRAWER" && s.pin == 0 && s.onMs == 50 && s.offMs == 250 &&
+            !s.eventId.isNullOrBlank() && runCatching {
+                java.util.UUID.fromString(s.eventId).toString().equals(s.eventId, ignoreCase = true)
+            }.getOrDefault(false)
+    }
+
     data class Qa63Options(val grouped: Boolean, val warm: Boolean)
     fun qa63Options(version: String, code: Int, eligible: Boolean, stableFinishing: Boolean,
         groupedFlag: Boolean, warmFlag: Boolean): Qa63Options {
-        val allowed = isQa63FlowBuild(version, code) && eligible
+        val allowed = usesGuardedWarmConnection(version, code) && eligible
         return Qa63Options(allowed && groupedFlag && !stableFinishing, allowed && warmFlag)
     }
     fun allowsSinglePrinter(deviceCode: String?, profile: String, address: String, alias: String,
@@ -36,7 +63,7 @@ internal object Qa51LocalTestPolicy {
     // Preserve the already bounded active-claim drain from QA60 on its exact
     // successor. The caller still requires an unchanged live session fingerprint.
     fun allowsActiveClaimDrain(version: String, code: Int, deviceCode: String?) =
-        version == "1.0.36" && code in 50..61 && deviceCode == DEVICE_CODE
+        version == "1.0.36" && (code in 50..61 || isQa64Build(version, code)) && deviceCode == DEVICE_CODE
 
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
