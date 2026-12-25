@@ -373,6 +373,41 @@ internal object ThermalCompatibility {
         pause(1200L)
     }
 
+    // QA66 restores the physically used QA64 8-row commands, decreasing only
+    // interval between bounded writes on short/normal jobs. Long jobs preserve
+    // 25ms. Exact QA64 reset, drain, feed and cut bytes/waits; no replay.
+    fun qa66RasterPause(payload: ByteArray): Long {
+        val ends = validateRasterBudget(payload, separateFinishing = true, fastPilot = false)
+        require(payload.copyOfRange(ends.last(), payload.size).contentEquals(
+            byteArrayOf(10, 10, 10) + separateFinishingSuffix(true, "full", "feed")))
+        return if (ends.size <= 256) 16L else 25L
+    }
+
+    fun writeQa66Raster(output: OutputStream, payload: ByteArray,
+        onRasterSent: (() -> Unit)? = null, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        val packetPause = qa66RasterPause(payload)
+        val ends = rasterFrameEnds(payload, true)
+        output.write(payload, 0, 5)
+        output.flush()
+        pause(200L)
+        var start = 5
+        for (end in ends) {
+            output.write(payload, start, end - start)
+            output.flush()
+            start = end
+            pause(packetPause)
+        }
+        onRasterSent?.invoke()
+        pause(600L)
+        val feedEnd = start + 3 + SEPARATE_FEED.size
+        output.write(payload, start, feedEnd - start)
+        output.flush()
+        pause(600L)
+        output.write(payload, feedEnd, payload.size - feedEnd)
+        output.flush()
+        pause(1200L)
+    }
+
     // Preserve exact raster bytes and use separate paced finishing writes on the same connection.
     // Reset settle + slower framed writes reduce pressure; physical firmware acceptance is still required.
     // No retries, no duplicate cut, no second socket. Caller enforces the 30s transport timeout.
