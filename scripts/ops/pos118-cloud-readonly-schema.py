@@ -7,15 +7,21 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
+import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 from urllib.parse import parse_qs, unquote, urlsplit
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "deejlitaivfnsbwqdugy"
 ROLE = "cli_login_supabase_read_only_user"
 HOST = "aws-1-ap-south-1.pooler.supabase.com"
+CA_URL = "https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt"
+CA_SHA256 = "700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7"
 USER = ROLE + "." + PROJECT
 PG = Path("/usr/lib/postgresql/17/bin")
 RUNNER = ROOT / "scripts/ops/rehearse-pos118-shift-schema.py"
@@ -59,12 +65,80 @@ def clean_env():
             if k in ("PATH", "HOME", "TMPDIR", "LANG", "GITHUB_ACTIONS", "GITHUB_REF",
                      "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME")}
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def obtain_ca(work):
+    # Same pinned public CA used by the existing Windows exporter, but on
+    # the disposable GitHub runner. No credentials in this HTTPS request.
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=ssl.create_default_context()), NoRedirect())
+        with opener.open(urllib.request.Request(CA_URL, method="GET"), timeout=12) as response:
+            require(response.status == 200 and response.geturl() == CA_URL, "CLOUD_CA_DOWNLOAD_FAILED")
+            raw = response.read(4097)
+        require(0 < len(raw) <= 4096 and hashlib.sha256(raw).hexdigest() == CA_SHA256,
+                "CLOUD_CA_PIN_REJECTED")
+        ca = work / "supabase-prod-ca-2021.crt"
+        ca.write_bytes(raw)
+        return ca
+    except GateError:
+        raise
+    except Exception:
+        raise GateError("CLOUD_CA_DOWNLOAD_FAILED") from None
+
+def tls_probe(context):
+    # PostgreSQL SSLRequest only. No startup packet, user, password,
+    # authentication attempt, SQL or production data.
+    with socket.create_connection((HOST, 5432), timeout=10) as sock:
+        sock.settimeout(10)
+        sock.sendall(struct.pack("!II", 8, 80877103))
+        require(sock.recv(1) == b"S", "CLOUD_POOLER_TLS_REJECTED")
+        with context.wrap_socket(sock, server_hostname=HOST):
+            pass
+
+def tls_preflight(work):
+    ca = obtain_ca(work)
+    try:
+        tls_probe(ssl.create_default_context())
+        print("POS118_POOLER_SYSTEM_CA_PASS", flush=True)
+    except ssl.SSLCertVerificationError:
+        print("POS118_POOLER_SYSTEM_CA_NOT_TRUSTED", flush=True)
+    except (OSError, GateError):
+        print("POS118_POOLER_SYSTEM_TLS_UNAVAILABLE", flush=True)
+    try:
+        tls_probe(ssl.create_default_context(cafile=str(ca)))
+    except (OSError, GateError):
+        raise GateError("CLOUD_PINNED_POOLER_TLS_FAILED") from None
+    print("POS118_PINNED_SUPABASE_CA_TLS_PASS", flush=True)
+    return ca
+
+def diagnostic(stderr):
+    # Never emit stderr, SQL, host details, credentials or user data.
+    # Only fixed, non-sensitive categories for a failed libpq operation.
+    message = stderr.lower()
+    if any(s in message for s in (b"certificate verify failed", b"certificate", b"ssl error", b"tls error")):
+        return "CLOUD_LIBPQ_TLS_FAILED"
+    if any(s in message for s in (b"password authentication failed", b"authentication failed", b"tenant or user not found", b"role does not exist", b"no such user")):
+        return "CLOUD_LIBPQ_AUTH_REJECTED"
+    if any(s in message for s in (b"unsupported startup parameter", b"unrecognized configuration parameter", b"invalid connection option")):
+        return "CLOUD_LIBPQ_STARTUP_OPTION_REJECTED"
+    if any(s in message for s in (b"connection timed out", b"connection refused", b"network is unreachable", b"could not translate host name", b"timeout expired")):
+        return "CLOUD_LIBPQ_NETWORK_FAILED"
+    if any(s in message for s in (b"permission denied", b"read-only transaction")):
+        return "CLOUD_LIBPQ_PERMISSION_REJECTED"
+    return "CLOUD_LIBPQ_UNCLASSIFIED_FAILURE"
+
 def run(args, code, *, env, timeout=35):
     try:
         p = subprocess.run([str(x) for x in args], env=env, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            timeout=timeout, cwd=ROOT, check=False)
-        require(p.returncode == 0, code)
+        if p.returncode != 0:
+            if code.startswith("CLOUD_READONLY_AUTH") or code.startswith("CLOUD_SCHEMA_ONLY_CAPTURE"):
+                print(diagnostic(p.stderr), file=sys.stderr, flush=True)
+            raise GateError(code)
         return p.stdout
     except (OSError, subprocess.TimeoutExpired):
         raise GateError(code) from None
@@ -109,11 +183,15 @@ def capture(work, helper):
     # The only credential is the expiring official read-only role URI. Never
     # print it, write it to disk, pass it on argv, or use inherited PG options.
     raw = os.environ.pop("CPI_SCHEMA_DATABASE_URL", "")
+    # Pin the official CA and re-verify the exact endpoint before handing
+    # the expiring password to libpq. Never turn off hostname verification.
+    ca = tls_preflight(work)
     password = password_from_uri(raw)
     del raw
     env = clean_env()
     env.update(PGHOST=HOST, PGPORT="5432", PGUSER=USER, PGDATABASE="postgres",
-               PGPASSWORD=password, PGSSLMODE="verify-full", PGSSLROOTCERT="system",
+               PGPASSWORD=password, PGSSLMODE="verify-full", PGSSLROOTCERT=str(ca),
+               PGGSSENCMODE="disable",
                PGCONNECT_TIMEOUT="10",
                PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000 -c lock_timeout=2000")
     del password
@@ -168,11 +246,27 @@ def selftest():
         except GateError:
             continue
         raise GateError("CLOUD_URI_NEGATIVE_SELFTEST_FAILED")
+    require(diagnostic(b"certificate verify failed; synthetic") == "CLOUD_LIBPQ_TLS_FAILED",
+            "SELFTEST_TLS_DIAGNOSTIC")
+    require(diagnostic(b"unsupported startup parameter: options") == "CLOUD_LIBPQ_STARTUP_OPTION_REJECTED",
+            "SELFTEST_OPTION_DIAGNOSTIC")
+    require(diagnostic(b"password authentication failed for synthetic") == "CLOUD_LIBPQ_AUTH_REJECTED",
+            "SELFTEST_AUTH_DIAGNOSTIC")
+    require(diagnostic(b"other sensitive message") == "CLOUD_LIBPQ_UNCLASSIFIED_FAILURE",
+            "SELFTEST_UNCLASSIFIED_DIAGNOSTIC")
     print("POS118_CLOUD_URI_SELFTEST_PASS", flush=True)
 
 def main():
     if sys.argv[1:] == ["--selftest"]:
         selftest()
+        return
+    if sys.argv[1:] == ["--tls-preflight"]:
+        require(not any(os.environ.get(k) for k in ("CPI_SCHEMA_DATABASE_URL",
+            "CPI_POS118_ONE_SHOT_ROLE_ISSUER","DATABASE_URL","PGPASSWORD",
+            "SUPABASE_ACCESS_TOKEN","SUPABASE_DB_PASSWORD")), "CLOUD_TLS_PREFLIGHT_SECRET_REJECTED")
+        os.umask(0o077)
+        with tempfile.TemporaryDirectory(prefix="cpi-pos118-tls-") as folder:
+            tls_preflight(Path(folder))
         return
     require(not sys.argv[1:], "CLOUD_INVALID_ARGUMENTS")
     check_main()
