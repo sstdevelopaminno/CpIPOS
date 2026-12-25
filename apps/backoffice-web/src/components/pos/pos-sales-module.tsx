@@ -2435,6 +2435,7 @@ export function PosSalesModule({
   const suppressCashierAutoSendRef = useRef(suppressCashierAutoSend);
   const [manualKitchenSubmitting, setManualKitchenSubmitting] = useState(false);
   const manualKitchenLockRef = useRef(false);
+  const pos118BillRecoveryUiRef = useRef({ busy: false, paymentOverlay: false, activeOrder: false, pending: false });
   // Server-confirmed snapshot, visible synchronously before React commits the next render.
   const manualKitchenCommittedRef = useRef(new Map<string, { sessionId: string; orderId: string; version: number; signature: string }>());
   // Retain the original create request until its outcome is known. A later cart
@@ -3616,13 +3617,14 @@ export function PosSalesModule({
     const draftItems = dineInDraftByTableIdRef.current[table.id] ?? [];
     if (pos118ManualKitchen) {
       const unresolved = [...manualKitchenPendingCreateRef.current.values()].some(entry => entry.job.table.id === table.id);
+      const currentUi = pos118BillRecoveryUiRef.current;
       const busy = manualKitchenLockRef.current || checkoutRequestLockRef.current ||
-        dineInAutoSendInFlightRef.current.has(table.id) || isBusy || hasBlockingPaymentOverlay;
+        dineInAutoSendInFlightRef.current.has(table.id) || currentUi.busy || currentUi.paymentOverlay;
       const cancelled = classifyPos118CancelledEmptyBill({
         exactScope: true, session, selected: selectedTableRef.current, requestedTableId: table.id,
         hasOrderEvidence: Boolean(order || items.length || payments.length || transferVerifications.length),
-        fresh, hasLocalWork: Boolean(cartRef.current.length || draftItems.length || activeOrder ||
-          unresolved || pendingQueue.length || pendingPaymentQueue.length || busy)
+        fresh, hasLocalWork: Boolean(cartRef.current.length || draftItems.length || currentUi.activeOrder ||
+          unresolved || currentUi.pending || busy)
       });
       // The bill GET deliberately includes the latest historical session. Never
       // promote an empty cancelled session (including a cached reply) into the active editor.
@@ -3633,7 +3635,7 @@ export function PosSalesModule({
         if (cancelled === "review") {
           // Preserve the draft and pending idempotency key. Do not retry, create,
           // cancel, or pay automatically against a different table session.
-          if (!busy && !activeOrder) {
+          if (!busy && !currentUi.activeOrder) {
             setSelectedTable(current => current?.id === table.id && (!current.active_session_id || current.active_session_id === session?.id)
               ? { ...current, active_session_id: null, active_order_id: null } : current);
             setDineInSessionBillNo(null);
@@ -5257,6 +5259,12 @@ export function PosSalesModule({
     Boolean(transferReviewOrder) ||
     Boolean(receiptSession) ||
     receiptSaving;
+  useLayoutEffect(() => {
+    pos118BillRecoveryUiRef.current = {
+      busy: isBusy, paymentOverlay: hasBlockingPaymentOverlay, activeOrder: Boolean(activeOrder),
+      pending: Boolean(pendingQueue.length || pendingPaymentQueue.length)
+    };
+  }, [isBusy, hasBlockingPaymentOverlay, activeOrder, pendingQueue.length, pendingPaymentQueue.length]);
   const hasOpenDineInSession = isTableSalesMode(quickMode) && Boolean(selectedTable?.active_session_id);
   const activeBillNo = activeOrder?.order_no ?? (orderType === "delivery_manual" ? deliveryDraftBillNo : null) ?? dineInSessionBillNo ?? "-";
   const pendingSyncCount = pendingQueue.length + pendingPaymentQueue.length;
