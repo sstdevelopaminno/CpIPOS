@@ -47,6 +47,7 @@ import { PackageLockDialog } from "@/components/pos-preview/package-lock-dialog"
 import { sendPendingDeliveryBillNowWithEffects, submitOrderWithEffects, submitTransferPaymentWithEffects } from "@/components/pos/services/pos-sales-service-module";
 import { TableZoneTabs } from "@/components/tables/table-zone-tabs";
 import { pos118ScopedTableLabel } from "@/lib/pos/pos118-zone-table-number";
+import { classifyPos118CancelledEmptyBill } from "@/lib/pos/pos118-cancelled-empty-bill";
 import type { DiningTableItem, FloorPlanObjectItem, TableZoneItem } from "@/components/tables/types";
 import { calculateDeliveryPricingBreakdown } from "@/lib/delivery-pricing";
 import { POS_MODE_FEATURES } from "@/lib/pos-feature-map";
@@ -2434,6 +2435,7 @@ export function PosSalesModule({
   const suppressCashierAutoSendRef = useRef(suppressCashierAutoSend);
   const [manualKitchenSubmitting, setManualKitchenSubmitting] = useState(false);
   const manualKitchenLockRef = useRef(false);
+  const pos118BillRecoveryUiRef = useRef({ busy: false, paymentOverlay: false, activeOrder: false, pending: false });
   // Server-confirmed snapshot, visible synchronously before React commits the next render.
   const manualKitchenCommittedRef = useRef(new Map<string, { sessionId: string; orderId: string; version: number; signature: string }>());
   // Retain the original create request until its outcome is known. A later cart
@@ -3606,13 +3608,50 @@ export function PosSalesModule({
     return item.product_id;
   }
 
-  function applyTableBillPayload(table: DiningTableItem, data: TableBillDataPayload) {
+  function applyTableBillPayload(table: DiningTableItem, data: TableBillDataPayload, fresh = false) {
     const session = data.session ?? null;
     const order = data.order ?? null;
     const items = (data.items ?? []) as TableBillItemPayload[];
     const payments = (data.payments ?? []) as TableBillPaymentPayload[];
     const transferVerifications = (data.transfer_verifications ?? []) as TableBillTransferVerificationPayload[];
     const draftItems = dineInDraftByTableIdRef.current[table.id] ?? [];
+    if (pos118ManualKitchen) {
+      const unresolved = [...manualKitchenPendingCreateRef.current.values()].some(entry => entry.job.table.id === table.id);
+      const currentUi = pos118BillRecoveryUiRef.current;
+      const busy = manualKitchenLockRef.current || checkoutRequestLockRef.current ||
+        dineInAutoSendInFlightRef.current.has(table.id) || currentUi.busy || currentUi.paymentOverlay;
+      const cancelled = classifyPos118CancelledEmptyBill({
+        exactScope: true, session, selected: selectedTableRef.current, requestedTableId: table.id,
+        hasOrderEvidence: Boolean(order || items.length || payments.length || transferVerifications.length),
+        fresh, hasLocalWork: Boolean(cartRef.current.length || draftItems.length || currentUi.activeOrder ||
+          unresolved || currentUi.pending || busy)
+      });
+      // The bill GET deliberately includes the latest historical session. Never
+      // promote an empty cancelled session (including a cached reply) into the active editor.
+      if (cancelled !== "normal") {
+        if (cancelled === "ignore") return;
+        invalidateTableBillCache(table.id);
+        tableListCacheRef.current = null;
+        if (cancelled === "review") {
+          // Preserve the draft and pending idempotency key. Do not retry, create,
+          // cancel, or pay automatically against a different table session.
+          if (!busy && !currentUi.activeOrder) {
+            setSelectedTable(current => current?.id === table.id && (!current.active_session_id || current.active_session_id === session?.id)
+              ? { ...current, active_session_id: null, active_order_id: null } : current);
+            setDineInSessionBillNo(null);
+          }
+          pushSubmitMessage(localSaleLabel("บิลโต๊ะเดิมถูกยกเลิกแล้ว กรุณาตรวจรายการและใบครัวก่อนเลือกโต๊ะใหม่ (ยังไม่ส่งซ้ำ)", "The previous table bill was cancelled. Review items and kitchen tickets before choosing a table again. Nothing was automatically resent."));
+          return;
+        }
+        setCartDrawerOpen(false);
+        setPendingRestoreTableId(null);
+        openDineInTableBrowser();
+        selectedTableRef.current = null;
+        pushSubmitMessage(localSaleLabel("บิลเปล่าถูกยกเลิกแล้ว กรุณาเลือกโต๊ะเพื่อเปิดบิลใหม่", "The empty bill was cancelled. Select a table to open a new bill."));
+        void fetchPosTablesRef.current({ timeoutMs: 8000, retries: 0, silent: true }).catch(() => undefined);
+        return;
+      }
+    }
     const isActiveSelectedTable = selectedTableRef.current?.id === table.id;
     const hasPendingCashierMutation =
       (dineInCashierMutationVersionRef.current[table.id] ?? 0) >
@@ -3829,7 +3868,7 @@ export function PosSalesModule({
       }
       tableBillPrefetchCacheRef.current.set(table.id, payload);
       tableBillPrefetchCacheUpdatedAtRef.current.set(table.id, nowMs());
-      applyTableBillPayload(table, payload);
+      applyTableBillPayload(table, payload, response.headers.get("x-pos-table-bill-cache") === "miss");
     } finally {
       tableBillLoadInFlightRef.current.delete(table.id);
       if (tableBillReloadPendingRef.current.has(table.id) && selectedTableRef.current?.id === table.id) {
@@ -5220,6 +5259,12 @@ export function PosSalesModule({
     Boolean(transferReviewOrder) ||
     Boolean(receiptSession) ||
     receiptSaving;
+  useLayoutEffect(() => {
+    pos118BillRecoveryUiRef.current = {
+      busy: isBusy, paymentOverlay: hasBlockingPaymentOverlay, activeOrder: Boolean(activeOrder),
+      pending: Boolean(pendingQueue.length || pendingPaymentQueue.length)
+    };
+  }, [isBusy, hasBlockingPaymentOverlay, activeOrder, pendingQueue.length, pendingPaymentQueue.length]);
   const hasOpenDineInSession = isTableSalesMode(quickMode) && Boolean(selectedTable?.active_session_id);
   const activeBillNo = activeOrder?.order_no ?? (orderType === "delivery_manual" ? deliveryDraftBillNo : null) ?? dineInSessionBillNo ?? "-";
   const pendingSyncCount = pendingQueue.length + pendingPaymentQueue.length;
@@ -6872,6 +6917,11 @@ export function PosSalesModule({
   async function cancelEmptyOpenBill() {
     const table = selectedTableRef.current;
     if (isBusy || !table?.id || !table.active_session_id || activeOrder || cartRef.current.length > 0) return;
+    if (pos118ManualKitchen && (manualKitchenLockRef.current || dineInAutoSendInFlightRef.current.has(table.id) ||
+        [...manualKitchenPendingCreateRef.current.values()].some(entry => entry.job.table.id === table.id))) {
+      pushSubmitMessage(localSaleLabel("กรุณาตรวจสอบคำขอส่งครัวเดิมก่อนยกเลิกบิล", "Verify the previous kitchen request before cancelling the bill."));
+      return;
+    }
     setCancelBillSubmitting(true);
     pushSubmitMessage(text.cancelBillProcessing);
     try {
@@ -6882,6 +6932,22 @@ export function PosSalesModule({
         1
       );
       if (!response.ok || body.error) throw new Error(body.error?.message ?? "Failed to cancel empty bill.");
+      if (pos118ManualKitchen) {
+        // Invalidate both reads before returning to the list; a late GET or a
+        // second tap must not resurrect the cancelled empty session.
+        invalidateTableUiContext();
+        invalidateTableBillCache(table.id);
+        tableListCacheRef.current = null;
+        const timer = dineInAutoSendTimersRef.current.get(table.id);
+        if (timer) window.clearTimeout(timer);
+        dineInAutoSendTimersRef.current.delete(table.id);
+        dineInAutoSendJobsRef.current.delete(table.id);
+        manualKitchenCommittedRef.current.delete(table.id);
+        commitDineInCashierMutation(table.id, dineInCashierMutationVersionRef.current[table.id] ?? 0);
+        setCartDrawerOpen(false);
+        setPendingRestoreTableId(null);
+        selectedTableRef.current = null;
+      }
       clearClosedBillUiState({ clearReceipt: true, tableId: table.id });
       setDineInSessionBillNo(null);
       setSelectedTable(null);
@@ -7425,7 +7491,16 @@ export function PosSalesModule({
       if (manual && sessionId && !pendingCreate && definiteFirstRejection) {
         manualKitchenPendingCreateRef.current.delete(sessionId);
       }
-      if (manual && !pendingCreate && definiteFirstRejection && rawMessage.includes("UNTRUSTED_UNIT_PRICE:")) {
+      if (manual && /^table_bill_not_open: HTTP 409:/.test(rawMessage)) {
+        const selected = selectedTableRef.current;
+        if (selected?.id === tableId && selected.active_session_id === sessionId) {
+          invalidateTableBillCache(tableId);
+          tableListCacheRef.current = null;
+          // Reconcile with an authoritative read, never an automatic repeat POST.
+          void loadTableBillContextRef.current(selected).catch(() => undefined);
+        }
+        pushSubmitMessage(localSaleLabel("บิลโต๊ะเดิมไม่เปิดให้แก้ไข กำลังตรวจสถานะบิล กรุณาอย่าส่งซ้ำ", "The previous table bill is not editable. Checking its status; do not resend."));
+      } else if (manual && !pendingCreate && definiteFirstRejection && rawMessage.includes("UNTRUSTED_UNIT_PRICE:")) {
         pushSubmitMessage(localSaleLabel("ราคาสินค้าไม่ตรงกับราคาที่ระบบอนุญาต กรุณาแก้ไขราคาในตะกร้าแล้วกดยืนยันเข้าครัวอีกครั้ง (รายการที่ส่งครั้งนี้ยังไม่ถูกบันทึก)", "Price does not match an authorized catalog price. Edit the cart and confirm again (this submission was not saved)."));
       } else {
         pushSubmitMessage(manual

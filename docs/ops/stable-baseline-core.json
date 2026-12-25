@@ -5,7 +5,7 @@
   "files": [
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "869c2b0202f253dacb60402952f86beb71389d87"
+      "blob": "69e1bea50b197efa7e4257a0bee1c18db9e1de32"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
@@ -62,6 +62,10 @@
     {
       "path": "apps/backoffice-web/src/components/pos/pos-product-catalog.tsx",
       "blob": "2ec6342c2bb1ba69139019f8c2d6194264fb5473"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos/pos118-cancelled-empty-bill.ts",
+      "blob": "c6003de4da1c3344d00bfaa059d4cc92e2bb2b9e"
     }
   ]
 }
