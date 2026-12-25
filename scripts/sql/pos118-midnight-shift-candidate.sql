@@ -75,7 +75,7 @@ language plpgsql
 security invoker
 set search_path = pg_catalog, public, app
 set lock_timeout = '750ms'
-as $
+as $$
 declare
   v_tenant constant uuid := '81c69db0-930a-4312-9319-80fcf61b4449';
   v_branch constant uuid := '98845064-c288-42ad-bf7c-80185e40c90b';
