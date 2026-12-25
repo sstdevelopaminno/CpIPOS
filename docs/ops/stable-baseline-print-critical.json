@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "869c2b0202f253dacb60402952f86beb71389d87"
+      "blob": "69e1bea50b197efa7e4257a0bee1c18db9e1de32"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
@@ -676,6 +676,10 @@
     {
       "path": "apps/backoffice-web/src/lib/pos/pos118-qr-portions.ts",
       "blob": "37d65e5d62d4ba3bfd0fa86342fb304e9bc07869"
+    },
+    {
+      "path": "apps/backoffice-web/src/lib/pos/pos118-cancelled-empty-bill.ts",
+      "blob": "c6003de4da1c3344d00bfaa059d4cc92e2bb2b9e"
     }
   ]
 }
