@@ -1,12 +1,81 @@
 -- REVIEW-ONLY worker candidate. NOT a migration; do not install or schedule in production.
--- Verify all order/payment/table-session writers share a transactional fence before activation.
--- Use disposable production-schema-equivalent fixtures for concurrency, audit, retry and rollback.
+-- Scoped writer fences are included; verify all live writer paths and relevant performance/UAT before activation.
+-- Run the disposable relevant-schema fixture, concurrency checks and full production-schema rehearsal before release.
+-- Transactional fence: only exact tenant + branch rows invoke this trigger.
+-- Same advisory key as existing QR portions/choice-order writers.
+create or replace function app.pos118_assert_midnight_shift_write_v1(p_shift_id uuid)
+returns void language plpgsql security invoker set search_path = pg_catalog, public, app as $f$
+declare v_status text; v_metadata jsonb;
+begin
+  if p_shift_id is null then return; end if;
+  select s.status::text,s.metadata into v_status,v_metadata from public.shifts s
+    where s.id=p_shift_id and s.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'
+      and s.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' and s.device_code='POS-118'
+    for share;
+  if v_status='closed' and v_metadata->>'closed_via'='pos118_midnight_worker' then
+    raise exception 'POS118_MIDNIGHT_SHIFT_CLOSED' using errcode='P0001';
+  end if;
+end $f$;
+revoke all on function app.pos118_assert_midnight_shift_write_v1(uuid) from public, anon, authenticated, service_role;
+
+create or replace function app.pos118_midnight_writer_fence_v1()
+returns trigger language plpgsql security definer set search_path = pg_catalog, public, app as $f$
+declare v_order_shift uuid;
+begin
+  -- Explicit second scope check; never trust clients to select the tenant.
+  if new.tenant_id <> '81c69db0-930a-4312-9319-80fcf61b4449'::uuid
+      or new.branch_id <> '98845064-c288-42ad-bf7c-80185e40c90b'::uuid then return new; end if;
+  if tg_table_name='pos_sessions' then
+    if new.device_id is distinct from '03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid
+       or new.device_code is distinct from 'POS-118' or new.shift_id is null then return new; end if;
+    if tg_op='UPDATE' then if old.shift_id is not distinct from new.shift_id then return new; end if; end if;
+  elsif tg_table_name='orders' then
+    if tg_op='UPDATE' then
+      if old.shift_id is not distinct from new.shift_id and old.status is not distinct from new.status then return new; end if;
+    end if;
+  elsif tg_table_name='payments' then
+    if tg_op='UPDATE' then
+      if old.shift_id is not distinct from new.shift_id and old.order_id is not distinct from new.order_id
+          and old.status is not distinct from new.status then return new; end if;
+    end if;
+  elsif tg_table_name='pos_payment_intents' then
+    if new.status not in ('pending','paid') then return new; end if;
+    if tg_op='UPDATE' then
+      if old.order_id is not distinct from new.order_id and old.status is not distinct from new.status then return new; end if;
+    end if;
+  end if;
+  perform pg_advisory_xact_lock_shared(hashtextextended('pos118-choice-rates:98845064-c288-42ad-bf7c-80185e40c90b',0));
+  if tg_table_name in ('orders','payments','pos_sessions') then
+    perform app.pos118_assert_midnight_shift_write_v1(new.shift_id);
+  end if;
+  if tg_table_name in ('payments','pos_payment_intents','table_bill_sessions','table_qr_orders') then
+    if new.order_id is not null then
+      select o.shift_id into v_order_shift from public.orders o where o.id=new.order_id
+        and o.tenant_id=new.tenant_id and o.branch_id=new.branch_id;
+      -- Closing/cancelling a table session or rejecting a review must remain possible.
+      if tg_table_name in ('payments','pos_payment_intents') then
+        perform app.pos118_assert_midnight_shift_write_v1(v_order_shift);
+      end if;
+    end if;
+  end if;
+  return new;
+end $f$;
+revoke all on function app.pos118_midnight_writer_fence_v1() from public, anon, authenticated, service_role;
+
+create trigger a0_pos118_midnight_orders_fence before insert or update of shift_id,status on public.orders for each row when (new.tenant_id = '81c69db0-930a-4312-9319-80fcf61b4449'::uuid and new.branch_id = '98845064-c288-42ad-bf7c-80185e40c90b'::uuid) execute function app.pos118_midnight_writer_fence_v1();
+create trigger a0_pos118_midnight_payments_fence before insert or update of shift_id,order_id,status on public.payments for each row when (new.tenant_id = '81c69db0-930a-4312-9319-80fcf61b4449'::uuid and new.branch_id = '98845064-c288-42ad-bf7c-80185e40c90b'::uuid) execute function app.pos118_midnight_writer_fence_v1();
+create trigger a0_pos118_midnight_pos_payment_intents_fence before insert or update of order_id,status on public.pos_payment_intents for each row when (new.tenant_id = '81c69db0-930a-4312-9319-80fcf61b4449'::uuid and new.branch_id = '98845064-c288-42ad-bf7c-80185e40c90b'::uuid) execute function app.pos118_midnight_writer_fence_v1();
+create trigger a0_pos118_midnight_table_bill_sessions_fence before insert or update of order_id,status on public.table_bill_sessions for each row when (new.tenant_id = '81c69db0-930a-4312-9319-80fcf61b4449'::uuid and new.branch_id = '98845064-c288-42ad-bf7c-80185e40c90b'::uuid) execute function app.pos118_midnight_writer_fence_v1();
+create trigger a0_pos118_midnight_table_qr_orders_fence before insert or update of order_id,review_status on public.table_qr_orders for each row when (new.tenant_id = '81c69db0-930a-4312-9319-80fcf61b4449'::uuid and new.branch_id = '98845064-c288-42ad-bf7c-80185e40c90b'::uuid) execute function app.pos118_midnight_writer_fence_v1();
+create trigger a0_pos118_midnight_pos_sessions_fence before insert or update of shift_id on public.pos_sessions for each row when (new.tenant_id = '81c69db0-930a-4312-9319-80fcf61b4449'::uuid and new.branch_id = '98845064-c288-42ad-bf7c-80185e40c90b'::uuid and new.device_id='03af6b52-18e3-4a55-a480-8d10ba51d354'::uuid and new.device_code='POS-118' and new.shift_id is not null) execute function app.pos118_midnight_writer_fence_v1();
+
 create or replace function app.pos118_midnight_shift_candidate_v1()
 returns integer
 language plpgsql
 security invoker
 set search_path = pg_catalog, public, app
-as $$
+set lock_timeout = '750ms'
+as $
 declare
   v_tenant constant uuid := '81c69db0-930a-4312-9319-80fcf61b4449';
   v_branch constant uuid := '98845064-c288-42ad-bf7c-80185e40c90b';
@@ -14,12 +83,19 @@ declare
   v_cutoff timestamptz := date_trunc('day', now() at time zone 'Asia/Bangkok') at time zone 'Asia/Bangkok';
   v_shift public.shifts%rowtype;
   v_count integer := 0;
+  v_shift_cutoff timestamptz;
 begin
-  -- Existing POS118 order writers participate in this lock; payment/QR-session
-  -- writer inventory and concurrent close tests are release blockers.
+  -- Scoped writers above and existing QR/order writers share this lock.
+  -- Release still requires disposable PostgreSQL concurrency + full integration UAT.
   if not pg_try_advisory_xact_lock(hashtextextended('pos118-choice-rates:98845064-c288-42ad-bf7c-80185e40c90b',0)) then
     return 0;
   end if;
+  if not exists (select 1 from public.tenant_data_lifecycle l where l.tenant_id=v_tenant
+      and l.data_home='primary' and l.desired_data_home='primary' and l.migration_status='idle'
+      and l.access_locked is false) then return 0; end if;
+  -- External asynchronous provider callbacks require a separate reconciliation design.
+  if exists (select 1 from public.pos_payment_provider_settings p where p.tenant_id=v_tenant
+      and p.branch_id=v_branch and p.is_active is true) then return 0; end if;
   if not exists (
     select 1 from public.branch_devices d
     where d.id = v_device and d.tenant_id = v_tenant and d.branch_id = v_branch
@@ -33,6 +109,7 @@ begin
       and coalesce(s.metadata->>'business_shift_mode','') not in ('optical_daily','recycling_daily')
     order by s.opened_at, s.id for update skip locked
   loop
+    v_shift_cutoff := (date_trunc('day', v_shift.opened_at at time zone 'Asia/Bangkok') + interval '1 day') at time zone 'Asia/Bangkok';
     -- Preserve every bill, order, payment, stock entry and print job.
     -- Skip unresolved bills or payment evidence; retry at the next minute.
     if exists (select 1 from public.orders o where o.tenant_id=v_tenant
@@ -44,7 +121,14 @@ begin
         and p.branch_id=v_branch and (p.shift_id=v_shift.id or exists (
           select 1 from public.orders o where o.id=p.order_id and o.tenant_id=v_tenant
             and o.branch_id=v_branch and o.shift_id=v_shift.id))
-        and p.status <> 'paid')
+        and (p.status <> 'paid' or p.created_at >= v_shift_cutoff))
+      or exists (select 1 from public.orders o where o.tenant_id=v_tenant and o.branch_id=v_branch
+        and o.shift_id=v_shift.id and o.payment_completed_at >= v_shift_cutoff)
+      or exists (select 1 from public.pos_payment_intents i join public.orders o
+        on o.id=i.order_id and o.tenant_id=i.tenant_id and o.branch_id=i.branch_id
+        where i.tenant_id=v_tenant and i.branch_id=v_branch and o.shift_id=v_shift.id and i.status <> 'paid')
+      or exists (select 1 from public.table_qr_orders q where q.tenant_id=v_tenant and q.branch_id=v_branch
+        and q.review_status='pending_pos_review')
     then continue; end if;
     -- No physical cash count: leave counted cash and expected/actual cash NULL,
     -- matching standard overdue-close semantics. Never fabricate balances.
@@ -55,7 +139,7 @@ begin
           'close_reason','system_auto_close_overdue_shift',
           'closed_via','pos118_midnight_worker','system_auto_closed',true,
           'overdue_auto_close',true,'cash_count_required',false,
-          'auto_close_uses_sales_total',true,'midnight_cutoff',v_cutoff)
+          'auto_close_uses_sales_total',true,'midnight_cutoff',v_shift_cutoff)
       where s.id=v_shift.id and s.tenant_id=v_tenant and s.branch_id=v_branch
         and s.device_code='POS-118' and s.status='open' and s.opened_at<v_cutoff;
     if not found then continue; end if;
