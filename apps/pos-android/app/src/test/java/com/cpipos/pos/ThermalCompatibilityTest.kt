@@ -388,6 +388,57 @@ class ThermalCompatibilityTest {
         catch(expected:IllegalArgumentException){assertEquals(0,rejected.size())}
     }
 
+    @Test fun qa65Group32ChangesOnlyFrameHeadersPreservesQa64CadenceAndFinishing() {
+        val pixels = ByteArray(72 * 219) { (it * 37 + 13).toByte() }
+        val raster = byteArrayOf(0x1D,0x76,0x30,0,72,0,192.toByte(),0) + pixels.copyOfRange(0,72*192) +
+            byteArrayOf(0x1D,0x76,0x30,0,72,0,27,0) + pixels.copyOfRange(72*192,pixels.size) + byteArrayOf(10,10,10)
+        val suffix = ThermalCompatibility.separateFinishingSuffix(true,"full","feed")
+        val baseline = ThermalCompatibility.finishRaster(raster,suffix,framedPilot=true)
+        val grouped = ThermalCompatibility.finishRaster(raster,suffix,true,true,ThermalCompatibility.QA65_GROUP_ROWS)
+        val ends = ThermalCompatibility.rasterFrameEnds(grouped,true,true,ThermalCompatibility.QA65_GROUP_ROWS)
+        assertEquals(7,ends.size)
+        assertEquals(28,ThermalCompatibility.rasterFrameEnds(baseline,true).size)
+        assertEquals(28,ThermalCompatibility.qa65FlowPacketCount(grouped))
+        val decoded = ByteArrayOutputStream()
+        var start=5
+        ends.forEach { end -> decoded.write(grouped,start+8,end-start-8); start=end }
+        assertArrayEquals(pixels,decoded.toByteArray())
+        val oldWaits=mutableListOf<Long>()
+        val old=ByteArrayOutputStream()
+        ThermalCompatibility.writeSeparateFinishingRaster(old,baseline){oldWaits.add(it)}
+        val chunks=mutableListOf<ByteArray>()
+        val waits=mutableListOf<Long>()
+        var callbacks=0
+        val output=object:java.io.OutputStream(){
+            override fun write(value:Int){throw AssertionError("Unexpected single byte")}
+            override fun write(bytes:ByteArray,offset:Int,length:Int){chunks.add(bytes.copyOfRange(offset,offset+length))}
+        }
+        ThermalCompatibility.writeQa65FlowRaster(output,grouped,onRasterSent={
+            callbacks++
+            assertEquals(ends.last(),chunks.sumOf{it.size})
+        }){waits.add(it)}
+        assertEquals(1,callbacks)
+        assertTrue(chunks.all{it.size<=584})
+        assertEquals(oldWaits,waits)
+        assertEquals(listOf(600L,600L,1200L),waits.takeLast(3))
+        assertArrayEquals(byteArrayOf(0x1D,0x56,65,0),chunks.last())
+        assertArrayEquals(baseline.takeLast(suffix.size+3).toByteArray(),grouped.takeLast(suffix.size+3).toByteArray())
+        assertArrayEquals(grouped,chunks.fold(byteArrayOf()){acc,b->acc+b})
+        val malformed = grouped.copyOf().also{it[it.lastIndex-1]=66}
+        val rejected=ByteArrayOutputStream()
+        try { ThermalCompatibility.writeQa65FlowRaster(rejected,malformed){}; fail("partial cut is forbidden") }
+        catch(expected:IllegalArgumentException){assertEquals(0,rejected.size())}
+        val longRaster = ByteArrayOutputStream()
+        repeat(38) {
+            longRaster.write(byteArrayOf(0x1D,0x76,0x30,0,72,0,192.toByte(),0))
+            longRaster.write(ByteArray(72*192))
+        }
+        longRaster.write(byteArrayOf(10,10,10))
+        val oversized=ThermalCompatibility.finishRaster(longRaster.toByteArray(),suffix,true,true,ThermalCompatibility.QA65_GROUP_ROWS)
+        try { ThermalCompatibility.writeQa65FlowRaster(rejected,oversized){}; fail("912 packets exceeds the 900 packet cap") }
+        catch(expected:IllegalArgumentException){assertEquals(0,rejected.size())}
+    }
+
     @Test fun pacingPreservesByteSequenceAndFlushes() {
         val original=ByteArray(86107){it.toByte()}
         val output=ByteArrayOutputStream()
