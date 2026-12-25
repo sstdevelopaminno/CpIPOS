@@ -1,0 +1,67 @@
+name: POS118 cloud read-only shift schema rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/pos118-cloud-readonly-shift-rehearsal.yml'
+      - 'scripts/ops/pos118-cloud-readonly-schema.py'
+      - 'docs/ops/POS118-CLOUD-READONLY-SHIFT-REHEARSAL-20261225.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cpi-primary-restaurant-schema-readonly
+  cancel-in-progress: false
+jobs:
+  source-pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: be524c897327123d8d4e6de4d7baee0e8608ed9b
+          path: .pos118-reference-862
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7ff1f3a349d7e7b06f75dcacaaf66489daf9150d
+          path: .pos118-reference-867
+          persist-credentials: false
+      - name: Validate guarded URI and exact reviewed SQL sources without secrets
+        run: |
+          python3 -B scripts/ops/pos118-cloud-readonly-schema.py --selftest
+          python3 -B scripts/ops/rehearse-pos118-shift-schema.py --selftest --pins
+  protected-cloud-capture:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'sstdevelopaminno/CpIPOS'
+    needs: source-pins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: pos-schema-readonly
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: be524c897327123d8d4e6de4d7baee0e8608ed9b
+          path: .pos118-reference-862
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7ff1f3a349d7e7b06f75dcacaaf66489daf9150d
+          path: .pos118-reference-867
+          persist-credentials: false
+      - name: Prepare pinned PostgreSQL image without database credentials
+        run: |
+          test -x /usr/lib/postgresql/17/bin/psql
+          test -x /usr/lib/postgresql/17/bin/pg_dump
+          docker pull supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e
+      - name: Capture schema only as expiring read-only role and rehearse disconnected
+        env:
+          CPI_SCHEMA_PREFLIGHT_ENABLED: ${{ vars.CPI_SCHEMA_PREFLIGHT_ENABLED }}
+          CPI_SCHEMA_DATABASE_URL: ${{ secrets.CPI_SCHEMA_DATABASE_URL }}
+        run: python3 -B scripts/ops/pos118-cloud-readonly-schema.py
