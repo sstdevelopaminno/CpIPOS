@@ -119,7 +119,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/close/route.ts",
-      "blob": "2990df5216c446012a0e3eea3153cc006024b272"
+      "blob": "d1502fd30c457ad1e7954106f5b20698f37a07e5"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/current/route.ts",
@@ -187,7 +187,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
-      "blob": "eb1c79742516fa211fb5816be894f9596a33f595"
+      "blob": "b1436b6d4806a5fbccfbf1d5dd5985baadec4e39"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-history-module.tsx",
