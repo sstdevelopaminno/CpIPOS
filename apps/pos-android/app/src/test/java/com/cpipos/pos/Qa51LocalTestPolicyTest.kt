@@ -18,7 +18,8 @@ class Qa51LocalTestPolicyTest {
         assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",62))
         assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",63))
         assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",64))
-        assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",65))
+        assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",65))
+        assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",66))
         assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.37",63))
         assertTrue(Qa51LocalTestPolicy.isQa63FlowBuild("1.0.36",63))
         assertFalse(Qa51LocalTestPolicy.isQa63FlowBuild("1.0.36",62))
@@ -37,7 +38,10 @@ class Qa51LocalTestPolicyTest {
         assertTrue(allowed(receipt))
         assertTrue(allowed(drawer))
         assertFalse(allowed(receipt, 63))
-        assertFalse(allowed(receipt, 65))
+        assertTrue(allowed(receipt, 65))
+        assertTrue(allowed(drawer, 65))
+        assertFalse(allowed(receipt, 66))
+        assertFalse(allowed(receipt,65,false))
         assertFalse(allowed(receipt, scope = false))
         assertFalse(allowed(drawer, scope = false))
         for (invalid in listOf(receipt.copy(role = "kitchen"), receipt.copy(source = "pos_payment_notice"),
@@ -49,11 +53,28 @@ class Qa51LocalTestPolicyTest {
             drawer.copy(orderPresent = false), drawer.copy(testPrint = true))) assertFalse(allowed(invalid))
         assertTrue(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",64,"POS-118"))
         assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",64,"POS-119"))
-        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",65,"POS-118"))
+        assertTrue(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",65,"POS-118"))
+        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",65,"POS-119"))
+        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",66,"POS-118"))
         assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.37",64,"POS-118"))
         assertEquals(Qa51LocalTestPolicy.Qa63Options(false,true),
             Qa51LocalTestPolicy.qa63Options("1.0.36",64,true,false,false,true))
         assertFalse(Qa51LocalTestPolicy.isBuild("1.0.36",64))
+    }
+
+    @Test fun qa65SmoothRasterRequiresEveryCheckoutGuardAndExactBuild() {
+        val use = Qa51LocalTestPolicy::useQa65SmoothRaster
+        assertTrue(use("1.0.36",65,true,true,true))
+        assertFalse(use("1.0.36",64,true,true,true))
+        assertFalse(use("1.0.36",66,true,true,true))
+        assertFalse(use("1.0.37",65,true,true,true))
+        assertFalse(use("1.0.36",65,false,true,true))
+        assertFalse(use("1.0.36",65,true,false,true))
+        assertFalse(use("1.0.36",65,true,true,false))
+        assertFalse(Qa51LocalTestPolicy.isBuild("1.0.36",65))
+        assertTrue(Qa51LocalTestPolicy.usesGuardedWarmConnection("1.0.36",65))
+        assertEquals(Qa51LocalTestPolicy.Qa63Options(false,true),
+            Qa51LocalTestPolicy.qa63Options("1.0.36",65,true,false,false,true))
     }
 
     private val policy = Qa51LocalTestPolicy
