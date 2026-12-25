@@ -19,7 +19,8 @@ class Qa51LocalTestPolicyTest {
         assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",63))
         assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",64))
         assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",65))
-        assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",66))
+        assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",66))
+        assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",67))
         assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.37",63))
         assertTrue(Qa51LocalTestPolicy.isQa63FlowBuild("1.0.36",63))
         assertFalse(Qa51LocalTestPolicy.isQa63FlowBuild("1.0.36",62))
@@ -40,7 +41,9 @@ class Qa51LocalTestPolicyTest {
         assertFalse(allowed(receipt, 63))
         assertTrue(allowed(receipt, 65))
         assertTrue(allowed(drawer, 65))
-        assertFalse(allowed(receipt, 66))
+        assertTrue(allowed(receipt, 66))
+        assertTrue(allowed(drawer, 66))
+        assertFalse(allowed(receipt, 67))
         assertFalse(allowed(receipt,65,false))
         assertFalse(allowed(receipt, scope = false))
         assertFalse(allowed(drawer, scope = false))
@@ -55,7 +58,9 @@ class Qa51LocalTestPolicyTest {
         assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",64,"POS-119"))
         assertTrue(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",65,"POS-118"))
         assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",65,"POS-119"))
-        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",66,"POS-118"))
+        assertTrue(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",66,"POS-118"))
+        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",66,"POS-119"))
+        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",67,"POS-118"))
         assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.37",64,"POS-118"))
         assertEquals(Qa51LocalTestPolicy.Qa63Options(false,true),
             Qa51LocalTestPolicy.qa63Options("1.0.36",64,true,false,false,true))
@@ -75,6 +80,59 @@ class Qa51LocalTestPolicyTest {
         assertTrue(Qa51LocalTestPolicy.usesGuardedWarmConnection("1.0.36",65))
         assertEquals(Qa51LocalTestPolicy.Qa63Options(false,true),
             Qa51LocalTestPolicy.qa63Options("1.0.36",65,true,false,false,true))
+    }
+
+    @Test fun qa66RemoteQrPollCapsOnlyHealthyExactSession() {
+        fun delay(original:Long=30, version:String="1.0.36", code:Int=66,
+            agent:String?=Qa51LocalTestPolicy.AGENT, device:String?="POS-118", session:Boolean=true, healthy:Boolean=true) =
+            Qa51LocalTestPolicy.qa66IdleDelay(original,version,code,agent,device,session,healthy)
+        assertEquals(3L,delay())
+        assertEquals(1L,delay(original=1))
+        assertEquals(3L,delay(original=8))
+        assertEquals(30L,delay(code=65))
+        assertEquals(30L,delay(code=67))
+        assertEquals(30L,delay(version="1.0.37"))
+        assertEquals(30L,delay(agent="other"))
+        assertEquals(30L,delay(device="POS-119"))
+        assertEquals(30L,delay(session=false))
+        assertEquals(30L,delay(healthy=false))
+    }
+
+    @Test fun qa66OnlyKnownLeasedDocumentsMayAccelerate() {
+        val receipt=Qa51LocalTestPolicy.Qa66Document("receipt","pos_payment","receipt","receipt_html_v1",
+            "", "", "", true,false,true,false,"","Receipt")
+        val kitchen=receipt.copy(role="kitchen",source="kitchen_ticket_dispatch",purpose="kitchen",
+            format="kitchen_ticket_html_v1",documentType="kitchen_ticket",event="new",kitchenTicketPresent=true)
+        val notice=receipt.copy(source="pos_payment_notice",purpose="payment_slip",
+            format="payment_notice_html_v1",documentType="payment_notice")
+        val qr=receipt.copy(source="pos_receipt_modal",purpose="",format="",printFormat="html_58mm",orderPresent=false)
+        val tableQr=receipt.copy(source="pos_table_qr_print",documentType="table_qr",format="",orderPresent=false)
+        fun allow(doc:Qa51LocalTestPolicy.Qa66Document, code:Int=66, scope:Boolean=true)=
+            Qa51LocalTestPolicy.allowsQa66Document("1.0.36",code,scope,doc)
+        for (doc in listOf(receipt,kitchen,kitchen.copy(event="add"),kitchen.copy(event="cancel"),notice,qr,tableQr)) {
+            assertTrue(allow(doc))
+            assertFalse(allow(doc,65))
+            assertFalse(allow(doc,67))
+            assertFalse(allow(doc,scope=false))
+            assertFalse(allow(doc.copy(htmlPresent=false)))
+            assertFalse(allow(doc.copy(testPrint=true)))
+            assertFalse(allow(doc.copy(command="open_cash_drawer")))
+        }
+        assertFalse(allow(kitchen.copy(kitchenTicketPresent=false)))
+        assertFalse(allow(kitchen.copy(event="unknown")))
+        assertFalse(allow(kitchen.copy(role="receipt")))
+        assertFalse(allow(receipt.copy(orderPresent=false)))
+        assertFalse(allow(notice.copy(format="receipt_html_v1")))
+        assertFalse(allow(qr.copy(printFormat="raw")))
+        assertFalse(allow(receipt.copy(source="shift_open")))
+        assertFalse(allow(receipt.copy(source="cash_drawer_controller")))
+        val raster=Qa51LocalTestPolicy::useQa66Raster
+        assertTrue(raster("1.0.36",66,true,true,true,false))
+        assertFalse(raster("1.0.36",66,true,true,true,true))
+        assertFalse(raster("1.0.36",66,true,false,true,false))
+        assertFalse(raster("1.0.36",66,false,true,true,false))
+        assertFalse(raster("1.0.36",66,true,true,false,false))
+        assertFalse(raster("1.0.36",65,true,true,true,false))
     }
 
     private val policy = Qa51LocalTestPolicy
