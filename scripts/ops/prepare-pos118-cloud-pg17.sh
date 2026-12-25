@@ -54,7 +54,9 @@ echo 'POS118_PINNED_PG17_IMAGE_PASS'
 # Actual host PG17 client round trip to the pinned image on runner loopback.
 # Only synthetic rows in an ephemeral container. Port never binds publicly.
 docker run --rm -d --name "$name" -p 127.0.0.1::5432 \
-  -e POSTGRES_PASSWORD=synthetic-pg17-preflight-only "$image" >/dev/null
+  -e POSTGRES_PASSWORD=synthetic-pg17-preflight-only "$image" \
+  -c logging_collector=off -c log_destination=stderr -c log_statement=all \
+  -c 'log_line_prefix=%a|' >/dev/null
 created=true
 port="$(docker port "$name" 5432/tcp | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p')"
 [[ "$port" =~ ^[0-9]+$ ]]
@@ -67,7 +69,67 @@ for _ in {1..60}; do
 done
 [[ "$ready" == true ]] || { echo 'PG17_PINNED_IMAGE_NOT_READY'; exit 1; }
 "$pg/psql" -Xw -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA cpi_runner_smoke; CREATE TABLE cpi_runner_smoke.fixture(id integer PRIMARY KEY); INSERT INTO cpi_runner_smoke.fixture VALUES (1);'
-"$pg/pg_dump" -w --schema-only --format=custom --schema=cpi_runner_smoke --no-publications --no-subscriptions --file="$work/synthetic.dump"
+# Mirror the native NOINHERIT login and effective read-only parent on
+# this disposable, loopback-only instance. Only synthetic credentials/data.
+"$pg/psql" -Xqw -v ON_ERROR_STOP=1 <<'ROLE_SQL'
+CREATE ROLE cpi_runner_schema_parent INHERIT BYPASSRLS;
+GRANT pg_read_all_data, pg_monitor TO cpi_runner_schema_parent;
+ALTER ROLE cpi_runner_schema_parent SET default_transaction_read_only=on;
+DO $fixture$
+BEGIN
+  EXECUTE format('CREATE ROLE cpi_runner_schema_login LOGIN NOINHERIT PASSWORD %L VALID UNTIL %L',
+                 'synthetic-native-login-only',clock_timestamp()+interval '5 minutes');
+END
+$fixture$;
+GRANT cpi_runner_schema_parent TO cpi_runner_schema_login WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+ROLE_SQL
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+CPI_SYNTHETIC_WORK="$work" CPI_CAPTURE_PATH="$ROOT/scripts/ops/pos118-cloud-readonly-schema.py" python3 -B - <<'PY'
+import os, pathlib, runpy, subprocess
+assert os.environ["PGHOST"]=="127.0.0.1"
+m=runpy.run_path(os.environ["CPI_CAPTURE_PATH"])
+login="cpi_runner_schema_login"
+parent="cpi_runner_schema_parent"
+def fixture(x):
+    return str(x).replace("cli_login_supabase_read_only_user",login).replace("supabase_read_only_user",parent)
+env=os.environ.copy()
+env.update(PGUSER=login,PGPASSWORD="synthetic-native-login-only",PGAPPNAME="cpi-pos118-role-smoke")
+env.pop("PGOPTIONS",None)
+def psql(sql):
+    return subprocess.run([fixture(x) for x in m["readonly_query_args"](sql)],env=env,
+        stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False,timeout=30)
+proof=psql(m["PROOF_SQL"])
+if proof.returncode or proof.stdout.strip()!=b"PASS":
+    code=proof.stdout.strip()
+    print(code.decode() if code in m["PROOF_CODES"] else "SYNTHETIC_NATIVE_ROLE_PROOF_FAILED")
+    raise SystemExit(1)
+# Add an intentional synthetic write grant, then prove both catalog refusal
+# and READ ONLY denial of INSERT even with that grant, before revoking it.
+cmd=[str(m["PG"]/"psql"),"-Xqw","-v","ON_ERROR_STOP=1","-c"]
+subprocess.run(cmd+["GRANT INSERT ON cpi_runner_smoke.fixture TO "+parent],check=True)
+try:
+    result=psql(m["PROOF_SQL"])
+    assert result.returncode==0 and result.stdout.strip()==b"CLOUD_UNEXPECTED_WRITE_GRANTS_REJECTED"
+    negative=psql("INSERT INTO cpi_runner_smoke.fixture VALUES (2)")
+    assert negative.returncode!=0 and b"read-only transaction" in negative.stderr.lower()
+finally:
+    subprocess.run(cmd+["REVOKE INSERT ON cpi_runner_smoke.fixture FROM "+parent],check=True)
+assert psql(m["PROOF_SQL"]).stdout.strip()==b"PASS"
+archive=pathlib.Path(os.environ["CPI_SYNTHETIC_WORK"])/"synthetic.dump"
+env["PGAPPNAME"]="cpi-pos118-schema-smoke"
+args=[fixture(x) for x in m["schema_dump_args"](archive)]+["--schema=cpi_runner_smoke"]
+res=subprocess.run(args,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=60)
+if res.returncode:
+    print(m["diagnostic"](res.stderr))
+    raise SystemExit("SYNTHETIC_NATIVE_SCHEMA_DUMP_FAILED")
+print("POS118_SYNTHETIC_NATIVE_READONLY_ROLE_AND_DENIAL_PASS")
+PY
+# Verify the native client itself used the exact role and READ ONLY transaction
+# using synthetic server logs; do not emit raw log contents.
+docker logs "$name" > "$work/pg-smoke-server.log" 2>&1
+grep -Eiq '^cpi-pos118-schema-smoke\|.*statement: SET ROLE "?cpi_runner_schema_parent"?' "$work/pg-smoke-server.log"
+grep -Eiq '^cpi-pos118-schema-smoke\|.*statement: SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY' "$work/pg-smoke-server.log"
+echo 'POS118_SYNTHETIC_PG_DUMP_READONLY_TRANSACTION_PASS'
 "$pg/pg_restore" --list "$work/synthetic.dump" > "$work/synthetic.toc"
 ! grep -Eq '^[0-9]+;.* (TABLE DATA|SEQUENCE SET) ' "$work/synthetic.toc"
 "$pg/psql" -Xw -v ON_ERROR_STOP=1 -c 'CREATE DATABASE cpi_runner_restore'
