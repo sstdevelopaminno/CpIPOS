@@ -13,12 +13,56 @@ internal object Qa51LocalTestPolicy {
     const val DEVICE_CODE = "POS-118"
 
     fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59, 60, 61)
-    // QA62/63/64/65 share the same isolated claim and exact single-printer allowlist.
-    fun isSinglePrinterBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(62, 63, 64, 65)
+    // QA62/63/64/65/66 share the same isolated claim and exact single-printer allowlist.
+    fun isSinglePrinterBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(62, 63, 64, 65, 66)
     fun isQa63FlowBuild(version: String, code: Int) = version == "1.0.36" && code == 63
     fun isQa64Build(version: String, code: Int) = version == "1.0.36" && code == 64
     fun isQa65Build(version: String, code: Int) = version == "1.0.36" && code == 65
-    fun isCheckoutBuild(version: String, code: Int) = isQa64Build(version, code) || isQa65Build(version, code)
+    fun isQa66Build(version: String, code: Int) = version == "1.0.36" && code == 66
+    fun isCheckoutBuild(version: String, code: Int) =
+        isQa64Build(version, code) || isQa65Build(version, code) || isQa66Build(version, code)
+
+    // Remote customer QR cannot invoke the local WebView wake bridge.
+    // Shorten idle polling only on an authenticated live POS-118 session and
+    // only after a successful scoped claim response. Offline/auth failures
+    // keep the original adaptive backoff; no parallel requests.
+    fun allowsQa66Poll(version: String, code: Int, agent: String?, device: String?, sessionCurrent: Boolean) =
+        isQa66Build(version, code) && agent == AGENT && device == DEVICE_CODE && sessionCurrent
+    fun qa66IdleDelay(original: Long, version: String, code: Int, agent: String?, device: String?,
+        sessionCurrent: Boolean, healthyScopedClaim: Boolean): Long =
+        if (healthyScopedClaim && allowsQa66Poll(version, code, agent, device, sessionCurrent))
+            minOf(original, 3L) else original
+
+    data class Qa66Document(
+        val role: String?, val source: String?, val purpose: String?, val format: String?,
+        val documentType: String?, val printFormat: String?, val event: String?,
+        val orderPresent: Boolean, val kitchenTicketPresent: Boolean,
+        val htmlPresent: Boolean, val testPrint: Boolean, val command: String?, val payloadText: String?
+    )
+
+    // Only existing server-leased documents with known source, role and format.
+    // Do not enqueue, reissue, mark paid, change amounts, or replay any job.
+    fun allowsQa66Document(version: String, code: Int, exactScope: Boolean, s: Qa66Document): Boolean {
+        if (!isQa66Build(version, code) || !exactScope || !s.htmlPresent || s.testPrint ||
+            !s.command.isNullOrBlank() || s.payloadText?.trim() == "OPEN_CASH_DRAWER") return false
+        return when (s.source) {
+            "kitchen_ticket_dispatch" -> s.role == "kitchen" && s.purpose == "kitchen" &&
+                s.format == "kitchen_ticket_html_v1" && s.documentType == "kitchen_ticket" &&
+                s.orderPresent && s.kitchenTicketPresent && s.event in setOf("new", "add", "cancel")
+            "pos_payment" -> s.role == "receipt" && s.purpose == "receipt" &&
+                s.format == "receipt_html_v1" && s.orderPresent
+            "pos_payment_notice" -> s.role == "receipt" && s.purpose == "payment_slip" &&
+                s.format == "payment_notice_html_v1" && s.documentType == "payment_notice" && s.orderPresent
+            "pos_receipt_modal" -> s.role == "receipt" && s.format.isNullOrBlank() &&
+                s.printFormat in setOf("html_58mm", "html_80mm")
+            "pos_table_qr_print" -> s.role == "receipt" && s.documentType == "table_qr" && s.purpose == "receipt"
+            else -> false
+        }
+    }
+
+    fun useQa66Raster(version: String, code: Int, exactDocument: Boolean, warmBaseline: Boolean,
+        eligibleRaster: Boolean, disabled: Boolean): Boolean =
+        isQa66Build(version, code) && exactDocument && warmBaseline && eligibleRaster && !disabled
     fun usesGuardedWarmConnection(version: String, code: Int) =
         isQa63FlowBuild(version, code) || isCheckoutBuild(version, code)
 
