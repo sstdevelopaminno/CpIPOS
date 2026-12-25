@@ -103,7 +103,7 @@ internal class NativePrintTransport(context: Context) {
     // No changes to raster packets, pacing, feeds, cut commands or pulse bytes.
     fun isQa64CheckoutProfile(printer: NativePrinterProfile, deviceCode: String?): Boolean {
         val pm = printer.metadata
-        return Qa51LocalTestPolicy.isQa64Build(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
+        return Qa51LocalTestPolicy.isCheckoutBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) &&
             Qa51LocalTestPolicy.allowsSinglePrinter(deviceCode, printer.id,
                 pm.optString("bluetooth_address"), pm.optString("bluetooth_mac"), printer.connectionType,
                 pm.optString("transport_mode"), printer.enabled, printer.paperWidthMm) &&
@@ -209,7 +209,11 @@ internal class NativePrintTransport(context: Context) {
              else qa63Eligible && job.metadata.optString("request_source") == "pos_payment" &&
                 job.metadata.optString("payload_format") == "receipt_html_v1")
         val qa63Reuse = qa63Options.warm || qa64CheckoutReuse
-        val fastPilot = qa63Flow || qa55ReceiptPilot || !singlePrinterBuild && finishingPilot && ThermalCompatibility.usePos118FastFinishing(
+        // Same authorized QA64 warm checkout connection and actual <=584-byte
+        // writes, but fewer GS v 0 image headers. No faster packets or extra feed.
+        val qa65Flow = Qa51LocalTestPolicy.useQa65SmoothRaster(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+            qa64CheckoutAuthorized, qa64CheckoutReuse, qa63Eligible && !drawerCommand)
+        val fastPilot = qa65Flow || qa63Flow || qa55ReceiptPilot || !singlePrinterBuild && finishingPilot && ThermalCompatibility.usePos118FastFinishing(
             BuildConfig.VERSION_NAME, job.printer.id,
             job.printer.metadata.optString("bluetooth_name", "").trim(),
             job.printer.metadata.optString("bluetooth_address", "").trim(),
@@ -239,7 +243,7 @@ internal class NativePrintTransport(context: Context) {
             BuildConfig.VERSION_CODE, continuousPilot,
             job.printer.metadata.optString("android_pos118_raster_tuning_preset", "")
         )
-        val groupRows = if (qa63Flow) ThermalCompatibility.QA63_GROUP_ROWS else tuning?.groupRows ?: ThermalCompatibility.pos118GroupRows(BuildConfig.VERSION_NAME, fastPilot,
+        val groupRows = if (qa65Flow) ThermalCompatibility.QA65_GROUP_ROWS else if (qa63Flow) ThermalCompatibility.QA63_GROUP_ROWS else tuning?.groupRows ?: ThermalCompatibility.pos118GroupRows(BuildConfig.VERSION_NAME, fastPilot,
             job.printer.metadata.optString("android_pos118_raster_group_mode", ""))
         val buildStartedAt = SystemClock.elapsedRealtime()
         var renderMs: Long? = null
@@ -251,6 +255,7 @@ internal class NativePrintTransport(context: Context) {
             ThermalCompatibility.validateRasterBudget(payload, finishingPilot, fastPilot, groupRows, tuning)
             if (stablePos118) ThermalCompatibility.pos118StableTiming(payload)
             if (qa63Flow) ThermalCompatibility.qa63FlowTiming(payload)
+            if (qa65Flow) ThermalCompatibility.qa65FlowPacketCount(payload)
         } catch (error: IllegalArgumentException) {
             throw NativePrintException("thermal_raster_invalid", false, "Invalid framed raster; no bytes sent", error)
         }
@@ -266,7 +271,7 @@ internal class NativePrintTransport(context: Context) {
         val result = try { when {
             job.printer.connectionType == "NETWORK_ESC_POS" || mode == "lan" -> printLan(job.printer, payload)
             job.printer.connectionType == "LOCAL_BRIDGE" || mode == "usb" -> printUsb(job.printer, payload)
-            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot, fastPilot, groupRows, continuousPilot, tuning, drawerReusePilot, qa55ReceiptPilot, qaPlan, qa57DrawerPilot, qa58ReceiptReuse, stablePos118, qa63Flow, qa63Reuse, qa64CheckoutReuse)
+            job.printer.connectionType == "BLUETOOTH_BRIDGE" || mode == "bluetooth" -> printBluetooth(job.printer, payload, compatibility, framed, finishingPilot, fastPilot, groupRows, continuousPilot, tuning, drawerReusePilot, qa55ReceiptPilot, qaPlan, qa57DrawerPilot, qa58ReceiptReuse, stablePos118, qa63Flow, qa63Reuse, qa64CheckoutReuse, qa65Flow)
             else -> throw NativePrintException(
                 "unsupported_transport",
                 false,
@@ -279,8 +284,8 @@ internal class NativePrintTransport(context: Context) {
         return result.copy(htmlRenderMs = renderMs, payloadBuildMs = buildMs,
             transportMs = (SystemClock.elapsedRealtime() - transportStartedAt).coerceAtLeast(0L),
             rasterGroupRows = qaPlan?.groupRows ?: groupRows.takeIf { it > 0 },
-            rasterTuningPreset = if (qa63Flow) "pos118-qa63-group32-8row-25ms" else if (stablePos118) "pos118-stable-finishing-v1" else if (qa64CheckoutReuse) "pos118-qa64-checkout-warm" else if (qa63Reuse) "pos118-qa63-warm-baseline" else qaPlan?.preset ?: tuning?.preset,
-            rasterPacketPauseMs = if (qa64CheckoutReuse && drawerCommand) null else if (qa63Flow || stablePos118 || qa63Reuse) 25L else qaPlan?.packetPauseMs ?: tuning?.packetPauseMs)
+            rasterTuningPreset = if (qa65Flow) "pos118-qa65-group32-8row-25ms-qa64-finishing" else if (qa63Flow) "pos118-qa63-group32-8row-25ms" else if (stablePos118) "pos118-stable-finishing-v1" else if (qa64CheckoutReuse) "pos118-qa64-checkout-warm" else if (qa63Reuse) "pos118-qa63-warm-baseline" else qaPlan?.preset ?: tuning?.preset,
+            rasterPacketPauseMs = if (qa64CheckoutReuse && drawerCommand) null else if (qa65Flow || qa63Flow || stablePos118 || qa63Reuse) 25L else qaPlan?.packetPauseMs ?: tuning?.packetPauseMs)
     }
 
     private fun buildPayload(job: NativePrintJob, compatibility: Boolean, framedPilot: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, tuning: ThermalCompatibility.Pos118RasterTuning?, qa55ReceiptPilot: Boolean, qaCutVariant: String, onRenderMeasured: (Long) -> Unit): ByteArray {
@@ -589,7 +594,7 @@ internal class NativePrintTransport(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, continuousPilot: Boolean, tuning: ThermalCompatibility.Pos118RasterTuning?, drawerReusePilot: Boolean, qa55ReceiptPilot: Boolean, qaPlan: Qa55ReceiptTransport.Plan?, qa57DrawerPilot: Boolean, qa58ReceiptReuse:Boolean, stablePos118: Boolean, qa63Flow: Boolean, qa63Reuse: Boolean, qa64CheckoutReuse: Boolean): NativePrintResult {
+    private fun printBluetooth(printer: NativePrinterProfile, payload: ByteArray, compatibility: Boolean, framed: Boolean, finishingPilot: Boolean, fastPilot: Boolean, groupRows: Int, continuousPilot: Boolean, tuning: ThermalCompatibility.Pos118RasterTuning?, drawerReusePilot: Boolean, qa55ReceiptPilot: Boolean, qaPlan: Qa55ReceiptTransport.Plan?, qa57DrawerPilot: Boolean, qa58ReceiptReuse:Boolean, stablePos118: Boolean, qa63Flow: Boolean, qa63Reuse: Boolean, qa64CheckoutReuse: Boolean, qa65Flow: Boolean): NativePrintResult {
         val reuseSocket = continuousPilot || drawerReusePilot || qa58ReceiptReuse || qa63Reuse
         val uncertainOnWrite = compatibility || drawerReusePilot || qa57DrawerPilot || Qa51LocalTestPolicy.isSinglePrinterBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -656,6 +661,8 @@ internal class NativePrintTransport(context: Context) {
                 fun writePayload(output: java.io.OutputStream) {
                     writeStarted.set(true)
                     if (qa55ReceiptPilot) Qa55ReceiptTransport.write(output, requireNotNull(qaPlan),
+                        onRasterSent = { rasterPhaseMs.set((SystemClock.elapsedRealtime() - writeStartedAt).coerceAtLeast(0L)) })
+                    else if (qa65Flow) ThermalCompatibility.writeQa65FlowRaster(output, payload,
                         onRasterSent = { rasterPhaseMs.set((SystemClock.elapsedRealtime() - writeStartedAt).coerceAtLeast(0L)) })
                     else if (qa63Flow) ThermalCompatibility.writeQa63FlowRaster(output, payload,
                         onRasterSent = { rasterPhaseMs.set((SystemClock.elapsedRealtime() - writeStartedAt).coerceAtLeast(0L)) })
