@@ -145,6 +145,79 @@ END $$;
 REVOKE ALL ON FUNCTION public.pos118_shift_expenses_v1(uuid,uuid,text,uuid,text,numeric,numeric,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.pos118_shift_expenses_v1(uuid,uuid,text,uuid,text,numeric,numeric,text) TO service_role;
 
+-- Financial writes and close must serialize on the same shift row, including
+-- ordinary/manual close. The #862 midnight fence stays intact. Only finalized
+-- POS118 snapshots are immutable; legacy and other-device shifts are unchanged.
+CREATE FUNCTION app.pos118_assert_snapshot_settlement_open_v1(p_shift_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public,app AS $$
+DECLARE sh public.shifts;
+BEGIN
+  IF p_shift_id IS NULL THEN RETURN; END IF;
+  SELECT * INTO sh FROM public.shifts s WHERE s.id=p_shift_id
+    AND s.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449'
+    AND s.branch_id='98845064-c288-42ad-bf7c-80185e40c90b' AND s.device_code='POS-118' FOR SHARE;
+  IF FOUND AND sh.status='closed' AND sh.metadata ? 'pos118_expense_close_v1' THEN
+    RAISE EXCEPTION 'POS118_FINALIZED_SHIFT_SETTLEMENT' USING ERRCODE='P0001';
+  END IF;
+END $$;
+REVOKE ALL ON FUNCTION app.pos118_assert_snapshot_settlement_open_v1(uuid) FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE FUNCTION app.pos118_snapshot_settlement_fence_v1()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+DECLARE old_shift uuid; new_shift uuid; linked_old uuid; linked_new uuid; v_id uuid;
+BEGIN
+  -- Ignore duplicate/no-op financial updates and unrelated post-payment metadata.
+  IF TG_OP='UPDATE' THEN
+    IF TG_TABLE_NAME='orders' THEN
+      IF ROW(OLD.id,OLD.tenant_id,OLD.branch_id,OLD.shift_id,OLD.status,OLD.grand_total,OLD.total_amount,OLD.paid_total,OLD.created_at)
+        IS NOT DISTINCT FROM ROW(NEW.id,NEW.tenant_id,NEW.branch_id,NEW.shift_id,NEW.status,NEW.grand_total,NEW.total_amount,NEW.paid_total,NEW.created_at)
+        THEN RETURN NEW; END IF;
+    ELSE
+      IF ROW(OLD.id,OLD.tenant_id,OLD.branch_id,OLD.shift_id,OLD.order_id,OLD.status,OLD.method,OLD.amount,OLD.created_at)
+        IS NOT DISTINCT FROM ROW(NEW.id,NEW.tenant_id,NEW.branch_id,NEW.shift_id,NEW.order_id,NEW.status,NEW.method,NEW.amount,NEW.created_at)
+        THEN RETURN NEW; END IF;
+    END IF;
+  END IF;
+  -- Same advisory ordering as #862 and choice-rate writers.
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended('pos118-choice-rates:98845064-c288-42ad-bf7c-80185e40c90b',0));
+  IF TG_OP<>'INSERT' THEN
+    old_shift:=OLD.shift_id;
+    IF TG_TABLE_NAME='payments' THEN
+      SELECT o.shift_id INTO linked_old FROM public.orders o WHERE o.id=OLD.order_id
+        AND o.tenant_id=OLD.tenant_id AND o.branch_id=OLD.branch_id FOR SHARE;
+    END IF;
+  END IF;
+  IF TG_OP<>'DELETE' THEN
+    new_shift:=NEW.shift_id;
+    IF TG_TABLE_NAME='payments' THEN
+      SELECT o.shift_id INTO linked_new FROM public.orders o WHERE o.id=NEW.order_id
+        AND o.tenant_id=NEW.tenant_id AND o.branch_id=NEW.branch_id FOR SHARE;
+    END IF;
+  END IF;
+  -- Legacy payments often have NULL shift_id: the linked order is authoritative.
+  -- Validate both old/new relationships to prevent reassigning a finalized row.
+  FOR v_id IN SELECT DISTINCT x FROM unnest(ARRAY[old_shift,new_shift,linked_old,linked_new]) AS refs(x)
+    WHERE x IS NOT NULL ORDER BY x
+  LOOP
+    PERFORM app.pos118_assert_snapshot_settlement_open_v1(v_id);
+  END LOOP;
+  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.pos118_snapshot_settlement_fence_v1() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER a1_pos118_snapshot_orders_insert BEFORE INSERT ON public.orders
+  FOR EACH ROW WHEN ((NEW.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' AND NEW.branch_id='98845064-c288-42ad-bf7c-80185e40c90b')) EXECUTE FUNCTION app.pos118_snapshot_settlement_fence_v1();
+CREATE TRIGGER a1_pos118_snapshot_orders_update BEFORE UPDATE OF id,tenant_id,branch_id,shift_id,status,grand_total,total_amount,paid_total,created_at ON public.orders
+  FOR EACH ROW WHEN ((OLD.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' AND OLD.branch_id='98845064-c288-42ad-bf7c-80185e40c90b') OR (NEW.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' AND NEW.branch_id='98845064-c288-42ad-bf7c-80185e40c90b')) EXECUTE FUNCTION app.pos118_snapshot_settlement_fence_v1();
+CREATE TRIGGER a1_pos118_snapshot_orders_delete BEFORE DELETE ON public.orders
+  FOR EACH ROW WHEN ((OLD.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' AND OLD.branch_id='98845064-c288-42ad-bf7c-80185e40c90b')) EXECUTE FUNCTION app.pos118_snapshot_settlement_fence_v1();
+CREATE TRIGGER a1_pos118_snapshot_payments_insert BEFORE INSERT ON public.payments
+  FOR EACH ROW WHEN ((NEW.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' AND NEW.branch_id='98845064-c288-42ad-bf7c-80185e40c90b')) EXECUTE FUNCTION app.pos118_snapshot_settlement_fence_v1();
+CREATE TRIGGER a1_pos118_snapshot_payments_update BEFORE UPDATE OF id,tenant_id,branch_id,shift_id,order_id,status,method,amount,created_at ON public.payments
+  FOR EACH ROW WHEN ((OLD.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' AND OLD.branch_id='98845064-c288-42ad-bf7c-80185e40c90b') OR (NEW.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' AND NEW.branch_id='98845064-c288-42ad-bf7c-80185e40c90b')) EXECUTE FUNCTION app.pos118_snapshot_settlement_fence_v1();
+CREATE TRIGGER a1_pos118_snapshot_payments_delete BEFORE DELETE ON public.payments
+  FOR EACH ROW WHEN ((OLD.tenant_id='81c69db0-930a-4312-9319-80fcf61b4449' AND OLD.branch_id='98845064-c288-42ad-bf7c-80185e40c90b')) EXECUTE FUNCTION app.pos118_snapshot_settlement_fence_v1();
+
 -- Exact POS118 close snapshot before existing cash variance guard.
 -- No counted cash fabricated for unattended midnight: only theoretical net in metadata.
 CREATE FUNCTION app.pos118_expense_close_snapshot_v1()
@@ -152,15 +225,38 @@ RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pub
 DECLARE v_expense numeric; v_cash numeric; v_gross numeric; v_net numeric; v_cutoff timestamptz;
 BEGIN
   IF OLD.status='closed' AND OLD.metadata ? 'pos118_expense_close_v1' THEN
-    IF NEW.status IS DISTINCT FROM OLD.status OR NEW.expected_cash IS DISTINCT FROM OLD.expected_cash OR NEW.actual_cash IS DISTINCT FROM OLD.actual_cash
+    IF ROW(NEW.id,NEW.tenant_id,NEW.branch_id,NEW.device_code,NEW.opened_at,NEW.closed_at,NEW.opening_cash)
+        IS DISTINCT FROM ROW(OLD.id,OLD.tenant_id,OLD.branch_id,OLD.device_code,OLD.opened_at,OLD.closed_at,OLD.opening_cash)
+      OR NEW.status IS DISTINCT FROM OLD.status OR NEW.expected_cash IS DISTINCT FROM OLD.expected_cash OR NEW.actual_cash IS DISTINCT FROM OLD.actual_cash
       OR NEW.metadata->'pos118_expense_close_v1' IS DISTINCT FROM OLD.metadata->'pos118_expense_close_v1'
       THEN RAISE EXCEPTION 'POS118_CLOSED_EXPENSE_SNAPSHOT_IMMUTABLE'; END IF;
     RETURN NEW;
   END IF;
   IF OLD.status<>'open' OR NEW.status<>'closed' THEN RETURN NEW; END IF;
   IF coalesce(OLD.metadata->>'business_shift_mode','') IN ('optical_daily','recycling_daily') THEN RETURN NEW; END IF;
-  v_cutoff:=least(coalesce(NEW.closed_at,now()),
-    ((date_trunc('day',OLD.opened_at AT TIME ZONE 'Asia/Bangkok')+interval '1 day') AT TIME ZONE 'Asia/Bangkok')-interval '1 millisecond');
+  -- Manual close uses database wall time AFTER obtaining the shift lock,
+  -- not the HTTP request timestamp or the opening day's midnight. Any writer
+  -- that won the lock is included. Unattended close keeps the original day cutoff.
+  v_cutoff:=CASE WHEN NEW.actual_cash IS NOT NULL THEN clock_timestamp()
+    ELSE least(coalesce(NEW.closed_at,now()),
+      ((date_trunc('day',OLD.opened_at AT TIME ZONE 'Asia/Bangkok')+interval '1 day') AT TIME ZONE 'Asia/Bangkok')-interval '1 millisecond') END;
+  -- No orphaned, pending or partially settled orders may be hidden by close.
+  -- Validate the same order-linked tender basis used in all reports.
+  IF EXISTS (SELECT 1 FROM public.orders o WHERE o.shift_id=OLD.id AND o.tenant_id=OLD.tenant_id AND o.branch_id=OLD.branch_id
+      AND (o.status NOT IN ('completed','cancelled') OR o.created_at IS NULL OR o.created_at<OLD.opened_at OR o.created_at>v_cutoff))
+    OR EXISTS (SELECT 1 FROM public.orders o WHERE o.shift_id=OLD.id AND o.tenant_id=OLD.tenant_id AND o.branch_id=OLD.branch_id
+      AND o.status='completed' AND (coalesce(o.grand_total,o.total_amount) IS NULL OR coalesce(o.grand_total,o.total_amount)<0
+        OR o.paid_total IS NULL OR abs(o.paid_total-coalesce(o.grand_total,o.total_amount))>0.005
+        OR abs(coalesce((SELECT sum(p.amount) FROM public.payments p WHERE p.order_id=o.id AND p.tenant_id=o.tenant_id
+          AND p.branch_id=o.branch_id AND p.status='paid'),0)-coalesce(o.grand_total,o.total_amount))>0.005))
+    OR EXISTS (SELECT 1 FROM public.orders o JOIN public.payments p ON p.order_id=o.id AND p.tenant_id=o.tenant_id AND p.branch_id=o.branch_id
+      WHERE o.shift_id=OLD.id AND o.tenant_id=OLD.tenant_id AND o.branch_id=OLD.branch_id AND p.status='paid'
+      AND (o.status<>'completed' OR p.amount IS NULL OR p.amount<=0 OR p.method IS NULL OR p.method NOT IN ('cash','bank_transfer')
+        OR p.created_at IS NULL OR p.created_at<OLD.opened_at OR p.created_at>v_cutoff
+        OR (p.shift_id IS NOT NULL AND p.shift_id<>OLD.id)))
+    OR EXISTS (SELECT 1 FROM public.payments p WHERE p.shift_id=OLD.id AND p.tenant_id=OLD.tenant_id AND p.branch_id=OLD.branch_id
+      AND NOT EXISTS (SELECT 1 FROM public.orders o WHERE o.id=p.order_id AND o.tenant_id=p.tenant_id AND o.branch_id=p.branch_id AND o.shift_id=OLD.id))
+  THEN RAISE EXCEPTION 'POS118_SHIFT_UNRECONCILED' USING ERRCODE='P0001'; END IF;
   SELECT coalesce(sum(x.amount),0) INTO v_expense FROM public.pos118_shift_expenses x
     WHERE x.shift_id=OLD.id AND x.tenant_id=OLD.tenant_id AND x.branch_id=OLD.branch_id AND x.voided_at IS NULL;
   SELECT coalesce(sum(p.amount),0) INTO v_cash FROM public.orders o JOIN public.payments p

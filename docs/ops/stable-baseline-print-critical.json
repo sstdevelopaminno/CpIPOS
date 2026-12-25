@@ -119,7 +119,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/close/route.ts",
-      "blob": "58ed29d90a92bef8d69a8dac4962b67977979118"
+      "blob": "9a5d448271ed17ee4ed72878d0e0f71af98ed06c"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/current/route.ts",
@@ -127,7 +127,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/history/route.ts",
-      "blob": "ff81dbfb5af113e36302b9825a0726307b12a2ca"
+      "blob": "dbb0acf1193ee5c24bc37eac76341da5b9476491"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/join/route.ts",
@@ -471,7 +471,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
-      "blob": "340464d42901c016bebcb1565557b2cf41148099"
+      "blob": "d7e0dd12e6987cdd087aaa3723320aed3dc4b557"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/rw-checkout-print-progress.ts",

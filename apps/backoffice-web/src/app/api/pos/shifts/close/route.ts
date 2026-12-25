@@ -1,5 +1,4 @@
-import { isPos118FeatureSession } from "@/lib/server/pos118-shift-features";
-import { readPos118ExpenseSnapshot } from "@/lib/pos/pos118-expense-snapshot";
+import { readScopedPos118ExpenseSnapshot } from "@/lib/pos/pos118-expense-snapshot";
 import { NextResponse } from "next/server";
 import { appendAuditLog } from "@/lib/audit-log";
 import { clearShiftOpenBills, getShiftOpenBillBlockers, ShiftOpenBillsBlockedError, type ShiftOpenBillBlocker } from "@/lib/pos-shift-open-bills";
@@ -485,11 +484,13 @@ export async function POST(request: Request) {
       .eq("tenant_id", sessionScope.tenantId)
       .eq("branch_id", sessionScope.branchId)
       .eq("status", "open")
-      .select("id,expected_cash,metadata")
+      .select("id,expected_cash,metadata,device_code")
       .maybeSingle();
 
     if (closeError) {
       const closeMessage = closeError.message.toLowerCase();
+      if(closeMessage.includes("pos118_shift_unreconciled"))
+        return NextResponse.json({data:null,error:{code:"pos118_shift_unreconciled",message:"ยังมีรายการค้างหรือยอดชำระไม่ตรง กรุณาตรวจสอบบิลและยอดรับเงินก่อนปิดกะ"}},{status:409});
       if(closeMessage.includes("optical_reconciliation_changed"))
         return NextResponse.json({data:null,error:{code:"optical_reconciliation_changed",message:"ยอดกะเปลี่ยนระหว่างตรวจสอบ กรุณาตรวจนับใหม่"}},{status:409});
       if(opticalPolicy.enabled&&closeMessage.includes("override"))
@@ -562,9 +563,12 @@ export async function POST(request: Request) {
     }
     const openingCashValue = toNumber(openingCashLookup.data?.opening_cash);
 
+    const expenseSnapshot = readScopedPos118ExpenseSnapshot({
+      tenant_id:sessionScope.tenantId,branch_id:sessionScope.branchId,device_code:closedShift.device_code,
+      status:"closed",metadata:closedShift.metadata});
     const summaryCutoffAt=opticalDay
       ? new Date(opticalDay.cutoffAt.getTime()-1) :getBangkokDayEndUtc(shift.opened_at);
-    const shiftSummaryEndAt =
+    const shiftSummaryEndAt = expenseSnapshot ? new Date(expenseSnapshot.cutoff_at) :
       summaryCutoffAt && new Date(closedAtIso).getTime() > summaryCutoffAt.getTime()
         ? summaryCutoffAt
         : new Date(closedAtIso);
@@ -621,7 +625,6 @@ export async function POST(request: Request) {
       endAt: shiftSummaryEndAt
     });
 
-    const expenseSnapshot = isPos118FeatureSession(scope.session) ? readPos118ExpenseSnapshot(closedShift.metadata) : null;
     const finalExpectedCash = autoCloseWithoutCashCount ? null : expenseSnapshot
       ? expenseSnapshot.net_cash : recyclingShift
       ? recyclingShift.expectedCashMinor/100 : opticalPolicy.enabled

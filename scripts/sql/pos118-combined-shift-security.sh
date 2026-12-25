@@ -92,7 +92,27 @@ if start_tx manual_close_first "$(close_sql 100)"; then
   check 'manual close first -> stale payment cannot commit' "$res" rejected
 else
   check 'manual close refused with unresolved takeaway' "$(db -c "SELECT status FROM shifts WHERE id='$shift'")" open
+  check 'manual close reports unresolved settlement' "$(grep -c POS118_SHIFT_UNRECONCILED "$tmp/manual_close_first.log")" 1
 fi
+# 2b: Close wins on an empty shift. Stale new order must wait then fail.
+new_case
+start_tx empty_manual_close "$(close_sql 100)" || { cat "$tmp/empty_manual_close.log"; exit 2; }
+res="$(try_tx stale_order "INSERT INTO public.orders(id,tenant_id,branch_id,shift_id,status,order_type,grand_total,total_amount,paid_total,created_at) VALUES ('$order','$tenant','$branch','$shift','queued','takeaway',200,200,0,'$before');")"
+finish_tx empty_manual_close
+check 'manual close -> stale new order denied' "$res/$(db -c "SELECT count(*) FROM orders WHERE shift_id='$shift'")" rejected/0
+check 'stale new order rejected by finalized snapshot fence' "$(grep -c POS118_FINALIZED_SHIFT_SETTLEMENT "$tmp/stale_order.log")" 1
+# 2c: Existing completed order and payments cannot be changed after manual close.
+new_case; queued_order
+db -c "BEGIN; $(payment_sql "$before") COMMIT;" >/dev/null
+start_tx paid_manual_close "$(close_sql 300)" || { cat "$tmp/paid_manual_close.log"; exit 2; }
+res="$(try_tx duplicate_payment "INSERT INTO public.payments(id,tenant_id,branch_id,order_id,shift_id,status,created_at,amount,method,received_by) VALUES(gen_random_uuid(),'$tenant','$branch','$order',NULL,'paid','$before',200,'cash','$staff');")"
+finish_tx paid_manual_close
+check 'manual close -> late payment linked by nullable shift_id denied' "$res/$(db -c "SELECT count(*) FROM payments WHERE order_id='$order'")" rejected/1
+check 'late payment rejected by finalized snapshot fence' "$(grep -c POS118_FINALIZED_SHIFT_SETTLEMENT "$tmp/duplicate_payment.log")" 1
+check 'finalized tender amount cannot change' "$(try_tx edit_tender "UPDATE payments SET amount=999 WHERE id='$pay';")" rejected
+check 'finalized order total cannot change' "$(try_tx edit_order "UPDATE orders SET grand_total=999 WHERE id='$order';")" rejected
+check 'idempotent no-op financial update remains allowed' "$(try_tx noop_order "UPDATE orders SET paid_total=paid_total WHERE id='$order';")" accepted
+check 'finalized shift cutoff and identity cannot change' "$(try_tx edit_shift "UPDATE shifts SET opened_at=opened_at-interval '1 hour' WHERE id='$shift';")" rejected
 # 3: Midnight worker wins. The real #862 fence must reject a late order+payment.
 new_case
 start_tx midnight_first "SELECT app.pos118_midnight_shift_candidate_v1();" || { cat "$tmp/midnight_first.log"; exit 2; }
@@ -107,7 +127,16 @@ if [[ "$res" == rejected ]]; then
   check 'overdue close refuses unresolved cutoff cash' "$(db -c "SELECT status FROM shifts WHERE id='$shift'")" open
 else
   check 'overdue manual close accounts for all 200 paid cash' "$(db -c "SELECT (metadata->'pos118_expense_close_v1'->>'net_cash')::numeric=300 FROM shifts WHERE id='$shift'")" t
+  check 'manual snapshot cutoff includes the post-midnight tender' "$(db -c "SELECT (metadata->'pos118_expense_close_v1'->>'cutoff_at')::timestamptz >= '$after'::timestamptz FROM shifts WHERE id='$shift'")" t
 fi
+# Overdue manual close must actually succeed with fully reconciled cash, not
+# merely reject every late settlement. The earlier security gate's weaker
+# alternative remains, but this stronger check verifies accounting usability.
+check 'reconciled overdue manual close succeeds' "$res" accepted
+# 4b: Auto close must leave post-midnight paid evidence open for manual reconciliation.
+new_case; queued_order
+db -c "BEGIN; $(payment_sql "$after") COMMIT;" >/dev/null
+check 'automatic midnight close skips late tender' "$(db -c "SELECT app.pos118_midnight_shift_candidate_v1();")/$(db -c "SELECT status FROM shifts WHERE id='$shift'")" 0/open
 # 5: Expense commits first, close waits; expense exactly once in snapshot.
 new_case
 start_tx expense_first "SET LOCAL ROLE service_role; SELECT public.pos118_shift_expenses_v1('$ss','$shift','add','$expense','ice',1,25);" || { cat "$tmp/expense_first.log"; exit 2; }
@@ -118,5 +147,11 @@ new_case
 start_tx close_first_expense "$(close_sql 100)" || { cat "$tmp/close_first_expense.log"; exit 2; }
 res="$(try_tx late_expense "SET LOCAL ROLE service_role; SELECT public.pos118_shift_expenses_v1('$ss','$shift','add','$expense','ice',1,25);")"; finish_tx close_first_expense
 check 'close first -> late expense rejected' "$res" rejected
+# Branch-local other device and different tenant with identical terminal label:
+# no new snapshot or immutability restriction for these scopes.
+new_case
+db -c "UPDATE shifts SET device_code='POS-119' WHERE id='$shift'; $(close_sql 100)" >/dev/null
+check 'other terminal does not receive POS118 snapshot' "$(db -c "SELECT NOT (metadata?'pos118_expense_close_v1') FROM shifts WHERE id='$shift'")" t
+check 'other terminal financial write unaffected' "$(try_tx other_device "INSERT INTO public.orders(id,tenant_id,branch_id,shift_id,status,order_type,grand_total,total_amount,paid_total,created_at) VALUES ('$order','$tenant','$branch','$shift','queued','takeaway',200,200,0,'$before');")" accepted
 printf 'POS118_COMBINED_SECURITY_GATE failures=%s\n' "$failures"
 [[ "$failures" -eq 0 ]]

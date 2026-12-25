@@ -12,7 +12,7 @@ import { renderPaymentNoticeHtml, type PaymentNoticeItem } from "@/lib/printing/
 import { renderKitchenTicketHtml } from "@/lib/printing/kitchen-ticket-html-template";
 import { renderReceiptHtml } from "@/lib/printing/receipt-html-template";
 import { calculateShiftSalesSummary, shiftCompletedOrderIds, summarizeShiftProducts } from "@/lib/pos-shift-sales-summary";
-import { readPos118ExpenseSnapshot } from "@/lib/pos/pos118-expense-snapshot";
+import { readScopedPos118ExpenseSnapshot } from "@/lib/pos/pos118-expense-snapshot";
 import { buildPos118ShiftCategoryAppendix } from "@/lib/pos/pos118-shift-category-report";
 import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
 import { nextOpticalMidnightUtc } from "@/lib/pos-optical-daily-shift";
@@ -897,15 +897,22 @@ export async function queueRoutedShiftReport(args: {
   if(args.opening){if(shift.status!=="open")throw new Error("shift_not_open");}
   else {if (shift.status !== "closed") throw new Error("shift_not_closed");}
 
+  const pos118Snapshot=readScopedPos118ExpenseSnapshot({
+    tenant_id:args.auth.tenantId,branch_id:args.auth.branchId,device_code:shift.device_code,
+    status:shift.status,metadata:shift.metadata});
   // RW close uses exactly the same paged reconciliation as shift close.
   // The mutation supplies its finalized values; manual reprints re-read only this shift.
   let rwSummary=args.rwCloseSummary;
   let completedOrderIds=args.completedOrderIds;
-  if(rwThermal&&!args.opening&&!rwSummary){
+  if(pos118Snapshot && rwSummary?.cutoffAt!==new Date(pos118Snapshot.cutoff_at).toISOString()){
+    rwSummary=undefined;
+    completedOrderIds=undefined;
+  }
+  if((rwThermal||pos118Snapshot)&&!args.opening&&!rwSummary){
     if(!shift.opened_at||!shift.closed_at)throw new Error("rw_shift_time_unavailable");
     const local=new Date(Date.parse(shift.opened_at)+7*3600000);
     const dayEnd=Date.UTC(local.getUTCFullYear(),local.getUTCMonth(),local.getUTCDate(),23,59,59,999)-7*3600000;
-    const cutoff=new Date(Math.min(dayEnd,Date.parse(shift.closed_at)));
+    const cutoff=pos118Snapshot ? new Date(pos118Snapshot.cutoff_at) : new Date(Math.min(dayEnd,Date.parse(shift.closed_at)));
     const ordersQuery=await collectPagedShiftRows(async(from,to)=>supabase.from("orders").select("id,status,total_amount,grand_total,created_at").eq("tenant_id",args.auth.tenantId!).eq("branch_id",args.auth.branchId!).eq("shift_id",args.shiftId).order("id",{ascending:true}).range(from,to));
     if(ordersQuery.error)throw new Error(ordersQuery.error.message);
     const rows=ordersQuery.data??[];
@@ -951,7 +958,7 @@ export async function queueRoutedShiftReport(args: {
     const opticalMidnight = opticalPolicy?.enabled && opticalPolicy.timeZone
       ? nextOpticalMidnightUtc(new Date(shift.opened_at),opticalPolicy.timeZone) : null;
     if (opticalPolicy?.enabled && !opticalMidnight) throw new Error("shift_product_cutoff_unavailable");
-    const endAt = new Date(Math.min(Date.parse(shift.closed_at),rwSummary?.cutoffAt
+    const endAt = pos118Snapshot ? new Date(pos118Snapshot.cutoff_at) : new Date(Math.min(Date.parse(shift.closed_at),rwSummary?.cutoffAt
       ? Date.parse(rwSummary.cutoffAt) : opticalMidnight ? opticalMidnight.getTime()-1 : bangkokEnd));
     if (!Number.isFinite(endAt.getTime())) throw new Error("shift_product_cutoff_unavailable");
     const completedIds = completedOrderIds ?? shiftCompletedOrderIds(orderPage.data??[],shift.opened_at,endAt);
@@ -968,7 +975,7 @@ export async function queueRoutedShiftReport(args: {
         .in("id",batch).order("id",{ascending:true}).range(from,to));
       if (catalog.error) throw new Error(catalog.error.message);
       categoryAppendix = buildPos118ShiftCategoryAppendix(soldLines,completedIds,catalog.data??[]);
-      const expense = readPos118ExpenseSnapshot(shift.metadata);
+      const expense = pos118Snapshot;
       if (expense) {
         const expenseText = `รายจ่ายในกะ: ${expense.expense_total.toFixed(2)} บาท\nเงินสดสุทธิที่ควรมี: ${expense.net_cash.toFixed(2)} บาท`;
         categoryAppendix.text += "\n"+expenseText;
