@@ -1,0 +1,44 @@
+name: POS118 kitchen queue PostgreSQL rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/*_pos118_kitchen_queue_idle_reset_v1.sql'
+      - 'scripts/sql/pos118-kitchen-queue-*'
+      - '.github/workflows/pos118-kitchen-queue-postgres.yml'
+permissions:
+  contents: read
+jobs:
+  scoped-queue-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: pos118_queue_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pos118_queue_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: pos118_queue_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify customer queue reset and concurrent allocation on isolated PG17
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$(psql -XAt -c "select count(*) from pg_tables where schemaname='public'")" = 0
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql/pos118-kitchen-queue-synthetic.sql
+          bash scripts/sql/pos118-kitchen-queue-concurrency.sh
