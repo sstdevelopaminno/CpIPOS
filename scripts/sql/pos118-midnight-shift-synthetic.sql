@@ -68,7 +68,7 @@ begin
 
   return new;
 end;
-$function$
+$function$;
 
 create trigger trg_shifts_close_guard before update on public.shifts for each row execute function app.enforce_shift_close_rules();
 create function public.pos118_choice_rate_order_lock_v1() returns trigger language plpgsql set search_path=pg_catalog,public as $$begin perform pg_advisory_xact_lock_shared(hashtextextended('pos118-choice-rates:98845064-c288-42ad-bf7c-80185e40c90b',0)); return new; end$$;
