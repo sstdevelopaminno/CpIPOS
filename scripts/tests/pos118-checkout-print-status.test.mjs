@@ -166,6 +166,7 @@ test("manual drawer polling observes only the authenticated event and does not r
   const observer = sales.slice(sales.indexOf("// Observe only the command returned by this manual POST."),sales.indexOf("const refreshCashDrawerReadiness"));
   assert.match(observer,/document: "drawer", event_id: eventId/);
   assert.match(observer,/cashDrawerAttemptRef.current !== attempt/);
-  assert.match(observer,/Date.now\(\) \+ 24000/);
+  assert.match(sales,/deadline: now \+ 24000/);
+  assert.match(observer,/const deadline = observation.deadline/);
   assert.doesNotMatch(observer,/method: "POST"|openCashDrawerManually\(/);
 });

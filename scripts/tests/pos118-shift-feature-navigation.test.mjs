@@ -30,8 +30,10 @@ test("receipt printing settings are dedicated, owner/manager-only, independent o
 });
 test("POS118 table drawer uses existing authorized one-shot handler next to select table",()=>{
   const sales=read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
-  assert.match(sales,/\{text.selectTable\}[\s\S]{0,250}pos118ManualKitchen && isTableSalesMode\(quickMode\)/);
-  assert.match(sales,/disabled=\{!cashDrawerReady \|\| isBusy \|\| cashDrawerOpening \|\| cashDrawerCoolingDown\}[\s\S]{0,100}openCashDrawerManually/);
+  const button=sales.slice(sales.indexOf("function renderPos118TableDrawerButton()"),sales.indexOf('return (\n    <section className="posui-page"'));
+  assert.match(button,/if \(!pos118ManualKitchen \|\| !isTableSalesMode\(quickMode\)\) return null/);
+  assert.match(sales,/\{text.selectTable\}[\s\S]{0,130}renderPos118TableDrawerButton\(\)/);
+  assert.match(button,/disabled=\{!cashDrawerReady \|\| isBusy \|\| tableSwitching \|\| hasBlockingPaymentOverlay \|\| pending \|\| cashDrawerCoolingDown\}[\s\S]{0,100}openCashDrawerManually/);
 });
 test("POS118 suppresses legacy timed UI and rejects cashless or quick browser close",()=>{
   const layout=read("apps/backoffice-web/src/app/preview/pos/layout.tsx");
