@@ -439,6 +439,52 @@ class ThermalCompatibilityTest {
         catch(expected:IllegalArgumentException){assertEquals(0,rejected.size())}
     }
 
+    @Test fun qa66SpeedsNormal8RowPacketsWithoutChangingPayloadOrFinishAndKeepsLongJobsSafe() {
+        fun payload(blocks:Int):ByteArray {
+            val raw=ByteArrayOutputStream()
+            repeat(blocks) {
+                raw.write(byteArrayOf(0x1D,0x76,0x30,0,72,0,192.toByte(),0))
+                raw.write(ByteArray(72*192){idx -> (idx*37+11).toByte()})
+            }
+            raw.write(byteArrayOf(10,10,10))
+            return ThermalCompatibility.finishRaster(raw.toByteArray(),
+                ThermalCompatibility.separateFinishingSuffix(true,"full","feed"),framedPilot=true)
+        }
+        val normal=payload(5)
+        val long=payload(11)
+        assertEquals(16L,ThermalCompatibility.qa66RasterPause(normal))
+        assertEquals(25L,ThermalCompatibility.qa66RasterPause(long))
+        for (p in listOf(normal,long)) {
+            val baseline=ByteArrayOutputStream()
+            val baselineWaits=mutableListOf<Long>()
+            ThermalCompatibility.writeSeparateFinishingRaster(baseline,p){baselineWaits.add(it)}
+            val chunks=mutableListOf<ByteArray>()
+            val waits=mutableListOf<Long>()
+            val output=object:java.io.OutputStream(){
+                override fun write(value:Int){throw AssertionError("Unexpected single byte")}
+                override fun write(bytes:ByteArray,offset:Int,length:Int){chunks.add(bytes.copyOfRange(offset,offset+length))}
+            }
+            var callbacks=0
+            ThermalCompatibility.writeQa66Raster(output,p,onRasterSent={callbacks++}){waits.add(it)}
+            assertEquals(1,callbacks)
+            assertArrayEquals(baseline.toByteArray(),chunks.fold(byteArrayOf()){acc,b->acc+b})
+            assertTrue(chunks.all{it.size<=584})
+            assertEquals(baselineWaits.size,waits.size)
+            assertEquals(200L,waits.first())
+            assertEquals(listOf(600L,600L,1200L),waits.takeLast(3))
+            assertEquals(ThermalCompatibility.rasterFrameEnds(p,true).size,
+                waits.count{it==ThermalCompatibility.qa66RasterPause(p)})
+            assertArrayEquals(byteArrayOf(0x1D,0x56,65,0),chunks.last())
+            if(p===long) assertEquals(baselineWaits,waits)
+        }
+        val rejected=ByteArrayOutputStream()
+        val malformed=normal.copyOf().also{it[it.lastIndex-1]=66}
+        try { ThermalCompatibility.writeQa66Raster(rejected,malformed){}; fail("invalid cut must be refused") }
+        catch(expected:IllegalArgumentException){assertEquals(0,rejected.size())}
+        try { ThermalCompatibility.writeQa66Raster(rejected,payload(38)){}; fail("oversize job must be refused") }
+        catch(expected:IllegalArgumentException){assertEquals(0,rejected.size())}
+    }
+
     @Test fun pacingPreservesByteSequenceAndFlushes() {
         val original=ByteArray(86107){it.toByte()}
         val output=ByteArrayOutputStream()
