@@ -14,7 +14,8 @@ describe("CUSTOM Recycling legacy 18:00 shift recovery isolation",()=>{
   const regular=src("src/app/api/pos/shifts/open/route.ts");
 
   it("keeps the normal POS UI and 13:00/18:00 guard unchanged for other packages",()=>{
-    expect(layout).toContain("!isKitchen && !isRecyclingMode ? <PosShiftCycleGuard");
+    expect(layout).toContain("const pos118ManualShift = isPos118ChoiceScope(scope.session)");
+    expect(layout).toContain("!isKitchen && !isRecyclingMode && !pos118ManualShift ? <PosShiftCycleGuard");
     expect(original).toContain("export function PosShiftHistoryModule");
     expect(regular).toContain("recycling_general_shift_disabled");
     expect(recovery).not.toContain('from("orders").delete()');
