@@ -17,12 +17,43 @@ class Qa51LocalTestPolicyTest {
     @Test fun qa63RemainsExactSinglePrinterBuildAndDoesNotEnableLegacyQa() {
         assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",62))
         assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",63))
-        assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",64))
+        assertTrue(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",64))
+        assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.36",65))
         assertFalse(Qa51LocalTestPolicy.isSinglePrinterBuild("1.0.37",63))
         assertTrue(Qa51LocalTestPolicy.isQa63FlowBuild("1.0.36",63))
         assertFalse(Qa51LocalTestPolicy.isQa63FlowBuild("1.0.36",62))
         assertFalse(Qa51LocalTestPolicy.isBuild("1.0.36",63))
         assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",63,"POS-118"))
+    }
+
+    @Test fun qa64OnlyExactCheckoutAndCalibrationCanDrainAndShareWarmSocket() {
+        val receipt = Qa51LocalTestPolicy.Qa64Checkout("receipt", "pos_payment", "receipt",
+            "receipt_html_v1", true, true, false, "", "Receipt", true, "", "", -1, -1, -1)
+        val drawer = receipt.copy(source = "cash_drawer_controller", purpose = "", format = "",
+            htmlPresent = false, command = "open_cash_drawer", payloadText = "OPEN_CASH_DRAWER",
+            eventId = "12345678-1234-4234-8234-123456789abc", trigger = "cash_payment", pin = 0, onMs = 50, offMs = 250)
+        fun allowed(s: Qa51LocalTestPolicy.Qa64Checkout, code: Int = 64, scope: Boolean = true) =
+            Qa51LocalTestPolicy.allowsQa64Checkout("1.0.36", code, scope, s)
+        assertTrue(allowed(receipt))
+        assertTrue(allowed(drawer))
+        assertFalse(allowed(receipt, 63))
+        assertFalse(allowed(receipt, 65))
+        assertFalse(allowed(receipt, scope = false))
+        assertFalse(allowed(drawer, scope = false))
+        for (invalid in listOf(receipt.copy(role = "kitchen"), receipt.copy(source = "pos_payment_notice"),
+            receipt.copy(source = "receipt_history_reprint"), receipt.copy(orderPresent = false),
+            receipt.copy(testPrint = true), receipt.copy(htmlPresent = false),
+            receipt.copy(command = "open_cash_drawer"), receipt.copy(payloadText = "OPEN_CASH_DRAWER"),
+            drawer.copy(trigger = "manual"), drawer.copy(drawerEnabled = false), drawer.copy(eventId = "bad"),
+            drawer.copy(onMs = 52), drawer.copy(pin = 1), drawer.copy(offMs = 248), drawer.copy(htmlPresent = true),
+            drawer.copy(orderPresent = false), drawer.copy(testPrint = true))) assertFalse(allowed(invalid))
+        assertTrue(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",64,"POS-118"))
+        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",64,"POS-119"))
+        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.36",65,"POS-118"))
+        assertFalse(Qa51LocalTestPolicy.allowsActiveClaimDrain("1.0.37",64,"POS-118"))
+        assertEquals(Qa51LocalTestPolicy.Qa63Options(false,true),
+            Qa51LocalTestPolicy.qa63Options("1.0.36",64,true,false,false,true))
+        assertFalse(Qa51LocalTestPolicy.isBuild("1.0.36",64))
     }
 
     private val policy = Qa51LocalTestPolicy
