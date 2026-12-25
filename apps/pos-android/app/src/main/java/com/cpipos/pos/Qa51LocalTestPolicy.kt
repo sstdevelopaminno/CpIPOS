@@ -13,12 +13,20 @@ internal object Qa51LocalTestPolicy {
     const val DEVICE_CODE = "POS-118"
 
     fun isBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(55, 56, 57, 58, 59, 60, 61)
-    // QA62/63/64 share the same isolated claim and exact single-printer allowlist.
-    fun isSinglePrinterBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(62, 63, 64)
+    // QA62/63/64/65 share the same isolated claim and exact single-printer allowlist.
+    fun isSinglePrinterBuild(version: String, code: Int) = version == "1.0.36" && code in setOf(62, 63, 64, 65)
     fun isQa63FlowBuild(version: String, code: Int) = version == "1.0.36" && code == 63
     fun isQa64Build(version: String, code: Int) = version == "1.0.36" && code == 64
+    fun isQa65Build(version: String, code: Int) = version == "1.0.36" && code == 65
+    fun isCheckoutBuild(version: String, code: Int) = isQa64Build(version, code) || isQa65Build(version, code)
     fun usesGuardedWarmConnection(version: String, code: Int) =
-        isQa63FlowBuild(version, code) || isQa64Build(version, code)
+        isQa63FlowBuild(version, code) || isCheckoutBuild(version, code)
+
+    // QA65 changes only logical raster grouping for the exact QA64 checkout
+    // receipt flow; drawer bytes, other documents and older builds are unchanged.
+    fun useQa65SmoothRaster(version: String, code: Int, checkoutAuthorized: Boolean,
+        calibratedWarmBaseline: Boolean, eligibleReceipt: Boolean): Boolean =
+        isQa65Build(version, code) && checkoutAuthorized && calibratedWarmBaseline && eligibleReceipt
 
     data class Qa64Checkout(
         val role: String?, val source: String?, val purpose: String?, val format: String?,
@@ -30,7 +38,7 @@ internal object Qa51LocalTestPolicy {
     // Only production payment receipts and exact payment-triggered cash drawer pulses
     // may share checkout's short-lived socket and request an immediate serial next lease.
     fun allowsQa64Checkout(version: String, code: Int, exactScope: Boolean, s: Qa64Checkout): Boolean {
-        if (!isQa64Build(version, code) || !exactScope || s.role != "receipt" ||
+        if (!isCheckoutBuild(version, code) || !exactScope || s.role != "receipt" ||
             !s.orderPresent || s.testPrint) return false
         if (s.source == "pos_payment")
             return s.purpose == "receipt" && s.format == "receipt_html_v1" && s.htmlPresent &&
@@ -63,7 +71,7 @@ internal object Qa51LocalTestPolicy {
     // Preserve the already bounded active-claim drain from QA60 on its exact
     // successor. The caller still requires an unchanged live session fingerprint.
     fun allowsActiveClaimDrain(version: String, code: Int, deviceCode: String?) =
-        version == "1.0.36" && (code in 50..61 || isQa64Build(version, code)) && deviceCode == DEVICE_CODE
+        version == "1.0.36" && (code in 50..61 || isCheckoutBuild(version, code)) && deviceCode == DEVICE_CODE
 
     fun allowsSession(agent: String?, deviceCode: String?, tenant: String?, branch: String?,
         device: String?, sessionStatus: String?, deviceStatus: String?, role: String?, blockSales: Boolean) =
