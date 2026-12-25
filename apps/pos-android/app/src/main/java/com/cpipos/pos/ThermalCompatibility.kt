@@ -321,6 +321,58 @@ internal object ThermalCompatibility {
         pause(timing.cutWaitMs)
     }
 
+    // QA65 isolates one variable: 32-row logical GS v 0 frames, same <=584-byte
+    // packets, 25ms cadence and exact QA64 reset/drain/feed/cut delays. No extra
+    // feed, fallback write, replay, or new cutter opcode. Hardware UAT required.
+    const val QA65_GROUP_ROWS = 32
+    private const val QA65_PACKET_ROWS = 8
+    private const val QA65_PAUSE_MS = 25L
+
+    fun qa65FlowPacketCount(payload: ByteArray): Int {
+        val ends = rasterFrameEnds(payload, true, true, QA65_GROUP_ROWS)
+        require(payload.copyOfRange(ends.last(), payload.size).contentEquals(
+            byteArrayOf(10, 10, 10) + separateFinishingSuffix(true, "full", "feed")))
+        var start = 5
+        var packets = 0
+        for (end in ends) {
+            val rows = (end - start - 8) / WIDTH_BYTES
+            packets += (rows + QA65_PACKET_ROWS - 1) / QA65_PACKET_ROWS
+            require(packets <= 900)
+            start = end
+        }
+        return packets
+    }
+
+    fun writeQa65FlowRaster(output: OutputStream, payload: ByteArray,
+        onRasterSent: (() -> Unit)? = null, pause: (Long) -> Unit = { Thread.sleep(it) }) {
+        qa65FlowPacketCount(payload) // validate every frame, actual packet budget and exact suffix before I/O
+        val ends = rasterFrameEnds(payload, true, true, QA65_GROUP_ROWS)
+        output.write(payload, 0, 5)
+        output.flush()
+        pause(200L)
+        var start = 5
+        for (end in ends) {
+            var first = true
+            while (start < end) {
+                val count = minOf(end - start, WIDTH_BYTES * QA65_PACKET_ROWS + if (first) 8 else 0)
+                output.write(payload, start, count)
+                output.flush()
+                start += count
+                first = false
+                pause(QA65_PAUSE_MS)
+            }
+        }
+        onRasterSent?.invoke()
+        pause(600L)
+        val feedEnd = start + 3 + SEPARATE_FEED.size
+        output.write(payload, start, feedEnd - start)
+        output.flush()
+        pause(600L)
+        output.write(payload, feedEnd, payload.size - feedEnd)
+        output.flush()
+        pause(1200L)
+    }
+
     // Preserve exact raster bytes and use separate paced finishing writes on the same connection.
     // Reset settle + slower framed writes reduce pressure; physical firmware acceptance is still required.
     // No retries, no duplicate cut, no second socket. Caller enforces the 30s transport timeout.
