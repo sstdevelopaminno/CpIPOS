@@ -563,7 +563,7 @@ class PosPrintAgent(
                 lastSuccessAtMs = System.currentTimeMillis()
                 lastError = null
             }
-            if (Qa51LocalTestPolicy.isQa64Build(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
+            if (Qa51LocalTestPolicy.isCheckoutBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
                 transport.closeRetainedBluetooth()
             return ack && canDrainCheckout
         }
@@ -618,7 +618,7 @@ class PosPrintAgent(
             }
             return acked && canDrainCheckout
         } catch (error: NativePrintException) {
-            if (Qa51LocalTestPolicy.isQa64Build(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
+            if (Qa51LocalTestPolicy.isCheckoutBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
                 transport.closeRetainedBluetooth()
             lastFailureAtMs = System.currentTimeMillis()
             lastPrintDurationMs = (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L)
