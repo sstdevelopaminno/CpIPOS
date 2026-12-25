@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/sql/pos118-midnight-shift-*.sql'
+      - 'supabase/migrations/*_pos118_midnight_shift_worker_v1.sql'
       - 'scripts/sql/pos118-midnight-shift-concurrency.sh'
       - '.github/workflows/pos118-midnight-shift-postgres.yml'
 permissions:
