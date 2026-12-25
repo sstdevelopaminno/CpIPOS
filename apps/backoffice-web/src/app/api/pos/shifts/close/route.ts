@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { appendAuditLog } from "@/lib/audit-log";
 import { clearShiftOpenBills, getShiftOpenBillBlockers, ShiftOpenBillsBlockedError, type ShiftOpenBillBlocker } from "@/lib/pos-shift-open-bills";
 import { resolveShiftCycle } from "@/lib/pos-shift-schedule";
+import { isPos118ChoiceScope } from "@/lib/pos/pos118-existing-choice";
 import { resolveOpticalDailyShift } from "@/lib/pos-optical-daily-shift";
 import { getOpticalShiftUiPolicy } from "@/lib/server/optical-shift-ui-policy";
 import {readOpticalShiftReconciliation} from "@/lib/server/optical-shift-reconciliation";
@@ -252,8 +253,12 @@ export async function POST(request: Request) {
     if(opticalPolicy.enabled && !opticalDay) {
       return NextResponse.json({data:null,error:{code:"optical_shift_timezone_required",message:"The store needs an approved timezone before closing the daily Optical shift."}},{status:409});
     }
-    const overdueAutoClose=opticalPolicy.enabled && !opticalDay
-      ? false : shiftRequiresManagerApproval(shift.opened_at,opticalDay?.autoCloseAt);
+    const pos118ManualShift = isPos118ChoiceScope(scope.session);
+    const pos118DayEnd = pos118ManualShift ? getBangkokDayEndUtc(shift.opened_at) : null;
+    const overdueAutoClose=pos118ManualShift
+      ? pos118DayEnd !== null && Date.now() > pos118DayEnd.getTime()
+      : opticalPolicy.enabled && !opticalDay
+        ? false : shiftRequiresManagerApproval(shift.opened_at,opticalDay?.autoCloseAt);
     if (isStaffRole && shift.opened_by !== scope.session.user_id) {
       return NextResponse.json(
         { data: null, error: { code: "shift_close_forbidden", message: "Staff can close only their own shift." } },
@@ -270,6 +275,13 @@ export async function POST(request: Request) {
         { data: null, error: { code: "invalid_closing_cash", message: "closing_cash must be zero or positive." } },
         { status: 422 }
       );
+    }
+
+    // Never allow the legacy timed browser rollover (including stale clients) to close this register.
+    // Only a counted manual close is allowed through this authenticated cashier route.
+    if (pos118ManualShift && closingCash === null) {
+      return NextResponse.json({data:null,error:{code:"pos118_manual_shift_cash_count_required",
+        message:"ร้านนี้เปิดและปิดกะด้วยตนเอง กรุณาระบุเงินสดที่ตรวจนับก่อนปิดกะ"}},{status:409});
     }
 
     // Optical ready-stock checkout uses the internal takeaway order type.
