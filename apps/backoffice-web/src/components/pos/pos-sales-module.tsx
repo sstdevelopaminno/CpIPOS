@@ -9825,7 +9825,8 @@ export function PosSalesModule({
     }
     // The installed Windows print agent reports spool status asynchronously.
     // Preserve its popup until the operator sees the result, without printing again.
-    if (hasLocalWindowsPrintBridge() || pos118ReceiptModeRef.current==="manual" || pos118ReceiptModeRef.current==="unavailable") return;
+    if (hasLocalWindowsPrintBridge()) return;
+    if (pos118ReceiptModeRef.current==="manual" || pos118ReceiptModeRef.current==="unavailable") return;
     const elapsedMs = Math.max(0, Date.now() - (receiptModalOpenedAtRef.current || Date.now()));
     const minimumWaitMs = Math.max(0, RECEIPT_MODAL_MIN_VISIBLE_MS - elapsedMs);
     const closeDelayMs = options.printQueued ? minimumWaitMs : RECEIPT_MODAL_SAFE_TIMEOUT_MS;

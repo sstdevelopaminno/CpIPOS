@@ -155,7 +155,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/preview/pos/shift/page.tsx",
-      "blob": "a3d8ecd261f60c0310cc270827e55333f0a74d7d"
+      "blob": "16a2219e7364c9a8a056f31383c8eb38d3790631"
     },
     {
       "path": "apps/backoffice-web/src/components/pos-preview/pos-receipts-workspace.tsx",
@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "8f59a288d849b8cbcdd7c24804aef2dd55c119d8"
+      "blob": "ad40b768a00a547e26566acb641e085458c4a49c"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",
