@@ -320,7 +320,7 @@ class PosPrintAgent(
                 canDrain = false
                 continue
             }
-            // Only a successful ACK from the exact speed-pilot profile permits another immediate claim.
+            // Only a successful ACK from the exact authorized profile/job permits another immediate claim.
             val acknowledgedPilot = processJob(key, row, deviceCode)
             canDrain = canDrain && acknowledgedPilot
         }
@@ -524,6 +524,26 @@ class PosPrintAgent(
         }
 
         val speedPilot = transport.isPos118SpeedPilot(parsed.printer, deviceCode)
+        val qa64Metadata = parsed.metadata
+        val qa64CheckoutAuthorized = Qa51LocalTestPolicy.allowsQa64Checkout(
+            BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+            transport.isQa64CheckoutProfile(parsed.printer, deviceCode) &&
+                Qa51LocalTestPolicy.allowsSinglePrinterClaim(prefs.getString(PREF_AGENT_ID, null),
+                    row.optString("claimed_by_agent_id"), deviceCode, row.optString("tenant_id"),
+                    row.optString("branch_id"), row.optString("printer_id"),
+                    readBootstrapSession()?.fingerprint?.let { it == prefs.getString(PREF_SESSION_FINGERPRINT, null) } == true),
+            Qa51LocalTestPolicy.Qa64Checkout(
+                row.optString("printer_role"), qa64Metadata.optString("request_source"),
+                qa64Metadata.optString("routing_purpose"), qa64Metadata.optString("payload_format"),
+                !row.isNull("order_id") && row.optString("order_id").isNotBlank(),
+                qa64Metadata.optString("payload_html").isNotBlank(), qa64Metadata.optBoolean("test_print", false),
+                qa64Metadata.optString("command"), parsed.payloadText,
+                parsed.printer.metadata.optBoolean("cash_drawer_enabled", false),
+                qa64Metadata.optString("cash_drawer_event_id"), qa64Metadata.optString("trigger_source"),
+                qa64Metadata.optInt("drawer_kick_pin", -1), qa64Metadata.optInt("drawer_pulse_on_ms", -1),
+                qa64Metadata.optInt("drawer_pulse_off_ms", -1)
+            ))
+        val canDrainCheckout = speedPilot || qa64CheckoutAuthorized
         if (wasRecentlyPrinted(jobId)) {
             val ack = acknowledgePrintedJob(
                 agentKey = agentKey,
@@ -543,12 +563,14 @@ class PosPrintAgent(
                 lastSuccessAtMs = System.currentTimeMillis()
                 lastError = null
             }
-            return ack && speedPilot
+            if (Qa51LocalTestPolicy.isQa64Build(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
+                transport.closeRetainedBluetooth()
+            return ack && canDrainCheckout
         }
 
         val printStartedAt = SystemClock.elapsedRealtime()
         try {
-            val result = transport.print(parsed, deviceCode, qa55ReceiptAuthorized, qa57DrawerAuthorized,qa58ReuseAuthorized)
+            val result = transport.print(parsed, deviceCode, qa55ReceiptAuthorized, qa57DrawerAuthorized,qa58ReuseAuthorized, qa64CheckoutAuthorized)
             val nativePrintMs = (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L)
             lastPrintDurationMs = nativePrintMs
 
@@ -578,6 +600,7 @@ class PosPrintAgent(
                     .put("bluetooth_connection_reused", result.bluetoothConnectionReused)
                     .put("android_continuous_pilot", result.continuousPilot)
                     .put("android_pos118_speed_pilot", true.takeIf { speedPilot })
+                    .put("qa64_checkout_drain", true.takeIf { qa64CheckoutAuthorized })
                     .put("raster_tuning_preset", result.rasterTuningPreset)
                     .put("raster_packet_pause_ms", result.rasterPacketPauseMs)
                     .put("raster_phase_ms", result.rasterPhaseMs)
@@ -587,14 +610,16 @@ class PosPrintAgent(
                     .put("bytes_sent", result.bytesSent)
                     .put("dedupe_replay", false)
             )
-            if (!acked && Qa51LocalTestPolicy.isQa63FlowBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) transport.closeRetainedBluetooth()
+            if (!acked && Qa51LocalTestPolicy.usesGuardedWarmConnection(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) transport.closeRetainedBluetooth()
             if (acked) {
                 lastTransport = result.transport
                 lastSuccessAtMs = System.currentTimeMillis()
                 lastError = null
             }
-            return acked && speedPilot
+            return acked && canDrainCheckout
         } catch (error: NativePrintException) {
+            if (Qa51LocalTestPolicy.isQa64Build(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
+                transport.closeRetainedBluetooth()
             lastFailureAtMs = System.currentTimeMillis()
             lastPrintDurationMs = (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L)
             lastError = "${error.code}:${error.message.orEmpty()}"
@@ -615,7 +640,7 @@ class PosPrintAgent(
         } catch (error: Throwable) {
             lastFailureAtMs = System.currentTimeMillis()
             lastPrintDurationMs = (SystemClock.elapsedRealtime() - printStartedAt).coerceAtLeast(0L)
-            val qa63 = Qa51LocalTestPolicy.isQa63FlowBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+            val qa63 = Qa51LocalTestPolicy.usesGuardedWarmConnection(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
             if (qa63) transport.closeRetainedBluetooth()
             lastError = error.message ?: "native_print_failed"
             reportFailure(
