@@ -9,6 +9,7 @@ const money=(value:number)=>new Intl.NumberFormat("th-TH",{minimumFractionDigits
 export function Pos118ShiftFeaturesPanel({historicalShiftId=null}:{historicalShiftId?:string|null}){
   const [data,setData]=useState<Payload|null>(null),[detail,setDetail]=useState(""),[quantity,setQuantity]=useState("1"),[amount,setAmount]=useState("");
   const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
+  const [pendingVisible,setPendingVisible]=useState(false);
   const pending=useRef<{action:"add";shift_id:string;id:string;detail:string;quantity:string;amount:string}|null>(null);
   const busyRef=useRef(false);
   const load=useCallback(async()=>{try{
@@ -30,8 +31,8 @@ export function Pos118ShiftFeaturesPanel({historicalShiftId=null}:{historicalShi
     if(!data?.expense.shift_id||busyRef.current||data.expense.status!=="open"||historicalShiftId)return;
     const next=pending.current??{action:"add" as const,shift_id:data.expense.shift_id,id:crypto.randomUUID(),detail:detail.trim(),quantity,amount};
     if(!next.detail||!Number(next.quantity)||!Number(next.amount))return;
-    pending.current=next;
-    if(await mutate(next)){pending.current=null;setDetail("");setQuantity("1");setAmount("");}
+    pending.current=next;setPendingVisible(true);
+    if(await mutate(next)){pending.current=null;setPendingVisible(false);setDetail("");setQuantity("1");setAmount("");}
   }
   const editable=Boolean(data?.expense.shift_id&&data.expense.status==="open"&&!historicalShiftId);
   return <div className="h-full overflow-auto bg-slate-50 p-4"><div className="mx-auto max-w-4xl space-y-4">
@@ -41,10 +42,10 @@ export function Pos118ShiftFeaturesPanel({historicalShiftId=null}:{historicalShi
       <button className="rounded-lg border px-4 py-2" disabled={busy} onClick={()=>void load()}>รีเฟรช</button></div>
       <p className="text-sm text-slate-600">{data?.expense.status==="open"?"กะเปิดอยู่":data?.expense.status==="closed"?"กะปิดแล้ว — อ่านอย่างเดียว":"ต้องเปิดและเข้าร่วมกะก่อนเพิ่มรายจ่าย"}</p>
       {editable?<form className="grid gap-3 md:grid-cols-4" onSubmit={event=>{event.preventDefault();void add();}}>
-        <label className="md:col-span-2">รายละเอียด<input required maxLength={160} disabled={busy||!!pending.current} className="mt-1 w-full rounded border p-2" value={detail} onChange={e=>setDetail(e.target.value)}/></label>
-        <label>จำนวน<input required inputMode="decimal" disabled={busy||!!pending.current} className="mt-1 w-full rounded border p-2" value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
-        <label>ยอดรวม (บาท)<input required inputMode="decimal" disabled={busy||!!pending.current} className="mt-1 w-full rounded border p-2" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
-        <button disabled={busy} className="rounded-lg bg-slate-900 p-3 font-semibold text-white md:col-span-4" type="submit">{busy?"กำลังบันทึก":pending.current?"ตรวจสอบ/ลองบันทึกรายการเดิม":"บันทึกรายจ่าย"}</button>
+        <label className="md:col-span-2">รายละเอียด<input required maxLength={160} disabled={busy||pendingVisible} className="mt-1 w-full rounded border p-2" value={detail} onChange={e=>setDetail(e.target.value)}/></label>
+        <label>จำนวน<input required inputMode="decimal" disabled={busy||pendingVisible} className="mt-1 w-full rounded border p-2" value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
+        <label>ยอดรวม (บาท)<input required inputMode="decimal" disabled={busy||pendingVisible} className="mt-1 w-full rounded border p-2" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
+        <button disabled={busy} className="rounded-lg bg-slate-900 p-3 font-semibold text-white md:col-span-4" type="submit">{busy?"กำลังบันทึก":pendingVisible?"ตรวจสอบ/ลองบันทึกรายการเดิม":"บันทึกรายจ่าย"}</button>
       </form>:null}
       <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="p-2">รายละเอียด</th><th className="p-2">จำนวน</th><th className="p-2">ยอดเงิน</th><th className="p-2">สถานะ</th></tr></thead><tbody>
         {data?.expense.rows.map(row=><tr key={row.id} className="border-b"><td className="p-2">{row.detail}</td><td className="p-2">{row.quantity}</td><td className="p-2">{money(row.amount)}</td><td className="p-2">{row.voided_at?("ยกเลิก: "+row.void_reason):editable&&data.can_manage?<button className="text-rose-700 underline" disabled={busy} onClick={()=>{const reason=window.prompt("เหตุผลยกเลิกรายจ่าย");if(reason?.trim())void mutate({action:"void",shift_id:data.expense.shift_id,id:row.id,reason:reason.trim()});}}>ยกเลิก</button>:"บันทึกแล้ว"}</td></tr>)}
