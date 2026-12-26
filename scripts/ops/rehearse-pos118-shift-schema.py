@@ -376,6 +376,15 @@ def selftest():
     require(local_failure_class(b'ERROR: permission denied; sensitive_schema')=="INSUFFICIENT_PRIVILEGE","SELFTEST_DIAGNOSTIC_FAILED")
     require(local_failure_class(b'ERROR: role name is reserved')=="RESERVED_ROLE","SELFTEST_DIAGNOSTIC_FAILED")
     require(local_failure_class(b'ERROR: can only create extension in database postgres')=="CRON_DATABASE_MISMATCH","SELFTEST_DIAGNOSTIC_FAILED")
+    global run
+    real_run=run
+    seen=[]
+    try:
+        run=lambda args,*_:seen.append(args)
+        docker_exec("cpi-pos118-rehearsal-0123456789abcdef",["-u","postgres","psql"],"TEST")
+        require(seen==[["docker","exec","-i","-u","postgres","cpi-pos118-rehearsal-0123456789abcdef","psql"]],"SELFTEST_DOCKER_OPTION_ORDER_FAILED")
+    finally:
+        run=real_run
     if os.name == "posix":
         cloud_local_bundle_selftest()
     checked_python_source(ROOT / WIN_EXPORT_PATH,WIN_EXPORT_HASH,"WINDOWS_EXPORTER_HASH_MISMATCH")
@@ -394,7 +403,9 @@ def require_local_docker():
 
 def docker_exec(name,args,code,data=None,timeout=120):
     require(re.fullmatch(r"cpi-pos118-rehearsal-[a-f0-9]{16}",name) is not None,"LOCAL_CONTAINER_NAME_REJECTED")
-    return run(["docker","exec","-i",name]+args,code,data,timeout)
+    # Docker exec options must precede the container identifier.
+    options=["-u","postgres"] if args[:2]==["-u","postgres"] else []
+    return run(["docker","exec","-i"]+options+[name]+args[len(options):],code,data,timeout)
 
 def require_disconnected(name):
     require(re.fullmatch(r"cpi-pos118-rehearsal-[a-f0-9]{16}",name) is not None,"LOCAL_CONTAINER_NAME_REJECTED")
