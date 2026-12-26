@@ -27,12 +27,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: be524c897327123d8d4e6de4d7baee0e8608ed9b
+          ref: e5797a85533f27fb5d0eebb5c68128a99f1c4357
           path: .pos118-reference-862
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 7ff1f3a349d7e7b06f75dcacaaf66489daf9150d
+          ref: 54adc86731c9f262941a9621b0d2b436f4be5113
           path: .pos118-reference-867
           persist-credentials: false
       - name: Validate exact SQL sources without protected secrets
@@ -50,12 +50,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: be524c897327123d8d4e6de4d7baee0e8608ed9b
+          ref: e5797a85533f27fb5d0eebb5c68128a99f1c4357
           path: .pos118-reference-862
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 7ff1f3a349d7e7b06f75dcacaaf66489daf9150d
+          ref: 54adc86731c9f262941a9621b0d2b436f4be5113
           path: .pos118-reference-867
           persist-credentials: false
       - name: Pull only the previously pinned isolated Postgres image (no archive secrets)
