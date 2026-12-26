@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/pos118-cloud-readonly-shift-rehearsal.yml'
       - 'scripts/ops/pos118-cloud-readonly-schema.py'
+      - 'scripts/ops/rehearse-pos118-shift-schema.py'
       - 'scripts/ops/pos118-issue-readonly-once.py'
       - 'scripts/ops/prepare-pos118-cloud-pg17.sh'
       - 'docs/ops/POS118-CLOUD-READONLY-SHIFT-REHEARSAL-20261225.md'
@@ -54,6 +55,8 @@ jobs:
         run: python3 -B scripts/ops/pos118-cloud-readonly-schema.py --tls-preflight
       - name: Prove native PG17, NOINHERIT role switch, READ ONLY denial and pinned image
         run: bash scripts/ops/prepare-pos118-cloud-pg17.sh
+      - name: Prove role bootstrap and full schema-only extension restore without secrets
+        run: python3 -B scripts/ops/rehearse-pos118-shift-schema.py --synthetic-restore-smoke
   protected-cloud-capture:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'sstdevelopaminno/CpIPOS'
     needs: [source-pins, pg17-runner-preflight]

@@ -127,7 +127,7 @@ parent="cpi_runner_schema_parent"
 def fixture(x):
     return str(x).replace("cli_login_supabase_read_only_user",login).replace("supabase_read_only_user",parent)
 env=os.environ.copy()
-env.update(PGUSER=login,PGPASSWORD="synthetic-native-login-only",PGAPPNAME="cpi-pos118-role-smoke")
+env.update(PGUSER=login,PGPASSWORD="synthetic-native-login-only",PGAPPNAME="cpi-pos118-role-smoke",LC_ALL="C")
 env.pop("PGOPTIONS",None)
 def psql(sql):
     return subprocess.run([fixture(x) for x in m["readonly_query_args"](sql)],env=env,
@@ -144,12 +144,31 @@ subprocess.run(cmd+["GRANT INSERT ON cpi_runner_smoke.fixture TO "+parent],check
 try:
     result=psql(m["PROOF_SQL"])
     assert result.returncode==0 and result.stdout.strip()==b"CLOUD_UNEXPECTED_WRITE_GRANTS_REJECTED"
+    combined=psql(m["CAPTURE_METADATA_SQL"])
+    if combined.returncode:
+        print(m["diagnostic"](combined.stderr))
+        raise SystemExit("SYNTHETIC_COMBINED_METADATA_QUERY_FAILED")
+    try:
+        m["parse_capture_metadata"](combined.stdout.strip())
+    except m["GateError"] as exc:
+        assert str(exc)=="CLOUD_UNEXPECTED_WRITE_GRANTS_REJECTED"
+    else:
+        raise SystemExit("SYNTHETIC_COMBINED_METADATA_GRANT_REFUSAL_FAILED")
     negative=psql("INSERT INTO cpi_runner_smoke.fixture VALUES (2)")
     assert negative.returncode!=0 and b"read-only transaction" in negative.stderr.lower()
 finally:
     subprocess.run(cmd+["REVOKE INSERT ON cpi_runner_smoke.fixture FROM "+parent],check=True)
 assert psql(m["PROOF_SQL"]).stdout.strip()==b"PASS"
 print("POS118_SYNTHETIC_NATIVE_READONLY_ROLE_AND_DENIAL_PASS",flush=True)
+# Execute the exact bundled metadata query against the pinned PG17 image
+# via the same native read-only connection and parse the server-provided TTL.
+raw, proof_started=m["run"]([fixture(x) for x in m["readonly_query_args"](m["CAPTURE_METADATA_SQL"])],
+    "CLOUD_NATIVE_READONLY_SESSION_FAILED",env=env,timed=True)
+version, roles, ttl=m["parse_capture_metadata"](raw.strip())
+assert 170000<=version<=179999 and login in roles and parent in roles and 0<ttl<=300
+budget=m["schema_capture_budget"](ttl,proof_started,time.monotonic())
+assert 210<=budget<=255 and budget<=ttl-15
+print("POS118_SYNTHETIC_COMBINED_METADATA_AND_ROLE_BUDGET_PASS",flush=True)
 def read_log():
     name=os.environ["CPI_SYNTHETIC_CONTAINER"]
     assert re.fullmatch(r"cpi-pos118-runner-smoke-[0-9]+-[0-9]+",name)
@@ -164,6 +183,7 @@ res=subprocess.run(args,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE
 if res.returncode:
     print(m["diagnostic"](res.stderr))
     raise SystemExit("SYNTHETIC_NATIVE_SCHEMA_DUMP_FAILED")
+assert m["schema_dump_phase"](res.stderr)!="UNKNOWN", "SYNTHETIC_SCHEMA_DUMP_PHASE_NOT_RECOGNIZED"
 # The log boundary was taken after psql proof, before native pg_dump.
 role_pattern=rb'(?im)statement:[ \t]*SET ROLE "?cpi_runner_schema_parent"?[ \t]*;?[ \t]*$'
 tx_pattern=rb'(?im)statement:[ \t]*SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY[ \t]*;?[ \t]*$'

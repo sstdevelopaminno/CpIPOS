@@ -14,7 +14,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURE = ROOT/"scripts/ops/pos118-cloud-readonly-schema.py"
-CAPTURE_SHA = "f8fa49eabdaabbfe9a008635b48ed2ecfe6b917f6bb85408b654f093521d534f"
+CAPTURE_SHA = "f9bc9af711ff4c0b1a98e0d9f3d63c0e6b450c4bc83f73d25f9872b04d5e5f5f"
 PROJECT = "deejlitaivfnsbwqdugy"
 ENDPOINT = "https://api.supabase.com/v1/projects/" + PROJECT + "/cli/login-role"
 ROLE = "cli_login_supabase_read_only_user"
@@ -96,6 +96,8 @@ def capture_env(uri):
     return env
 
 def selftest():
+    require(hashlib.sha256(CAPTURE.read_bytes()).hexdigest() == CAPTURE_SHA,
+            "ISSUER_SELFTEST_CAPTURE_PIN")
     sample = {"role": ROLE,"password":"synthetic-only%40password123456789","ttl_seconds":600}
     require("synthetic-only%2540password123456789" in role_uri(sample),
             "ISSUER_SELFTEST_ENCODING")
