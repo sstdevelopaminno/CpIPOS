@@ -91,7 +91,8 @@ def local_failure_class(stderr):
     msg=stderr.lower()
     for patterns, category in (
         ((b"reserved role", b"role name is reserved", b"reserved for"), "RESERVED_ROLE"),
-        ((b"permission denied", b"must be superuser", b"not permitted", b"insufficient privilege", b"must have createrole", b"must be owner"), "INSUFFICIENT_PRIVILEGE"),
+        ((b"grant options cannot be granted back to your own grantor",), "GRANTOR_CYCLE"),
+        ((b"permission denied", b"must be superuser", b"not permitted", b"insufficient privilege", b"must have createrole", b"must be owner", b"must be member of role"), "INSUFFICIENT_PRIVILEGE"),
         ((b"can only create extension in database", b"cron.database_name"), "CRON_DATABASE_MISMATCH"),
         ((b"extension", b"control file"), "EXTENSION"),
         ((b"already exists",), "DUPLICATE_OBJECT"),
@@ -535,7 +536,12 @@ def restore_local_schema(name,archive,roles,helper,synthetic=False):
     helper.validate_toc(toc)
     bootstrap_roles(name,roles)
     fresh_cron_local_database(name)
-    docker_exec(name,["pg_restore","-w","-U","postgres","--exit-on-error","--schema-only","--no-owner",
+    # Preserve archive owners and every ACL/default ACL, rather than making
+    # postgres own everything and replaying the original grantor graph on
+    # changed ownership. Only the isolated bootstrap admin restores; the
+    # candidate migrations and their privilege checks still use postgres.
+    ensure_local_admin(name)
+    docker_exec(name,["-u","postgres","pg_restore","-w","-U","supabase_admin","--exit-on-error","--schema-only",
             "--no-publications","--no-subscriptions","-d",DB],
             "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED" if synthetic else "FULL_SCHEMA_RESTORE_FAILED",archive,timeout=300)
     print("POS118_FULL_SCHEMA_ONLY_RESTORE_PASS",flush=True)
@@ -583,6 +589,10 @@ def synthetic_restore_smoke():
           GRANT USAGE ON SCHEMA cpi_pos118_smoke TO cpi_pos118_smoke_grantee,supabase_cpi_pos118_smoke_grantee;
           GRANT SELECT ON cpi_pos118_smoke.fixture TO cpi_pos118_smoke_grantee,supabase_cpi_pos118_smoke_grantee;
           ""","SYNTHETIC_FIXTURE_SETUP_FAILED","postgres")
+        local_sql(name,b"""CREATE TABLE cpi_pos118_smoke.admin_owned_fixture(id integer);
+          GRANT SELECT ON cpi_pos118_smoke.admin_owned_fixture TO postgres WITH GRANT OPTION;
+          GRANT SELECT ON cpi_pos118_smoke.admin_owned_fixture TO cpi_pos118_smoke_grantee;
+          ""","SYNTHETIC_GRANTOR_FIXTURE_SETUP_FAILED","postgres",True)
         archive=docker_exec(name,["-u","postgres","pg_dump","-w","-U","supabase_admin","--schema-only","--format=custom",
             "--no-publications","--no-subscriptions","postgres"],"SYNTHETIC_ARCHIVE_FAILED",timeout=180)
     with disconnected_container() as name:
@@ -592,6 +602,10 @@ def synthetic_restore_smoke():
           (SELECT count(*)=0 FROM cpi_pos118_smoke.fixture)
           AND has_table_privilege('cpi_pos118_smoke_grantee','cpi_pos118_smoke.fixture','SELECT')
           AND has_table_privilege('supabase_cpi_pos118_smoke_grantee','cpi_pos118_smoke.fixture','SELECT')
+          AND (SELECT relowner=(SELECT oid FROM pg_roles WHERE rolname='postgres') FROM pg_class WHERE oid='cpi_pos118_smoke.fixture'::regclass)
+          AND (SELECT relowner=(SELECT oid FROM pg_roles WHERE rolname='supabase_admin') FROM pg_class WHERE oid='cpi_pos118_smoke.admin_owned_fixture'::regclass)
+          AND has_table_privilege('postgres','cpi_pos118_smoke.admin_owned_fixture','SELECT WITH GRANT OPTION')
+          AND has_table_privilege('cpi_pos118_smoke_grantee','cpi_pos118_smoke.admin_owned_fixture','SELECT')
           AND (SELECT count(*)=10 FROM pg_extension WHERE extname IN ('btree_gist','http','pg_cron','pg_net','pg_stat_statements','pg_trgm','pgcrypto','plpgsql','supabase_vault','uuid-ossp'));
           ""","SYNTHETIC_RESTORE_VERIFY_FAILED").strip()
         require(proof==b"t","SYNTHETIC_RESTORE_PROOF_REJECTED")
@@ -641,7 +655,8 @@ def main():
         def sql(data,code):
             return local_sql(name,data,code)
         def snapshot():
-            data=docker_exec(name,["pg_dump","-w","-U","postgres","--schema-only","--no-owner","--no-comments",DB],"SNAPSHOT_FAILED")
+            # Snapshot includes owner and ACL changes, using only the verified local admin.
+            data=docker_exec(name,["-u","postgres","pg_dump","-w","-U","supabase_admin","--schema-only","--no-comments",DB],"SNAPSHOT_FAILED")
             return b"\n".join(x for x in data.splitlines() if not x.startswith((b"\\restrict ",b"\\unrestrict ")))
         restore_local_schema(name,archive,roles,helper)
         before=snapshot()
