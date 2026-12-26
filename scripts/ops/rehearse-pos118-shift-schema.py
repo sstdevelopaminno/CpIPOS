@@ -29,7 +29,7 @@ HELPER_PATH = "scripts/qa/pos118-private-schema-bundle.py"
 HELPER_HASH = "06a64f2ddf2159622b6006be2bc0629810f38f81f45e4e469b87047d9300b50d"
 WIN_EXPORT_PATH = "scripts/ops/prepare-pos118-private-schema-export-windows.py"
 WIN_EXPORT_HASH = "91eb71c7b258905008212f17720fe2c9a9683eb6744f6cb36bc2bd22ef4208e9"
-DB = "cpi_pos118_shift_rehearsal"
+DB = "postgres"  # pg_cron requires its configured database; only in disconnected Docker
 # Only the protected runner's private in-process handoff uses these bounds.
 # The secret-shard transport and its 1.28 MB limit remain unchanged.
 CLOUD_LOCAL_ARCHIVE_MAX = 11 * 1024 * 1024
@@ -82,7 +82,7 @@ def local_env():
 # Fixed categories only: pg_restore/psql stderr can contain private schema names.
 LOCAL_DIAGNOSTIC_STAGES = {
     "LOCAL_ROLE_RESTORE_FAILED", "LOCAL_ROLE_BOOTSTRAP_FAILED",
-    "FULL_SCHEMA_RESTORE_FAILED", "CREATE_LOCAL_DB_FAILED",
+    "FULL_SCHEMA_RESTORE_FAILED", "CREATE_LOCAL_DB_FAILED", "LOCAL_DB_RESET_FAILED",
     "COMBINED_ATOMIC_ROLLBACK_FAILED", "MIDNIGHT_WRITER_FENCE_INSTALL_FAILED",
     "EXPENSE_RECEIPT_INSTALL_FAILED", "PRE_ACTIVATION_ROLLBACK_FAILED",
     "EXPENSE_RECEIPT_REINSTALL_FAILED", "SYNTHETIC_EXTENSION_SETUP_FAILED",
@@ -493,12 +493,41 @@ def bootstrap_roles(name,roles):
     require(set(roles)<=existing_roles(name),"LOCAL_ROLE_MANIFEST_INCOMPLETE")
     print("POS118_LOCAL_ROLE_RESTORE_PASS",flush=True)
 
+def fresh_cron_local_database(name):
+    # The image initializes a bootstrap postgres database, and pg_cron only
+    # installs in cron.database_name (postgres). Recreate that database from
+    # template0 ONLY inside this verified new disconnected container; do not
+    # merge the archive into preinstalled schemas or change the migration actor.
+    require_disconnected(name)
+    ensure_local_admin(name)
+    proof=local_sql(name,b"""SELECT current_database()='template1'
+        AND current_setting('cron.database_name',true)='postgres'
+        AND current_user='supabase_admin'
+        AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper);
+        ""","LOCAL_CRON_DATABASE_PROBE_FAILED","template1",True).strip()
+    require(proof==b"t","LOCAL_CRON_DATABASE_CONFIG_REJECTED")
+    # No SQL is sent to Primary: the local Docker name, pinned image, network,
+    # mounts, socket admin and fixed template1 context were verified above.
+    local_sql(name,b"""ALTER DATABASE postgres WITH ALLOW_CONNECTIONS false;
+        DROP DATABASE postgres WITH (FORCE);
+        CREATE DATABASE postgres WITH OWNER postgres TEMPLATE template0;
+        ""","LOCAL_DB_RESET_FAILED","template1",True)
+    proof=local_sql(name,b"""SELECT current_database()='postgres'
+        AND current_setting('cron.database_name',true)=current_database()
+        AND current_user='postgres'
+        AND (SELECT datdba=(SELECT oid FROM pg_roles WHERE rolname='postgres')
+             FROM pg_database WHERE datname=current_database())
+        AND NOT EXISTS(SELECT 1 FROM pg_extension WHERE extname<>'plpgsql');
+        ""","LOCAL_EMPTY_CRON_DATABASE_PROBE_FAILED").strip()
+    require(proof==b"t","LOCAL_EMPTY_CRON_DATABASE_REJECTED")
+    print("POS118_FRESH_CRON_DATABASE_PASS",flush=True)
+
 def restore_local_schema(name,archive,roles,helper):
     validate_role_names(roles)
     toc=docker_exec(name,["pg_restore","--list"],"ARCHIVE_TOC_READ_FAILED",archive).decode()
     helper.validate_toc(toc)
     bootstrap_roles(name,roles)
-    docker_exec(name,["createdb","-w","-U","postgres","-T","template0",DB],"CREATE_LOCAL_DB_FAILED")
+    fresh_cron_local_database(name)
     docker_exec(name,["pg_restore","-w","-U","postgres","--exit-on-error","--schema-only","--no-owner",
             "--no-publications","--no-subscriptions","-d",DB],"FULL_SCHEMA_RESTORE_FAILED",archive,timeout=300)
     print("POS118_FULL_SCHEMA_ONLY_RESTORE_PASS",flush=True)
