@@ -13,6 +13,7 @@ import subprocess
 import sys
 import json
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE = "supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e"
@@ -78,12 +79,40 @@ ENV_KEYS = {"PATH","SYSTEMROOT","WINDIR","SYSTEMDRIVE","USERPROFILE","HOME",
 def local_env():
     return {k:v for k,v in os.environ.items() if k.upper() in ENV_KEYS}
 
+# Fixed categories only: pg_restore/psql stderr can contain private schema names.
+LOCAL_DIAGNOSTIC_STAGES = {
+    "LOCAL_ROLE_RESTORE_FAILED", "LOCAL_ROLE_BOOTSTRAP_FAILED",
+    "FULL_SCHEMA_RESTORE_FAILED", "CREATE_LOCAL_DB_FAILED",
+    "COMBINED_ATOMIC_ROLLBACK_FAILED", "MIDNIGHT_WRITER_FENCE_INSTALL_FAILED",
+    "EXPENSE_RECEIPT_INSTALL_FAILED", "PRE_ACTIVATION_ROLLBACK_FAILED",
+    "EXPENSE_RECEIPT_REINSTALL_FAILED", "SYNTHETIC_EXTENSION_SETUP_FAILED",
+}
+def local_failure_class(stderr):
+    msg=stderr.lower()
+    for patterns, category in (
+        ((b"reserved role", b"role name is reserved", b"reserved for"), "RESERVED_ROLE"),
+        ((b"permission denied", b"must be superuser", b"not permitted", b"insufficient privilege", b"must have createrole", b"must be owner"), "INSUFFICIENT_PRIVILEGE"),
+        ((b"can only create extension in database", b"cron.database_name"), "CRON_DATABASE_MISMATCH"),
+        ((b"extension", b"control file"), "EXTENSION"),
+        ((b"already exists",), "DUPLICATE_OBJECT"),
+        ((b"does not exist",), "MISSING_OBJECT"),
+        ((b"syntax error",), "SQL_SYNTAX"),
+        ((b"authentication failed", b"no password supplied", b"pg_hba.conf"), "LOCAL_AUTH"),
+    ):
+        if any(x in msg for x in patterns):
+            return category
+    return "OTHER"
+
 def run(args, code, data=None, timeout=120, cwd=ROOT):
     try:
         p = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            cwd=cwd, env=local_env(), timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if code in LOCAL_DIAGNOSTIC_STAGES:
+            print("POS118_LOCAL_FAILURE_CLASS="+("TIMEOUT" if isinstance(exc,subprocess.TimeoutExpired) else "START_FAILED"),flush=True)
         raise RehearsalError(code) from None
+    if p.returncode != 0 and code in LOCAL_DIAGNOSTIC_STAGES:
+        print("POS118_LOCAL_FAILURE_CLASS="+local_failure_class(p.stderr),flush=True)
     require(p.returncode == 0, code)
     return p.stdout
 
@@ -338,10 +367,187 @@ def selftest():
         except RehearsalError: pass
         else: raise RehearsalError("SELFTEST_UNSAFE_TRANSACTION")
     load_helper()
+    validate_role_names(["fixture_role","supabase_fixture"])
+    for bad in (["pg_reserved"],["postgres"],["bad;DROP"],["same","same"]):
+        try: validate_role_names(bad)
+        except RehearsalError: pass
+        else: raise RehearsalError("SELFTEST_ROLE_VALIDATION_FAILED")
+    require(b'NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS' in role_create_sql(["fixture_role"]),"SELFTEST_ROLE_FLAGS_FAILED")
+    require(local_failure_class(b'ERROR: permission denied; sensitive_schema')=="INSUFFICIENT_PRIVILEGE","SELFTEST_DIAGNOSTIC_FAILED")
+    require(local_failure_class(b'ERROR: role name is reserved')=="RESERVED_ROLE","SELFTEST_DIAGNOSTIC_FAILED")
+    require(local_failure_class(b'ERROR: can only create extension in database postgres')=="CRON_DATABASE_MISMATCH","SELFTEST_DIAGNOSTIC_FAILED")
     if os.name == "posix":
         cloud_local_bundle_selftest()
     checked_python_source(ROOT / WIN_EXPORT_PATH,WIN_EXPORT_HASH,"WINDOWS_EXPORTER_HASH_MISMATCH")
     print("POS118_REHEARSAL_SOURCE_VALIDATION_PASS")
+
+def validate_role_names(roles):
+    require(isinstance(roles,list) and len(roles)<=500 and all(
+        isinstance(v,str) and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,62}",v)
+        and not v.startswith("pg_") and v!="postgres" for v in roles
+    ) and len(set(roles))==len(roles),"ROLE_NAME_REJECTED")
+
+def require_local_docker():
+    host=run(["docker","context","inspect","--format","{{.Endpoints.docker.Host}}"],"LOCAL_DOCKER_REQUIRED").decode().strip()
+    require(host.startswith("unix://") or host.startswith("npipe://"),"REMOTE_DOCKER_REJECTED")
+    run(["docker","image","inspect",IMAGE],"PINNED_DOCKER_IMAGE_REQUIRED",timeout=20)
+
+def docker_exec(name,args,code,data=None,timeout=120):
+    require(re.fullmatch(r"cpi-pos118-rehearsal-[a-f0-9]{16}",name) is not None,"LOCAL_CONTAINER_NAME_REJECTED")
+    return run(["docker","exec","-i",name]+args,code,data,timeout)
+
+def require_disconnected(name):
+    require(re.fullmatch(r"cpi-pos118-rehearsal-[a-f0-9]{16}",name) is not None,"LOCAL_CONTAINER_NAME_REJECTED")
+    info=json.loads(run(["docker","inspect",name],"CONTAINER_INSPECT_FAILED"))[0]
+    pinned=json.loads(run(["docker","image","inspect",IMAGE],"PINNED_DOCKER_IMAGE_REQUIRED"))[0]
+    require(info["Image"]==pinned["Id"] and info["HostConfig"]["NetworkMode"]=="none"
+            and not info["HostConfig"].get("Binds") and not info["HostConfig"].get("PortBindings")
+            and not info["HostConfig"].get("Privileged")
+            and all(m.get("Type")=="volume" for m in info.get("Mounts",[])),
+            "LOCAL_CONTAINER_ISOLATION_REJECTED")
+
+@contextmanager
+def disconnected_container():
+    name="cpi-pos118-rehearsal-"+secrets.token_hex(8)
+    created=False
+    try:
+        run(["docker","run","--rm","-d","--network","none","--name",name,
+             "-e","POSTGRES_PASSWORD=synthetic-test-only",IMAGE],"DISCONNECTED_CONTAINER_START_FAILED",timeout=600)
+        created=True
+        engine_ready=False
+        for _ in range(120):
+            try:
+                docker_exec(name,["pg_isready","-h","127.0.0.1","-U","postgres"],"WAIT_DB",timeout=5)
+                time.sleep(2)
+                docker_exec(name,["pg_isready","-h","127.0.0.1","-U","postgres"],"WAIT_DB",timeout=5)
+                engine_ready=True;break
+            except RehearsalError:
+                time.sleep(1)
+        require(engine_ready,"DISCONNECTED_DB_NOT_READY")
+        require_disconnected(name)
+        yield name
+    finally:
+        if created:
+            run(["docker","rm","-f",name],"DISPOSABLE_CLEANUP_FAILED",timeout=30)
+
+def local_sql(name,data,code,database=DB,admin=False):
+    args=["psql","-Xw","-qAt","-v","ON_ERROR_STOP=1","-U",
+          "supabase_admin" if admin else "postgres","-d",database]
+    if admin:
+        args=["-u","postgres"]+args
+    return docker_exec(name,args,code,data)
+
+def ensure_local_admin(name):
+    # Only a pinned, freshly created, network-none Docker container is eligible.
+    # Its local socket may require peer auth; never alter external/host auth.
+    require_disconnected(name)
+    proof=b"SELECT current_user='supabase_admin' AND rolsuper FROM pg_roles WHERE rolname=current_user;\n"
+    try:
+        if local_sql(name,proof,"LOCAL_ADMIN_PROBE_FAILED","postgres",True).strip()==b"t":
+            return
+    except RehearsalError:
+        pass
+    paths=local_sql(name,b"SHOW hba_file; SHOW data_directory;\n","LOCAL_ADMIN_PATHS_FAILED","postgres").decode().splitlines()
+    require(len(paths)==2 and all(re.fullmatch(r"/[A-Za-z0-9_./-]+",v) and ".." not in v for v in paths),"LOCAL_ADMIN_PATH_REJECTED")
+    docker_exec(name,["-u","postgres","sh","-eu","-c",
+        'test -f "$1"; tmp="$(mktemp "${1}.cpi-restore.XXXXXX")"; '
+        '{ printf "%s\n" "local all supabase_admin trust"; cat "$1"; } >"$tmp"; '
+        'chmod 0600 "$tmp"; mv "$tmp" "$1"; pg_ctl -D "$2" reload',
+        "sh",*paths],"LOCAL_ADMIN_SOCKET_SETUP_FAILED")
+    time.sleep(1)
+    require(local_sql(name,proof,"LOCAL_ADMIN_PROBE_FAILED","postgres",True).strip()==b"t","LOCAL_ADMIN_NOT_VERIFIED")
+
+def existing_roles(name):
+    return set(local_sql(name,b"SELECT rolname FROM pg_roles;\n","LOCAL_ROLE_INVENTORY_FAILED","postgres").decode().splitlines())
+
+def role_create_sql(roles):
+    validate_role_names(roles)
+    return ("BEGIN;\n"+"".join(
+        f'CREATE ROLE "{v}" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;\n'
+        for v in roles)+"COMMIT;\n").encode()
+
+def bootstrap_roles(name,roles):
+    validate_role_names(roles)
+    missing=sorted(set(roles)-existing_roles(name))
+    if missing:
+        ensure_local_admin(name)
+        local_sql(name,role_create_sql(missing),"LOCAL_ROLE_BOOTSTRAP_FAILED","postgres",True)
+        quoted=",".join("'"+v+"'" for v in missing)
+        proof=f"""SELECT count(*)={len(missing)} AND bool_and(
+          NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
+          AND NOT rolreplication AND NOT rolbypassrls AND NOT EXISTS(
+            SELECT 1 FROM pg_auth_members WHERE member=r.oid OR roleid=r.oid))
+          FROM pg_roles r WHERE rolname IN ({quoted});\n""".encode()
+        require(local_sql(name,proof,"LOCAL_ROLE_PROOF_FAILED","postgres",True).strip()==b"t","LOCAL_ROLE_PRIVILEGE_REJECTED")
+    require(set(roles)<=existing_roles(name),"LOCAL_ROLE_MANIFEST_INCOMPLETE")
+    print("POS118_LOCAL_ROLE_RESTORE_PASS",flush=True)
+
+def restore_local_schema(name,archive,roles,helper):
+    validate_role_names(roles)
+    toc=docker_exec(name,["pg_restore","--list"],"ARCHIVE_TOC_READ_FAILED",archive).decode()
+    helper.validate_toc(toc)
+    bootstrap_roles(name,roles)
+    docker_exec(name,["createdb","-w","-U","postgres","-T","template0",DB],"CREATE_LOCAL_DB_FAILED")
+    docker_exec(name,["pg_restore","-w","-U","postgres","--exit-on-error","--schema-only","--no-owner",
+            "--no-publications","--no-subscriptions","-d",DB],"FULL_SCHEMA_RESTORE_FAILED",archive,timeout=300)
+    print("POS118_FULL_SCHEMA_ONLY_RESTORE_PASS",flush=True)
+
+def synthetic_restore_smoke():
+    # Fixed synthetic fixture; no secrets, private archive, remote DB, or production SQL.
+    require(os.name=="posix" and os.environ.get("GITHUB_ACTIONS")=="true"
+            and os.environ.get("GITHUB_REPOSITORY")=="sstdevelopaminno/CpIPOS","SYNTHETIC_CI_REQUIRED")
+    require(not any(k.startswith(("CPI_SCHEMA_DATABASE_URL","CPI_POS118_ONE_SHOT_ROLE_ISSUER",
+                                 "CPI_POS118_SCHEMA_EXPORT_","PGPASSWORD","PGPASSFILE","DATABASE_URL","SUPABASE_ACCESS_TOKEN","SUPABASE_DB_PASSWORD")) for k in os.environ),
+            "SYNTHETIC_CREDENTIAL_ENV_REJECTED")
+    require_local_docker()
+    helper=load_helper()
+    roles=["cpi_pos118_smoke_grantee","supabase_cpi_pos118_smoke_grantee"]
+    # Generate an archive in one fresh isolated cluster, restore in another.
+    with disconnected_container() as name:
+        existing=existing_roles(name)
+        require(not set(roles)&existing,"SYNTHETIC_ROLE_ALREADY_EXISTS")
+        # Public native-role names used by the actual issuer, if absent in this image.
+        roles += [v for v in ("supabase_read_only_user","cli_login_supabase_read_only_user") if v not in existing]
+        old="".join(f"""DO $role$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='{v}') THEN CREATE ROLE "{v}" NOLOGIN; END IF; END $role$;\n""" for v in roles).encode()
+        try:
+            local_sql(name,old,"LOCAL_ROLE_RESTORE_FAILED","postgres")
+            print("POS118_SYNTHETIC_OLD_ROLE_FAILURE_NOT_REPRODUCED",flush=True)
+        except RehearsalError:
+            print("POS118_SYNTHETIC_OLD_ROLE_FAILURE_REPRODUCED",flush=True)
+        bootstrap_roles(name,roles)
+        ensure_local_admin(name)
+        # Exercise extension definitions present in the live catalog; no private names.
+        local_sql(name,b"""
+          CREATE SCHEMA IF NOT EXISTS extensions;
+          CREATE SCHEMA IF NOT EXISTS vault;
+          CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;
+          CREATE EXTENSION IF NOT EXISTS http WITH SCHEMA extensions;
+          CREATE EXTENSION IF NOT EXISTS pg_cron WITH SCHEMA pg_catalog;
+          CREATE EXTENSION IF NOT EXISTS pg_net WITH SCHEMA extensions;
+          CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA extensions;
+          CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;
+          CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+          CREATE EXTENSION IF NOT EXISTS supabase_vault WITH SCHEMA vault;
+          CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
+          ""","SYNTHETIC_EXTENSION_SETUP_FAILED","postgres",True)
+        local_sql(name,b"""CREATE SCHEMA cpi_pos118_smoke;
+          CREATE TABLE cpi_pos118_smoke.fixture(id integer);
+          GRANT USAGE ON SCHEMA cpi_pos118_smoke TO cpi_pos118_smoke_grantee,supabase_cpi_pos118_smoke_grantee;
+          GRANT SELECT ON cpi_pos118_smoke.fixture TO cpi_pos118_smoke_grantee,supabase_cpi_pos118_smoke_grantee;
+          ""","SYNTHETIC_FIXTURE_SETUP_FAILED","postgres")
+        archive=docker_exec(name,["-u","postgres","pg_dump","-w","-U","supabase_admin","--schema-only","--format=custom",
+            "--no-publications","--no-subscriptions","postgres"],"SYNTHETIC_ARCHIVE_FAILED",timeout=180)
+    with disconnected_container() as name:
+        require(not set(roles)&existing_roles(name),"SYNTHETIC_ROLE_ALREADY_EXISTS")
+        restore_local_schema(name,archive,roles,helper)
+        proof=local_sql(name,b"""SELECT
+          (SELECT count(*)=0 FROM cpi_pos118_smoke.fixture)
+          AND has_table_privilege('cpi_pos118_smoke_grantee','cpi_pos118_smoke.fixture','SELECT')
+          AND has_table_privilege('supabase_cpi_pos118_smoke_grantee','cpi_pos118_smoke.fixture','SELECT')
+          AND (SELECT count(*)=10 FROM pg_extension WHERE extname IN ('btree_gist','http','pg_cron','pg_net','pg_stat_statements','pg_trgm','pgcrypto','plpgsql','supabase_vault','uuid-ossp'));
+          ""","SYNTHETIC_RESTORE_VERIFY_FAILED").strip()
+        require(proof==b"t","SYNTHETIC_RESTORE_PROOF_REJECTED")
+    print("POS118_SECRET_FREE_FULL_RESTORE_SMOKE_PASS",flush=True)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -353,7 +559,11 @@ def main():
     p.add_argument("--sha256",help="independently recorded SHA256 printed by trusted exporter")
     p.add_argument("--selftest",action="store_true",help="source-only validation; no Docker/DB")
     p.add_argument("--pins",action="store_true",help="check both exact Git commits (must have been fetched)")
+    p.add_argument("--synthetic-restore-smoke",action="store_true",help="CI-only fixed isolated schema restore fixture, no credentials")
     a=p.parse_args()
+    if a.synthetic_restore_smoke:
+        require(not any([a.capture_local,a.upload_protected,a.protected_export,a.bundle,a.cloud_local_bundle,a.sha256,a.selftest,a.pins]),"SYNTHETIC_SOURCE_CONFLICT")
+        synthetic_restore_smoke();return
     if a.selftest:
         selftest();return
     file_source = a.bundle is not None or a.cloud_local_bundle is not None
@@ -368,11 +578,7 @@ def main():
     e=gitfile(EXP_COMMIT,EXP_PATH,EXP_HASH)
     rollback=gitfile(EXP_COMMIT,RB_PATH,RB_HASH)
     helper=load_helper()
-    # No remote Docker or TCP context. No ports, host mounts or external network.
-    host=run(["docker","context","inspect","--format","{{.Endpoints.docker.Host}}"],"LOCAL_DOCKER_REQUIRED").decode().strip()
-    require(host.startswith("unix://") or host.startswith("npipe://"),"REMOTE_DOCKER_REJECTED")
-    # Resolve/pre-pull pinned image before asking for owner-local DB credentials.
-    run(["docker","image","inspect",IMAGE],"PINNED_DOCKER_IMAGE_REQUIRED",timeout=20)
+    require_local_docker()
     if a.capture_local:
         archive,roles=capture_local_windows(helper)
     elif a.protected_export:
@@ -382,40 +588,14 @@ def main():
     else:
         require(a.bundle.is_file() and a.bundle.stat().st_size<=helper.MAX,"BUNDLE_SIZE_OR_PATH_INVALID")
         archive,roles=helper.unpack(a.bundle.read_bytes(),a.sha256,dt.datetime.now(dt.timezone.utc))
-    require(all(re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,62}",r) for r in roles),"ROLE_NAME_REJECTED")
-    name="cpi-pos118-rehearsal-"+secrets.token_hex(8)
-    created=False
-    def docker(args,code,data=None,timeout=120):
-        return run(["docker","exec","-i",name]+args,code,data,timeout)
-    def sql(data,code):
-        return docker(["psql","-X","-qAt","-v","ON_ERROR_STOP=1","-U","postgres","-d",DB],code,data)
-    def snapshot():
-        data=docker(["pg_dump","-U","postgres","--schema-only","--no-owner","--no-comments",DB],"SNAPSHOT_FAILED")
-        return b"\n".join(x for x in data.splitlines() if not x.startswith((b"\\restrict ",b"\\unrestrict ")))
-    try:
-        run(["docker","run","--rm","-d","--network","none","--name",name,
-             "-e","POSTGRES_PASSWORD=synthetic-test-only",IMAGE],"DISCONNECTED_CONTAINER_START_FAILED",timeout=600)
-        created=True
-        import time
-        engine_ready=False
-        for _ in range(120):
-            try:
-                docker(["pg_isready","-h","127.0.0.1","-U","postgres"],"WAIT_DB",timeout=5)
-                time.sleep(2)
-                docker(["pg_isready","-h","127.0.0.1","-U","postgres"],"WAIT_DB",timeout=5)
-                engine_ready=True;break
-            except RehearsalError:
-                time.sleep(1)
-        require(engine_ready,"DISCONNECTED_DB_NOT_READY")
-        require(run(["docker","inspect","--format","{{.HostConfig.NetworkMode}}",name],"NETWORK_CHECK_FAILED").strip()==b"none","NETWORK_NOT_ISOLATED")
-        docker(["createdb","-U","postgres","-T","template0",DB],"CREATE_LOCAL_DB_FAILED")
-        toc=docker(["pg_restore","--list"],"ARCHIVE_TOC_READ_FAILED",archive).decode()
-        helper.validate_toc(toc)
-        role_sql="".join(f"""DO $role$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='{v}') THEN CREATE ROLE "{v}" NOLOGIN; END IF; END $role$;\n""" for v in roles).encode()
-        sql(role_sql,"LOCAL_ROLE_RESTORE_FAILED")
-        docker(["pg_restore","-U","postgres","--exit-on-error","--schema-only","--no-owner",
-                "--no-publications","--no-subscriptions","-d",DB],"FULL_SCHEMA_RESTORE_FAILED",archive,timeout=300)
-        print("POS118_FULL_SCHEMA_ONLY_RESTORE_PASS",flush=True)
+    validate_role_names(roles)
+    with disconnected_container() as name:
+        def sql(data,code):
+            return local_sql(name,data,code)
+        def snapshot():
+            data=docker_exec(name,["pg_dump","-w","-U","postgres","--schema-only","--no-owner","--no-comments",DB],"SNAPSHOT_FAILED")
+            return b"\n".join(x for x in data.splitlines() if not x.startswith((b"\\restrict ",b"\\unrestrict ")))
+        restore_local_schema(name,archive,roles,helper)
         before=snapshot()
         sql(b"BEGIN;\n"+body(m)+body(e)+b"ROLLBACK;\n","COMBINED_ATOMIC_ROLLBACK_FAILED")
         require(snapshot()==before,"COMBINED_ATOMIC_ROLLBACK_DRIFT")
@@ -445,9 +625,6 @@ def main():
         print("POS118_EMPTY_INSTALL_ROLLBACK_PRESERVES_PRIOR_SCHEMA_PASS",flush=True)
         sql(e,"EXPENSE_RECEIPT_REINSTALL_FAILED")
         verify()
-    finally:
-        if created:
-            run(["docker","rm","-f",name],"DISPOSABLE_CLEANUP_FAILED",timeout=30)
     print("POS118_FULL_SCHEMA_REHEARSAL_PASS",flush=True)
 if __name__=="__main__":
     try:
