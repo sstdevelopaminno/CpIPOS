@@ -1,0 +1,25 @@
+name: POS118 metadata-only prototype (isolated only)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/pos118-metadata-only-prototype.yml'
+      - 'scripts/qa/pos118-metadata-only-probe.sql'
+      - 'scripts/qa/test-pos118-metadata-only.sh'
+      - 'docs/sql/tests/pos118-metadata-only-fixture.sql'
+      - 'docs/ops/pos118-metadata-only-prototype.md'
+permissions:
+  contents: read
+jobs:
+  metadata-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test metadata projection and privilege denials in disconnected PostgreSQL 17
+        shell: bash
+        run: |
+          bash -n scripts/qa/test-pos118-metadata-only.sh
+          bash scripts/qa/test-pos118-metadata-only.sh
