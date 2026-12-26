@@ -38,6 +38,15 @@ CLOUD_LOCAL_BUNDLE_MAX = 16 * 1024 * 1024
 class RehearsalError(RuntimeError):
     pass
 
+class RestoreProcessError(RehearsalError):
+    # Fixed diagnostic fields only, never retain raw stderr/SQL in exceptions.
+    def __init__(self, code, category, kind="UNKNOWN", sqlstate="UNAVAILABLE", line=0):
+        super().__init__(code)
+        self.category=category
+        self.kind=kind
+        self.sqlstate=sqlstate
+        self.line=line
+
 def require(condition, code):
     if not condition:
         raise RehearsalError(code)
@@ -82,27 +91,88 @@ def local_env():
 # Fixed categories only: pg_restore/psql stderr can contain private schema names.
 LOCAL_DIAGNOSTIC_STAGES = {
     "LOCAL_ROLE_RESTORE_FAILED", "LOCAL_ROLE_BOOTSTRAP_FAILED",
-    "FULL_SCHEMA_RESTORE_FAILED", "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED", "CREATE_LOCAL_DB_FAILED", "LOCAL_DB_RESET_FAILED",
+    "FULL_SCHEMA_RESTORE_FAILED", "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED", "LOCAL_RESTORE_DIAGNOSTIC_SQL_FAILED", "CREATE_LOCAL_DB_FAILED", "LOCAL_DB_RESET_FAILED",
     "COMBINED_ATOMIC_ROLLBACK_FAILED", "MIDNIGHT_WRITER_FENCE_INSTALL_FAILED",
     "EXPENSE_RECEIPT_INSTALL_FAILED", "PRE_ACTIVATION_ROLLBACK_FAILED",
     "EXPENSE_RECEIPT_REINSTALL_FAILED", "SYNTHETIC_EXTENSION_SETUP_FAILED",
 }
+RESTORE_FAILURE_STAGES = {"FULL_SCHEMA_RESTORE_FAILED","SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED",
+                          "LOCAL_RESTORE_DIAGNOSTIC_SQL_FAILED"}
+# Longest-first, fixed vocabulary. A private TOC name is never printed.
+RESTORE_OBJECT_KINDS = tuple(sorted((
+    "MATERIALIZED VIEW DATA","MATERIALIZED VIEW","FOREIGN TABLE","FOREIGN DATA WRAPPER",
+    "FOREIGN SERVER","USER MAPPING","TABLE ATTACH","INDEX ATTACH","FK CONSTRAINT",
+    "CHECK CONSTRAINT","DEFAULT ACL","EVENT TRIGGER","SEQUENCE OWNED BY","SEQUENCE SET",
+    "TABLE DATA","ROW SECURITY","SECURITY LABEL","SHELL TYPE","OPERATOR CLASS",
+    "OPERATOR FAMILY","TEXT SEARCH CONFIGURATION","TEXT SEARCH DICTIONARY",
+    "TEXT SEARCH PARSER","TEXT SEARCH TEMPLATE","PUBLICATION TABLE","PUBLICATION",
+    "SUBSCRIPTION","DATABASE PROPERTIES","DATABASE","SCHEMA","EXTENSION",
+    "FUNCTION","PROCEDURE","AGGREGATE","TYPE","DOMAIN","TABLE","VIEW","INDEX",
+    "CONSTRAINT","TRIGGER","POLICY","DEFAULT","SEQUENCE","ACL","COMMENT","RULE",
+    "CAST","COLLATION","CONVERSION","LANGUAGE","OPERATOR","STATISTICS","SERVER",
+    "TRANSFORM","ACCESS METHOD"
+),key=len,reverse=True))
+
+def postgres_error_lines(stderr):
+    # pg_restore emits SQL with "Command was:", and --verbose emits object names.
+    # Classify only actual error headers, never the following SQL or TOC names.
+    return b"\n".join(line for line in stderr.splitlines() if re.match(
+        rb"^(?:pg_restore: error:|psql:.*?: (?:ERROR|FATAL|PANIC):|(?:ERROR|FATAL|PANIC):)",line))
+
 def local_failure_class(stderr):
-    msg=stderr.lower()
+    msg=(postgres_error_lines(stderr) or stderr).lower()
     for patterns, category in (
         ((b"reserved role", b"role name is reserved", b"reserved for"), "RESERVED_ROLE"),
         ((b"grant options cannot be granted back to your own grantor",), "GRANTOR_CYCLE"),
         ((b"permission denied", b"must be superuser", b"not permitted", b"insufficient privilege", b"must have createrole", b"must be owner", b"must be member of role"), "INSUFFICIENT_PRIVILEGE"),
         ((b"can only create extension in database", b"cron.database_name"), "CRON_DATABASE_MISMATCH"),
+        ((b"unrecognized configuration parameter", b"invalid value for parameter", b"cannot be changed"), "CONFIGURATION"),
+        ((b"could not access file", b"could not load library", b"could not find function", b"undefined symbol"), "LIBRARY_OR_SYMBOL"),
+        ((b"invalid locale",b"collation version mismatch",b"collation mismatch"),"COLLATION"),
+        ((b"cannot be implemented", b"cannot create constraint", b"cannot create index", b"no partition of relation", b"partition bound", b"partition constraint"), "CONSTRAINT_OR_PARTITION"),
+        ((b"cannot be altered",b"cannot change return type",b"cannot alter type",b"cannot drop",b"dependent objects"),"DEPENDENCY"),
+        ((b"already exists",b"duplicate key",b"duplicate object"), "DUPLICATE_OBJECT"),
+        ((b"does not exist",b"not found",b"no such file"), "MISSING_OBJECT"),
         ((b"extension", b"control file"), "EXTENSION"),
-        ((b"already exists",), "DUPLICATE_OBJECT"),
-        ((b"does not exist",), "MISSING_OBJECT"),
         ((b"syntax error",), "SQL_SYNTAX"),
+        ((b"invalid input syntax",b"invalid byte sequence",b"out of range"),"INVALID_INPUT"),
         ((b"authentication failed", b"no password supplied", b"pg_hba.conf"), "LOCAL_AUTH"),
     ):
         if any(x in msg for x in patterns):
             return category
     return "OTHER"
+
+def restore_object_kind(stderr):
+    # PostgreSQL pg_restore prints the failing entry before the SQL error.
+    # Match only a numeric TOC header + known object kind, not arbitrary text.
+    for line in reversed(stderr.splitlines()):
+        m=re.match(rb"^pg_restore: from TOC entry \d+;\s+\d+\s+\d+\s+(.+)$",line)
+        if m:
+            rest=m.group(1)
+            for kind in RESTORE_OBJECT_KINDS:
+                if rest.startswith(kind.encode()+b" ") or rest==kind.encode():
+                    return kind.replace(" ","_")
+            return "UNKNOWN"
+    return "UNKNOWN"
+
+def restore_sqlstate(stderr):
+    # psql's VERBOSITY=verbose includes SQLSTATE in the error header. Extract
+    # only a five-character code and a bounded numeric script line, never names.
+    for line in stderr.splitlines():
+        m=re.match(rb"^(?:psql:(?:<stdin>|stdin):(\d{1,8}): )?(?:ERROR|FATAL|PANIC):\s+([0-9A-Z]{5}):",line)
+        if m:
+            return m.group(2).decode("ascii"), int(m.group(1) or 0)
+    return "UNAVAILABLE",0
+
+def report_restore_failure(code,stderr):
+    category=local_failure_class(stderr)
+    kind=restore_object_kind(stderr)
+    state,line=restore_sqlstate(stderr)
+    print("POS118_LOCAL_RESTORE_OBJECT_KIND="+kind,flush=True)
+    print("POS118_LOCAL_RESTORE_SQLSTATE="+state,flush=True)
+    if line:
+        print("POS118_LOCAL_RESTORE_SCRIPT_LINE="+str(line),flush=True)
+    return RestoreProcessError(code,category,kind,state,line)
 
 def run(args, code, data=None, timeout=120, cwd=ROOT):
     try:
@@ -121,6 +191,8 @@ def run(args, code, data=None, timeout=120, cwd=ROOT):
         for line in p.stderr.decode("utf-8",errors="replace").splitlines():
             if line.startswith(("pg_restore: error:","pg_restore: from TOC entry")):
                 print("POS118_SYNTHETIC_RESTORE_DIAGNOSTIC="+line[:400],flush=True)
+    if p.returncode != 0 and code in RESTORE_FAILURE_STAGES:
+        raise report_restore_failure(code,p.stderr) from None
     require(p.returncode == 0, code)
     return p.stdout
 
@@ -384,6 +456,11 @@ def selftest():
     require(local_failure_class(b'ERROR: permission denied; sensitive_schema')=="INSUFFICIENT_PRIVILEGE","SELFTEST_DIAGNOSTIC_FAILED")
     require(local_failure_class(b'ERROR: role name is reserved')=="RESERVED_ROLE","SELFTEST_DIAGNOSTIC_FAILED")
     require(local_failure_class(b'ERROR: can only create extension in database postgres')=="CRON_DATABASE_MISMATCH","SELFTEST_DIAGNOSTIC_FAILED")
+    require(local_failure_class(b'pg_restore: error: could not execute query: ERROR: invalid value for parameter "private_name"\nCommand was: CREATE EXTENSION secret;')=="CONFIGURATION","SELFTEST_ERROR_HEADER_ONLY_FAILED")
+    require(restore_object_kind(b'pg_restore: from TOC entry 42; 1259 123 TABLE ATTACH private_schema private_table owner\npg_restore: error: failed')=="TABLE_ATTACH","SELFTEST_RESTORE_TOC_FAILED")
+    require(restore_object_kind(b'pg_restore: from TOC entry 42; 1259 123 PRIVATE_SECRET name')=="UNKNOWN","SELFTEST_RESTORE_TOC_ALLOWLIST_FAILED")
+    require(restore_sqlstate(b'psql:<stdin>:125: ERROR:  42P06: schema "private_name" already exists')==("42P06",125),"SELFTEST_RESTORE_SQLSTATE_FAILED")
+    require(restore_sqlstate(b'Command was: ERROR:  42P06: private name')==("UNAVAILABLE",0),"SELFTEST_RESTORE_SQLSTATE_SPOOF_FAILED")
     global run
     real_run=run
     seen=[]
@@ -530,21 +607,100 @@ def fresh_cron_local_database(name):
     require(proof==b"t","LOCAL_EMPTY_CRON_DATABASE_REJECTED")
     print("POS118_FRESH_CRON_DATABASE_PASS",flush=True)
 
+def render_restore_sql(name,archive):
+    # Same pinned pg_restore, same archive, full schema-only SQL. No disk,
+    # no artifact, network-none Docker only. Output is private in-memory.
+    require_disconnected(name)
+    sql=docker_exec(name,["pg_restore","--schema-only","--no-publications","--no-subscriptions",
+                          "--file=-"],"LOCAL_RESTORE_DIAGNOSTIC_RENDER_FAILED",archive,timeout=90)
+    require(0 < len(sql) <= 64*1024*1024,"LOCAL_RESTORE_DIAGNOSTIC_RENDER_BOUNDS")
+    return sql
+
+def replay_restore_sql(name,sql):
+    require_disconnected(name)
+    ensure_local_admin(name)
+    # ON_ERROR_STOP means the first error still fails, rather than executing
+    # the rest of the archive. Verbose psql diagnostics expose SQLSTATE locally,
+    # but run() prints ONLY allowlisted class, object kind, SQLSTATE and line.
+    return docker_exec(name,["-u","postgres","psql","-Xw","-qAt","-v","ON_ERROR_STOP=1",
+        "-v","VERBOSITY=verbose","-U","supabase_admin","-d",DB],
+        "LOCAL_RESTORE_DIAGNOSTIC_SQL_FAILED",sql,timeout=180)
+
+def diagnose_failed_archive(archive,roles,helper):
+    # One bounded diagnostic replay in a separate freshly bootstrapped,
+    # network-none cluster. Never retry capture/issuer or run candidate SQL.
+    # Even if this replay succeeds, the original native restore remains FAIL.
+    print("POS118_LOCAL_RESTORE_DIAGNOSTIC_REPLAY_START",flush=True)
+    try:
+        with disconnected_container() as name:
+            toc=docker_exec(name,["pg_restore","--list"],"ARCHIVE_TOC_READ_FAILED",archive).decode()
+            helper.validate_toc(toc)
+            bootstrap_roles(name,roles)
+            fresh_cron_local_database(name)
+            sql=render_restore_sql(name,archive)
+            try:
+                replay_restore_sql(name,sql)
+            except RestoreProcessError as exc:
+                print("POS118_LOCAL_RESTORE_DIAGNOSTIC_REPLAY_FAILED",flush=True)
+                print("POS118_LOCAL_RESTORE_DIAGNOSTIC_CATEGORY="+exc.category,flush=True)
+                return exc.sqlstate
+            print("POS118_LOCAL_RESTORE_DIAGNOSTIC_NOT_REPRODUCED",flush=True)
+            return "NOT_REPRODUCED"
+    except RehearsalError:
+        print("POS118_LOCAL_RESTORE_DIAGNOSTIC_UNAVAILABLE",flush=True)
+        return "UNAVAILABLE"
+
+def restore_archive_once(name,archive,synthetic=False):
+    require_disconnected(name)
+    ensure_local_admin(name)
+    return docker_exec(name,["-u","postgres","pg_restore","-w","-U","supabase_admin",
+            "--exit-on-error","--schema-only","--no-publications","--no-subscriptions",
+            "--verbose","-d",DB],
+            "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED" if synthetic else "FULL_SCHEMA_RESTORE_FAILED",archive,timeout=300)
+
 def restore_local_schema(name,archive,roles,helper,synthetic=False):
     validate_role_names(roles)
     toc=docker_exec(name,["pg_restore","--list"],"ARCHIVE_TOC_READ_FAILED",archive).decode()
     helper.validate_toc(toc)
     bootstrap_roles(name,roles)
     fresh_cron_local_database(name)
-    # Preserve archive owners and every ACL/default ACL, rather than making
-    # postgres own everything and replaying the original grantor graph on
-    # changed ownership. Only the isolated bootstrap admin restores; the
-    # candidate migrations and their privilege checks still use postgres.
-    ensure_local_admin(name)
-    docker_exec(name,["-u","postgres","pg_restore","-w","-U","supabase_admin","--exit-on-error","--schema-only",
-            "--no-publications","--no-subscriptions","-d",DB],
-            "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED" if synthetic else "FULL_SCHEMA_RESTORE_FAILED",archive,timeout=300)
+    # Preserve archive owners and every ACL/default ACL. Only the isolated
+    # bootstrap admin restores; candidate migrations remain ordinary postgres.
+    try:
+        restore_archive_once(name,archive,synthetic)
+    except RestoreProcessError:
+        if not synthetic:
+            diagnose_failed_archive(archive,roles,helper)
+        raise
     print("POS118_FULL_SCHEMA_ONLY_RESTORE_PASS",flush=True)
+
+# Public extension definitions from the approved read-only catalog inspection
+# of CpiPOS-001 on 2026-12-26. Test version/schema explicitly in the fixture,
+# not merely whether an extension name exists.
+EXPECTED_EXTENSIONS = {
+    "btree_gist":("1.7","public"),
+    "http":("1.6","extensions"),
+    "pg_cron":("1.6.4","pg_catalog"),
+    "pg_net":("0.20.0","extensions"),
+    "pg_stat_statements":("1.11","extensions"),
+    "pg_trgm":("1.6","extensions"),
+    "pgcrypto":("1.3","extensions"),
+    "plpgsql":("1.0","pg_catalog"),
+    "supabase_vault":("0.3.1","vault"),
+    "uuid-ossp":("1.1","extensions"),
+}
+
+def verify_synthetic_extension_profile(name):
+    codes=local_sql(name,b"""SELECT e.extname || ':' || e.extversion || ':' || n.nspname
+        FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY e.extname;
+        ""","SYNTHETIC_EXTENSION_PROFILE_PROBE_FAILED").decode().splitlines()
+    observed={row.split(":",2)[0]:tuple(row.split(":",2)[1:]) for row in codes}
+    mismatches=[key for key,value in EXPECTED_EXTENSIONS.items() if observed.get(key)!=value]
+    # Known fixture extension names only; do not log raw catalog fields.
+    for key in mismatches:
+        print("POS118_SYNTHETIC_EXTENSION_PROFILE_MISMATCH="+key,flush=True)
+    require(not mismatches,"SYNTHETIC_EXTENSION_PROFILE_REJECTED")
+    print("POS118_SYNTHETIC_EXACT_EXTENSION_PROFILE_PASS",flush=True)
 
 def synthetic_restore_smoke():
     # Fixed synthetic fixture; no secrets, private archive, remote DB, or production SQL.
@@ -582,11 +738,20 @@ def synthetic_restore_smoke():
           CREATE TABLE cpi_pos118_smoke.fixture(id integer);
           GRANT USAGE ON SCHEMA cpi_pos118_smoke TO cpi_pos118_smoke_grantee,supabase_cpi_pos118_smoke_grantee;
           GRANT SELECT ON cpi_pos118_smoke.fixture TO cpi_pos118_smoke_grantee,supabase_cpi_pos118_smoke_grantee;
+          ALTER TABLE cpi_pos118_smoke.fixture ENABLE ROW LEVEL SECURITY;
+          CREATE POLICY fixture_policy ON cpi_pos118_smoke.fixture FOR SELECT TO cpi_pos118_smoke_grantee USING (id >= 0);
+          CREATE TABLE cpi_pos118_smoke.partition_fixture(id integer PRIMARY KEY) PARTITION BY RANGE(id);
+          CREATE TABLE cpi_pos118_smoke.partition_child PARTITION OF cpi_pos118_smoke.partition_fixture FOR VALUES FROM (0) TO (10);
+          CREATE VIEW cpi_pos118_smoke.fixture_view AS SELECT id FROM cpi_pos118_smoke.fixture;
           ""","SYNTHETIC_FIXTURE_SETUP_FAILED","postgres")
         local_sql(name,b"""CREATE TABLE cpi_pos118_smoke.admin_owned_fixture(id integer);
           GRANT SELECT ON cpi_pos118_smoke.admin_owned_fixture TO postgres WITH GRANT OPTION;
           GRANT SELECT ON cpi_pos118_smoke.admin_owned_fixture TO cpi_pos118_smoke_grantee;
+          CREATE FUNCTION cpi_pos118_smoke.noop_event_trigger() RETURNS event_trigger LANGUAGE plpgsql AS $fixture$ BEGIN NULL; END; $fixture$;
+          CREATE EVENT TRIGGER cpi_pos118_smoke_ddl ON ddl_command_end EXECUTE FUNCTION cpi_pos118_smoke.noop_event_trigger();
+          CREATE EVENT TRIGGER cpi_pos118_smoke_drop ON sql_drop EXECUTE FUNCTION cpi_pos118_smoke.noop_event_trigger();
           ""","SYNTHETIC_GRANTOR_FIXTURE_SETUP_FAILED","postgres",True)
+        verify_synthetic_extension_profile(name)
         # Match the real capture: include every non-built-in role, including
         # extension-created owners/grantees, from this synthetic cluster only.
         roles=sorted(v for v in existing_roles(name) if not v.startswith("pg_") and v!="postgres")
@@ -613,9 +778,34 @@ def synthetic_restore_smoke():
           AND (SELECT relowner=(SELECT oid FROM pg_roles WHERE rolname='supabase_admin') FROM pg_class WHERE oid='cpi_pos118_smoke.admin_owned_fixture'::regclass)
           AND has_table_privilege('postgres','cpi_pos118_smoke.admin_owned_fixture','SELECT WITH GRANT OPTION')
           AND has_table_privilege('cpi_pos118_smoke_grantee','cpi_pos118_smoke.admin_owned_fixture','SELECT')
+          AND (SELECT relrowsecurity FROM pg_class WHERE oid='cpi_pos118_smoke.fixture'::regclass)
+          AND EXISTS(SELECT 1 FROM pg_policy WHERE polrelid='cpi_pos118_smoke.fixture'::regclass AND polname='fixture_policy')
+          AND EXISTS(SELECT 1 FROM pg_inherits WHERE inhparent='cpi_pos118_smoke.partition_fixture'::regclass AND inhrelid='cpi_pos118_smoke.partition_child'::regclass)
+          AND to_regclass('cpi_pos118_smoke.fixture_view') IS NOT NULL
+          AND (SELECT count(*)=2 FROM pg_event_trigger WHERE evtname IN ('cpi_pos118_smoke_ddl','cpi_pos118_smoke_drop'))
           AND (SELECT count(*)=10 FROM pg_extension WHERE extname IN ('btree_gist','http','pg_cron','pg_net','pg_stat_statements','pg_trgm','pgcrypto','plpgsql','supabase_vault','uuid-ossp'));
           ""","SYNTHETIC_RESTORE_VERIFY_FAILED").strip()
         require(proof==b"t","SYNTHETIC_RESTORE_PROOF_REJECTED")
+        verify_synthetic_extension_profile(name)
+        # A deliberately conflicting, entirely synthetic one-schema archive
+        # must fail and produce the object kind and SQLSTATE. No live repeat.
+        negative=docker_exec(name,["-u","postgres","pg_dump","-w","-U","supabase_admin",
+            "--schema-only","--format=custom","--schema=cpi_pos118_smoke",
+            "--no-publications","--no-subscriptions",DB],"SYNTHETIC_DIAGNOSTIC_ARCHIVE_FAILED",timeout=60)
+        helper.validate_toc(docker_exec(name,["pg_restore","--list"],"ARCHIVE_TOC_READ_FAILED",negative).decode())
+        try:
+            restore_archive_once(name,negative,synthetic=True)
+        except RestoreProcessError as exc:
+            require(exc.category=="DUPLICATE_OBJECT" and exc.kind=="SCHEMA","SYNTHETIC_DIAGNOSTIC_TOC_REJECTED")
+        else:
+            raise RehearsalError("SYNTHETIC_DIAGNOSTIC_NATIVE_RESTORE_UNEXPECTED_PASS")
+        try:
+            replay_restore_sql(name,render_restore_sql(name,negative))
+        except RestoreProcessError as exc:
+            require(exc.sqlstate=="42P06","SYNTHETIC_DIAGNOSTIC_SQLSTATE_REJECTED")
+        else:
+            raise RehearsalError("SYNTHETIC_DIAGNOSTIC_REPLAY_UNEXPECTED_PASS")
+        print("POS118_SECRET_FREE_RESTORE_DIAGNOSTIC_NEGATIVE_PASS",flush=True)
     print("POS118_SECRET_FREE_FULL_RESTORE_SMOKE_PASS",flush=True)
 
 def main():
