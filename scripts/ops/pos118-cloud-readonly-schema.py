@@ -30,7 +30,7 @@ PG = Path("/usr/lib/postgresql/17/bin")
 SCHEMA_CAPTURE_TIMEOUT_SECONDS = 210
 RUNNER = ROOT / "scripts/ops/rehearse-pos118-shift-schema.py"
 HELPER = ROOT / "scripts/qa/pos118-private-schema-bundle.py"
-RUNNER_HASH = "67595ba948002ce0fe87b1534b218b58ac7241d01fd64fafe3d6e4e428b5c8fb"
+RUNNER_HASH = "2a7ff92251f461330a8514b7eb0fe34df062a61caf76235db1c0bc6261e67cc4"
 HELPER_HASH = "06a64f2ddf2159622b6006be2bc0629810f38f81f45e4e469b87047d9300b50d"
 
 class GateError(RuntimeError):
@@ -264,7 +264,7 @@ def schema_dump_args(archive_path):
             "--format=custom","--no-publications","--no-subscriptions",
             "--lock-wait-timeout=2s","--file="+str(archive_path)]
 
-def capture(work, helper):
+def capture(work, helper, local_bundle):
     # The only credential is the expiring official read-only role URI. Never
     # print it, write it to disk, pass it on argv, or use inherited PG options.
     raw = os.environ.pop("CPI_SCHEMA_DATABASE_URL", "")
@@ -302,13 +302,14 @@ def capture(work, helper):
             timeout=SCHEMA_CAPTURE_TIMEOUT_SECONDS)
     finally:
         env.pop("PGPASSWORD", None)
-    require(0 < archive_path.stat().st_size <= helper.MAX, "CLOUD_ARCHIVE_SIZE_REJECTED")
+    archive_size = archive_path.stat().st_size
+    print("POS118_CLOUD_SCHEMA_ARCHIVE_BYTES=" + str(archive_size), flush=True)
+    require(0 < archive_size <= local_bundle.CLOUD_LOCAL_ARCHIVE_MAX, "CLOUD_ARCHIVE_SIZE_REJECTED")
     toc = run([PG/"pg_restore", "--list", archive_path], "CLOUD_TOC_READ_FAILED", env=clean_env())
     helper.validate_toc(toc.decode("utf-8"))
-    raw_bundle = helper.make_bundle(archive_path.read_bytes(), roles, int(version),
-                                    dt.datetime.now(dt.timezone.utc))
-    digest = hashlib.sha256(raw_bundle).hexdigest()
-    helper.unpack(raw_bundle, digest, dt.datetime.now(dt.timezone.utc))
+    raw_bundle, digest = local_bundle.pack_cloud_local_bundle(
+        helper, archive_path.read_bytes(), roles, int(version), dt.datetime.now(dt.timezone.utc))
+    print("POS118_CLOUD_LOCAL_BUNDLE_BYTES=" + str(len(raw_bundle)), flush=True)
     bundle = work/"bundle.json"
     bundle.write_bytes(raw_bundle)
     archive_path.unlink()
@@ -410,6 +411,7 @@ def selftest():
                 and "synthetic-only-never-log" not in output.getvalue() + errors.getvalue(),
                 "SELFTEST_SCHEMA_CAPTURE_SANITIZED")
     print("POS118_SCHEMA_CAPTURE_BOUNDS_SELFTEST_PASS", flush=True)
+    pinned(RUNNER, RUNNER_HASH)
     print("POS118_CLOUD_URI_SELFTEST_PASS", flush=True)
 
 def main():
@@ -434,12 +436,18 @@ def main():
     spec = importlib.util.spec_from_file_location("trusted_helper", HELPER)
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
+    # Pinned isolated runner owns the local-only limit and canonical bundle packing.
+    local_spec = importlib.util.spec_from_file_location("trusted_local_bundle", RUNNER)
+    local_bundle = importlib.util.module_from_spec(local_spec)
+    local_spec.loader.exec_module(local_bundle)
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="cpi-pos118-cloud-") as folder:
-        bundle, digest = capture(Path(folder), helper)
+        bundle, digest = capture(Path(folder), helper, local_bundle)
+        isolated_env = clean_env()
+        isolated_env["CPI_SCHEMA_PREFLIGHT_ENABLED"] = "true"
         try:
-            p = subprocess.run([sys.executable, "-B", str(RUNNER), "--bundle", str(bundle),
-                                "--sha256", digest], env=clean_env(), cwd=ROOT,
+            p = subprocess.run([sys.executable, "-B", str(RUNNER), "--cloud-local-bundle", str(bundle),
+                                "--sha256", digest], env=isolated_env, cwd=ROOT,
                                stdin=subprocess.DEVNULL, timeout=780, check=False)
             require(p.returncode == 0, "CLOUD_ISOLATED_REHEARSAL_FAILED")
         except (OSError, subprocess.TimeoutExpired):

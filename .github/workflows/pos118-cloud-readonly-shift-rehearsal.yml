@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/pos118-cloud-readonly-shift-rehearsal.yml'
       - 'scripts/ops/pos118-cloud-readonly-schema.py'
+      - 'scripts/ops/rehearse-pos118-shift-schema.py'
       - 'scripts/ops/pos118-issue-readonly-once.py'
       - 'scripts/ops/prepare-pos118-cloud-pg17.sh'
       - 'docs/ops/POS118-CLOUD-READONLY-SHIFT-REHEARSAL-20261225.md'
