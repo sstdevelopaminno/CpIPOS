@@ -50,12 +50,13 @@ type Props = {
   lang: Language;
   settingsLabel: string;
   placement: MainMenuPlacement;
+  pos118ExpensesAllowed?:boolean;
 };
 
 const SIDEBAR_COLLAPSED_SESSION_KEY = "cpipos_sidebar_collapsed_v1";
 const COMPACT_SIDEBAR_QUERY = "(min-width: 768px) and (max-width: 1180px) and (orientation: landscape)";
 
-export function PosShellSidebar({ lang, settingsLabel, placement }: Props) {
+export function PosShellSidebar({ lang, settingsLabel, placement, pos118ExpensesAllowed=false }: Props) {
   const [collapsed, setCollapsed] = useState(false);
   const manualCollapseChoice = useRef<boolean | null>(null);
   const pathname = usePathname();
@@ -75,7 +76,7 @@ export function PosShellSidebar({ lang, settingsLabel, placement }: Props) {
   const [logoutBusyMode, setLogoutBusyMode] = useState<"switch_device" | "full" | null>(null);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const isHorizontal = placement === "top" || placement === "bottom";
-  const isSettingsActive = pathname === "/preview/pos/settings";
+  const isSettingsActive = pathname === "/preview/pos/settings" || pathname.startsWith("/preview/pos/settings/");
   const isPersonalSettingsRole = sessionRole === "staff" || sessionRole === "kitchen";
   const showAdvancedMenus = sessionRole === null || sessionRole === "owner" || sessionRole === "manager" || isPersonalSettingsRole;
   const settingsFeature = featureForPosRoute("/preview/pos/settings");
@@ -306,6 +307,7 @@ export function PosShellSidebar({ lang, settingsLabel, placement }: Props) {
             recyclingMenuAllowed={recyclingMenuAllowed}
             financeAllowed={financeAllowed}
             huaStaffReceiptAllowed={huaStaffReceiptAllowed}
+            pos118ExpensesAllowed={policyReady && pos118ExpensesAllowed}
             onLockedFeature={() => setPackageLockOpen(true)}
             onLockedMenu={setItLockedMenu}
           />

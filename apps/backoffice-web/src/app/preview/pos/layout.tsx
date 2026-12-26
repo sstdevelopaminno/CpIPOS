@@ -1,3 +1,4 @@
+import { isPos118ChoiceScope } from "@/lib/pos/pos118-existing-choice";
 import type { ReactNode } from "react";
 import { HuaOrientationRoot } from "@/components/pos-preview/hua-pos-orientation";
 import { loadHuaOrientationKey } from "@/lib/server/hua-pos-orientation-policy";
@@ -142,6 +143,8 @@ export default async function PosPreviewLayout({ children }: { children: ReactNo
 
   const sessionRole = String(scope.session.role ?? "").trim().toLowerCase();
   const isKitchen = sessionRole === "kitchen";
+  const pos118ManualShift = isPos118ChoiceScope(scope.session);
+  const pos118ExpensesAllowed = pos118ManualShift && ["owner","manager","staff"].includes(sessionRole);
   // CUSTOM Recycling follows a single Bangkok business day. Never mount the
   // ordinary 13:00/18:00 POS shift-cycle overlay for these tenants.
   const isRecyclingMode = !isKitchen && await isAuthorizedRecyclingTenant(scope.session.tenant_id);
@@ -158,7 +161,7 @@ export default async function PosPreviewLayout({ children }: { children: ReactNo
   return (
     <HuaOrientationRoot scopeKey={orientationKey}>
       <PosRoutePerformanceTracker />
-      {!isKitchen && !isRecyclingMode ? <PosShiftCycleGuard lang={lang === "lo" ? "en" : lang} /> : null}
+      {!isKitchen && !isRecyclingMode && !pos118ManualShift ? <PosShiftCycleGuard lang={lang === "lo" ? "en" : lang} /> : null}
       {!isKitchen ? <PosDeviceHeartbeatSender /> : null}
       {!isKitchen ? <PosFf0001SalesModeGuard /> : null}
       {!isKitchen ? <PosSalesModePolicyController /> : null}
@@ -174,6 +177,7 @@ export default async function PosPreviewLayout({ children }: { children: ReactNo
         initialPlacement={initialPlacement}
         managedPlacement={managedPlacement}
         sessionRole={sessionRole}
+        pos118ExpensesAllowed={pos118ExpensesAllowed}
       >
         {children}
       </PosShellFrame>

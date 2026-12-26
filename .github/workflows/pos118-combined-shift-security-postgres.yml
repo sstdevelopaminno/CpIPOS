@@ -1,0 +1,44 @@
+name: POS118 combined shift/payment security gate
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/sql/pos118-combined-shift-security*'
+      - 'docs/sql/drafts/20261225_pos118_shift_expenses_receipt_mode.sql'
+      - 'docs/sql/drafts/pos118_shift_features_pre_activation_rollback.sql'
+      - '.github/workflows/pos118-combined-shift-security-postgres.yml'
+permissions:
+  contents: read
+jobs:
+  disposable-concurrency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: pos118_combined_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pos118_combined_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: pos118_combined_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e5797a85533f27fb5d0eebb5c68128a99f1c4357
+          path: .pos118-midnight-reference
+          persist-credentials: false
+      - run: bash scripts/sql/pos118-combined-shift-security.sh

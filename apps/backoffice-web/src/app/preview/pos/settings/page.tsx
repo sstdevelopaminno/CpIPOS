@@ -1,3 +1,4 @@
+import { isPos118FeatureSession } from "@/lib/server/pos118-shift-features";
 import {isAuthorizedRecyclingTenant} from "@/lib/server/recycling-pos-service";
 import { assertPosMenuPageAllowed, getTenantPosMenuOverrides, isTenantCustomPosPackage } from "@/lib/server/pos-menu-policy-service";
 import { PrintersModule } from "@/components/backoffice/printers-module";
@@ -18,6 +19,7 @@ export default async function PosLanguageSettingsPage() {
   const lang = await getCurrentLanguage();
 
   const sessionRole = String(sessionScope.session.role ?? "").trim().toLowerCase();
+
 
   if (sessionRole === "staff" || sessionRole === "kitchen") {
     const [menuPolicy, isCustom] = await Promise.all([
@@ -68,7 +70,7 @@ export default async function PosLanguageSettingsPage() {
 
   return (
     <div className="h-full min-h-0 flex-1 bg-slate-50">
-      <PosSettingsWorkspace lang={lang} initialData={initialData} initialIsCustom={isCustom} canManageTableQr={canManageTableQr} timelineEnabled={timelineEnabled} canManageReceiptLayout={canManageTableQr&&isCustom} canManageRecyclingCashierDate={canManageTableQr&&isCustom&&await isAuthorizedRecyclingTenant(scope.session.tenant_id)}/>
+      <PosSettingsWorkspace lang={lang} initialData={initialData} initialIsCustom={isCustom} canManageTableQr={canManageTableQr} timelineEnabled={timelineEnabled} canManageReceiptLayout={canManageTableQr&&isCustom} canManagePos118ReceiptMode={canManageTableQr&&isPos118FeatureSession(scope.session)} canManageRecyclingCashierDate={canManageTableQr&&isCustom&&await isAuthorizedRecyclingTenant(scope.session.tenant_id)}/>
     </div>
   );
 }

@@ -3560,7 +3560,7 @@ function MainMenuPlacementPopup({
   );
 }
 
-export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout=false, canManageRecyclingCashierDate=false, initialIsCustom=false, canManageTableQr=false, timelineEnabled=false }: { lang: Language; initialData: PosSettingsSnapshot; canManageReceiptLayout?:boolean; canManageRecyclingCashierDate?:boolean; initialIsCustom?:boolean; canManageTableQr?:boolean; timelineEnabled?:boolean }) {
+export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout=false, canManagePos118ReceiptMode=false, canManageRecyclingCashierDate=false, initialIsCustom=false, canManageTableQr=false, timelineEnabled=false }: { lang: Language; initialData: PosSettingsSnapshot; canManageReceiptLayout?:boolean; canManagePos118ReceiptMode?:boolean; canManageRecyclingCashierDate?:boolean; initialIsCustom?:boolean; canManageTableQr?:boolean; timelineEnabled?:boolean }) {
   const labels = lang === "en" ? TEXT.en : lang === "lo" ? { ...TEXT.en, ...settingsLaoLabels } : TEXT.th;
   const [view, setView] = useState<SettingsView>("menu");
   const [store, setStore] = useState(initialData.store);
@@ -3694,6 +3694,7 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
                menuEnabled={!isCustom || isCustomPosMenuVisible("settings.printers", menuPolicy, true)} locked={isSettingLocked("printers") || !menuVisible("settings.printers")}
             />
             {isCustom&&canManageRecyclingCashierDate&&menuVisible("settings.store")&&<MenuButton icon="edit" title="ตั้งค่าวันเวลาเอกสาร (ร้านค้าของเก่า)" desc="เปิด–ปิดปุ่มเปลี่ยนวันเวลาเอกสารชั่วคราวเฉพาะสาขา" onClick={()=>openSettingsView("recycling_cashier_date")} menuEnabled locked={false}/>}
+            {canManagePos118ReceiptMode&&menuVisible("settings.printers")&&<MenuButton icon="receipt" title="ตั้งค่าการพิมพ์ใบเสร็จ" desc="เลือกพิมพ์อัตโนมัติ หรือพิมพ์ด้วยตนเอง" onClick={()=>window.location.assign("/preview/pos/settings/pos118-receipt-mode")} menuEnabled locked={false}/>}
             {isCustom&&canManageReceiptLayout&&menuVisible("settings.printers")&&<MenuButton icon="receipt" title="รูปแบบใบเสร็จ / บิล" desc="เลือกข้อมูลที่แสดงบนหัวบิล" onClick={()=>openSettingsView("receipt_layout")} menuEnabled locked={false}/>}
             {!isStoreSpecificSettingHidden("activity") ? <MenuButton icon="activity" title={labels.activityAudit} desc={labels.activityAuditDesc} onClick={() => openSettingsView("activity")}  menuEnabled={!isCustom || isCustomPosMenuVisible("settings.activity", menuPolicy, true)} locked={isSettingLocked("activity") || !menuVisible("settings.activity")} /> : null}
             <MenuButton icon="payment" title={labels.payments} desc={labels.paymentsDesc} onClick={() => openSettingsView("payments")}  menuEnabled={!isCustom || isCustomPosMenuVisible("settings.payments", menuPolicy, true)} locked={isSettingLocked("payments") || !menuVisible("settings.payments")} compact />

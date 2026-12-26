@@ -1,3 +1,4 @@
+import { resolveScopedPos118HistoryCutoff } from "@/lib/pos/pos118-expense-snapshot";
 import { PosGuardError, requirePermission, requirePosSession } from "@/lib/pos-session-guard";
 import { fail, ok } from "@/lib/http";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
@@ -10,6 +11,7 @@ type ShiftRow = {
   id: string;
   tenant_id: string;
   branch_id: string;
+  device_code: string | null;
   opened_by: string;
   closed_by: string | null;
   opened_at: string;
@@ -76,7 +78,9 @@ function getBangkokDateBoundaryUtc(dateText: string, edge: "start" | "end") {
   return new Date(Date.UTC(year, month, day, hour, minute, second, ms) - BANGKOK_UTC_OFFSET_MS);
 }
 
-function resolveShiftSummaryEndAt(shift: ShiftRow, optical?: OpticalShiftUiPolicy) {
+function resolveShiftSummaryEndAt(shift: ShiftRow, optical: OpticalShiftUiPolicy, asOf: Date) {
+  const pos118Cutoff=resolveScopedPos118HistoryCutoff(shift,asOf);
+  if(pos118Cutoff)return pos118Cutoff;
   if(optical?.enabled && optical.country && optical.timeZone) {
     const day=resolveOpticalDailyShift({openedAt:shift.opened_at,country:optical.country,
       approvedTimeZone:optical.timeZone});
@@ -173,7 +177,7 @@ export async function GET(request: Request) {
     const { data: shiftRows, error: shiftError } = await collectPagedShiftRows(async (from, to) => {
       let shiftsQuery = supabase
         .from("shifts")
-        .select("id,tenant_id,branch_id,opened_by,closed_by,opened_at,closed_at,opening_cash,expected_cash,actual_cash,status,metadata")
+        .select("id,tenant_id,branch_id,opened_by,closed_by,opened_at,closed_at,opening_cash,expected_cash,actual_cash,status,metadata,device_code")
         .eq("tenant_id", scope.session.tenant_id)
         .gte("opened_at", startedAfter)
         .order("opened_at", { ascending: false })
@@ -227,8 +231,9 @@ export async function GET(request: Request) {
 
     const shiftIds = shifts.map((shift) => shift.id);
     const shiftMap = new Map<string, ShiftRow>(shifts.map((shift) => [shift.id, shift]));
+    const historyAsOf = new Date();
     const shiftEndAtMap = new Map<string, Date | undefined>(
-      shifts.map((shift) => [shift.id, resolveShiftSummaryEndAt(shift,opticalPolicy) ?? undefined])
+      shifts.map((shift) => [shift.id, resolveShiftSummaryEndAt(shift,opticalPolicy,historyAsOf) ?? undefined])
     );
     const branchIds = Array.from(new Set(shifts.map((shift) => shift.branch_id).filter((id) => Boolean(id))));
     const userIds = Array.from(new Set(shifts.flatMap((shift) => [shift.opened_by, shift.closed_by]).filter((id): id is string => Boolean(id))));
@@ -374,6 +379,7 @@ export async function GET(request: Request) {
       };
       return {
         ...shift,
+        device_code: undefined, // internal scope selector, not a new history response field
         branch_code: branchMap.get(shift.branch_id)?.code ?? null,
         branch_name: branchMap.get(shift.branch_id)?.name ?? null,
         opened_by_name: userMap.get(shift.opened_by) ?? shift.opened_by,

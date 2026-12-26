@@ -1,3 +1,5 @@
+import { isPos118ChoiceScope } from "@/lib/pos/pos118-existing-choice";
+import { readScopedPos118ExpenseSnapshot } from "@/lib/pos/pos118-expense-snapshot";
 import { NextResponse } from "next/server";
 import { appendAuditLog } from "@/lib/audit-log";
 import { clearShiftOpenBills, getShiftOpenBillBlockers, ShiftOpenBillsBlockedError, type ShiftOpenBillBlocker } from "@/lib/pos-shift-open-bills";
@@ -252,8 +254,12 @@ export async function POST(request: Request) {
     if(opticalPolicy.enabled && !opticalDay) {
       return NextResponse.json({data:null,error:{code:"optical_shift_timezone_required",message:"The store needs an approved timezone before closing the daily Optical shift."}},{status:409});
     }
-    const overdueAutoClose=opticalPolicy.enabled && !opticalDay
-      ? false : shiftRequiresManagerApproval(shift.opened_at,opticalDay?.autoCloseAt);
+    const pos118ManualShift = isPos118ChoiceScope(scope.session);
+    const pos118DayEnd = pos118ManualShift ? getBangkokDayEndUtc(shift.opened_at) : null;
+    const overdueAutoClose=pos118ManualShift
+      ? pos118DayEnd !== null && Date.now() > pos118DayEnd.getTime()
+      : opticalPolicy.enabled && !opticalDay
+        ? false : shiftRequiresManagerApproval(shift.opened_at,opticalDay?.autoCloseAt);
     if (isStaffRole && shift.opened_by !== scope.session.user_id) {
       return NextResponse.json(
         { data: null, error: { code: "shift_close_forbidden", message: "Staff can close only their own shift." } },
@@ -270,6 +276,11 @@ export async function POST(request: Request) {
         { data: null, error: { code: "invalid_closing_cash", message: "closing_cash must be zero or positive." } },
         { status: 422 }
       );
+    }
+
+    if(pos118ManualShift && (quickClose || closingCash===null)){
+      return NextResponse.json({data:null,error:{code:"pos118_manual_shift_cash_count_required",
+        message:"ร้านนี้เปิดและปิดกะด้วยตนเอง กรุณาตรวจนับเงินสดและปิดกะจากเมนูเปิด/ปิดกะ"}},{status:409});
     }
 
     // Optical ready-stock checkout uses the internal takeaway order type.
@@ -483,11 +494,13 @@ export async function POST(request: Request) {
       .eq("tenant_id", sessionScope.tenantId)
       .eq("branch_id", sessionScope.branchId)
       .eq("status", "open")
-      .select("id,expected_cash,metadata")
+      .select("id,expected_cash,metadata,device_code")
       .maybeSingle();
 
     if (closeError) {
       const closeMessage = closeError.message.toLowerCase();
+      if(closeMessage.includes("pos118_shift_unreconciled"))
+        return NextResponse.json({data:null,error:{code:"pos118_shift_unreconciled",message:"ยังมีรายการค้างหรือยอดชำระไม่ตรง กรุณาตรวจสอบบิลและยอดรับเงินก่อนปิดกะ"}},{status:409});
       if(closeMessage.includes("optical_reconciliation_changed"))
         return NextResponse.json({data:null,error:{code:"optical_reconciliation_changed",message:"ยอดกะเปลี่ยนระหว่างตรวจสอบ กรุณาตรวจนับใหม่"}},{status:409});
       if(opticalPolicy.enabled&&closeMessage.includes("override"))
@@ -560,9 +573,12 @@ export async function POST(request: Request) {
     }
     const openingCashValue = toNumber(openingCashLookup.data?.opening_cash);
 
+    const expenseSnapshot = readScopedPos118ExpenseSnapshot({
+      tenant_id:sessionScope.tenantId,branch_id:sessionScope.branchId,device_code:closedShift.device_code,
+      status:"closed",metadata:closedShift.metadata});
     const summaryCutoffAt=opticalDay
       ? new Date(opticalDay.cutoffAt.getTime()-1) :getBangkokDayEndUtc(shift.opened_at);
-    const shiftSummaryEndAt =
+    const shiftSummaryEndAt = expenseSnapshot ? new Date(expenseSnapshot.cutoff_at) :
       summaryCutoffAt && new Date(closedAtIso).getTime() > summaryCutoffAt.getTime()
         ? summaryCutoffAt
         : new Date(closedAtIso);
@@ -619,11 +635,12 @@ export async function POST(request: Request) {
       endAt: shiftSummaryEndAt
     });
 
-    const finalExpectedCash = autoCloseWithoutCashCount ? null : recyclingShift
+    const finalExpectedCash = autoCloseWithoutCashCount ? null : expenseSnapshot
+      ? expenseSnapshot.net_cash : recyclingShift
       ? recyclingShift.expectedCashMinor/100 : opticalPolicy.enabled
       ? opticalExpectedCash : Number((openingCashValue + cashTotal).toFixed(2));
     const finalActualCash = autoCloseWithoutCashCount ? null : closingCash ?? 0;
-    const closeTotalsUpdate = recyclingShift || opticalPolicy.enabled ? {error:null} : await supabase
+    const closeTotalsUpdate = expenseSnapshot || recyclingShift || opticalPolicy.enabled ? {error:null} : await supabase
       .from("shifts")
       .update({
         expected_cash: finalExpectedCash,
@@ -692,6 +709,7 @@ export async function POST(request: Request) {
           sales_total: salesTotal,
           cash_total: cashTotal,
           transfer_total: transferTotal,
+          ...(expenseSnapshot?{expense_total:expenseSnapshot.expense_total,net_cash:expenseSnapshot.net_cash}:{}),
           ...(opticalSnapshot?{optical_reconciliation:opticalSnapshot}:{}),
           ...(recyclingShift ? {
             recycling_buy_count:recyclingShift.buyCount,
@@ -713,6 +731,7 @@ export async function POST(request: Request) {
           closing_cash: closingCash ?? 0,
           expected_cash: finalExpectedCash,
           actual_cash: finalActualCash,
+          ...(expenseSnapshot?{expense_total:expenseSnapshot.expense_total,net_cash:expenseSnapshot.net_cash}:{}),
           auto_closed_without_cash_count: autoCloseWithoutCashCount,
           ...(recyclingShift ? {
             recycling_cash_in:recyclingShift.cashInMinor/100,

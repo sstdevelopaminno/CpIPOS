@@ -1,3 +1,4 @@
+import { isPos118FeatureSession } from "@/lib/server/pos118-shift-features";
 import { loadWindowsThermalProfile } from "@/lib/printing/windows-thermal-profile-service";
 import { assertPosMenuPageAllowed } from "@/lib/server/pos-menu-policy-service";
 import { requirePosSession } from "@/lib/pos-session-guard";
@@ -40,6 +41,10 @@ export default async function PosShiftPage() {
     }
   }
   const profile=await loadWindowsThermalProfile(session,"report").catch(()=>null);
+  if(isPos118FeatureSession(session)){
+    if(profile&&(profile.coreWindows||rwWindowsLayout))return <PosShiftHistoryModule lang={lang} pos118ExpenseEnabled rwWindowsLayout={{width:profile.width,left:profile.left,paper:profile.paper}} windowsThermalProfile={profile} />;
+    return <PosShiftHistoryModule lang={lang} pos118ExpenseEnabled rwWindowsLayout={rwWindowsLayout} />;
+  }
   if(profile&&(profile.coreWindows||rwWindowsLayout))return <PosShiftHistoryModule lang={lang} rwWindowsLayout={{width:profile.width,left:profile.left,paper:profile.paper}} windowsThermalProfile={profile} />;
   if (!rwWindowsLayout) return <PosShiftHistoryModule lang={lang} />;
   return <PosShiftHistoryModule lang={lang} rwWindowsLayout={rwWindowsLayout} />;
