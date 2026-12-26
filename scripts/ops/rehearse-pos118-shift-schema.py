@@ -82,7 +82,7 @@ def local_env():
 # Fixed categories only: pg_restore/psql stderr can contain private schema names.
 LOCAL_DIAGNOSTIC_STAGES = {
     "LOCAL_ROLE_RESTORE_FAILED", "LOCAL_ROLE_BOOTSTRAP_FAILED",
-    "FULL_SCHEMA_RESTORE_FAILED", "CREATE_LOCAL_DB_FAILED", "LOCAL_DB_RESET_FAILED",
+    "FULL_SCHEMA_RESTORE_FAILED", "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED", "CREATE_LOCAL_DB_FAILED", "LOCAL_DB_RESET_FAILED",
     "COMBINED_ATOMIC_ROLLBACK_FAILED", "MIDNIGHT_WRITER_FENCE_INSTALL_FAILED",
     "EXPENSE_RECEIPT_INSTALL_FAILED", "PRE_ACTIVATION_ROLLBACK_FAILED",
     "EXPENSE_RECEIPT_REINSTALL_FAILED", "SYNTHETIC_EXTENSION_SETUP_FAILED",
@@ -113,6 +113,13 @@ def run(args, code, data=None, timeout=120, cwd=ROOT):
         raise RehearsalError(code) from None
     if p.returncode != 0 and code in LOCAL_DIAGNOSTIC_STAGES:
         print("POS118_LOCAL_FAILURE_CLASS="+local_failure_class(p.stderr),flush=True)
+    if p.returncode != 0 and code == "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED":
+        # This call site only receives an archive built from the fixed synthetic
+        # image fixture in the no-secret job. Private archive restore retains
+        # fixed-class-only diagnostics. Never log the SQL command or archive.
+        for line in p.stderr.decode("utf-8",errors="replace").splitlines():
+            if line.startswith(("pg_restore: error:","pg_restore: from TOC entry")):
+                print("POS118_SYNTHETIC_RESTORE_DIAGNOSTIC="+line[:400],flush=True)
     require(p.returncode == 0, code)
     return p.stdout
 
@@ -522,14 +529,15 @@ def fresh_cron_local_database(name):
     require(proof==b"t","LOCAL_EMPTY_CRON_DATABASE_REJECTED")
     print("POS118_FRESH_CRON_DATABASE_PASS",flush=True)
 
-def restore_local_schema(name,archive,roles,helper):
+def restore_local_schema(name,archive,roles,helper,synthetic=False):
     validate_role_names(roles)
     toc=docker_exec(name,["pg_restore","--list"],"ARCHIVE_TOC_READ_FAILED",archive).decode()
     helper.validate_toc(toc)
     bootstrap_roles(name,roles)
     fresh_cron_local_database(name)
     docker_exec(name,["pg_restore","-w","-U","postgres","--exit-on-error","--schema-only","--no-owner",
-            "--no-publications","--no-subscriptions","-d",DB],"FULL_SCHEMA_RESTORE_FAILED",archive,timeout=300)
+            "--no-publications","--no-subscriptions","-d",DB],
+            "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED" if synthetic else "FULL_SCHEMA_RESTORE_FAILED",archive,timeout=300)
     print("POS118_FULL_SCHEMA_ONLY_RESTORE_PASS",flush=True)
 
 def synthetic_restore_smoke():
@@ -579,7 +587,7 @@ def synthetic_restore_smoke():
             "--no-publications","--no-subscriptions","postgres"],"SYNTHETIC_ARCHIVE_FAILED",timeout=180)
     with disconnected_container() as name:
         require(not set(roles)&existing_roles(name),"SYNTHETIC_ROLE_ALREADY_EXISTS")
-        restore_local_schema(name,archive,roles,helper)
+        restore_local_schema(name,archive,roles,helper,synthetic=True)
         proof=local_sql(name,b"""SELECT
           (SELECT count(*)=0 FROM cpi_pos118_smoke.fixture)
           AND has_table_privilege('cpi_pos118_smoke_grantee','cpi_pos118_smoke.fixture','SELECT')
