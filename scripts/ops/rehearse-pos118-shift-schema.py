@@ -461,6 +461,19 @@ def selftest():
     require(restore_object_kind(b'pg_restore: from TOC entry 42; 1259 123 PRIVATE_SECRET name')=="UNKNOWN","SELFTEST_RESTORE_TOC_ALLOWLIST_FAILED")
     require(restore_sqlstate(b'psql:<stdin>:125: ERROR:  42P06: schema "private_name" already exists')==("42P06",125),"SELFTEST_RESTORE_SQLSTATE_FAILED")
     require(restore_sqlstate(b'Command was: ERROR:  42P06: private name')==("UNAVAILABLE",0),"SELFTEST_RESTORE_SQLSTATE_SPOOF_FAILED")
+    sample="; Header\n1; 1259 1 TABLE public x postgres\n2; 3466 2 EVENT TRIGGER - ensure_rls postgres\n3; 0 0 COMMENT - EVENT TRIGGER ensure_rls postgres\n"
+    plan=event_trigger_restore_plan(sample)
+    require(plan is not None and [len(v) for v in plan]==[1,1,1]
+            and b"EVENT TRIGGER - ensure_rls postgres" in plan[1][0],
+            "SELFTEST_EVENT_TRIGGER_PLAN_FAILED")
+    require(event_trigger_restore_plan(sample.replace("ensure_rls postgres","other_trigger supabase_admin")) is None,
+            "SELFTEST_EVENT_TRIGGER_UNRELATED_PLAN_FAILED")
+    try:
+        event_trigger_restore_plan(sample+"4; 3466 4 EVENT TRIGGER - ensure_rls postgres\n")
+    except RehearsalError:
+        pass
+    else:
+        raise RehearsalError("SELFTEST_EVENT_TRIGGER_DUPLICATE_PLAN_FAILED")
     global run
     real_run=run
     seen=[]
@@ -616,14 +629,14 @@ def render_restore_sql(name,archive):
     require(0 < len(sql) <= 64*1024*1024,"LOCAL_RESTORE_DIAGNOSTIC_RENDER_BOUNDS")
     return sql
 
-def replay_restore_sql(name,sql):
+def replay_restore_sql(name,sql,as_original_owner=False):
     require_disconnected(name)
     ensure_local_admin(name)
     # ON_ERROR_STOP means the first error still fails, rather than executing
     # the rest of the archive. Verbose psql diagnostics expose SQLSTATE locally,
     # but run() prints ONLY allowlisted class, object kind, SQLSTATE and line.
     return docker_exec(name,["-u","postgres","psql","-Xw","-qAt","-v","ON_ERROR_STOP=1",
-        "-v","VERBOSITY=verbose","-U","supabase_admin","-d",DB],
+        "-v","VERBOSITY=verbose","-U","postgres" if as_original_owner else "supabase_admin","-d",DB],
         "LOCAL_RESTORE_DIAGNOSTIC_SQL_FAILED",sql,timeout=180)
 
 def diagnose_failed_archive(archive,roles,helper):
@@ -637,9 +650,8 @@ def diagnose_failed_archive(archive,roles,helper):
             helper.validate_toc(toc)
             bootstrap_roles(name,roles)
             fresh_cron_local_database(name)
-            sql=render_restore_sql(name,archive)
             try:
-                replay_restore_sql(name,sql)
+                restore_archive_with_original_event_owner(name,archive,toc,diagnostic=True)
             except RestoreProcessError as exc:
                 print("POS118_LOCAL_RESTORE_DIAGNOSTIC_REPLAY_FAILED",flush=True)
                 print("POS118_LOCAL_RESTORE_DIAGNOSTIC_CATEGORY="+exc.category,flush=True)
@@ -658,16 +670,114 @@ def restore_archive_once(name,archive,synthetic=False):
             "--verbose","-d",DB],
             "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED" if synthetic else "FULL_SCHEMA_RESTORE_FAILED",archive,timeout=300)
 
+def event_trigger_restore_plan(toc):
+    # Run #36: the first failed object was EVENT_TRIGGER. Read-only catalog
+    # shows the single ensure_rls entry and its function owned by ordinary
+    # postgres. Supautils rejects creating a superuser event trigger around a
+    # non-superuser-owned function. Preserve its original creator, and every
+    # other archive entry and owner, instead of elevating postgres or skipping it.
+    entries=[line.encode("utf-8") for line in toc.splitlines()
+             if line.strip() and not line.startswith(";")]
+    target=[i for i,line in enumerate(entries) if re.fullmatch(
+        rb"\d+;\s+\d+\s+\d+\s+EVENT TRIGGER - ensure_rls postgres",line)]
+    require(len(target)<=1,"EVENT_TRIGGER_RESTORE_PLAN_AMBIGUOUS")
+    if not target:
+        return None
+    i=target[0]
+    return entries[:i],entries[i:i+1],entries[i+1:]
+
+
+def restore_archive_segment(name,archive,entries,synthetic=False,as_original_owner=False,diagnostic=False):
+    if not entries:
+        return
+    require_disconnected(name)
+    ensure_local_admin(name)
+    if as_original_owner:
+        require(len(entries)==1 and re.fullmatch(
+            rb"\d+;\s+\d+\s+\d+\s+EVENT TRIGGER - ensure_rls postgres",entries[0]) is not None,
+            "EVENT_TRIGGER_ORIGINAL_OWNER_SCOPE_REJECTED")
+    # Only the validated TOC list is transiently buffered in the new
+    # container's RAM filesystem. Archive bytes remain streamed through stdin,
+    # are never uploaded/output, and the list is removed even on failure.
+    listing=b"\n".join(entries)+b"\n"
+    require(0 < len(listing) <= 8*1024*1024,"EVENT_TRIGGER_RESTORE_TOC_BOUNDS")
+    script="""list=$(mktemp /dev/shm/cpi-pos118-toc.XXXXXX)
+trap 'rm -f "$list"' EXIT
+head -c "$1" > "$list"
+test "$(wc -c < "$list")" -eq "$1"
+shift
+pg_restore --use-list="$list" "$@"
+"""
+    args=["-u","postgres","sh","-eu","-c",script,"sh",str(len(listing)),
+          "--exit-on-error","--schema-only","--no-publications","--no-subscriptions",
+          "--verbose"]
+    if diagnostic:
+        args.extend(["--file=-"])
+    else:
+        args.extend(["-w","-U","postgres" if as_original_owner else "supabase_admin","-d",DB])
+    if as_original_owner:
+        # Exactly one EVENT TRIGGER item: postgres creates it as postgres.
+        # Suppress only the redundant ALTER OWNER for that same owner.
+        # All other items keep normal ownership/ACL restoration.
+        args.append("--no-owner")
+    if diagnostic:
+        sql=docker_exec(name,args,"LOCAL_RESTORE_DIAGNOSTIC_RENDER_FAILED",listing+archive,timeout=90)
+        require(0 < len(sql) <= 64*1024*1024,"LOCAL_RESTORE_DIAGNOSTIC_RENDER_BOUNDS")
+        replay_restore_sql(name,sql,as_original_owner=as_original_owner)
+    else:
+        docker_exec(name,args,"SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED" if synthetic else
+                    "FULL_SCHEMA_RESTORE_FAILED",listing+archive,timeout=300)
+
+
+def verify_ensure_rls_context(name,after=False):
+    require_disconnected(name)
+    proof=local_sql(name,b"""SELECT current_user='postgres'
+          AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)
+          AND EXISTS(SELECT 1 FROM pg_proc p JOIN pg_roles r ON r.oid=p.proowner
+            WHERE p.oid=to_regprocedure('public.rls_auto_enable()')
+            AND r.rolname='postgres' AND NOT r.rolsuper AND p.prosecdef
+            AND p.prorettype='event_trigger'::regtype);
+          ""","EVENT_TRIGGER_ORIGINAL_ACTOR_PROBE_FAILED").strip()
+    require(proof==b"t","EVENT_TRIGGER_ORIGINAL_ACTOR_REJECTED")
+    if after:
+        proof=local_sql(name,b"""SELECT count(*)=1 AND bool_and(
+          t.evtevent='ddl_command_end' AND t.evtenabled='O'
+          AND t.evtfoid=to_regprocedure('public.rls_auto_enable()')
+          AND t.evttags @> ARRAY['CREATE TABLE','CREATE TABLE AS','SELECT INTO']
+          AND cardinality(t.evttags)=3 AND r.rolname='postgres' AND NOT r.rolsuper)
+          FROM pg_event_trigger t JOIN pg_roles r ON r.oid=t.evtowner
+          WHERE t.evtname='ensure_rls';
+          ""","EVENT_TRIGGER_RESTORED_OWNER_PROBE_FAILED").strip()
+        require(proof==b"t","EVENT_TRIGGER_RESTORED_OWNER_REJECTED")
+        print("POS118_EVENT_TRIGGER_ORIGINAL_OWNER_PASS",flush=True)
+
+
+def restore_archive_with_original_event_owner(name,archive,toc,synthetic=False,diagnostic=False):
+    plan=event_trigger_restore_plan(toc)
+    if plan is None:
+        if diagnostic:
+            return replay_restore_sql(name,render_restore_sql(name,archive))
+        return restore_archive_once(name,archive,synthetic)
+    before,event,after=plan
+    # Every TOC entry is processed exactly once in its original order.
+    restore_archive_segment(name,archive,before,synthetic,diagnostic=diagnostic)
+    verify_ensure_rls_context(name)
+    restore_archive_segment(name,archive,event,synthetic,as_original_owner=True,diagnostic=diagnostic)
+    restore_archive_segment(name,archive,after,synthetic,diagnostic=diagnostic)
+    verify_ensure_rls_context(name,after=True)
+
+
 def restore_local_schema(name,archive,roles,helper,synthetic=False):
     validate_role_names(roles)
     toc=docker_exec(name,["pg_restore","--list"],"ARCHIVE_TOC_READ_FAILED",archive).decode()
     helper.validate_toc(toc)
     bootstrap_roles(name,roles)
     fresh_cron_local_database(name)
-    # Preserve archive owners and every ACL/default ACL. Only the isolated
-    # bootstrap admin restores; candidate migrations remain ordinary postgres.
+    # Preserve archive owners and every ACL/default ACL. The isolated
+    # bootstrap admin restores the archive except the one verified trigger
+    # created by its original ordinary postgres owner. No migration actor change.
     try:
-        restore_archive_once(name,archive,synthetic)
+        restore_archive_with_original_event_owner(name,archive,toc,synthetic)
     except RestoreProcessError:
         if not synthetic:
             diagnose_failed_archive(archive,roles,helper)
@@ -751,6 +861,15 @@ def synthetic_restore_smoke():
           CREATE EVENT TRIGGER cpi_pos118_smoke_ddl ON ddl_command_end EXECUTE FUNCTION cpi_pos118_smoke.noop_event_trigger();
           CREATE EVENT TRIGGER cpi_pos118_smoke_drop ON sql_drop EXECUTE FUNCTION cpi_pos118_smoke.noop_event_trigger();
           ""","SYNTHETIC_GRANTOR_FIXTURE_SETUP_FAILED","postgres",True)
+        # Mirror the observed live EVENT_TRIGGER owner/function metadata,
+        # not private source text. This function is an inert synthetic stand-in.
+        local_sql(name,b"""CREATE FUNCTION public.rls_auto_enable() RETURNS event_trigger
+          LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fixture$ BEGIN NULL; END; $fixture$;
+          CREATE EVENT TRIGGER ensure_rls ON ddl_command_end
+          WHEN TAG IN ('CREATE TABLE','CREATE TABLE AS','SELECT INTO')
+          EXECUTE FUNCTION public.rls_auto_enable();
+          ""","SYNTHETIC_PRIVILEGED_EVENT_TRIGGER_SETUP_FAILED")
+        verify_ensure_rls_context(name,after=True)
         verify_synthetic_extension_profile(name)
         # Match the real capture: include every non-built-in role, including
         # extension-created owners/grantees, from this synthetic cluster only.
@@ -758,6 +877,21 @@ def synthetic_restore_smoke():
         validate_role_names(roles)
         archive=docker_exec(name,["-u","postgres","pg_dump","-w","-U","supabase_admin","--schema-only","--format=custom",
             "--no-publications","--no-subscriptions","postgres"],"SYNTHETIC_ARCHIVE_FAILED",timeout=180)
+    # Prove the old native restore really fails on the equivalent fixture
+    # before testing the candidate. No production schema or token required.
+    with disconnected_container() as name:
+        toc=docker_exec(name,["pg_restore","--list"],"ARCHIVE_TOC_READ_FAILED",archive).decode()
+        helper.validate_toc(toc)
+        require(event_trigger_restore_plan(toc) is not None,"SYNTHETIC_EVENT_TRIGGER_TOC_MISSING")
+        bootstrap_roles(name,roles)
+        fresh_cron_local_database(name)
+        try:
+            restore_archive_once(name,archive,synthetic=True)
+        except RestoreProcessError as exc:
+            require(exc.kind=="EVENT_TRIGGER","SYNTHETIC_ORIGINAL_FAILURE_KIND_MISMATCH")
+            print("POS118_SYNTHETIC_ORIGINAL_EVENT_TRIGGER_FAILURE_REPRODUCED",flush=True)
+        else:
+            raise RehearsalError("SYNTHETIC_ORIGINAL_EVENT_TRIGGER_FAILURE_NOT_REPRODUCED")
     with disconnected_container() as name:
         require(not {"cpi_pos118_smoke_grantee","supabase_cpi_pos118_smoke_grantee"}&existing_roles(name),
                 "SYNTHETIC_ROLE_ALREADY_EXISTS")
