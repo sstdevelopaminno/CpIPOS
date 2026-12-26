@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import parse_qs, unquote, urlsplit
 import urllib.request
 
@@ -132,17 +133,31 @@ def diagnostic(stderr):
     return "CLOUD_LIBPQ_UNCLASSIFIED_FAILURE"
 
 def run(args, code, *, env, timeout=35):
-    try:
-        p = subprocess.run([str(x) for x in args], env=env, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=timeout, cwd=ROOT, check=False)
-        if p.returncode != 0:
-            if code.startswith("CLOUD_READONLY_AUTH") or code.startswith("CLOUD_SCHEMA_ONLY_CAPTURE"):
-                print(diagnostic(p.stderr), file=sys.stderr, flush=True)
-            raise GateError(code)
-        return p.stdout
-    except (OSError, subprocess.TimeoutExpired):
-        raise GateError(code) from None
+    # A newly issued password can briefly be rejected by Supavisor's cache.
+    # At most one reconnect of the FIRST proof using the SAME credential.
+    # No issuer, workflow, SQL-error, TLS-error or later capture retries.
+    for attempt in range(2):
+        try:
+            p = subprocess.run([str(x) for x in args], env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               timeout=timeout, cwd=ROOT, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            raise GateError(code) from None
+        if p.returncode == 0:
+            return p.stdout
+        category = diagnostic(p.stderr)
+        if code in ("CLOUD_NATIVE_READONLY_SESSION_FAILED",
+                    "CLOUD_EXTERNAL_METADATA_UNVERIFIABLE", "CLOUD_ROLE_NAMES_FAILED") or (
+                    code.startswith("CLOUD_READONLY_AUTH") or code.startswith("CLOUD_SCHEMA_ONLY_CAPTURE")):
+            print(category, file=sys.stderr, flush=True)
+        if (attempt == 0 and code == "CLOUD_NATIVE_READONLY_SESSION_FAILED"
+                and p.returncode == 2 and category == "CLOUD_LIBPQ_AUTH_REJECTED"
+                and b"password authentication failed" in p.stderr.lower()):
+            print("POS118_NATIVE_READONLY_POOLER_SINGLE_RECONNECT_WAIT", flush=True)
+            time.sleep(20)
+            continue
+        raise GateError(code)
+    raise GateError(code)
 
 def check_main():
     require(os.environ.get("GITHUB_ACTIONS") == "true"
@@ -324,6 +339,40 @@ def selftest():
     require("--role="+READONLY_ROLE in dump and "--schema-only" in dump and
             "--no-subscriptions" in dump and "--no-publications" in dump and
             "--data-only" not in dump, "SELFTEST_SCHEMA_ONLY_ARGS")
+    # Mock only subprocess/sleep: no credentials, network or live SQL.
+    from contextlib import redirect_stdout, redirect_stderr
+    from io import StringIO
+    from unittest.mock import patch
+    def reconnect_case(results, code, expected_calls, expected_success, expected_category):
+        output, errors = StringIO(), StringIO()
+        fake_env = {"PGPASSWORD": "synthetic-only-never-log"}
+        with patch.object(subprocess, "run", side_effect=results) as execute, \
+             patch.object(time, "sleep") as sleep, redirect_stdout(output), redirect_stderr(errors):
+            try:
+                result = run(readonly_query_args(PROOF_SQL), code, env=fake_env)
+                require(expected_success and result == b"PASS", "SELFTEST_RECONNECT_RESULT")
+            except GateError as exc:
+                require(not expected_success and str(exc) == code, "SELFTEST_RECONNECT_FAILURE")
+            require(execute.call_count == expected_calls, "SELFTEST_RECONNECT_COUNT")
+            require(sleep.call_count == expected_calls - 1, "SELFTEST_RECONNECT_DELAY")
+            if expected_calls == 2:
+                sleep.assert_called_once_with(20)
+                require(execute.call_args_list[0] == execute.call_args_list[1],
+                        "SELFTEST_RECONNECT_SAME_ARGS")
+        require(expected_category in errors.getvalue()
+                and "synthetic-only-never-log" not in output.getvalue() + errors.getvalue(),
+                "SELFTEST_RECONNECT_SANITIZED")
+    auth = subprocess.CompletedProcess([], 2, b"", b"password authentication failed synthetic-only-never-log")
+    success = subprocess.CompletedProcess([], 0, b"PASS", b"")
+    sql_error = subprocess.CompletedProcess([], 1, b"", b"permission denied synthetic-only-never-log")
+    tls_error = subprocess.CompletedProcess([], 2, b"", b"certificate verify failed synthetic-only-never-log")
+    native = "CLOUD_NATIVE_READONLY_SESSION_FAILED"
+    reconnect_case([auth, success], native, 2, True, "CLOUD_LIBPQ_AUTH_REJECTED")
+    reconnect_case([auth, auth], native, 2, False, "CLOUD_LIBPQ_AUTH_REJECTED")
+    reconnect_case([sql_error], native, 1, False, "CLOUD_LIBPQ_PERMISSION_REJECTED")
+    reconnect_case([tls_error], native, 1, False, "CLOUD_LIBPQ_TLS_FAILED")
+    reconnect_case([auth], "CLOUD_READONLY_AUTH_FAILED", 1, False, "CLOUD_LIBPQ_AUTH_REJECTED")
+    print("POS118_NATIVE_POOLER_RECONNECT_SELFTEST_PASS", flush=True)
     print("POS118_CLOUD_URI_SELFTEST_PASS", flush=True)
 
 def main():
