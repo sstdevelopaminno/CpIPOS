@@ -26,6 +26,8 @@ CA_URL = "https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/pr
 CA_SHA256 = "700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7"
 USER = ROLE + "." + PROJECT
 PG = Path("/usr/lib/postgresql/17/bin")
+# One bounded schema-only dump; leave headroom within the native five-minute TTL.
+SCHEMA_CAPTURE_TIMEOUT_SECONDS = 210
 RUNNER = ROOT / "scripts/ops/rehearse-pos118-shift-schema.py"
 HELPER = ROOT / "scripts/qa/pos118-private-schema-bundle.py"
 RUNNER_HASH = "67595ba948002ce0fe87b1534b218b58ac7241d01fd64fafe3d6e4e428b5c8fb"
@@ -141,7 +143,13 @@ def run(args, code, *, env, timeout=35):
             p = subprocess.run([str(x) for x in args], env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                timeout=timeout, cwd=ROOT, check=False)
-        except (OSError, subprocess.TimeoutExpired):
+        except subprocess.TimeoutExpired:
+            if code == "CLOUD_SCHEMA_ONLY_CAPTURE_FAILED":
+                print("CLOUD_SCHEMA_ONLY_CAPTURE_TIMEOUT", file=sys.stderr, flush=True)
+            raise GateError(code) from None
+        except OSError:
+            if code == "CLOUD_SCHEMA_ONLY_CAPTURE_FAILED":
+                print("CLOUD_SCHEMA_ONLY_CAPTURE_PROCESS_START_FAILED", file=sys.stderr, flush=True)
             raise GateError(code) from None
         if p.returncode == 0:
             return p.stdout
@@ -290,7 +298,8 @@ def capture(work, helper):
         roles = json.loads(query("SELECT coalesce(json_agg(rolname ORDER BY rolname),'[]'::json)"
                                  " FROM pg_roles WHERE left(rolname,3)<>'pg_' AND rolname<>'postgres'"
                                  " HAVING " + GUARD, "CLOUD_ROLE_NAMES_FAILED"))
-        run(schema_dump_args(archive_path), "CLOUD_SCHEMA_ONLY_CAPTURE_FAILED", env=env, timeout=90)
+        run(schema_dump_args(archive_path), "CLOUD_SCHEMA_ONLY_CAPTURE_FAILED", env=env,
+            timeout=SCHEMA_CAPTURE_TIMEOUT_SECONDS)
     finally:
         env.pop("PGPASSWORD", None)
     require(0 < archive_path.stat().st_size <= helper.MAX, "CLOUD_ARCHIVE_SIZE_REJECTED")
@@ -373,6 +382,34 @@ def selftest():
     reconnect_case([tls_error], native, 1, False, "CLOUD_LIBPQ_TLS_FAILED")
     reconnect_case([auth], "CLOUD_READONLY_AUTH_FAILED", 1, False, "CLOUD_LIBPQ_AUTH_REJECTED")
     print("POS118_NATIVE_POOLER_RECONNECT_SELFTEST_PASS", flush=True)
+    # Secret-free regression: capture timeout/start failures each fail closed once.
+    require(SCHEMA_CAPTURE_TIMEOUT_SECONDS == 210 and "--lock-wait-timeout=2s" in dump,
+            "SELFTEST_SCHEMA_CAPTURE_BOUNDS")
+    for failure, category in (
+            (subprocess.TimeoutExpired(dump, SCHEMA_CAPTURE_TIMEOUT_SECONDS,
+                                       output=b"synthetic-only-never-log",
+                                       stderr=b"synthetic-only-never-log"),
+             "CLOUD_SCHEMA_ONLY_CAPTURE_TIMEOUT"),
+            (OSError("synthetic-only-never-log"),
+             "CLOUD_SCHEMA_ONLY_CAPTURE_PROCESS_START_FAILED")):
+        output, errors = StringIO(), StringIO()
+        with patch.object(subprocess, "run", side_effect=failure) as execute, \
+             patch.object(time, "sleep") as sleep, redirect_stdout(output), redirect_stderr(errors):
+            try:
+                run(dump, "CLOUD_SCHEMA_ONLY_CAPTURE_FAILED",
+                    env={"PGPASSWORD": "synthetic-only-never-log"},
+                    timeout=SCHEMA_CAPTURE_TIMEOUT_SECONDS)
+                raise GateError("SELFTEST_CAPTURE_FAILURE_NOT_REJECTED")
+            except GateError as exc:
+                require(str(exc) == "CLOUD_SCHEMA_ONLY_CAPTURE_FAILED",
+                        "SELFTEST_CAPTURE_FAILURE_CODE")
+            require(execute.call_count == 1 and sleep.call_count == 0
+                    and execute.call_args.kwargs["timeout"] == SCHEMA_CAPTURE_TIMEOUT_SECONDS,
+                    "SELFTEST_SCHEMA_CAPTURE_SINGLE_BOUNDED_ATTEMPT")
+        require(errors.getvalue().strip() == category
+                and "synthetic-only-never-log" not in output.getvalue() + errors.getvalue(),
+                "SELFTEST_SCHEMA_CAPTURE_SANITIZED")
+    print("POS118_SCHEMA_CAPTURE_BOUNDS_SELFTEST_PASS", flush=True)
     print("POS118_CLOUD_URI_SELFTEST_PASS", flush=True)
 
 def main():
