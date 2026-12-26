@@ -14,7 +14,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURE = ROOT/"scripts/ops/pos118-cloud-readonly-schema.py"
-CAPTURE_SHA = "f9bc9af711ff4c0b1a98e0d9f3d63c0e6b450c4bc83f73d25f9872b04d5e5f5f"
+CAPTURE_SHA = "0f74264a9f98634ee34872be539b7579bf7fe01563e66ff1a0ffb60845853c58"
 PROJECT = "deejlitaivfnsbwqdugy"
 ENDPOINT = "https://api.supabase.com/v1/projects/" + PROJECT + "/cli/login-role"
 ROLE = "cli_login_supabase_read_only_user"
