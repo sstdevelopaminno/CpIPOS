@@ -122,6 +122,7 @@ def postgres_error_lines(stderr):
 def local_failure_class(stderr):
     msg=(postgres_error_lines(stderr) or stderr).lower()
     for patterns, category in (
+        ((b"superuser owned event trigger must execute a superuser owned function",), "EVENT_TRIGGER_OWNER_CONTEXT"),
         ((b"reserved role", b"role name is reserved", b"reserved for"), "RESERVED_ROLE"),
         ((b"grant options cannot be granted back to your own grantor",), "GRANTOR_CYCLE"),
         ((b"permission denied", b"must be superuser", b"not permitted", b"insufficient privilege", b"must have createrole", b"must be owner", b"must be member of role"), "INSUFFICIENT_PRIVILEGE"),
@@ -453,6 +454,7 @@ def selftest():
         except RehearsalError: pass
         else: raise RehearsalError("SELFTEST_ROLE_VALIDATION_FAILED")
     require(b'NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS' in role_create_sql(["fixture_role"]),"SELFTEST_ROLE_FLAGS_FAILED")
+    require(local_failure_class(b'ERROR: Superuser owned event trigger must execute a superuser owned function')=="EVENT_TRIGGER_OWNER_CONTEXT","SELFTEST_EVENT_TRIGGER_CONTEXT_FAILED")
     require(local_failure_class(b'ERROR: permission denied; sensitive_schema')=="INSUFFICIENT_PRIVILEGE","SELFTEST_DIAGNOSTIC_FAILED")
     require(local_failure_class(b'ERROR: role name is reserved')=="RESERVED_ROLE","SELFTEST_DIAGNOSTIC_FAILED")
     require(local_failure_class(b'ERROR: can only create extension in database postgres')=="CRON_DATABASE_MISMATCH","SELFTEST_DIAGNOSTIC_FAILED")
@@ -703,7 +705,7 @@ def restore_archive_segment(name,archive,entries,synthetic=False,as_original_own
     require(0 < len(listing) <= 8*1024*1024,"EVENT_TRIGGER_RESTORE_TOC_BOUNDS")
     script="""list=$(mktemp /dev/shm/cpi-pos118-toc.XXXXXX)
 trap 'rm -f "$list"' EXIT
-head -c "$1" > "$list"
+dd bs="$1" count=1 iflag=fullblock status=none of="$list"
 test "$(wc -c < "$list")" -eq "$1"
 shift
 pg_restore --use-list="$list" "$@"
@@ -888,7 +890,8 @@ def synthetic_restore_smoke():
         try:
             restore_archive_once(name,archive,synthetic=True)
         except RestoreProcessError as exc:
-            require(exc.kind=="EVENT_TRIGGER","SYNTHETIC_ORIGINAL_FAILURE_KIND_MISMATCH")
+            require(exc.kind=="EVENT_TRIGGER" and exc.category=="EVENT_TRIGGER_OWNER_CONTEXT",
+                    "SYNTHETIC_ORIGINAL_FAILURE_CONTEXT_MISMATCH")
             print("POS118_SYNTHETIC_ORIGINAL_EVENT_TRIGGER_FAILURE_REPRODUCED",flush=True)
         else:
             raise RehearsalError("SYNTHETIC_ORIGINAL_EVENT_TRIGGER_FAILURE_NOT_REPRODUCED")
