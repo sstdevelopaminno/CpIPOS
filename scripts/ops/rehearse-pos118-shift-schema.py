@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Owner-local schema-only rehearsal for POS118 #862 + #867. Never applies to Primary."""
 import argparse
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import types
@@ -28,6 +29,10 @@ HELPER_HASH = "06a64f2ddf2159622b6006be2bc0629810f38f81f45e4e469b87047d9300b50d"
 WIN_EXPORT_PATH = "scripts/ops/prepare-pos118-private-schema-export-windows.py"
 WIN_EXPORT_HASH = "91eb71c7b258905008212f17720fe2c9a9683eb6744f6cb36bc2bd22ef4208e9"
 DB = "cpi_pos118_shift_rehearsal"
+# Only the protected runner's private in-process handoff uses these bounds.
+# The secret-shard transport and its 1.28 MB limit remain unchanged.
+CLOUD_LOCAL_ARCHIVE_MAX = 11 * 1024 * 1024
+CLOUD_LOCAL_BUNDLE_MAX = 16 * 1024 * 1024
 
 class RehearsalError(RuntimeError):
     pass
@@ -94,6 +99,145 @@ def gitfile(commit, path, digest):
 def load_helper():
     path = ROOT / HELPER_PATH
     return load_pinned_python(path,HELPER_HASH,"BUNDLE_HELPER_HASH_MISMATCH","trusted_bundle_helper")
+
+@contextmanager
+def cloud_local_bundle_limit(helper):
+    # The caller owns an isolated, freshly loaded pinned helper instance.
+    # Adjust only its in-process size limit; restore even on failure.
+    previous = helper.MAX
+    require(previous == helper.CHUNK * helper.COUNT == 1_280_000, "LEGACY_BUNDLE_LIMIT_CHANGED")
+    try:
+        helper.MAX = CLOUD_LOCAL_BUNDLE_MAX
+        yield
+    finally:
+        helper.MAX = previous
+
+def pack_cloud_local_bundle(helper, archive, roles, version, now):
+    require(isinstance(archive, bytes) and 0 < len(archive) <= CLOUD_LOCAL_ARCHIVE_MAX,
+            "CLOUD_LOCAL_ARCHIVE_SIZE_REJECTED")
+    with cloud_local_bundle_limit(helper):
+        raw = helper.make_bundle(archive, roles, version, now)
+        digest = sha(raw)
+        checked_archive, checked_roles = helper.unpack(raw, digest, now)
+        require(checked_archive == archive and checked_roles == sorted(roles),
+                "CLOUD_LOCAL_BUNDLE_ROUNDTRIP_FAILED")
+    return raw, digest
+
+def require_protected_cloud_local():
+    require(os.name == "posix" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("GITHUB_REF") == "refs/heads/main"
+            and os.environ.get("GITHUB_REPOSITORY") == "sstdevelopaminno/CpIPOS"
+            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("CPI_SCHEMA_PREFLIGHT_ENABLED") == "true",
+            "PROTECTED_CLOUD_LOCAL_REQUIRED")
+    require(not any(os.environ.get(k) for k in ("CPI_SCHEMA_DATABASE_URL", "DATABASE_URL",
+            "PGPASSWORD", "PGSERVICE", "SUPABASE_DB_PASSWORD", "SUPABASE_ACCESS_TOKEN",
+            "CPI_POS118_ONE_SHOT_ROLE_ISSUER")),
+            "CLOUD_LOCAL_CREDENTIAL_INPUT_REJECTED")
+    require(not any(k.startswith("CPI_POS118_SCHEMA_EXPORT_") for k in os.environ),
+            "CLOUD_LOCAL_SHARD_INPUT_REJECTED")
+
+def read_cloud_local_bundle(helper, bundle, expected):
+    require_protected_cloud_local()
+    # Accept only the producer's named private TemporaryDirectory on this runner.
+    require(bundle.is_absolute() and bundle.name == "bundle.json"
+            and bundle.parent.name.startswith("cpi-pos118-cloud-")
+            and bundle.parent.parent.resolve() == Path(tempfile.gettempdir()).resolve()
+            and not bundle.is_symlink() and not bundle.parent.is_symlink()
+            and bundle.is_file() and bundle.parent.is_dir(),
+            "CLOUD_LOCAL_BUNDLE_PATH_REJECTED")
+    require(bundle.stat().st_mode & 0o077 == 0 and bundle.parent.stat().st_mode & 0o077 == 0,
+            "CLOUD_LOCAL_BUNDLE_PERMISSIONS_REJECTED")
+    require(0 < bundle.stat().st_size <= CLOUD_LOCAL_BUNDLE_MAX, "CLOUD_LOCAL_BUNDLE_SIZE_REJECTED")
+    with cloud_local_bundle_limit(helper):
+        archive, roles = helper.unpack(bundle.read_bytes(), expected, dt.datetime.now(dt.timezone.utc))
+    require(0 < len(archive) <= CLOUD_LOCAL_ARCHIVE_MAX, "CLOUD_LOCAL_ARCHIVE_SIZE_REJECTED")
+    print("POS118_CLOUD_LOCAL_BUNDLE_VERIFIED", flush=True)
+    return archive, roles
+
+def cloud_local_bundle_selftest():
+    from unittest.mock import patch
+    helper = load_helper()
+    now = dt.datetime.now(dt.timezone.utc)
+    original = helper.MAX
+    # Larger than the legacy secret transport, with synthetic bytes only.
+    archive = b"PGDMP" + b"x" * (original + 1)
+    raw, digest = pack_cloud_local_bundle(helper, archive, ["authenticated"], 170006, now)
+    require(len(raw) > original and helper.MAX == original, "SELFTEST_CLOUD_LOCAL_LEGACY_LIMIT")
+    try:
+        helper.make_bundle(archive, ["authenticated"], 170006, now)
+    except ValueError:
+        pass
+    else:
+        raise RehearsalError("SELFTEST_LEGACY_OVERSIZE_ACCEPTED")
+    try:
+        pack_cloud_local_bundle(helper, b"x" * (CLOUD_LOCAL_ARCHIVE_MAX + 1), ["authenticated"], 170006, now)
+    except RehearsalError as exc:
+        require(str(exc) == "CLOUD_LOCAL_ARCHIVE_SIZE_REJECTED" and helper.MAX == original,
+                "SELFTEST_CLOUD_LOCAL_ARCHIVE_CAP")
+    else:
+        raise RehearsalError("SELFTEST_CLOUD_LOCAL_OVERSIZE_ARCHIVE_ACCEPTED")
+    protected = {"GITHUB_ACTIONS":"true", "GITHUB_REF":"refs/heads/main",
+                 "GITHUB_REPOSITORY":"sstdevelopaminno/CpIPOS",
+                 "GITHUB_EVENT_NAME":"workflow_dispatch", "CPI_SCHEMA_PREFLIGHT_ENABLED":"true"}
+    old_umask = os.umask(0o077)
+    try:
+        with tempfile.TemporaryDirectory(prefix="cpi-pos118-cloud-") as folder:
+            bundle = Path(folder) / "bundle.json"
+            bundle.write_bytes(raw)
+            with patch.dict(os.environ, protected, clear=True):
+                restored, roles = read_cloud_local_bundle(helper, bundle, digest)
+                require(restored == archive and roles == ["authenticated"] and helper.MAX == original,
+                        "SELFTEST_CLOUD_LOCAL_ROUNDTRIP")
+                for candidate, code in ((bundle.with_name("other.json"), "CLOUD_LOCAL_BUNDLE_PATH_REJECTED"),):
+                    try:
+                        read_cloud_local_bundle(helper, candidate, digest)
+                    except RehearsalError as exc:
+                        require(str(exc) == code, "SELFTEST_CLOUD_LOCAL_WRONG_REJECTION")
+                    else:
+                        raise RehearsalError("SELFTEST_CLOUD_LOCAL_UNSAFE_PATH")
+                bundle.chmod(0o644)
+                try:
+                    read_cloud_local_bundle(helper, bundle, digest)
+                except RehearsalError as exc:
+                    require(str(exc) == "CLOUD_LOCAL_BUNDLE_PERMISSIONS_REJECTED", "SELFTEST_CLOUD_LOCAL_PERMISSIONS")
+                else:
+                    raise RehearsalError("SELFTEST_CLOUD_LOCAL_PUBLIC_FILE_ACCEPTED")
+                finally:
+                    bundle.chmod(0o600)
+                try:
+                    read_cloud_local_bundle(helper, bundle, "0" * 64)
+                except ValueError:
+                    require(helper.MAX == original, "SELFTEST_CLOUD_LOCAL_LIMIT_RESTORE")
+                else:
+                    raise RehearsalError("SELFTEST_CLOUD_LOCAL_BAD_HASH")
+                with bundle.open("wb") as out:
+                    out.truncate(CLOUD_LOCAL_BUNDLE_MAX + 1)
+                try:
+                    read_cloud_local_bundle(helper, bundle, digest)
+                except RehearsalError as exc:
+                    require(str(exc) == "CLOUD_LOCAL_BUNDLE_SIZE_REJECTED", "SELFTEST_CLOUD_LOCAL_SIZE")
+                else:
+                    raise RehearsalError("SELFTEST_CLOUD_LOCAL_OVERSIZE_ACCEPTED")
+            with patch.dict(os.environ, {"GITHUB_ACTIONS":"false"}, clear=True):
+                try:
+                    read_cloud_local_bundle(helper, bundle, digest)
+                except RehearsalError as exc:
+                    require(str(exc) == "PROTECTED_CLOUD_LOCAL_REQUIRED", "SELFTEST_CLOUD_LOCAL_PROTECTION")
+                else:
+                    raise RehearsalError("SELFTEST_CLOUD_LOCAL_UNPROTECTED_ACCEPTED")
+            for forbidden in ("PGPASSWORD", "CPI_POS118_ONE_SHOT_ROLE_ISSUER", "CPI_POS118_SCHEMA_EXPORT_01"):
+                with patch.dict(os.environ, {**protected, forbidden:"synthetic-only"}, clear=True):
+                    try:
+                        read_cloud_local_bundle(helper, bundle, digest)
+                    except RehearsalError as exc:
+                        require(str(exc) in ("CLOUD_LOCAL_CREDENTIAL_INPUT_REJECTED", "CLOUD_LOCAL_SHARD_INPUT_REJECTED"),
+                                "SELFTEST_CLOUD_LOCAL_FORBIDDEN")
+                    else:
+                        raise RehearsalError("SELFTEST_CLOUD_LOCAL_SECRET_ACCEPTED")
+    finally:
+        os.umask(old_umask)
+    print("POS118_CLOUD_LOCAL_BUNDLE_SELFTEST_PASS", flush=True)
 
 def require_protected_export():
     require(os.environ.get("GITHUB_ACTIONS")=="true" and
@@ -194,6 +338,8 @@ def selftest():
         except RehearsalError: pass
         else: raise RehearsalError("SELFTEST_UNSAFE_TRANSACTION")
     load_helper()
+    if os.name == "posix":
+        cloud_local_bundle_selftest()
     checked_python_source(ROOT / WIN_EXPORT_PATH,WIN_EXPORT_HASH,"WINDOWS_EXPORTER_HASH_MISMATCH")
     print("POS118_REHEARSAL_SOURCE_VALIDATION_PASS")
 
@@ -203,17 +349,21 @@ def main():
     p.add_argument("--upload-protected",action="store_true",help="trusted Windows upload to existing protected environment; approved main only")
     p.add_argument("--protected-export",action="store_true",help="protected main workflow only, no DB connection")
     p.add_argument("--bundle",type=Path,help="fresh owner-local private schema-only bundle; never upload")
+    p.add_argument("--cloud-local-bundle",type=Path,help="protected main runner private temporary bundle only; never upload")
     p.add_argument("--sha256",help="independently recorded SHA256 printed by trusted exporter")
     p.add_argument("--selftest",action="store_true",help="source-only validation; no Docker/DB")
     p.add_argument("--pins",action="store_true",help="check both exact Git commits (must have been fetched)")
     a=p.parse_args()
     if a.selftest:
         selftest();return
-    require(sum([a.capture_local,a.upload_protected,a.protected_export,a.bundle is not None])==1 and ((a.bundle is None)==(a.sha256 is None)),"SELECT_EXACTLY_ONE_SCHEMA_SOURCE")
+    file_source = a.bundle is not None or a.cloud_local_bundle is not None
+    require(sum([a.capture_local,a.upload_protected,a.protected_export,a.bundle is not None,a.cloud_local_bundle is not None])==1 and (file_source==(a.sha256 is not None)),"SELECT_EXACTLY_ONE_SCHEMA_SOURCE")
     if a.upload_protected:
         upload_windows_protected();return
     if a.protected_export:
         require_protected_export()
+    if a.cloud_local_bundle is not None:
+        require_protected_cloud_local()
     m=gitfile(MID_COMMIT,MID_PATH,MID_HASH)
     e=gitfile(EXP_COMMIT,EXP_PATH,EXP_HASH)
     rollback=gitfile(EXP_COMMIT,RB_PATH,RB_HASH)
@@ -227,6 +377,8 @@ def main():
         archive,roles=capture_local_windows(helper)
     elif a.protected_export:
         archive,roles=read_protected_export(helper)
+    elif a.cloud_local_bundle is not None:
+        archive,roles=read_cloud_local_bundle(helper,a.cloud_local_bundle,a.sha256)
     else:
         require(a.bundle.is_file() and a.bundle.stat().st_size<=helper.MAX,"BUNDLE_SIZE_OR_PATH_INVALID")
         archive,roles=helper.unpack(a.bundle.read_bytes(),a.sha256,dt.datetime.now(dt.timezone.utc))
