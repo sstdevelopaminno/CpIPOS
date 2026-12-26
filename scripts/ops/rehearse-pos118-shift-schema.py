@@ -562,12 +562,6 @@ def synthetic_restore_smoke():
         require(not set(roles)&existing,"SYNTHETIC_ROLE_ALREADY_EXISTS")
         # Public native-role names used by the actual issuer, if absent in this image.
         roles += [v for v in ("supabase_read_only_user","cli_login_supabase_read_only_user") if v not in existing]
-        old="".join(f"""DO $role$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='{v}') THEN CREATE ROLE "{v}" NOLOGIN; END IF; END $role$;\n""" for v in roles).encode()
-        try:
-            local_sql(name,old,"LOCAL_ROLE_RESTORE_FAILED","postgres")
-            print("POS118_SYNTHETIC_OLD_ROLE_FAILURE_NOT_REPRODUCED",flush=True)
-        except RehearsalError:
-            print("POS118_SYNTHETIC_OLD_ROLE_FAILURE_REPRODUCED",flush=True)
         bootstrap_roles(name,roles)
         ensure_local_admin(name)
         # Exercise extension definitions present in the live catalog; no private names.
@@ -593,10 +587,23 @@ def synthetic_restore_smoke():
           GRANT SELECT ON cpi_pos118_smoke.admin_owned_fixture TO postgres WITH GRANT OPTION;
           GRANT SELECT ON cpi_pos118_smoke.admin_owned_fixture TO cpi_pos118_smoke_grantee;
           ""","SYNTHETIC_GRANTOR_FIXTURE_SETUP_FAILED","postgres",True)
+        # Match the real capture: include every non-built-in role, including
+        # extension-created owners/grantees, from this synthetic cluster only.
+        roles=sorted(v for v in existing_roles(name) if not v.startswith("pg_") and v!="postgres")
+        validate_role_names(roles)
         archive=docker_exec(name,["-u","postgres","pg_dump","-w","-U","supabase_admin","--schema-only","--format=custom",
             "--no-publications","--no-subscriptions","postgres"],"SYNTHETIC_ARCHIVE_FAILED",timeout=180)
     with disconnected_container() as name:
-        require(not set(roles)&existing_roles(name),"SYNTHETIC_ROLE_ALREADY_EXISTS")
+        require(not {"cpi_pos118_smoke_grantee","supabase_cpi_pos118_smoke_grantee"}&existing_roles(name),
+                "SYNTHETIC_ROLE_ALREADY_EXISTS")
+        # Try the original role SQL against the complete synthetic manifest
+        # within a rollback-only transaction, then exercise the real bootstrap.
+        old="".join(f"""DO $role$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='{v}') THEN CREATE ROLE "{v}" NOLOGIN; END IF; END $role$;\n""" for v in roles).encode()
+        try:
+            local_sql(name,b"BEGIN;\n"+old+b"ROLLBACK;\n","LOCAL_ROLE_RESTORE_FAILED","postgres")
+            print("POS118_SYNTHETIC_OLD_ROLE_FAILURE_NOT_REPRODUCED",flush=True)
+        except RehearsalError:
+            print("POS118_SYNTHETIC_OLD_ROLE_FAILURE_REPRODUCED",flush=True)
         restore_local_schema(name,archive,roles,helper,synthetic=True)
         proof=local_sql(name,b"""SELECT
           (SELECT count(*)=0 FROM cpi_pos118_smoke.fixture)

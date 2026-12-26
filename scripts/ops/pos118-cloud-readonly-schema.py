@@ -33,7 +33,7 @@ SCHEMA_CAPTURE_MAX_SECONDS = 255
 SCHEMA_CAPTURE_EXPIRY_RESERVE_SECONDS = 15
 RUNNER = ROOT / "scripts/ops/rehearse-pos118-shift-schema.py"
 HELPER = ROOT / "scripts/qa/pos118-private-schema-bundle.py"
-RUNNER_HASH = "5a4fb564c24b0d0cbb0931f0ebd14f312171d3bcd6789702de1517a790deee71"
+RUNNER_HASH = "09283b39cd3757aeb8fe41e52b7e2c5420d6e3cc53fda2c6f04c757ee41f7c29"
 HELPER_HASH = "06a64f2ddf2159622b6006be2bc0629810f38f81f45e4e469b87047d9300b50d"
 
 class GateError(RuntimeError):
