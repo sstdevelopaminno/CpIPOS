@@ -145,7 +145,9 @@ try:
     result=psql(m["PROOF_SQL"])
     assert result.returncode==0 and result.stdout.strip()==b"CLOUD_UNEXPECTED_WRITE_GRANTS_REJECTED"
     combined=psql(m["CAPTURE_METADATA_SQL"])
-    assert combined.returncode==0
+    if combined.returncode:
+        print(m["diagnostic"](combined.stderr))
+        raise SystemExit("SYNTHETIC_COMBINED_METADATA_QUERY_FAILED")
     try:
         m["parse_capture_metadata"](combined.stdout.strip())
     except m["GateError"] as exc:
