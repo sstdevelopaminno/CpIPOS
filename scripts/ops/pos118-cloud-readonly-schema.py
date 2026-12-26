@@ -135,6 +135,12 @@ def diagnostic(stderr):
         return "CLOUD_LIBPQ_NETWORK_FAILED"
     if any(s in message for s in (b"permission denied", b"read-only transaction")):
         return "CLOUD_LIBPQ_PERMISSION_REJECTED"
+    if b"syntax error" in message:
+        return "CLOUD_LIBPQ_SQL_SYNTAX_REJECTED"
+    if b"due to lock timeout" in message:
+        return "CLOUD_LIBPQ_LOCK_TIMEOUT"
+    if b"due to statement timeout" in message:
+        return "CLOUD_LIBPQ_STATEMENT_TIMEOUT"
     return "CLOUD_LIBPQ_UNCLASSIFIED_FAILURE"
 
 # pg_dump --verbose can mention object names or SQL. Never echo it: map
@@ -316,7 +322,7 @@ PROOF_CODES = (b"CLOUD_SESSION_IDENTITY_OR_READONLY_REJECTED",
 # CASE hides metadata on a failed guard. All the previously separate
 # catalog checks remain, in the same transaction and effective role.
 CAPTURE_METADATA_SQL = """
-WITH authorization(proof) AS MATERIALIZED (
+WITH capture_authorization(proof) AS MATERIALIZED (
 """ + PROOF_SQL + """
 )
 SELECT json_build_object(
@@ -330,7 +336,7 @@ SELECT json_build_object(
  'ttl_seconds', CASE WHEN proof='PASS' THEN
    (SELECT floor(extract(epoch FROM (rolvaliduntil-clock_timestamp())))::integer
     FROM pg_roles WHERE rolname=session_user) END)
-FROM authorization
+FROM capture_authorization
 """
 
 def parse_capture_metadata(raw):
@@ -461,6 +467,10 @@ def selftest():
             "SELFTEST_AUTH_DIAGNOSTIC")
     require(diagnostic(b"other sensitive message") == "CLOUD_LIBPQ_UNCLASSIFIED_FAILURE",
             "SELFTEST_UNCLASSIFIED_DIAGNOSTIC")
+    require(diagnostic(b"syntax error at synthetic-only")=="CLOUD_LIBPQ_SQL_SYNTAX_REJECTED"
+            and diagnostic(b"canceling statement due to lock timeout")=="CLOUD_LIBPQ_LOCK_TIMEOUT"
+            and diagnostic(b"canceling statement due to statement timeout")=="CLOUD_LIBPQ_STATEMENT_TIMEOUT",
+            "SELFTEST_SQL_FAILURE_DIAGNOSTICS")
     args = readonly_query_args("SELECT 1")
     require("SET ROLE "+READONLY_ROLE in args and "BEGIN READ ONLY" in args
             and "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY" in args
