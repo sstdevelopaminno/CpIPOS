@@ -174,3 +174,66 @@ revoke all on function app.pos118_midnight_shift_candidate_v1() from public, ano
 -- Activation after migration rehearsal and explicit approval only:
 -- select cron.schedule('cpipos-pos118-midnight-close-v1','* * * * *','select app.pos118_midnight_shift_candidate_v1()');
 -- Rollback: unschedule only this named job; do not alter already-closed shifts.
+
+-- POS118_SALES_EDIT_TRANSACTION: deliberate, user-authorized sales-record edit.
+-- Separate from the non-destructive midnight worker. The service-only route has
+-- checked the authenticated role, branch and existing PIN approval. Hold the
+-- same advisory lock from before the first row mutation through replacement of
+-- tender evidence, and reject a worker-closed/finalized shift before mutation.
+create function public.pos118_edit_sales_record_tx_v1(
+  p_order_id uuid, p_shift_id uuid, p_actor_user_id uuid, p_approval_id uuid,
+  p_sale_status text, p_payment_status text, p_notes text
+) returns void
+language plpgsql security invoker
+set search_path = pg_catalog, public
+set lock_timeout = '750ms'
+as $edit$
+declare
+  v_tenant constant uuid := '81c69db0-930a-4312-9319-80fcf61b4449';
+  v_branch constant uuid := '98845064-c288-42ad-bf7c-80185e40c90b';
+  v_order public.orders%rowtype;
+  v_shift public.shifts%rowtype;
+  v_now timestamptz;
+begin
+  if p_actor_user_id is null or p_sale_status is null or p_payment_status is null
+    or p_sale_status not in ('open','paid') or p_payment_status not in ('unpaid','cash','bank_transfer')
+    or (p_sale_status='paid' and p_payment_status='unpaid') then
+    raise exception 'POS118_SALES_EDIT_INVALID';
+  end if;
+  perform pg_advisory_xact_lock_shared(hashtextextended('pos118-choice-rates:98845064-c288-42ad-bf7c-80185e40c90b',0));
+  select * into v_order from public.orders
+    where id=p_order_id and tenant_id=v_tenant and branch_id=v_branch and shift_id=p_shift_id
+    for update;
+  if not found then raise exception 'POS118_SALES_EDIT_SCOPE_CHANGED'; end if;
+  select * into v_shift from public.shifts
+    where id=v_order.shift_id and tenant_id=v_tenant and branch_id=v_branch and device_code='POS-118'
+    for share;
+  if not found then raise exception 'POS118_SALES_EDIT_SCOPE_CHANGED'; end if;
+  if v_shift.status='closed' and v_shift.metadata->>'closed_via'='pos118_midnight_worker' then
+    raise exception 'POS118_MIDNIGHT_SHIFT_CLOSED';
+  end if;
+  if v_shift.status='closed' and v_shift.metadata?'pos118_expense_close_v1' then
+    raise exception 'POS118_FINALIZED_SHIFT_SETTLEMENT';
+  end if;
+  if v_order.status='cancelled' then raise exception 'POS118_SALES_EDIT_CANCELLED'; end if;
+  v_now:=clock_timestamp();
+  update public.orders set
+    status=(case when p_sale_status='paid' then 'completed' else 'queued' end)::public.order_status,
+    notes=p_notes,
+    metadata=coalesce(v_order.metadata,'{}'::jsonb)||jsonb_build_object(
+      'sales_record_last_edited_at',v_now,'sales_record_last_edited_by',p_actor_user_id,
+      'sales_record_edit_approval_id',p_approval_id,'sales_record_previous_status',v_order.status),
+    payment_completed_at=case when p_sale_status='paid' then v_now else null end,
+    payment_completed_by=case when p_sale_status='paid' then p_actor_user_id else null end,
+    cash_received=case when p_sale_status='paid' and p_payment_status='cash' then coalesce(v_order.total_amount,0) else null end,
+    change_amount=case when p_sale_status='paid' and p_payment_status='cash' then 0 else null end,
+    paid_total=case when p_sale_status='paid' then coalesce(v_order.total_amount,0) else 0 end
+    where id=v_order.id and tenant_id=v_tenant and branch_id=v_branch and shift_id=v_shift.id;
+  delete from public.payments where order_id=v_order.id and tenant_id=v_tenant and branch_id=v_branch;
+  if p_sale_status='paid' then
+    insert into public.payments(tenant_id,branch_id,order_id,method,amount,received_by,received_at)
+      values(v_tenant,v_branch,v_order.id,p_payment_status::public.payment_method,coalesce(v_order.total_amount,0),p_actor_user_id,v_now);
+  end if;
+end $edit$;
+revoke all on function public.pos118_edit_sales_record_tx_v1(uuid,uuid,uuid,uuid,text,text,text) from public, anon, authenticated, service_role;
+grant execute on function public.pos118_edit_sales_record_tx_v1(uuid,uuid,uuid,uuid,text,text,text) to service_role;

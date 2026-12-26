@@ -25,7 +25,7 @@ test("server rejects cashless POS118 browser close before any open-bill cleanup"
  assert.match(src,/shiftRequiresManagerApproval\(shift\.opened_at,opticalDay\?\.autoCloseAt\)/);
 });
 test("worker candidate is non-activated, past Bangkok days only, exact scoped and non-destructive",()=>{
- const sql=read("scripts/sql/pos118-midnight-shift-candidate.sql");
+ const sql=read("scripts/sql/pos118-midnight-shift-candidate.sql").split("-- POS118_SALES_EDIT_TRANSACTION:")[0];
  assert.match(sql,/date_trunc\('day', now\(\) at time zone 'Asia\/Bangkok'\) at time zone 'Asia\/Bangkok'/);
  assert.match(sql,/s\.opened_at < v_cutoff/);
  assert.match(sql,/s\.tenant_id = v_tenant and s\.branch_id = v_branch/);
@@ -43,4 +43,19 @@ test("canonical install matches reviewed worker and does not schedule cron",()=>
  assert.ok(migration.includes(candidate));
  assert.match(migration,/SET LOCAL lock_timeout/);
  assert.doesNotMatch(migration,/^\s*select cron\.schedule/im);
+});
+
+test("scoped sales correction uses one service-only atomic transaction, never the three legacy writes",()=>{
+ const route=read("apps/backoffice-web/src/app/api/pos/sales-list/route.ts");
+ assert.match(route,/auth.tenantId === POS118_CHOICE_SCOPE.tenant_id && orderRow.branch_id === POS118_CHOICE_SCOPE.branch_id/);
+ assert.match(route,/auth.branchId !== orderRow.branch_id/);
+ assert.match(route,/orderShift.device_code === POS118_CHOICE_SCOPE.device_code/);
+ assert.ok(route.indexOf('rpc("pos118_edit_sales_record_tx_v1"')<route.indexOf("if (!handledScopedEdit)"));
+ const sql=read("scripts/sql/pos118-midnight-shift-candidate.sql").split("-- POS118_SALES_EDIT_TRANSACTION:")[1];
+ assert.match(sql,/security invoker/);
+ assert.ok(sql.indexOf("pg_advisory_xact_lock_shared")<sql.indexOf("for update"));
+ assert.ok(sql.indexOf("POS118_MIDNIGHT_SHIFT_CLOSED")<sql.indexOf("update public.orders"));
+ assert.ok(sql.indexOf("update public.orders")<sql.indexOf("delete from public.payments"));
+ assert.ok(sql.indexOf("delete from public.payments")<sql.indexOf("insert into public.payments"));
+ assert.match(sql,/grant execute on function public.pos118_edit_sales_record_tx_v1.* to service_role/);
 });
