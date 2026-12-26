@@ -17,10 +17,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE = "supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e"
-MID_COMMIT = "be524c897327123d8d4e6de4d7baee0e8608ed9b"
+MID_COMMIT = "e5797a85533f27fb5d0eebb5c68128a99f1c4357"
 MID_PATH = "supabase/migrations/20261225035630_pos118_midnight_shift_worker_v1.sql"
-MID_HASH = "6cf018ed40ab386a3b5ce34e698dcea3cdaa12596f06ee800babf2da20deeeb9"
-EXP_COMMIT = "7ff1f3a349d7e7b06f75dcacaaf66489daf9150d"
+MID_HASH = "aacda18e8bd65d927db1c551c7c05dc0fb66cbf14fc5b71ecbcfdf070d4dae7a"
+EXP_COMMIT = "54adc86731c9f262941a9621b0d2b436f4be5113"
 EXP_PATH = "docs/sql/drafts/20261225_pos118_shift_expenses_receipt_mode.sql"
 EXP_HASH = "522173d7d0d9d5d210dea50c2666e112d3a0f3a0040611a940b004a79482751b"
 RB_PATH = "docs/sql/drafts/pos118_shift_features_pre_activation_rollback.sql"
@@ -1012,6 +1012,10 @@ def main():
                 NOT has_function_privilege('anon','public.pos118_shift_expenses_v1(uuid,uuid,text,uuid,text,numeric,numeric,text)','execute') AND
                 NOT has_function_privilege('authenticated','public.pos118_receipt_decision_v1(uuid,uuid,text,numeric,numeric)','execute') AND
                 NOT has_function_privilege('service_role','app.pos118_midnight_shift_candidate_v1()','execute') AND
+                NOT has_function_privilege('anon','public.pos118_edit_sales_record_tx_v1(uuid,uuid,uuid,uuid,text,text,text)','execute') AND
+                NOT has_function_privilege('authenticated','public.pos118_edit_sales_record_tx_v1(uuid,uuid,uuid,uuid,text,text,text)','execute') AND
+                has_function_privilege('service_role','public.pos118_edit_sales_record_tx_v1(uuid,uuid,uuid,uuid,text,text,text)','execute') AND
+                EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('public.pos118_edit_sales_record_tx_v1(uuid,uuid,uuid,uuid,text,text,text)') AND NOT prosecdef) AND
                 has_function_privilege('service_role','public.pos118_receipt_mode_v1(uuid,text)','execute') AND
                 NOT has_table_privilege('authenticated','public.pos118_receipt_decisions','select');
             ""","INSTALLED_ACL_CHECK_FAILED").strip()
