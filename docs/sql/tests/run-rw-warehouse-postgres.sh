@@ -80,6 +80,7 @@ bash docs/sql/tests/run-rw-credit-concurrency.sh
 "${PSQL[@]}" -f docs/sql/tests/rw-canonical-rpc-fixture.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-checkout-cash-rpc-install-assertions.sql
 bash docs/sql/tests/run-rw-cash-authorization-concurrency.sh
+bash docs/sql/tests/run-rw-mobile-multicounter.sh
 "${PSQL[@]}" -f docs/sql/rw-canonical-rpc-test-candidate.sql
 "${PSQL[@]}" -f docs/sql/rw-canonical-fiscal-payment-invariant-candidate.sql
 "${PSQL[@]}" -f docs/sql/tests/rw-canonical-rpc-assertions.sql

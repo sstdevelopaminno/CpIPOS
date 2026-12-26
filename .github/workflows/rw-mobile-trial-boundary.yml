@@ -1,0 +1,57 @@
+name: RW Mobile trial SQL boundary (synthetic only)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/sql/release/rw-mobile-trial-closed-shift-boundary-draft.sql'
+      - 'docs/sql/release/rw-mobile-trial-recovery-integration-draft.sql'
+      - 'docs/sql/release/rw-mobile-trial-writer-integration-draft.sql'
+      - '.github/workflows/rw-mobile-trial-boundary.yml'
+      - 'docs/sql/release/rw-mobile-trial-new-sale-boundary-draft.sql'
+      - 'docs/sql/tests/rw-mobile-trial-new-sale-boundary-assertions.sql'
+permissions:
+  contents: read
+concurrency:
+  group: rw-mobile-trial-boundary-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  trial-boundary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-test-only
+          POSTGRES_DB: rw_mobile_trial_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rw_mobile_trial_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: rw_mobile_trial_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Validate isolated database and exercise trial policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID DATABASE_URL PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = rw_mobile_trial_test
+          test "$(psql -X -Atc "select current_setting('server_version_num')::int/10000")" = 17
+          test "$(psql -X -Atc "select count(*) from pg_tables where schemaname='public'")" = 0
+          psql -X -v ON_ERROR_STOP=1 -c "comment on database rw_mobile_trial_test is 'CPI_RW_TRIAL_DISPOSABLE'"
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/tests/rw-mobile-trial-new-sale-boundary-assertions.sql
+          echo 'REVIEW_ONLY_TRIAL_POLICY; actual writer, recovery and production schema remain separately gated'
