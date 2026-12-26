@@ -127,7 +127,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/history/route.ts",
-      "blob": "dbb0acf1193ee5c24bc37eac76341da5b9476491"
+      "blob": "155b71dea2dda7b6d54ae1220227dbe042b939d4"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/shifts/join/route.ts",

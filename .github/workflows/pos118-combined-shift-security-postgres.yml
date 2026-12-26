@@ -38,7 +38,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: be524c897327123d8d4e6de4d7baee0e8608ed9b
+          ref: e5797a85533f27fb5d0eebb5c68128a99f1c4357
           path: .pos118-midnight-reference
           persist-credentials: false
       - run: bash scripts/sql/pos118-combined-shift-security.sh

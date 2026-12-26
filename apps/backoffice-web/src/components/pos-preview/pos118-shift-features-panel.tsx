@@ -1,6 +1,7 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 import Link from "next/link";
+import {isPos118ExpenseInputRejected} from "@/lib/pos/pos118-shift-feature-policy";
 type Row={id:string;detail:string;quantity:number;amount:number;created_at:string;voided_at:string|null;void_reason:string|null};
 type Ledger={shift_id:string|null;status:string|null;rows:Row[];expense_total:number};
 type Payload={expense:Ledger;can_manage:boolean};
@@ -19,20 +20,26 @@ export function Pos118ShiftFeaturesPanel({historicalShiftId=null}:{historicalShi
   }catch(error){setMessage(error instanceof Error?error.message:"โหลดข้อมูลไม่ได้");}},[historicalShiftId]);
   useEffect(()=>{void load();},[load]);
   async function mutate(payload:Record<string,unknown>){
-    if(busyRef.current)return false;busyRef.current=true;setBusy(true);setMessage("");
+    if(busyRef.current)return "uncertain" as const;busyRef.current=true;setBusy(true);setMessage("");
     try{
       const res=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(12000)});
-      const body=await res.json();if(!res.ok||!body.data)throw new Error(body.error?.message??"บันทึกไม่สำเร็จ");
-      setData(old=>old?{...old,...body.data}:old);setMessage("บันทึกแล้ว");return true;
-    }catch(error){setMessage((error instanceof Error?error.message:"ไม่สำเร็จ")+" — ตรวจสอบข้อมูลก่อนเริ่มรายการใหม่");return false;}
+      const body=await res.json();
+      if(payload.action==="add"&&isPos118ExpenseInputRejected(res.status,body.error?.code)){
+        setMessage(body.error?.message??"กรุณาแก้ไขรายละเอียด จำนวน และยอดรายจ่าย");return "invalid" as const;
+      }
+      if(!res.ok||!body.data)throw new Error(body.error?.message??"บันทึกไม่สำเร็จ");
+      setData(old=>old?{...old,...body.data}:old);setMessage("บันทึกแล้ว");return "saved" as const;
+    }catch(error){setMessage((error instanceof Error?error.message:"ไม่สำเร็จ")+" — ตรวจสอบข้อมูลก่อนเริ่มรายการใหม่");return "uncertain" as const;}
     finally{busyRef.current=false;setBusy(false);}
   }
   async function add(){
     if(!data?.expense.shift_id||busyRef.current||data.expense.status!=="open"||historicalShiftId)return;
     const next=pending.current??{action:"add" as const,shift_id:data.expense.shift_id,id:crypto.randomUUID(),detail:detail.trim(),quantity,amount};
-    if(!next.detail||!Number(next.quantity)||!Number(next.amount))return;
+    if(!next.detail||!Number(next.quantity)||!Number(next.amount)){setMessage("กรุณาระบุรายละเอียด จำนวน และยอดรายจ่าย");return;}
     pending.current=next;setPendingVisible(true);
-    if(await mutate(next)){pending.current=null;setPendingVisible(false);setDetail("");setQuantity("1");setAmount("");}
+    const result=await mutate(next);
+    if(result==="saved"||result==="invalid"){pending.current=null;setPendingVisible(false);}
+    if(result==="saved"){setDetail("");setQuantity("1");setAmount("");}
   }
   const editable=Boolean(data?.expense.shift_id&&data.expense.status==="open"&&!historicalShiftId);
   return <div className="h-full overflow-auto bg-slate-50 p-4"><div className="mx-auto max-w-4xl space-y-4">

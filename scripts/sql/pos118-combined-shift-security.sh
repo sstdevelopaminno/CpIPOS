@@ -5,7 +5,7 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${PGHOST:-}" == 127.0.0.1 && "${PGDATABASE:-}" == pos118_combined_test && "${PGUSER:-}" == postgres ]] || { echo 'NOT_A_DISPOSABLE_CI_DATABASE' >&2; exit 2; }
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 midnight="$root/.pos118-midnight-reference"
-[[ "$(git -C "$midnight" rev-parse HEAD)" == be524c897327123d8d4e6de4d7baee0e8608ed9b ]] || { echo 'WRONG_MIDNIGHT_REFERENCE' >&2; exit 2; }
+[[ "$(git -C "$midnight" rev-parse HEAD)" == e5797a85533f27fb5d0eebb5c68128a99f1c4357 ]] || { echo 'WRONG_MIDNIGHT_REFERENCE' >&2; exit 2; }
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 export PGOPTIONS='-c statement_timeout=15000 -c lock_timeout=10000'
@@ -115,6 +115,14 @@ res="$(try_tx duplicate_payment "INSERT INTO public.payments(id,tenant_id,branch
 finish_tx paid_manual_close
 check 'manual close -> late payment linked by nullable shift_id denied' "$res/$(db -c "SELECT count(*) FROM payments WHERE order_id='$order'")" rejected/1
 check 'late payment rejected by finalized snapshot fence' "$(grep -c POS118_FINALIZED_SHIFT_SETTLEMENT "$tmp/duplicate_payment.log")" 1
+# The corrected sales-list transaction also rejects a finalized manual shift
+# before changing the order or deleting the nullable-shift tender.
+original_order="$(db -c "SELECT md5(row_to_json(o)::text) FROM orders o WHERE id='$order'")"
+original_tender="$(db -c "SELECT md5(row_to_json(p)::text) FROM payments p WHERE id='$pay'")"
+check 'finalized sales-list RPC rejects historical correction' "$(try_tx historical_sale_edit "SET LOCAL ROLE service_role; SELECT public.pos118_edit_sales_record_tx_v1('$order','$shift','$owner',null,'paid','bank_transfer','must not mutate');")" rejected
+check 'finalized historical RPC rejection is explicit' "$(grep -c POS118_FINALIZED_SHIFT_SETTLEMENT "$tmp/historical_sale_edit.log")" 1
+check 'historical order preserved byte-for-byte' "$(db -c "SELECT md5(row_to_json(o)::text) FROM orders o WHERE id='$order'")" "$original_order"
+check 'historical tender preserved byte-for-byte' "$(db -c "SELECT md5(row_to_json(p)::text) FROM payments p WHERE id='$pay'")" "$original_tender"
 check 'finalized tender amount cannot change' "$(try_tx edit_tender "UPDATE payments SET amount=999 WHERE id='$pay';")" rejected
 check 'finalized order total cannot change' "$(try_tx edit_order "UPDATE orders SET grand_total=999 WHERE id='$order';")" rejected
 check 'idempotent no-op financial update remains allowed' "$(try_tx noop_order "UPDATE orders SET paid_total=paid_total WHERE id='$order';")" accepted

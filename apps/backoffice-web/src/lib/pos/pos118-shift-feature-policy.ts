@@ -102,3 +102,10 @@ export function pos118AutoSaleReceiptEnabled(mode: "automatic" | "manual" | null
   if (mode === "automatic" || mode === null) return true;
   throw new Error("invalid_receipt_mode");
 }
+
+/** The expense endpoint returns this code before any add RPC is invoked.
+ * Keep the original idempotency key on all ambiguous failures (timeout, 5xx,
+ * malformed response), and release it only for a definite input rejection. */
+export function isPos118ExpenseInputRejected(status:number,code:unknown):boolean {
+  return status===422&&code==="invalid_expense";
+}
