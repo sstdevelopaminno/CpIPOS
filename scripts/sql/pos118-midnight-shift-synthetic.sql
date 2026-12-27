@@ -77,7 +77,7 @@ create trigger aa_pos118_choice_rate_orders before insert or update of status on
 grant usage on schema public to service_role;
 grant select,update on public.orders,public.shifts to service_role;
 grant select,insert,delete on public.payments to service_role;
-\ir ../../supabase/migrations/20261225035630_pos118_midnight_shift_worker_v1.sql
+\ir ../../supabase/migrations/20261227015652_pos118_midnight_shift_worker_v1.sql
 insert into public.tenant_data_lifecycle values('81c69db0-930a-4312-9319-80fcf61b4449','primary','primary','idle',false);
 insert into public.branch_devices values('03af6b52-18e3-4a55-a480-8d10ba51d354','81c69db0-930a-4312-9319-80fcf61b4449','98845064-c288-42ad-bf7c-80185e40c90b','POS-118',true);
 insert into public.shifts(id,tenant_id,branch_id,device_code,status,opened_at,opening_cash) values
