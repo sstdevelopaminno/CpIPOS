@@ -10251,6 +10251,37 @@ export function PosSalesModule({
     );
   }
 
+  // POS-118: expose the existing return-to-tables action in the compact header.
+  // Navigation must not abandon an unidentified draft or an in-flight operation.
+  function canReturnToPos118TableBrowser() {
+    return pos118ManualKitchen && isTableSalesMode(quickMode) && !showTableBrowser &&
+      orderType === "dine_in" && !isBusy && !tableSwitching && !tableMoveBusy &&
+      !hasBlockingPaymentOverlay && !checkoutRequestLockRef.current && !manualKitchenLockRef.current &&
+      !pendingRestoreTableId &&
+      (Boolean(selectedTableRef.current?.id) || (!activeOrder && cartRef.current.length === 0));
+  }
+
+  function returnToPos118TableBrowser() {
+    if (!canReturnToPos118TableBrowser()) return;
+    // Discard late responses for the previously selected table, not its bill.
+    invalidateTableUiContext();
+    setCartDrawerOpen(false);
+    returnToDineInTableBrowserKeepingBill();
+  }
+
+  function renderPos118SelectTableButton() {
+    if (!pos118ManualKitchen || !isTableSalesMode(quickMode) || showTableBrowser) return null;
+    return (
+      <button type="button" className="posui-held-bill-btn"
+        data-testid="pos118-select-table"
+        title={text.selectTable}
+        disabled={!canReturnToPos118TableBrowser()}
+        onClick={returnToPos118TableBrowser}>
+        {text.selectTable}
+      </button>
+    );
+  }
+
   // Use the existing authenticated drawer action in both table-selection
   // and selected-table views, including the collapsed sales header.
   function renderPos118TableDrawerButton() {
@@ -10383,7 +10414,7 @@ export function PosSalesModule({
                         {text.tableMove}
                       </button>
                     ) : null}
-                    {isTableSalesMode(quickMode) && selectedTable && !tableBrowserOpen ? (
+                    {!pos118ManualKitchen && isTableSalesMode(quickMode) && selectedTable && !tableBrowserOpen ? (
                       <button
                         type="button"
                         className="posui-held-bill-btn"
@@ -10395,8 +10426,10 @@ export function PosSalesModule({
                       </button>
                     ) : null}
                     {!salesTopbarCollapsed ? renderPos118TableDrawerButton() : null}
+                    {!salesTopbarCollapsed ? renderPos118SelectTableButton() : null}
                   </div>
                   {salesTopbarCollapsed ? renderPos118TableDrawerButton() : null}
+                  {salesTopbarCollapsed ? renderPos118SelectTableButton() : null}
                 </div>
               </div>
               <div className="posui-filter-group posui-sales-meta-group">
