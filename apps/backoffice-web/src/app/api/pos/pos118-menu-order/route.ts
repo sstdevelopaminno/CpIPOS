@@ -12,12 +12,14 @@ async function scope() {
 function failed(error:unknown) {
   return error instanceof PosGuardError ? fail(error.code,error.message,error.status) : fail("pos118_menu_sync_failed","Unable to sync menu order",409);
 }
+const canManageMenuOrder = (role: unknown) => role === "owner" || role === "manager";
 export async function GET() {
-  try { const s=await scope(); return ok({branch_name:s.branch!.name}); } catch(e) { return failed(e); }
+  try { const s=await scope(); return ok({branch_name:s.branch!.name,can_manage:canManageMenuOrder(s.session.role)}); } catch(e) { return failed(e); }
 }
 export async function POST(request:Request) {
   try {
-    await scope();
+    const s=await scope();
+    if(!canManageMenuOrder(s.session.role)) return fail("pos118_menu_forbidden","Owner or manager only",403);
     const text=await request.text();
     if(text.length>64000) return fail("pos118_menu_payload","Invalid menu order",422);
     const body=JSON.parse(text);
