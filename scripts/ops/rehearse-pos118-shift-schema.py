@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Schema-only rehearsal for POS118's installed #862/#867 baseline and P2 correction. Never applies to Primary."""
+"""Schema-only rehearsal for the installed POS118 P2 baseline and additive expense edit. Never applies to Primary."""
 import argparse
 from contextlib import contextmanager
 import datetime as dt
@@ -27,6 +27,18 @@ RB_PATH = "docs/sql/drafts/pos118_shift_features_pre_activation_rollback.sql"
 RB_HASH = "08733a9d175c752d65b83ef5375560518a3d7463644d342723f688bc66b54722"
 P2_PATH = "docs/sql/drafts/pos118_receipt_tender_reconcile_20261227.sql"
 P2_HASH = "c7f127129136cbe3f968e4ff13f6117375ff42b0c43449bf1bdcff9dd0313b3c"
+EDIT_COMMIT = "3911a4bacdaf97942ebdc154be2498754b9c03eb"
+EDIT_PATH = "docs/sql/drafts/pos118_expense_edit_20261227.sql"
+EDIT_HASH = "621def6c9dc7cee90fffbef5a390b4c029407624407ad2cde28dd2c1078df306"
+EDIT_NAME = b"public.pos118_shift_expense_edit_v1"
+EDIT_SIGNATURE = EDIT_NAME+b"(uuid,uuid,uuid,uuid,text,numeric,numeric,text)"
+EDIT_BASELINE = (
+    (b"public.pos118_shift_expenses_v1", b"public.pos118_shift_expenses_v1(uuid,uuid,text,uuid,text,numeric,numeric,text)"),
+    (b"app.pos118_feature_session_v1", b"app.pos118_feature_session_v1(uuid)"),
+    (b"app.pos118_expense_mutation_guard_v1", b"app.pos118_expense_mutation_guard_v1()"),
+    (b"app.pos118_expense_close_snapshot_v1", b"app.pos118_expense_close_snapshot_v1()"),
+)
+
 CORRECTION_TARGETS = (
     (b"public.pos118_edit_sales_record_tx_v1", b"public.pos118_edit_sales_record_tx_v1(uuid,uuid,uuid,uuid,text,text,text)"),
     (b"app.pos118_record_paid_receipt_decision_v1", b"app.pos118_record_paid_receipt_decision_v1()"),
@@ -97,6 +109,7 @@ def local_env():
 # Fixed categories only: pg_restore/psql stderr can contain private schema names.
 LOCAL_DIAGNOSTIC_STAGES = {
     "P2_ATOMIC_ROLLBACK_FAILED", "P2_CORRECTION_INSTALL_FAILED", "P2_LOCAL_BASELINE_RESTORE_FAILED", "P2_CORRECTION_REINSTALL_FAILED",
+    "EDIT_ATOMIC_ROLLBACK_FAILED", "EDIT_INSTALL_FAILED", "EDIT_REMOVE_LOCAL_FAILED", "EDIT_REINSTALL_FAILED",
     "LOCAL_ROLE_RESTORE_FAILED", "LOCAL_ROLE_BOOTSTRAP_FAILED",
     "FULL_SCHEMA_RESTORE_FAILED", "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED", "LOCAL_RESTORE_DIAGNOSTIC_SQL_FAILED", "CREATE_LOCAL_DB_FAILED", "LOCAL_DB_RESET_FAILED",
     "COMBINED_ATOMIC_ROLLBACK_FAILED", "MIDNIGHT_WRITER_FENCE_INSTALL_FAILED",
@@ -207,7 +220,7 @@ def run(args, code, data=None, timeout=120, cwd=ROOT):
 def gitfile(commit, path, digest):
     cwd=ROOT
     if os.environ.get("GITHUB_ACTIONS")=="true":
-        reference={MID_COMMIT:".pos118-reference-862",EXP_COMMIT:".pos118-reference-867"}.get(commit)
+        reference={MID_COMMIT:".pos118-reference-862",EXP_COMMIT:".pos118-reference-867",EDIT_COMMIT:".pos118-reference-expense-edit"}.get(commit)
         require(reference is not None,"UNKNOWN_REFERENCE")
         cwd=ROOT/reference
         require(run(["git","rev-parse","HEAD"],"REFERENCE_CHECKOUT_MISSING",cwd=cwd).decode().strip()==commit,"REFERENCE_CHECKOUT_MISMATCH")
@@ -215,8 +228,8 @@ def gitfile(commit, path, digest):
 
 
 def correction_definition(data, name):
-    # Read only the exact two allowlisted function definitions from pinned SQL.
-    require(name in tuple(t[0] for t in CORRECTION_TARGETS),"P2_FUNCTION_NOT_ALLOWLISTED")
+    # Definitions may only be extracted from the fixed reviewed target/dependency names.
+    require(name in tuple(t[0] for t in CORRECTION_TARGETS+EDIT_BASELINE)+(EDIT_NAME,),"FUNCTION_NOT_ALLOWLISTED")
     pattern=(rb"^create (?:or replace )?function "+re.escape(name)+
              rb"\(.*?\bas[ \t\r\n]+(?P<tag>\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$)(?P<src>.*?)"
              rb"(?P=tag);[ \t]*(?:\r?\n|$)")
@@ -238,6 +251,27 @@ def verify_correction_sources(sql,expected):
         observed=sql(b"SELECT encode(convert_to(prosrc,'UTF8'),'hex') FROM pg_proc WHERE oid=to_regprocedure('"+
                      signature+b"');\n","P2_EXACT_FUNCTION_PROBE_FAILED").strip()
         require(observed==source.hex().encode("ascii"),"P2_RESTORED_FUNCTION_SOURCE_MISMATCH")
+
+def expense_edit_sources(expenses,edit):
+    body(edit)
+    baseline=[(signature,correction_definition(expenses,name)[1]) for name,signature in EDIT_BASELINE]
+    return baseline,correction_definition(edit,EDIT_NAME)[1]
+
+def verify_expense_edit_sources(sql,baseline):
+    for signature,source in baseline:
+        observed=sql(b"SELECT encode(convert_to(prosrc,'UTF8'),'hex') FROM pg_proc WHERE oid=to_regprocedure('"+
+                     signature+b"');\n","EDIT_SOURCE_PROBE_FAILED").strip()
+        require(observed==source.hex().encode("ascii"),"EDIT_RESTORED_SOURCE_MISMATCH")
+
+def verify_expense_edit_installed(sql,source):
+    verify_expense_edit_sources(sql,[(EDIT_SIGNATURE,source)])
+    result=sql(b"""SELECT
+        EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('public.pos118_shift_expense_edit_v1(uuid,uuid,uuid,uuid,text,numeric,numeric,text)') AND NOT prosecdef) AND
+        has_function_privilege('service_role','public.pos118_shift_expense_edit_v1(uuid,uuid,uuid,uuid,text,numeric,numeric,text)','execute') AND
+        NOT has_function_privilege('anon','public.pos118_shift_expense_edit_v1(uuid,uuid,uuid,uuid,text,numeric,numeric,text)','execute') AND
+        NOT has_function_privilege('authenticated','public.pos118_shift_expense_edit_v1(uuid,uuid,uuid,uuid,text,numeric,numeric,text)','execute');
+    ""","EDIT_ACL_PROBE_FAILED").strip()
+    require(result==b"t","EDIT_ACL_CHECK_FAILED")
 
 def load_helper():
     path = ROOT / HELPER_PATH
@@ -479,6 +513,18 @@ def selftest():
     p2=gitfile(EXP_COMMIT,P2_PATH,P2_HASH)
     if "--pins" in sys.argv:
         previous,current=correction_sources(m,e,p2)
+        edit=gitfile(EDIT_COMMIT,EDIT_PATH,EDIT_HASH)
+        baseline,edit_source=expense_edit_sources(e,edit)
+        responses=iter(source.hex().encode("ascii")+b"\n" for _,source in baseline)
+        verify_expense_edit_sources(lambda *_:next(responses),baseline)
+        responses=iter((edit_source.hex().encode("ascii")+b"\n",b"t\n"))
+        verify_expense_edit_installed(lambda *_:next(responses),edit_source)
+        try:
+            verify_expense_edit_sources(lambda *_:b"00",baseline)
+        except RehearsalError:
+            pass
+        else:
+            raise RehearsalError("EDIT_SELFTEST_SOURCE_DRIFT_ACCEPTED")
         for expected in (previous,current):
             responses=iter(source.hex().encode("ascii")+b"\n" for _,source in expected)
             verify_correction_sources(lambda *_:next(responses),expected)
@@ -1001,7 +1047,7 @@ def main():
     p.add_argument("--cloud-local-bundle",type=Path,help="protected main runner private temporary bundle only; never upload")
     p.add_argument("--sha256",help="independently recorded SHA256 printed by trusted exporter")
     p.add_argument("--selftest",action="store_true",help="source-only validation; no Docker/DB")
-    p.add_argument("--pins",action="store_true",help="check both exact Git commits (must have been fetched)")
+    p.add_argument("--pins",action="store_true",help="check all exact Git commits (must have been fetched)")
     p.add_argument("--synthetic-restore-smoke",action="store_true",help="CI-only fixed isolated schema restore fixture, no credentials")
     a=p.parse_args()
     if a.synthetic_restore_smoke:
@@ -1020,7 +1066,9 @@ def main():
     m=gitfile(MID_COMMIT,MID_PATH,MID_HASH)
     e=gitfile(EXP_COMMIT,EXP_PATH,EXP_HASH)
     p2=gitfile(EXP_COMMIT,P2_PATH,P2_HASH)
-    previous,current=correction_sources(m,e,p2)
+    _,current=correction_sources(m,e,p2)
+    edit=gitfile(EDIT_COMMIT,EDIT_PATH,EDIT_HASH)
+    edit_baseline,edit_source=expense_edit_sources(e,edit)
     helper=load_helper()
     require_local_docker()
     if a.capture_local:
@@ -1073,28 +1121,31 @@ def main():
                 NOT has_table_privilege('authenticated','public.pos118_receipt_decisions','select');
             ""","INSTALLED_ACL_CHECK_FAILED").strip()
             require(result==b"t","INSTALLED_ACL_OR_TRIGGER_CHECK_FAILED")
-        verify()
-        verify_correction_sources(sql,previous)
-        print("POS118_P2_INSTALLED_BASELINE_EXACT_PASS",flush=True)
-        sql(b"BEGIN;\n"+body(p2)+b"ROLLBACK;\n","P2_ATOMIC_ROLLBACK_FAILED")
-        require(snapshot()==before,"P2_ATOMIC_ROLLBACK_DRIFT")
-        print("POS118_P2_ATOMIC_ROLLBACK_PASS",flush=True)
-        sql(p2,"P2_CORRECTION_INSTALL_FAILED")
-        verify()
-        verify_correction_sources(sql,current)
+        def verify_baseline():
+            verify()
+            verify_correction_sources(sql,current)
+            verify_expense_edit_sources(sql,edit_baseline)
+        verify_baseline()
+        require(sql(b"SELECT to_regprocedure('"+EDIT_SIGNATURE+b"') IS NULL;","EDIT_ABSENCE_PROBE_FAILED").strip()==b"t","EDIT_ALREADY_INSTALLED")
+        print("POS118_EDIT_INSTALLED_BASELINE_EXACT_PASS",flush=True)
+        sql(b"BEGIN;\n"+body(edit)+b"ROLLBACK;\n","EDIT_ATOMIC_ROLLBACK_FAILED")
+        require(snapshot()==before,"EDIT_ATOMIC_ROLLBACK_DRIFT")
+        print("POS118_EDIT_ATOMIC_ROLLBACK_PASS",flush=True)
+        sql(edit,"EDIT_INSTALL_FAILED")
+        verify_baseline()
+        verify_expense_edit_installed(sql,edit_source)
         corrected=snapshot()
-        require(corrected!=before,"P2_CORRECTION_SCHEMA_NOT_CHANGED")
-        # Restore ONLY the original two definitions in this disposable database.
-        # Equality of the full schema/owner/ACL dump proves no other object drift.
-        sql(b"BEGIN;\n"+b"\n".join(definition for definition,_ in previous)+b"\nCOMMIT;\n","P2_LOCAL_BASELINE_RESTORE_FAILED")
-        verify()
-        verify_correction_sources(sql,previous)
-        require(snapshot()==before,"P2_UNEXPECTED_SCHEMA_OR_ACL_DRIFT")
-        sql(p2,"P2_CORRECTION_REINSTALL_FAILED")
-        verify()
-        verify_correction_sources(sql,current)
-        require(snapshot()==corrected,"P2_CORRECTION_REINSTALL_DRIFT")
-        print("POS118_P2_ONLY_TWO_FUNCTIONS_CHANGED_PASS",flush=True)
+        require(corrected!=before,"EDIT_SCHEMA_NOT_CHANGED")
+        # Drop ONLY the newly rehearsed additive function inside the isolated clone.
+        # Full schema/owner/ACL equality proves the existing baseline never changed.
+        sql(b"BEGIN;\nDROP FUNCTION "+EDIT_SIGNATURE+b";\nCOMMIT;\n","EDIT_REMOVE_LOCAL_FAILED")
+        verify_baseline()
+        require(snapshot()==before,"EDIT_UNEXPECTED_SCHEMA_OR_ACL_DRIFT")
+        sql(edit,"EDIT_REINSTALL_FAILED")
+        verify_baseline()
+        verify_expense_edit_installed(sql,edit_source)
+        require(snapshot()==corrected,"EDIT_REINSTALL_DRIFT")
+        print("POS118_EDIT_ONLY_ONE_FUNCTION_ADDED_PASS",flush=True)
     print("POS118_FULL_SCHEMA_REHEARSAL_PASS",flush=True)
 if __name__=="__main__":
     try:

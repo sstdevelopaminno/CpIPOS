@@ -39,6 +39,11 @@ jobs:
           ref: 915fcc9186a0d15e97a33869be6998cb30dcc371
           path: .pos118-reference-867
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3911a4bacdaf97942ebdc154be2498754b9c03eb
+          path: .pos118-reference-expense-edit
+          persist-credentials: false
       - name: Validate guarded URI and exact reviewed SQL sources without secrets
         run: |
           python3 -B scripts/ops/pos118-issue-readonly-once.py --selftest
@@ -77,6 +82,11 @@ jobs:
         with:
           ref: 915fcc9186a0d15e97a33869be6998cb30dcc371
           path: .pos118-reference-867
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3911a4bacdaf97942ebdc154be2498754b9c03eb
+          path: .pos118-reference-expense-edit
           persist-credentials: false
       - name: Verify official pinned Supabase CA before any credential
         run: python3 -B scripts/ops/pos118-cloud-readonly-schema.py --tls-preflight
