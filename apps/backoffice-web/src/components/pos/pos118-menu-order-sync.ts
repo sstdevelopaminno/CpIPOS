@@ -3,23 +3,50 @@ import { useEffect,useRef,useState } from "react";
 import { POS118_CHOICE_SCOPE } from "@/lib/pos/pos118-existing-choice";
 import { makePos118MenuOrderSnapshot } from "@/lib/pos/pos118-menu-order";
 
-export function usePos118MenuOrderSync(scope:{tenantId:string|null;branchId:string|null}|undefined,ready:boolean,categories:string[]) {
-  const enabled=scope?.tenantId===POS118_CHOICE_SCOPE.tenant_id && scope?.branchId===POS118_CHOICE_SCOPE.branch_id;
-  const [branch,setBranch]=useState<string|null>(null);
+type MenuAccess = { canManage: boolean; branchName: string };
+
+// Never restore a management grant from local storage. The same scoped GET
+// already used for order sync now supplies the authenticated permission.
+export function usePos118MenuOrderAccess(enabled: boolean) {
+  const [access, setAccess] = useState<MenuAccess | null>(null);
+  useEffect(() => {
+    setAccess(null);
+    if (!enabled) return;
+    let active = true;
+    let controller: AbortController | null = null;
+    const refresh = () => {
+      controller?.abort();
+      const request = new AbortController();
+      controller = request;
+      const timeout = window.setTimeout(() => request.abort(), 5000);
+      setAccess(null);
+      void fetch("/api/pos/pos118-menu-order", { cache: "no-store", signal: request.signal })
+        .then(async r => r.ok ? r.json() : null)
+        .then(result => {
+          if (active && controller === request && typeof result?.data?.branch_name === "string") {
+            setAccess({ canManage: result.data.can_manage === true, branchName: result.data.branch_name });
+          }
+        }).catch(() => undefined).finally(() => window.clearTimeout(timeout));
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => { active = false; controller?.abort(); window.removeEventListener("focus", refresh); };
+  }, [enabled]);
+  return enabled ? access : null;
+}
+
+export function usePos118MenuOrderSync(scope:{tenantId:string|null;branchId:string|null}|undefined,ready:boolean,categories:string[],branch:string|null = null) {
+  const enabled=Boolean(branch) && scope?.tenantId===POS118_CHOICE_SCOPE.tenant_id && scope?.branchId===POS118_CHOICE_SCOPE.branch_id;
   const previous=useRef<string|null>(null);
   const pending=useRef(false);
   const latest=useRef<string|null>(null);
   const retryAfter=useRef(0);
   const scopeGeneration=useRef(0);
   useEffect(()=>{
-    const gen=++scopeGeneration.current;
-    setBranch(null);previous.current=null;pending.current=false;latest.current=null;retryAfter.current=0;
-    if(!enabled) return;
-    const ac=new AbortController();
-    void fetch("/api/pos/pos118-menu-order",{cache:"no-store",signal:ac.signal}).then(async r=>r.ok?r.json():null)
-      .then(result=>{if(gen===scopeGeneration.current&&typeof result?.data?.branch_name==="string")setBranch(result.data.branch_name);}).catch(()=>undefined);
-    return ()=>{ac.abort();scopeGeneration.current++;};
-  },[enabled]);
+    scopeGeneration.current++;
+    previous.current=null;pending.current=false;latest.current=null;retryAfter.current=0;
+    return ()=>{scopeGeneration.current++;};
+  },[enabled,branch]);
   // Read the cashier's existing local preference after the parent render's storage
   // effect. No extra idle polling; only publish a changed, exact-device snapshot.
   useEffect(()=>{
