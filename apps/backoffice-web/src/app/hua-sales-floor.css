@@ -79,3 +79,76 @@
     min-height: 300px;
   }
 }
+
+/* POS-118 sales only: make the existing authoritative status legible in glare.
+   No geometry, selection, table lifecycle or QR behavior is changed. */
+.posui-table-browser.is-pos118-status-contrast .status-available {
+  --table-status-bg: #bbf7d0;
+  --table-status-accent: #166534;
+}
+.posui-table-browser.is-pos118-status-contrast .status-occupied {
+  --table-status-bg: #fed7aa;
+  --table-status-accent: #9a3412;
+}
+.posui-table-browser.is-pos118-status-contrast .status-ordering {
+  --table-status-bg: #bfdbfe;
+  --table-status-accent: #1d4ed8;
+}
+.posui-table-browser.is-pos118-status-contrast .status-pending_payment {
+  --table-status-bg: #fecaca;
+  --table-status-accent: #b91c1c;
+}
+.posui-table-browser.is-pos118-status-contrast .status-reserved {
+  --table-status-bg: #e9d5ff;
+  --table-status-accent: #6d28d9;
+}
+.posui-table-browser.is-pos118-status-contrast .status-disabled {
+  --table-status-bg: #e2e8f0;
+  --table-status-accent: #475569;
+}
+.posui-table-browser.is-pos118-status-contrast :is(.floor-node, .posui-table-chip) {
+  background: var(--table-status-bg, #e2e8f0);
+  border: 2px solid var(--table-status-accent, #475569);
+  color: #0f172a;
+  box-shadow: 0 2px 5px rgb(15 23 42 / 12%);
+}
+.posui-table-browser.is-pos118-status-contrast :is(.floor-node, .posui-table-chip) > strong {
+  color: #0f172a;
+}
+/* TableStatusBadge has legacy inline text/border colors; override just here. */
+.posui-table-browser.is-pos118-status-contrast .floor-node > .table-status-badge,
+.posui-table-browser.is-pos118-status-contrast .posui-table-chip > span:not(.posui-table-chip__qr-dot),
+.posui-table-browser.is-pos118-status-contrast .pos118-table-status-legend > span {
+  background: var(--table-status-accent, #475569);
+  color: #fff !important;
+  border-color: transparent !important;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.2;
+  padding: 2px 5px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.posui-table-browser.is-pos118-status-contrast .posui-table-chip > span:not(.posui-table-chip__qr-dot) {
+  width: fit-content;
+}
+.posui-table-browser.is-pos118-status-contrast .posui-table-chip > small {
+  color: #334155;
+}
+/* Keep the status color even when selected; use a distinct dark outline. */
+.posui-table-browser.is-pos118-status-contrast :is(.floor-node, .posui-table-chip).is-selected,
+.posui-table-browser.is-pos118-status-contrast :is(.floor-node, .posui-table-chip):focus-visible {
+  outline: 2px solid #0f172a;
+  outline-offset: 2px;
+}
+.posui-table-browser.is-pos118-status-contrast .pos118-table-status-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+}
+.posui-table-browser.is-pos118-status-contrast .pos118-table-status-legend > span {
+  padding: 4px 8px;
+}
