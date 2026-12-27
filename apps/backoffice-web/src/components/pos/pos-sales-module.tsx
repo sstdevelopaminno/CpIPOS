@@ -39,6 +39,7 @@ import { Pos118IngredientOrder } from "@/components/pos/pos118-ingredient-order"
 import { buildPos118ProvisionalCheckoutPreview, type CheckoutCreatingPreview } from "@/components/pos/pos118-checkout-pending-preview";
 import { PosCartPanel } from "@/components/pos-ui/pos-cart-panel";
 import { PosCategoryNav } from "@/components/pos-ui/pos-category-nav";
+import { usePos118MenuOrderAccess } from "@/components/pos/pos118-menu-order-sync";
 import { PosManagerApprovalModal } from "@/components/pos-ui/pos-manager-approval-modal";
 import { PosPaymentPanel } from "@/components/pos-ui/pos-payment-panel";
 import {PosOpticalPickupBalanceDialog,type OpticalRecalledOrder} from "@/components/pos/pos-optical-pickup-balance-dialog";
@@ -2431,6 +2432,12 @@ export function PosSalesModule({
   const pos118ManualKitchen = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code });
   const pos118KitchenScopeLoading = posScope.tenantId === POS118_PRINT_SCOPE.tenant_id &&
     posScope.branchId === POS118_PRINT_SCOPE.branch_id && !devicePolicy?.code;
+  const pos118MenuProtected = pos118ManualKitchen || (!retailWholesale && pos118KitchenScopeLoading);
+  const pos118MenuAccess = usePos118MenuOrderAccess(pos118ManualKitchen);
+  const canManageSalesMenu = !pos118MenuProtected || pos118MenuAccess?.canManage === true;
+  useEffect(() => {
+    if (!canManageSalesMenu) setMenuManagerOpen(false);
+  }, [canManageSalesMenu]);
   const suppressCashierAutoSend = pos118ManualKitchen || pos118KitchenScopeLoading;
   const suppressCashierAutoSendRef = useRef(suppressCashierAutoSend);
   const [manualKitchenSubmitting, setManualKitchenSubmitting] = useState(false);
@@ -6408,6 +6415,7 @@ export function PosSalesModule({
   }
 
   function moveMenuProduct(productId: string, direction: -1 | 1) {
+    if (!canManageSalesMenu) return;
     setProductOrderByBranch((current) => {
       const currentIds = visibleProducts.map((product) => product.id);
       const existing = current[menuOrderKey] ?? [];
@@ -6423,6 +6431,7 @@ export function PosSalesModule({
   }
 
   function resetMenuOrder() {
+    if (!canManageSalesMenu) return;
     setProductOrderByBranch((current) => {
       const next = { ...current };
       delete next[menuOrderKey];
@@ -10217,7 +10226,10 @@ export function PosSalesModule({
         activeId={activeCategory}
         onSelect={setActiveCategory}
         trailingActionLabel={text.manageMenu}
-        onTrailingAction={() => setMenuManagerOpen(true)}
+        onTrailingAction={() => { if (canManageSalesMenu) setMenuManagerOpen(true); }}
+        protectMenuActions={pos118MenuProtected}
+        canManageMenu={canManageSalesMenu}
+        pos118SyncBranch={pos118MenuAccess?.canManage ? pos118MenuAccess.branchName : null}
       />
     );
   }
@@ -10574,7 +10586,7 @@ export function PosSalesModule({
         </div>
       ) : null}
 
-      {menuManagerOpen ? (
+      {menuManagerOpen && canManageSalesMenu ? (
         <div className="posui-payment-modal-backdrop" role="dialog" aria-modal="true" aria-label={text.manageMenu} onClick={() => setMenuManagerOpen(false)}>
           <section className="posui-menu-manager" onClick={(event) => event.stopPropagation()}>
             <header className="posui-menu-manager__header">
