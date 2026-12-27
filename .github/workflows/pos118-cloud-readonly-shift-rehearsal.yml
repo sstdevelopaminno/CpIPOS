@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 54adc86731c9f262941a9621b0d2b436f4be5113
+          ref: 915fcc9186a0d15e97a33869be6998cb30dcc371
           path: .pos118-reference-867
           persist-credentials: false
       - name: Validate guarded URI and exact reviewed SQL sources without secrets
@@ -75,7 +75,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 54adc86731c9f262941a9621b0d2b436f4be5113
+          ref: 915fcc9186a0d15e97a33869be6998cb30dcc371
           path: .pos118-reference-867
           persist-credentials: false
       - name: Verify official pinned Supabase CA before any credential

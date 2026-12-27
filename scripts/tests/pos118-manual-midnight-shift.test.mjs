@@ -63,3 +63,7 @@ test("scoped sales correction uses one service-only atomic transaction, never th
 test("applied expense migration matches exact reviewed draft",()=>{
  assert.equal(read("supabase/migrations/20261227015704_pos118_shift_expenses_receipt_mode.sql"),read("docs/sql/drafts/20261225_pos118_shift_expenses_receipt_mode.sql"));
 });
+
+test("applied P2 receipt correction matches the exact protected-rehearsal draft",()=>{
+ assert.equal(read("supabase/migrations/20261227025109_pos118_receipt_tender_reconcile.sql"),read("docs/sql/drafts/pos118_receipt_tender_reconcile_20261227.sql"));
+});
