@@ -39,8 +39,8 @@ export function PosCategoryNav({
   const scope = trailingActionLabel && onTrailingAction ? salesScope : undefined;
   const scopeValue = huaCategoryOrderKey(scope?.tenantId ?? null, scope?.branchId ?? null);
   const ids = useMemo(() => items.map((item) => item.id), [items]);
-  const order = useHuaCategoryOrder(scope?.tenantId ?? null, scope?.branchId ?? null, ids);
-  usePos118MenuOrderSync(scope, order.ready, order.categories, pos118SyncBranch);
+  const order = useHuaCategoryOrder(scope?.tenantId ?? null, scope?.branchId ?? null, ids, protectMenuActions);
+  usePos118MenuOrderSync(scope, order.ready, ids, pos118SyncBranch);
   const orderedItems = order.enabled
     ? order.categories.flatMap((id) => { const item = items.find((entry) => entry.id === id); return item ? [item] : []; })
     : items;
