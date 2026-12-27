@@ -38,7 +38,7 @@ test("worker candidate is non-activated, past Bangkok days only, exact scoped an
 });
 
 test("canonical install matches reviewed worker and does not schedule cron",()=>{
- const migration=read("supabase/migrations/20261225035630_pos118_midnight_shift_worker_v1.sql");
+ const migration=read("supabase/migrations/20261227015652_pos118_midnight_shift_worker_v1.sql");
  const candidate=read("scripts/sql/pos118-midnight-shift-candidate.sql");
  assert.ok(migration.includes(candidate));
  assert.match(migration,/SET LOCAL lock_timeout/);
@@ -58,4 +58,8 @@ test("scoped sales correction uses one service-only atomic transaction, never th
  assert.ok(sql.indexOf("update public.orders")<sql.indexOf("delete from public.payments"));
  assert.ok(sql.indexOf("delete from public.payments")<sql.indexOf("insert into public.payments"));
  assert.match(sql,/grant execute on function public.pos118_edit_sales_record_tx_v1.* to service_role/);
+});
+
+test("applied expense migration matches exact reviewed draft",()=>{
+ assert.equal(read("supabase/migrations/20261227015704_pos118_shift_expenses_receipt_mode.sql"),read("docs/sql/drafts/20261225_pos118_shift_expenses_receipt_mode.sql"));
 });
