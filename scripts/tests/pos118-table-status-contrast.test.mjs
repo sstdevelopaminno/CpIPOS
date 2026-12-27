@@ -59,3 +59,9 @@ test("floor and list share the scoped palette; labels, selection and QR dot rema
   assert.match(css, /\.is-selected,[\s\S]*?:focus-visible \{\s*outline:/);
   assert.match(browser, /disabled=\{isBusy \|\| tableSwitching \|\| !selectable\}/);
 });
+
+
+test("available and occupied use softer card backgrounds with prominent accessible accents", () => {
+  assert.match(css, /\.status-available \{\s*--table-status-bg: #dcfce7;\s*--table-status-accent: #15803d;/);
+  assert.match(css, /\.status-occupied \{\s*--table-status-bg: #ffedd5;\s*--table-status-accent: #c2410c;/);
+});
