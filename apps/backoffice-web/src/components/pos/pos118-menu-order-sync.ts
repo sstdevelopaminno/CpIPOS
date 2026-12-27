@@ -2,6 +2,7 @@
 import { useEffect,useRef,useState } from "react";
 import { POS118_CHOICE_SCOPE } from "@/lib/pos/pos118-existing-choice";
 import { makePos118MenuOrderSnapshot } from "@/lib/pos/pos118-menu-order";
+import { huaCategoryOrderKey, orderedCategories } from "@/components/pos/hua-category-order";
 
 type MenuAccess = { canManage: boolean; branchName: string };
 
@@ -37,25 +38,34 @@ export function usePos118MenuOrderAccess(enabled: boolean) {
 
 export function usePos118MenuOrderSync(scope:{tenantId:string|null;branchId:string|null}|undefined,ready:boolean,categories:string[],branch:string|null = null) {
   const enabled=Boolean(branch) && scope?.tenantId===POS118_CHOICE_SCOPE.tenant_id && scope?.branchId===POS118_CHOICE_SCOPE.branch_id;
+  const scopeKey=huaCategoryOrderKey(scope?.tenantId??null,scope?.branchId??null);
   const previous=useRef<string|null>(null);
   const pending=useRef(false);
   const latest=useRef<string|null>(null);
   const retryAfter=useRef(0);
   const scopeGeneration=useRef(0);
+  // A permission refresh temporarily removes branch access; it is not a new
+  // order scope. Preserve the last successful publish to avoid stale-tab replay.
+  useEffect(()=>{previous.current=null;},[scopeKey]);
   useEffect(()=>{
     scopeGeneration.current++;
-    previous.current=null;pending.current=false;latest.current=null;retryAfter.current=0;
+    pending.current=false;latest.current=null;retryAfter.current=0;
     return ()=>{scopeGeneration.current++;};
-  },[enabled,branch]);
+  },[enabled,branch,scopeKey]);
   // Read the cashier's existing local preference after the parent render's storage
   // effect. No extra idle polling; only publish a changed, exact-device snapshot.
   useEffect(()=>{
-    if(!enabled||!ready||!branch||!categories.length) return;
+    if(!enabled||!ready||!branch||!scopeKey||!categories.length) return;
     const gen=scopeGeneration.current;
     const sync=()=>{
       if(gen!==scopeGeneration.current) return;
       try {
-        const data=makePos118MenuOrderSnapshot(categories,branch,JSON.parse(localStorage.getItem("pos_product_order_v1")??"{}"));
+        // Use raw catalog IDs and the current shared-device preference, not a
+        // possibly stale rendered order from another tab. A cleared key is a reset.
+        const stored:unknown=JSON.parse(localStorage.getItem(scopeKey)??"[]");
+        const saved=Array.isArray(stored)?stored.filter((value):value is string=>typeof value==="string"):[];
+        const currentCategories=orderedCategories(categories,saved);
+        const data=makePos118MenuOrderSnapshot(currentCategories,branch,JSON.parse(localStorage.getItem("pos_product_order_v1")??"{}"));
         const body=JSON.stringify(data);
         latest.current=body;
         if(pending.current||previous.current===body||Date.now()<retryAfter.current) return;
@@ -74,7 +84,7 @@ export function usePos118MenuOrderSync(scope:{tenantId:string|null;branchId:stri
       } catch { retryAfter.current=Date.now()+15000; }
     };
     const timer=window.setTimeout(sync,200);
-    window.addEventListener("focus",sync);
-    return ()=>{window.clearTimeout(timer);window.removeEventListener("focus",sync);};
+    // Focus is handled by the permission refresh; do not publish before it resolves.
+    return ()=>{window.clearTimeout(timer);};
   });
 }
