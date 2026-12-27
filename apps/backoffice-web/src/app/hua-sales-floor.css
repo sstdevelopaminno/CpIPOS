@@ -83,12 +83,12 @@
 /* POS-118 sales only: make the existing authoritative status legible in glare.
    No geometry, selection, table lifecycle or QR behavior is changed. */
 .posui-table-browser.is-pos118-status-contrast .status-available {
-  --table-status-bg: #bbf7d0;
-  --table-status-accent: #166534;
+  --table-status-bg: #dcfce7;
+  --table-status-accent: #15803d;
 }
 .posui-table-browser.is-pos118-status-contrast .status-occupied {
-  --table-status-bg: #fed7aa;
-  --table-status-accent: #9a3412;
+  --table-status-bg: #ffedd5;
+  --table-status-accent: #c2410c;
 }
 .posui-table-browser.is-pos118-status-contrast .status-ordering {
   --table-status-bg: #bfdbfe;
