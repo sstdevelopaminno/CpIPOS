@@ -9,7 +9,8 @@ import { getTableStatusLabel } from "@/components/tables/table-i18n";
 import { TableZoneTabs } from "@/components/tables/table-zone-tabs";
 import type { DiningTableItem, FloorPlanObjectItem, TableZoneItem } from "@/components/tables/types";
 import { formatBuffetTableSessionLabel } from "@/lib/buffet-table-session";
-import { tableStatusColorMap } from "@/lib/table-management";
+import { tableStatusColorMap, tableStatuses } from "@/lib/table-management";
+import { isPos118TableBranch } from "@/lib/pos/pos118-zone-table-number";
 
 type Lang = "th" | "en";
 type TableViewMode = "list" | "floor";
@@ -78,6 +79,8 @@ function PosTableBrowserInner({
   onSelectTable
 }: Props) {
   const huaSales = [...visibleTables, ...visibleFloorObjects, ...tableZones].some((item) => isHuaTableBranch(item.branch_id));
+  // The accent is presentation-only and fails closed for missing or mixed branch data.
+  const pos118StatusContrast = visibleTables.length > 0 && visibleTables.every((table) => isPos118TableBranch(table.branch_id));
   const [fitRequest, setFitRequest] = useState(0);
   const fitViewport = useCallback((viewport: FloorViewport) => {
     setTableZoom(() => viewport.zoom);
@@ -154,7 +157,14 @@ function PosTableBrowserInner({
   );
 
   return (
-    <section className={`posui-table-browser${huaSales ? " is-hua-sales" : ""}${huaSales && tableViewMode === "floor" ? " is-hua-floor" : ""}`} aria-label={text.tableSelectTitle}>
+    <section className={`posui-table-browser${huaSales ? " is-hua-sales" : ""}${huaSales && tableViewMode === "floor" ? " is-hua-floor" : ""}${pos118StatusContrast ? " is-pos118-status-contrast" : ""}`} aria-label={text.tableSelectTitle}>
+      {pos118StatusContrast ? (
+        <div className="pos118-table-status-legend" aria-label={lang === "th" ? "สีสถานะโต๊ะ" : "Table status colors"}>
+          {tableStatuses.map((status) => (
+            <span key={status} className={`status-${status}`}>{getTableStatusLabel(lang, status)}</span>
+          ))}
+        </div>
+      ) : null}
       {tableViewMode === "list" ? (
         <>
           {!hideControls ? (
@@ -209,8 +219,8 @@ function PosTableBrowserInner({
                     key={table.id}
                     type="button"
                     role="listitem"
-                    className={`posui-table-chip ${selectedTableId === table.id ? "is-selected" : ""}`}
-                    style={{ borderColor: color }}
+                    className={`posui-table-chip ${selectedTableId === table.id ? "is-selected" : ""}${pos118StatusContrast ? ` status-${table.status}` : ""}`}
+                    style={pos118StatusContrast ? undefined : { borderColor: color }}
                     disabled={isBusy || tableSwitching || !selectable}
                     onPointerEnter={() => prefetchNow(table)}
                     onPointerDown={() => prefetchNow(table)}
