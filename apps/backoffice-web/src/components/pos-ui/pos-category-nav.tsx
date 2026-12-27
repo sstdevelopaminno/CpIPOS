@@ -18,6 +18,9 @@ type Props = {
   ariaLabel?: string;
   trailingActionLabel?: string;
   onTrailingAction?: () => void;
+  protectMenuActions?: boolean;
+  canManageMenu?: boolean;
+  pos118SyncBranch?: string | null;
 };
 
 export function PosCategoryNav({
@@ -27,22 +30,33 @@ export function PosCategoryNav({
   onSelect,
   ariaLabel = "Product categories",
   trailingActionLabel,
-  onTrailingAction
+  onTrailingAction,
+  protectMenuActions = false,
+  canManageMenu = true,
+  pos118SyncBranch = null
 }: Props) {
   // The rendered sales snapshot owns this scope, never browser-global storage.
   const scope = trailingActionLabel && onTrailingAction ? salesScope : undefined;
   const scopeValue = huaCategoryOrderKey(scope?.tenantId ?? null, scope?.branchId ?? null);
   const ids = useMemo(() => items.map((item) => item.id), [items]);
   const order = useHuaCategoryOrder(scope?.tenantId ?? null, scope?.branchId ?? null, ids);
-  usePos118MenuOrderSync(scope, order.ready, order.categories);
+  usePos118MenuOrderSync(scope, order.ready, order.categories, pos118SyncBranch);
   const orderedItems = order.enabled
     ? order.categories.flatMap((id) => { const item = items.find((entry) => entry.id === id); return item ? [item] : []; })
     : items;
   const [openScope, setOpenScope] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const open = order.enabled && openScope !== null && openScope === scopeValue;
+  const locked = protectMenuActions && !canManageMenu;
+  const open = !locked && order.enabled && openScope !== null && openScope === scopeValue;
   const lang = trailingActionLabel === "Manage Menu" ? "en" : "th";
   const title = lang === "en" ? "Category order" : "เรียงหมวดหมู่";
+  const permissionHint = lang === "en" ? "Owner or manager only" : "เฉพาะเจ้าของร้านหรือผู้จัดการ";
+  const actionStyle = (kind: "category" | "menu"): React.CSSProperties | undefined => !protectMenuActions ? undefined : {
+    background: locked ? "#e2e8f0" : kind === "category" ? "linear-gradient(135deg, #0369a1, #1d4ed8)" : "linear-gradient(135deg, #6d28d9, #9333ea)",
+    borderColor: locked ? "#cbd5e1" : kind === "category" ? "#1d4ed8" : "#7e22ce",
+    color: locked ? "#475569" : "#fff", fontWeight: 700, opacity: 1
+  };
+  useEffect(() => { if (locked) setOpenScope(null); }, [locked]);
 
   useEffect(() => {
     if (!open) return;
@@ -75,13 +89,18 @@ export function PosCategoryNav({
         ))}
       </nav>
       {order.enabled ? (
-        <button type="button" className="posui-chip posui-chip--manage" disabled={!order.ready || ids.length < 2} onClick={() => setOpenScope(scopeValue)}>
-          {title}
+        <button type="button" className="posui-chip posui-chip--manage"
+          style={actionStyle("category")} disabled={locked || !order.ready || ids.length < 2}
+          title={protectMenuActions ? permissionHint : undefined}
+          onClick={() => { if (!locked) setOpenScope(scopeValue); }}>
+          {locked ? "🔒 " : ""}{title}
         </button>
       ) : null}
       {trailingActionLabel ? (
-        <button type="button" className="posui-chip posui-chip--manage" onClick={onTrailingAction}>
-          {trailingActionLabel}
+        <button type="button" className="posui-chip posui-chip--manage"
+          style={actionStyle("menu")} disabled={locked} title={protectMenuActions ? permissionHint : undefined}
+          onClick={() => { if (!locked) onTrailingAction?.(); }}>
+          {locked ? "🔒 " : ""}{trailingActionLabel}
         </button>
       ) : null}
       {open ? (
@@ -96,7 +115,7 @@ export function PosCategoryNav({
             </button>
           </header>
           <HuaCategoryOrderPanel categories={order.categories} ready={order.ready}
-            storageError={order.storageError} onMove={order.move} onReset={order.reset} lang={lang} />
+            storageError={order.storageError} onMove={(category, direction) => { if (!locked) order.move(category, direction); }} onReset={() => { if (!locked) order.reset(); }} lang={lang} />
         </dialog>
       ) : null}
     </div>
