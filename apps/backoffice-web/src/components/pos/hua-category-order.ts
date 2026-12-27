@@ -25,23 +25,36 @@ export function moveCategory(categories: readonly string[], category: string, di
   return next;
 }
 
-export function useHuaCategoryOrder(tenantId: string | null, branchId: string | null, categories: string[]) {
+export function useHuaCategoryOrder(tenantId: string | null, branchId: string | null, categories: string[], syncAcrossTabs = false) {
   const key = huaCategoryOrderKey(tenantId, branchId);
   const [saved, setSaved] = useState<{ key: string; order: string[] } | null>(null);
   const [errorScope, setErrorScope] = useState<string | null>(null);
 
   useEffect(() => {
     if (!key) return;
-    try {
-      const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
-      const order = Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-      setSaved({ key, order });
-      setErrorScope(null);
-    } catch {
-      setSaved({ key, order: [] });
-      setErrorScope(key);
-    }
-  }, [key]);
+    const refresh = () => {
+      try {
+        const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
+        const order = Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+        setSaved({ key, order });
+        setErrorScope(null);
+      } catch {
+        setSaved({ key, order: [] });
+        setErrorScope(key);
+      }
+    };
+    refresh();
+    if (!syncAcrossTabs) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea === window.localStorage && (event.key === key || event.key === null)) refresh();
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [key, syncAcrossTabs]);
 
   const visible = useMemo(() => key ? orderedCategories(categories, saved?.key === key ? saved.order : []) : categories, [categories, key, saved]);
 
