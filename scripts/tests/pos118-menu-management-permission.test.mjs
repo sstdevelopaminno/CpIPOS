@@ -57,7 +57,81 @@ test("no staff automatic sync; server verified grant only, no cached management 
   assert.match(sales, /pos118SyncBranch=\{pos118MenuAccess\?\.canManage \? pos118MenuAccess.branchName : null\}/);
   assert.match(sync, /canManage: result.data.can_manage === true/);
   assert.match(sync, /const enabled=Boolean\(branch\) && scope\?\.tenantId===POS118_CHOICE_SCOPE.tenant_id && scope\?\.branchId===POS118_CHOICE_SCOPE.branch_id/);
-  assert.match(sync, /if\(!enabled\|\|!ready\|\|!branch\|\|!categories.length\) return/);
+  assert.match(sync, /if\(!enabled\|\|!ready\|\|!branch\|\|!scopeKey\|\|!categories.length\) return/);
   assert.match(sync, /return enabled \? access : null/);
   assert.match(sync, /setAccess\(null\)/);
+});
+
+test("focus reauthorization preserves dedup and reads category preferences from current storage", () => {
+  assert.match(sync, /useEffect\(\(\)=>\{previous.current=null;\},\[scopeKey\]\)/);
+  const refreshEffect = sync.slice(sync.indexOf("scopeGeneration.current++;"), sync.indexOf("// Read the cashier"));
+  assert.doesNotMatch(refreshEffect, /previous.current=null/);
+  assert.match(sync, /JSON.parse\(localStorage.getItem\(scopeKey\)\?\?"\[\]"\)/);
+  assert.match(sync, /orderedCategories\(categories,saved\)/);
+  assert.match(nav, /usePos118MenuOrderSync\(scope, order.ready, ids, pos118SyncBranch\)/);
+  assert.doesNotMatch(sync, /window.addEventListener\("focus",sync\)/);
+});
+
+test("two-tab permission refresh cannot replay the old snapshot or bypass a revoked grant", async () => {
+  const code = sync.slice(sync.indexOf("export function usePos118MenuOrderSync("))
+    .replace("export function usePos118MenuOrderSync(scope:{tenantId:string|null;branchId:string|null}|undefined,ready:boolean,categories:string[],branch:string|null = null)", "function usePos118MenuOrderSync(scope,ready,categories,branch=null)")
+    .replaceAll("useRef<string|null>", "useRef")
+    .replace("const stored:unknown", "const stored")
+    .replace("(value):value is string=>", "(value)=>")
+    .replace("(body:string)=>", "(body)=>");
+  const scope = {tenantId:"tenant",branchId:"branch"};
+  const raw = ["A", "B"];
+  let stored = ["B","A"], sent = [], refs = [], effects = [], timers = new Map(), timerId = 0;
+  let refIndex, effectIndex;
+  const context=vm.createContext({
+    POS118_CHOICE_SCOPE: {tenant_id:"tenant",branch_id:"branch"},
+    huaCategoryOrderKey: (t,b) => t && b ? t+":"+b : null,
+    orderedCategories: (ids,saved) => [...new Set([...saved.filter(x=>ids.includes(x)),...ids])],
+    makePos118MenuOrderSnapshot: categories => ({categories, products:{}}),
+    localStorage: {getItem:key => key==="tenant:branch"?JSON.stringify(stored):"{}"},
+    useRef: value => {const i=refIndex++; return refs[i]??(refs[i]={current:value});},
+    useEffect: (fn,deps) => {
+      const i=effectIndex++;
+      const old=effects[i];
+      if(deps && old?.deps && deps.every((x,j)=>Object.is(x,old.deps[j])))return;
+      old?.cleanup?.();
+      effects[i]={deps,cleanup:fn()};
+    },
+    window:{setTimeout:fn=>{timers.set(++timerId,fn);return timerId;},clearTimeout:id=>timers.delete(id)},
+    fetch: async (_url,opts)=>{sent.push(JSON.parse(opts.body).categories);return {ok:true};},
+    AbortSignal
+  });
+  vm.runInContext(code,context);
+  async function render(branch,activeScope=scope) {
+    refIndex=0;effectIndex=0;
+    context.usePos118MenuOrderSync(activeScope,true,raw,branch);
+    const pending=[...timers.values()];timers.clear();
+    pending.forEach(fn=>fn());
+    for(let i=0;i<8;i++) await Promise.resolve();
+  }
+  await render("Shop");
+  assert.deepEqual(sent,[["B","A"]]);
+  await render(null);
+  await render("Shop");
+  assert.deepEqual(sent,[["B","A"]],"same permission refresh must not republish");
+  stored=["A","B"]; // another tab changes the shared preference
+  await render(null);
+  await render("Shop");
+  assert.deepEqual(sent,[["B","A"],["A","B"]],"publishes only the current shared order");
+  await render(null);
+  stored=["B","A"];
+  await render(null);
+  assert.equal(sent.length,2,"no POST while role grant is missing");
+  await render("Shop",{tenantId:"foreign",branchId:"branch"});
+  assert.equal(sent.length,2,"other tenant cannot sync");
+});
+
+test("only protected POS118 category view follows same-device storage and focus changes", () => {
+  const order=read("components/pos/hua-category-order.ts");
+  assert.match(nav, /useHuaCategoryOrder\(scope\?\.tenantId \?\? null, scope\?\.branchId \?\? null, ids, protectMenuActions\)/);
+  assert.match(order, /syncAcrossTabs = false/);
+  assert.match(order, /if \(!syncAcrossTabs\) return/);
+  assert.match(order, /event.storageArea === window.localStorage && \(event.key === key \|\| event.key === null\)/);
+  assert.match(order, /window.addEventListener\("storage", onStorage\)/);
+  assert.match(order, /window.removeEventListener\("storage", onStorage\)/);
 });
