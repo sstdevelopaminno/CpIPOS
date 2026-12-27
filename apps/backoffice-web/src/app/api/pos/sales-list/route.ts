@@ -4,6 +4,7 @@ import { getPosApiAuthContext } from "@/lib/pos-api-auth";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { invalidatePosSalesListCacheForScope, loadPosSalesListData } from "@/lib/services/pos-sales-list-service";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
+import { POS118_CHOICE_SCOPE } from "@/lib/pos/pos118-existing-choice";
 
 type SaleStatus = "open" | "paid" | "void";
 type PaymentStatus = "unpaid" | "cash" | "bank_transfer";
@@ -11,6 +12,7 @@ type PaymentStatus = "unpaid" | "cash" | "bank_transfer";
 type OrderRow = {
   id: string;
   branch_id: string;
+  shift_id: string;
   total_amount: number | null;
   status: string | null;
   notes: string | null;
@@ -56,7 +58,7 @@ async function verifyApproval(args: {
 async function loadOrder(tenantId: string, orderId: string) {
   return getSupabaseServiceClient()
     .from("orders")
-    .select("id,branch_id,total_amount,status,notes,metadata")
+    .select("id,branch_id,shift_id,total_amount,status,notes,metadata")
     .eq("tenant_id", tenantId)
     .eq("id", orderId)
     .maybeSingle<OrderRow>();
@@ -181,63 +183,99 @@ export async function PATCH(request: Request) {
     }
 
     const supabase = getSupabaseServiceClient();
-    const nowIso = new Date().toISOString();
-    const nextMetadata = {
-      ...(orderRow.metadata ?? {}),
-      sales_record_last_edited_at: nowIso,
-      sales_record_last_edited_by: auth.userId,
-      sales_record_edit_approval_id: approvalId,
-      sales_record_previous_status: orderRow.status ?? null
-    };
-    const updatePayload: Record<string, unknown> = {
-      status: toOrderStatus(saleStatus),
-      notes,
-      metadata: nextMetadata
-    };
-    if (saleStatus === "paid") {
-      updatePayload.payment_completed_at = nowIso;
-      updatePayload.payment_completed_by = auth.userId;
-      updatePayload.cash_received = paymentStatus === "cash" ? Number(orderRow.total_amount ?? 0) : null;
-      updatePayload.change_amount = paymentStatus === "cash" ? 0 : null;
-      updatePayload.paid_total = Number(orderRow.total_amount ?? 0);
-    } else {
-      updatePayload.payment_completed_at = null;
-      updatePayload.payment_completed_by = null;
-      updatePayload.cash_received = null;
-      updatePayload.change_amount = null;
-      updatePayload.paid_total = 0;
+    let handledScopedEdit = false;
+    if (auth.tenantId === POS118_CHOICE_SCOPE.tenant_id && orderRow.branch_id === POS118_CHOICE_SCOPE.branch_id) {
+      if (auth.branchId !== orderRow.branch_id) return fail("sales_record_branch_forbidden", "Sales record is outside the authorized branch.", 403);
+      // Resolve the persisted shift, not a client-supplied device identifier. The
+      // transaction repeats this scope check under the midnight worker's lock.
+      const { data: orderShift, error: shiftError } = await supabase.from("shifts")
+        .select("device_code")
+        .eq("tenant_id", auth.tenantId)
+        .eq("branch_id", orderRow.branch_id)
+        .eq("id", orderRow.shift_id)
+        .maybeSingle<{ device_code: string | null }>();
+      if (shiftError || !orderShift) return fail("sales_record_shift_unavailable", "ไม่สามารถตรวจสอบกะของบิลได้", 409);
+      if (orderShift.device_code === POS118_CHOICE_SCOPE.device_code) {
+        const { error: editError } = await supabase.rpc("pos118_edit_sales_record_tx_v1", {
+          p_order_id: orderId,
+          p_shift_id: orderRow.shift_id,
+          p_actor_user_id: auth.userId,
+          p_approval_id: approvalId,
+          p_sale_status: saleStatus,
+          p_payment_status: paymentStatus,
+          p_notes: notes
+        });
+        if (editError) {
+          if (["POS118_MIDNIGHT_SHIFT_CLOSED", "POS118_FINALIZED_SHIFT_SETTLEMENT", "POS118_SALES_EDIT_SCOPE_CHANGED", "POS118_SALES_EDIT_CANCELLED"].includes(editError.message)) {
+            return fail("sales_record_shift_conflict", "บิลอยู่ในกะที่ปิดแล้วหรือข้อมูลกะเปลี่ยนแปลง กรุณาตรวจสอบอีกครั้ง", 409);
+          }
+          if (editError.code === "55P03" || editError.code === "40P01") {
+            return fail("sales_record_edit_busy", "กำลังปิดกะหรือแก้ไขบิล กรุณาลองใหม่", 409);
+          }
+          return fail("sales_record_atomic_update_failed", editError.message, 500);
+        }
+        handledScopedEdit = true;
+      }
     }
+    // Other tenant/branch/device flows retain their existing behavior.
+    if (!handledScopedEdit) {
+      const nowIso = new Date().toISOString();
+      const nextMetadata = {
+        ...(orderRow.metadata ?? {}),
+        sales_record_last_edited_at: nowIso,
+        sales_record_last_edited_by: auth.userId,
+        sales_record_edit_approval_id: approvalId,
+        sales_record_previous_status: orderRow.status ?? null
+      };
+      const updatePayload: Record<string, unknown> = {
+        status: toOrderStatus(saleStatus),
+        notes,
+        metadata: nextMetadata
+      };
+      if (saleStatus === "paid") {
+        updatePayload.payment_completed_at = nowIso;
+        updatePayload.payment_completed_by = auth.userId;
+        updatePayload.cash_received = paymentStatus === "cash" ? Number(orderRow.total_amount ?? 0) : null;
+        updatePayload.change_amount = paymentStatus === "cash" ? 0 : null;
+        updatePayload.paid_total = Number(orderRow.total_amount ?? 0);
+      } else {
+        updatePayload.payment_completed_at = null;
+        updatePayload.payment_completed_by = null;
+        updatePayload.cash_received = null;
+        updatePayload.change_amount = null;
+        updatePayload.paid_total = 0;
+      }
 
-    const { error: updateError } = await supabase
-      .from("orders")
-      .update(updatePayload)
-      .eq("tenant_id", auth.tenantId!)
-      .eq("branch_id", orderRow.branch_id)
-      .eq("id", orderId)
-      .neq("status", "cancelled");
-    if (updateError) return fail("sales_record_update_failed", updateError.message, 500);
+      const { error: updateError } = await supabase
+        .from("orders")
+        .update(updatePayload)
+        .eq("tenant_id", auth.tenantId!)
+        .eq("branch_id", orderRow.branch_id)
+        .eq("id", orderId)
+        .neq("status", "cancelled");
+      if (updateError) return fail("sales_record_update_failed", updateError.message, 500);
 
-    const paymentDelete = await supabase
-      .from("payments")
-      .delete()
-      .eq("tenant_id", auth.tenantId!)
-      .eq("branch_id", orderRow.branch_id)
-      .eq("order_id", orderId);
-    if (paymentDelete.error) return fail("sales_record_payment_update_failed", paymentDelete.error.message, 500);
+      const paymentDelete = await supabase
+        .from("payments")
+        .delete()
+        .eq("tenant_id", auth.tenantId!)
+        .eq("branch_id", orderRow.branch_id)
+        .eq("order_id", orderId);
+      if (paymentDelete.error) return fail("sales_record_payment_update_failed", paymentDelete.error.message, 500);
 
-    if (saleStatus === "paid" && paymentStatus !== "unpaid") {
-      const paymentInsert = await supabase.from("payments").insert({
-        tenant_id: auth.tenantId,
-        branch_id: orderRow.branch_id,
-        order_id: orderId,
-        method: paymentStatus,
-        amount: Number(orderRow.total_amount ?? 0),
-        received_by: auth.userId,
-        received_at: nowIso
-      });
-      if (paymentInsert.error) return fail("sales_record_payment_update_failed", paymentInsert.error.message, 500);
+      if (saleStatus === "paid" && paymentStatus !== "unpaid") {
+        const paymentInsert = await supabase.from("payments").insert({
+          tenant_id: auth.tenantId,
+          branch_id: orderRow.branch_id,
+          order_id: orderId,
+          method: paymentStatus,
+          amount: Number(orderRow.total_amount ?? 0),
+          received_by: auth.userId,
+          received_at: nowIso
+        });
+        if (paymentInsert.error) return fail("sales_record_payment_update_failed", paymentInsert.error.message, 500);
+      }
     }
-
     void appendAuditLog({
       tenantId: auth.tenantId!,
       branchId: orderRow.branch_id,

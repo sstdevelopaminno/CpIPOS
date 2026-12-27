@@ -29,7 +29,8 @@ export function PosShellFrame({
   settingsLabel,
   initialPlacement = "left",
   managedPlacement = null,
-  sessionRole = null
+  sessionRole = null,
+  pos118ExpensesAllowed = false
 }: {
   children: ReactNode;
   lang: Language;
@@ -37,6 +38,7 @@ export function PosShellFrame({
   initialPlacement?: MainMenuPlacement;
   managedPlacement?: MainMenuPlacement | null;
   sessionRole?: string | null;
+  pos118ExpensesAllowed?: boolean;
 }) {
   const [placement, setPlacement] = useState<MainMenuPlacement>(managedPlacement ?? initialPlacement);
   const { portraitActive } = useHuaOrientation();
@@ -114,7 +116,7 @@ export function PosShellFrame({
     };
   }, [initialPlacement, managedPlacement]);
 
-  const sidebar = <PosShellSidebar key="sidebar" lang={lang} settingsLabel={settingsLabel} placement={effectivePlacement} />;
+  const sidebar = <PosShellSidebar key="sidebar" lang={lang} settingsLabel={settingsLabel} placement={effectivePlacement} pos118ExpensesAllowed={pos118ExpensesAllowed} />;
   const content = (
     <section key="content" className={`pos-app-content-area pos-app-content-area--${effectivePlacement} flex min-h-0 min-w-0 flex-1 overflow-hidden`}>
       {children}

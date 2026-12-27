@@ -1,3 +1,4 @@
+import { resolvePos118PaidReceiptMode } from "@/lib/server/pos118-shift-features";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import crypto from "node:crypto";
 import { after, NextResponse } from "next/server";
@@ -252,9 +253,12 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
       branchId: scope.session.branch_id,
       branchRole: scope.session.role as BranchRole
     };
+    const receiptModeTask=resolvePos118PaidReceiptMode(scope.session,orderRow.id,paymentResult?.duplicate_request===true,cashReceived,changeAmount);
     if(paymentResult?.duplicate_request!==true){
       const committedPrintTask=(async()=>{
       try {
+        const receiptMode=await receiptModeTask;
+        if(receiptMode==="manual"||receiptMode==="unavailable")return;
         const [{items},preparedContext]=await Promise.all([itemsTask,prepareRoutedSalesReceiptContext({auth:printAuth,runtimeDeviceCode:scope.session.device_code,sellerName:scope.user.full_name??null,languageCode:receiptLanguage,session:scope.session})]);
         await queueRoutedSalesReceipt({
           auth: printAuth,
@@ -291,8 +295,10 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
     }
     const [{items},{payments},storeProfile]=await Promise.all([itemsTask,paymentsTask,storeProfileTask]);
 
+    const receiptMode=await receiptModeTask;
     const response = NextResponse.json({
       data: {
+        ...(receiptMode!==null?{receipt_mode:receiptMode}:{}),
         order: {
           id: orderRow.id,
           order_no: orderRow.order_no,

@@ -135,6 +135,9 @@ type Props = {
   receiptSaved: boolean;
   receiptAutoPrinted: boolean;
   receiptError: string | null;
+  pos118ReceiptMode?: "automatic"|"manual"|"unavailable"|null;
+  pos118ManualPrintBusy?: boolean;
+  onPos118ManualPrint?: () => void;
   windowsNativeReceipt?: boolean;
   rwTransferAmount?:boolean;
   rwCheckoutPrint?:boolean;
@@ -232,6 +235,9 @@ export function PosPaymentModals({
   receiptSaved,
   receiptAutoPrinted,
   receiptError,
+  pos118ReceiptMode=null,
+  pos118ManualPrintBusy=false,
+  onPos118ManualPrint,
   windowsNativeReceipt = false,
   rwTransferAmount=false,
   rwCheckoutPrint=false,
@@ -349,7 +355,9 @@ export function PosPaymentModals({
     : receiptSaving
       ? text.receiptSaving
       : receiptSaved
-        ? receiptAutoPrinted
+        ? pos118ReceiptMode==="manual" ? (lang==="th"?"ชำระเงินสำเร็จ — พิมพ์เมื่อจำเป็น":"Paid — print when needed")
+          : pos118ReceiptMode==="unavailable" ? (lang==="th"?"ชำระเงินสำเร็จ — ยังยืนยันสถานะพิมพ์ไม่ได้":"Paid — print status unconfirmed")
+          : receiptAutoPrinted
           ? (lang === "th" ? "บันทึกสำเร็จ และส่งพิมพ์แล้ว" : "Saved and print queued")
           : windowsNativeReceipt
             ? (lang === "th" ? "บันทึกสำเร็จ ระบบกำลังส่งพิมพ์ Windows อัตโนมัติ ตรวจเครื่องก่อนสั่งพิมพ์ซ้ำ" : "Saved. Windows auto-print is pending; verify the printer before any manual reprint.")
@@ -708,13 +716,18 @@ export function PosPaymentModals({
                 {receiptProgress==="failed"||receiptProgress==="unknown"?<p role="alert" className="text-sm font-semibold text-amber-800">{printUnconfirmed}</p>:null}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2">
+                {receiptSaved && pos118ReceiptMode==="manual" && onPos118ManualPrint ? (
+                  <button type="button" className="posui-btn posui-btn--primary" onClick={onPos118ManualPrint} disabled={pos118ManualPrintBusy}>
+                    {pos118ManualPrintBusy ? "กำลังส่งพิมพ์..." : "พิมพ์ใบเสร็จ"}
+                  </button>
+                ):null}
                 {receiptSaved && onOpenOfficeReceipt ? (
                   <button type="button" className="posui-btn posui-btn--ghost"
                     onClick={onOpenOfficeReceipt} disabled={receiptWaiting}>
                     {lang === "th" ? "ออกสำเนา A5 / A4" : "A5 / A4 copy"}
                   </button>
                 ) : null}
-              <button type="button" className="posui-btn" onClick={onCloseReceipt} disabled={receiptWaiting}>
+              <button type="button" className="posui-btn" onClick={onCloseReceipt} disabled={receiptWaiting||pos118ManualPrintBusy}>
                 {text.receiptClose}
               </button>
               </div>

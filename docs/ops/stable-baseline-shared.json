@@ -21,7 +21,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/payments/route.ts",
-      "blob": "2ddd44225212e4f19d17cd9e29af60aadf894f34"
+      "blob": "d19a7e07b182a8069a38fd6c2a5b95cc1caa5e5b"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/tables/[tableId]/qr-orders/route.ts",
@@ -37,7 +37,7 @@
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/routed-print-service.ts",
-      "blob": "46034ab338df818e97358cb6d578e86ec4adb0d2"
+      "blob": "d7e0dd12e6987cdd087aaa3723320aed3dc4b557"
     },
     {
       "path": "apps/backoffice-web/src/lib/printing/print-service.ts",

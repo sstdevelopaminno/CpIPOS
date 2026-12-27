@@ -44,6 +44,7 @@ const MENU_DEFS: MenuDef[] = [
   { key: "pos_menu_sales_list", href: "/preview/pos/sales-list", icon: "list", roles: ["owner", "manager", "staff"], feature: featureForPosRoute("/preview/pos/sales-list") },
   { key: null, labelTh: "ครัว", labelEn: "Kitchen", href: "/preview/pos/kitchen", icon: "kitchen", roles: ["owner", "manager", "staff", "kitchen"], feature: null },
   { key: "pos_menu_shift", href: "/preview/pos/shift", icon: "shift", roles: ["owner", "manager", "staff"], feature: featureForPosRoute("/preview/pos/shift") },
+  { key: null, labelTh: "รายจ่ายร้าน", labelEn: "Shop expenses", href: "/preview/pos/shift/expenses", icon: "finance", roles: ["owner", "manager", "staff"], feature: featureForPosRoute("/preview/pos/shift") },
   { key: null, labelTh: "ใบเสร็จย้อนหลัง", labelEn: "Receipts", href: "/preview/pos/receipts", icon: "list", roles: ["staff"], feature: featureForPosRoute("/preview/pos/receipts") },
   { key: null, labelTh: "การเงิน", labelEn: "Finance", href: "/preview/pos/finance", icon: "finance", roles: ["owner"], feature: null },
   { key:null,labelTh:"ลูกค้าแว่นตา",labelEn:"Optical customers",href:"/preview/pos/optical/customers",icon:"glasses",roles:["owner","manager","staff"],feature:null },
@@ -72,6 +73,7 @@ function resolveMenuRole(role: PosRole | null): PosRole {
 
 function labelFor(item: MenuDef, lang: Language) {
   if (item.key) return t(lang, item.key);
+  if(item.href==="/preview/pos/shift/expenses")return lang==="lo"?"ລາຍຈ່າຍຮ້ານ":lang==="en"?"Shop expenses":"รายจ่ายร้าน";
   if(item.href==="/preview/pos/receipts") return lang==="lo"?"ໃບຮັບເງິນຍ້ອນຫຼັງ":lang==="en"?"Receipts":"ใบเสร็จย้อนหลัง";
   if(item.href==="/preview/pos/finance") return lang === "lo" ? "ການເງິນ" : lang === "en" ? "Finance" : "การเงิน";
   if(item.href==="/preview/pos/optical/customers")return lang==="lo"?"ລູກຄ້າແວ່ນຕາ":lang==="en"?"Optical customers":"ลูกค้าแว่นตา";
@@ -98,7 +100,7 @@ function entryClass(args: { active: boolean; locked: boolean; horizontal: boolea
   return `group relative inline-flex min-h-[42px] items-center text-[13px] font-semibold leading-tight transition ${layout} ${state}`;
 }
 
-export function PosStaffMenu({ lang, collapsed, orientation = "vertical", sessionRole, enabledFeatures, menuPolicy, isCustom = false, opticalMenuAllowed = false, recyclingMenuAllowed = false, financeAllowed = false, huaStaffReceiptAllowed = false, onLockedFeature, onLockedMenu }: {
+export function PosStaffMenu({ lang, collapsed, orientation = "vertical", sessionRole, enabledFeatures, menuPolicy, isCustom = false, opticalMenuAllowed = false, recyclingMenuAllowed = false, financeAllowed = false, huaStaffReceiptAllowed = false, pos118ExpensesAllowed=false, onLockedFeature, onLockedMenu }: {
   lang: Language;
   collapsed: boolean;
   orientation?: "vertical" | "horizontal";
@@ -110,6 +112,7 @@ export function PosStaffMenu({ lang, collapsed, orientation = "vertical", sessio
   recyclingMenuAllowed?:boolean;
   financeAllowed?:boolean;
   huaStaffReceiptAllowed?:boolean;
+  pos118ExpensesAllowed?:boolean;
   onLockedFeature: () => void;
   onLockedMenu: (menuLabel: string) => void;
 }) {
@@ -124,11 +127,12 @@ export function PosStaffMenu({ lang, collapsed, orientation = "vertical", sessio
          : labelFor(item, lang)
      })).filter((item) =>
       item.roles.includes(effectiveRole) &&
+      (item.href !== "/preview/pos/shift/expenses" || (pos118ExpensesAllowed && sessionRole !== null)) &&
       (item.href !== "/preview/pos/receipts" || (sessionRole === "staff" && isCustom && huaStaffReceiptAllowed)) &&
       (item.href !== "/preview/pos/finance" || (sessionRole === "owner" && financeAllowed)) &&
       (!item.href.startsWith("/preview/pos/optical/") || opticalMenuAllowed) &&
       (!isCustom || isCustomPosMenuVisible(posMenuKeyForRoute(item.href) ?? "", menuPolicy, true))),
-    [effectiveRole, sessionRole, lang, isCustom, menuPolicy, opticalMenuAllowed, recyclingMenuAllowed, financeAllowed, huaStaffReceiptAllowed]
+    [effectiveRole, sessionRole, lang, isCustom, menuPolicy, opticalMenuAllowed, recyclingMenuAllowed, financeAllowed, huaStaffReceiptAllowed, pos118ExpensesAllowed]
   );
   const isHorizontal = orientation === "horizontal";
   const moreVisible = effectiveRole === "owner" || effectiveRole === "manager";

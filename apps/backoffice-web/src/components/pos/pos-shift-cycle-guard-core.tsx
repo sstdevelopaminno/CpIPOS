@@ -42,6 +42,7 @@ function resolveAuthorizedShiftCycle(openedAt:string,policy:OpticalGuardPolicy|n
 type SessionResponse = {
   data?: {
     optical_shift_policy?:OpticalGuardPolicy;
+    pos118_manual_shift?:boolean;
     shift: {
       id: string;
       status: string;
@@ -219,6 +220,9 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
   const [opticalPendingFailed,setOpticalPendingFailed]=useState(false);
   const [opticalPendingRefresh,setOpticalPendingRefresh]=useState(0);
   const opticalPolicyRef=useRef<OpticalGuardPolicy|null>(null);
+  // The cashier explicitly opens/closes this register. The server midnight worker owns overdue closure.
+  const [pos118ManualShift,setPos118ManualShift]=useState<boolean|null>(null);
+  const pos118ManualShiftRef=useRef<boolean|null>(null);
   const [shift, setShift] = useState<{
     id: string;
     opened_at: string;
@@ -390,8 +394,8 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     };
   }, []);
 
-  const cycle=useMemo(()=>shift
-    ? resolveAuthorizedShiftCycle(shift.opened_at,opticalPolicy):null,[shift,opticalPolicy]);
+  const cycle=useMemo(()=>shift && pos118ManualShift === false
+    ? resolveAuthorizedShiftCycle(shift.opened_at,opticalPolicy):null,[shift,opticalPolicy,pos118ManualShift]);
 
   const applySessionState = useCallback((sessionData: SessionResponse["data"]) => {
     // Some legacy session-change events omit the policy. Keep the last verified
@@ -399,6 +403,10 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
     if(sessionData?.optical_shift_policy) {
       opticalPolicyRef.current=sessionData.optical_shift_policy;
       setOpticalPolicy(sessionData.optical_shift_policy);
+    }
+    if (typeof sessionData?.pos118_manual_shift === "boolean") {
+      pos118ManualShiftRef.current=sessionData.pos118_manual_shift;
+      setPos118ManualShift(sessionData.pos118_manual_shift);
     }
     const activeShift = sessionData?.has_active_shift && sessionData.shift?.status === "open" ? sessionData.shift : null;
     if (!activeShift) {
@@ -421,7 +429,8 @@ export function PosShiftCycleGuard({ lang }: { lang: Lang }) {
           transfer_total: 0
         })
     }));
-    const nextCycle=resolveAuthorizedShiftCycle(activeShift.opened_at,opticalPolicyRef.current);
+    const nextCycle=pos118ManualShiftRef.current === false
+      ? resolveAuthorizedShiftCycle(activeShift.opened_at,opticalPolicyRef.current):null;
     setPhase(nextCycle ? resolveShiftGuardPhase(nextCycle) : "on_time");
     setLoading(false);
   }, []);

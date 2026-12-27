@@ -15,8 +15,9 @@ describe("Recycling daily shift never uses ordinary POS 13:00/18:00 rollover", (
   const daily = file("src/lib/recycling-business-day.ts");
 
   it("server-selects the shift lifecycle by verified tenant entitlement", () => {
+    expect(layout).toContain("const pos118ManualShift = isPos118ChoiceScope(scope.session)");
     expect(layout).toContain('isAuthorizedRecyclingTenant(scope.session.tenant_id)');
-    expect(layout).toContain('!isKitchen && !isRecyclingMode ? <PosShiftCycleGuard');
+    expect(layout).toContain('!isKitchen && !isRecyclingMode && !pos118ManualShift ? <PosShiftCycleGuard');
     expect(normalGuard).toContain("resolveShiftCycle(openedAt)");
     expect(normalGuard).toContain('"/api/pos/shifts/close"');
     expect(normalGuard).toContain("quick_close: true");

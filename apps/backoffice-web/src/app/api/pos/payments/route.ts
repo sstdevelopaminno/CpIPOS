@@ -1,3 +1,4 @@
+import { resolvePos118PaidReceiptMode } from "@/lib/server/pos118-shift-features";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
 import { hasUnreleasedRwCheckout } from "@/lib/retail-wholesale/canonical-boundary";
 import type { PaymentMethod } from "@pos/shared-types";
@@ -277,6 +278,7 @@ export async function POST(req: Request) {
       void appendAuditLog({ tenantId: auth.tenantId!, branchId: auth.branchId!, actorUserId: auth.userId, actorRole: auth.branchRole ?? auth.platformRole, action: "transfer_payment_qr_only_settled", targetTable: "orders", targetId: body.order_id, metadata: { order_id: body.order_id, order_type: paymentOrder.order_type, external_order_code: paymentOrder.external_order_code } });
     }
 
+    const receiptModeTask = resolvePos118PaidReceiptMode(scope.session,body.order_id,duplicatePaymentReplay,receivedAmount,changeAmount);
     const printJobsQueued = 0;
     const printWarning: string | null = null;
     console.info("[pos-payment] payment_saved", { order_id: body.order_id, request_group_id: requestGroupId, payment_method: paymentMethod });
@@ -345,6 +347,8 @@ export async function POST(req: Request) {
           };
 
           const receiptTask = (async () => {
+            const receiptMode = await receiptModeTask;
+            if (receiptMode === "manual" || receiptMode === "unavailable") return;
             if(!preparedReceipt.context)throw preparedReceipt.error??new Error("receipt_preflight_failed");
             const { data: orderRow, error: orderError } = orderResult;
             const { data: rawItemRows, error: itemError } = itemResult;
@@ -542,7 +546,8 @@ export async function POST(req: Request) {
       }
     }
 
-    const response = ok({ ...txResult.data, request_group_id: requestGroupId, cash_received: receivedAmount, change_amount: changeAmount, print_jobs_queued: printJobsQueued, print_warning: printWarning, print_jobs_deferred: true, table_cleanup_ok: tableCleanupOk, table_cleanup_warning: tableCleanupWarning });
+    const receiptMode = await receiptModeTask;
+    const response = ok({ ...txResult.data, request_group_id: requestGroupId, cash_received: receivedAmount, change_amount: changeAmount, print_jobs_queued: printJobsQueued, print_warning: printWarning, print_jobs_deferred: true, ...(receiptMode!==null ? {receipt_mode:receiptMode,print_jobs_deferred:receiptMode==="automatic"} : {}), table_cleanup_ok: tableCleanupOk, table_cleanup_warning: tableCleanupWarning });
     invalidatePosScopeRuntimeCaches({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     invalidatePosSalesListCacheForScope({ tenantId: auth.tenantId!, branchId: auth.branchId! });
     response.headers.set("x-pos-payments-ms", String(Date.now() - startedAt));

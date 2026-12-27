@@ -1,4 +1,6 @@
 "use client";
+
+import { readPos118ExpenseSnapshot,shiftExpectedCashAfterExpenses } from "@/lib/pos/pos118-expense-snapshot";
 import {useOpticalShiftReconciliation} from "@/lib/optical/use-shift-reconciliation";
 import {opticalPrintRuntimeHeaders} from "@/lib/printing/optical-runtime-printer-binding";
 import {wakeNativePrintAgent} from "@/lib/native-print-wake";
@@ -180,6 +182,8 @@ type CloseShiftResponse = {
       closing_cash: number | null;
       expected_cash: number | null;
       actual_cash: number | null;
+      expense_total?: number;
+      net_cash?:number;
     };
   } | null;
   error?: { code?: string; message?: string; count?: number; blockers?: ShiftOpenBillBlocker[] } | null;
@@ -413,7 +417,7 @@ type ShiftHistoryTableRow = {
 function getShiftCashVariance(shift: ShiftHistoryItem, opticalFinance=false) {
   // Optical deposits enter the drawer separately. Use a persisted expected_cash
   // only after the finance close flow is approved, never add deposits twice.
-  const expected=opticalFinance ? shift.expected_cash : shift.opening_cash + shift.metrics.cash_total;
+  const expected=opticalFinance ? shift.expected_cash : shiftExpectedCashAfterExpenses(shift.metadata,shift.opening_cash + shift.metrics.cash_total);
   return shift.actual_cash===null || expected===null ? null
     : Number((shift.actual_cash-expected).toFixed(2));
 }
@@ -638,7 +642,7 @@ function buildShiftDetailReceiptHtml(args: {
   const cycle = resolveShiftCycle(shift.opened_at);
   const dt = (value: string) => escapeHtml(formatDateTime(value, lang));
   const money = (value: number) => escapeHtml(formatMoney(value, lang));
-  const cashVariance = shift.actual_cash === null ? null : Number((shift.actual_cash - (shift.opening_cash + shift.metrics.cash_total)).toFixed(2));
+  const cashVariance = shift.actual_cash === null ? null : Number((shift.actual_cash - (shiftExpectedCashAfterExpenses(shift.metadata,shift.opening_cash + shift.metrics.cash_total))).toFixed(2));
   const line = (left: string, right: string) =>
     `<p style="margin:0;display:flex;justify-content:space-between;gap:6px;"><span>${escapeHtml(left)}</span><strong>${right}</strong></p>`;
 
@@ -680,7 +684,7 @@ h1,p{margin:0;}
     ${line(labels.transfer, money(shift.metrics.transfer_total))}
     <div class="divider"></div>
     ${line(labels.opening, money(shift.opening_cash))}
-    ${line(labels.expectedCash, money(shift.opening_cash + shift.metrics.cash_total))}
+    ${line(labels.expectedCash, money(shiftExpectedCashAfterExpenses(shift.metadata,shift.opening_cash + shift.metrics.cash_total)))}
     ${line(labels.variance, cashVariance === null ? "-" : escapeHtml(formatSignedMoney(cashVariance, lang)))}
     ${line(labels.actual, shift.actual_cash === null ? "-" : money(shift.actual_cash))}
   </section>
@@ -774,7 +778,7 @@ function shiftSlotWindowLabel(slot:Parameters<typeof slotWindowLabel>[0],lang:La
  return slotWindowLabel(slot,lang==="lo"?"th":lang);
 }
 
-export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThermalProfile=null }: { lang: Lang; rwWindowsLayout?: RwWindowsLayout | null; windowsThermalProfile?:WindowsThermalProfile|null }) {
+export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThermalProfile=null, pos118ExpenseEnabled=false }: { lang: Lang; pos118ExpenseEnabled?:boolean; rwWindowsLayout?: RwWindowsLayout | null; windowsThermalProfile?:WindowsThermalProfile|null }) {
   const [days, setDays] = useState(30);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -803,6 +807,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
   const [receiptPrintError, setReceiptPrintError] = useState<string | null>(null);
   const [periodPrintNotice, setPeriodPrintNotice] = useState<string | null>(null);
   const [modalKind, setModalKind] = useState<ModalKind>(null);
+  const [pos118Expense,setPos118Expense]=useState<{shift_id:string;total:number}|null>(null);
   const [selectedShift, setSelectedShift] = useState<ShiftHistoryItem | null>(null);
   const [modalMounted, setModalMounted] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
@@ -965,10 +970,20 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
   const hasClosingCashInput = closingCash.trim().length > 0;
   const closingCashAmount = Number(closingCash.trim() || "0");
   const closingCashIsValid = Number.isFinite(closingCashAmount) && closingCashAmount >= 0;
+  useEffect(()=>{
+    setPos118Expense(null);
+    if(!pos118ExpenseEnabled||modalKind!=="close"||!sessionShift?.id)return;
+    const controller=new AbortController();
+    const shiftId=sessionShift.id;
+    void fetch("/api/pos/pos118-shift-features?shift_id="+encodeURIComponent(shiftId),{cache:"no-store",signal:controller.signal})
+      .then(async r=>{const b=await r.json();const e=b.data?.expense;if(r.ok&&e?.shift_id===shiftId&&e.status==="open"&&Number.isFinite(Number(e.expense_total))&&Number(e.expense_total)>=0&&!controller.signal.aborted)setPos118Expense({shift_id:shiftId,total:Number(e.expense_total)});})
+      .catch(()=>{});
+    return ()=>controller.abort();
+  },[pos118ExpenseEnabled,modalKind,sessionShift?.id]);
   const reconciliation=useOpticalShiftReconciliation(sessionShift?.id,opticalDaily&&modalKind==="close");
   const opticalSnapshot=reconciliation.snapshot;
-  const expectedVerified=!opticalDaily||opticalSnapshot?.expected_cash!=null;
-  const closingCashExpected = opticalDaily?(opticalSnapshot?.expected_cash??0):Number((activeShiftOpeningCash + (activeShiftMetrics?.cash_total ?? 0)).toFixed(2));
+  const expectedVerified=(!opticalDaily||opticalSnapshot?.expected_cash!=null)&&(!pos118ExpenseEnabled||Boolean(pos118Expense&&pos118Expense.shift_id===sessionShift?.id&&activeShift));
+  const closingCashExpected = opticalDaily?(opticalSnapshot?.expected_cash??0):Number((activeShiftOpeningCash + (activeShiftMetrics?.cash_total ?? 0)-(pos118ExpenseEnabled?(pos118Expense?.total??0):0)).toFixed(2));
   const closingCashVariance = closingCashIsValid ? Number((closingCashAmount - closingCashExpected).toFixed(2)) : 0;
   const cashFloatLabel = shiftCaption(lang, "ใส่เงินทอน", "Cash float");
   const cashVarianceLabel = shiftCaption(lang, "สถานะเงินสด", "Cash status");
@@ -1188,7 +1203,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
 
   async function closeShiftNow() {
     if (busy || !sessionShift?.id) return;
-    if(opticalDaily&&!expectedVerified){setError(shiftCaption(lang,"ยังตรวจสอบยอดกะไม่ได้ กรุณาตรวจสอบบิลค้างและโหลดข้อมูลใหม่","Shift reconciliation unavailable. Check pending bills and refresh."));return;}
+    if((opticalDaily||pos118ExpenseEnabled)&&!expectedVerified){setError(shiftCaption(lang,"ยังตรวจสอบยอดกะไม่ได้ กรุณาตรวจสอบบิลค้างและโหลดข้อมูลใหม่","Shift reconciliation unavailable. Check pending bills and refresh."));return;}
     const parsed = Number(closingCash.trim() || "0");
     if (!closingCash.trim() || !Number.isFinite(parsed) || parsed < 0) {
       setError(text.invalidMoney);
@@ -1942,6 +1957,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                   {!expectedVerified?<p role="status" className="text-rose-700">{opticalSnapshot?.pending_count?shiftCaption(lang,"มีบิลค้าง กรุณาจัดการก่อนปิดกะ","Resolve pending bills first."):reconciliation.failed||opticalSnapshot?shiftCaption(lang,"ยังตรวจสอบยอดไม่ได้ กรุณาให้ผู้จัดการร้านตรวจสอบรายการ","Reconciliation unavailable. Review with store manager."):shiftCaption(lang,"กำลังตรวจสอบยอดกะ...","Checking shift totals...")}</p>:null}
                   <div className="flex flex-wrap gap-2"><button type="button" onClick={reconciliation.refresh} disabled={Boolean(busy)} className="min-h-10 rounded-lg border bg-white px-3">{shiftCaption(lang,"ตรวจสอบยอดใหม่","Refresh totals")}</button>{opticalSnapshot?.pending_count?<a href="/preview/pos/sales-list?pending_bills=1#optical-pending-bills" className="rounded-lg border bg-white px-3 py-2">{shiftCaption(lang,"จัดการบิลค้าง","Pending bills")}</a>:null}</div>
                 </div>:null}
+                {pos118ExpenseEnabled?<><p className="flex items-center justify-between gap-3"><span>รายจ่ายเงินสด</span><strong>{pos118Expense?formatMoney(pos118Expense.total,lang):"—"}</strong></p><a className="text-sm underline" href="/preview/pos/shift/expenses">ตรวจสอบรายจ่ายของกะ</a>{!expectedVerified?<p role="status" className="text-rose-700">ยังยืนยันยอดรายจ่ายไม่ได้ กรุณาปิดหน้าต่างและเปิดใหม่</p>:null}</>:null}
                 <p className="flex items-center justify-between gap-3"><span>{text.receiptExpectedCash}</span><strong>{expectedVerified?formatMoney(closingCashExpected, lang):"—"}</strong></p>
                 <p className="flex items-center justify-between gap-3 border-t border-slate-200 pt-2">
                   <span>{cashVarianceLabel}</span>
@@ -1973,7 +1989,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                   const cashVariance =
                     selectedShift.actual_cash === null
                       ? null
-                      : Number((selectedShift.actual_cash - (selectedShift.opening_cash + selectedShift.metrics.cash_total)).toFixed(2));
+                      : Number((selectedShift.actual_cash - (shiftExpectedCashAfterExpenses(selectedShift.metadata,selectedShift.opening_cash + selectedShift.metrics.cash_total))).toFixed(2));
                   const cashVarianceClass =
                     cashVariance === null
                       ? "text-slate-500"
@@ -2023,7 +2039,8 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                         <strong>{formatMoney(selectedShift.metrics.transfer_total, lang)}</strong>
                       </p>
                       <p className="flex justify-between gap-3 border-t border-slate-200 pt-2"><span>{text.opening}</span><strong>{formatMoney(selectedShift.opening_cash, lang)}</strong></p>
-                      <p className="flex justify-between gap-3"><span>{text.receiptExpectedCash}</span><strong>{formatMoney(selectedShift.opening_cash + selectedShift.metrics.cash_total, lang)}</strong></p>
+                      {readPos118ExpenseSnapshot(selectedShift.metadata)&&pos118ExpenseEnabled?<p className="flex justify-between gap-3"><a href={"/preview/pos/shift/expenses?shift_id="+encodeURIComponent(selectedShift.id)} className="underline">รายจ่ายของกะ</a><strong>{formatMoney(readPos118ExpenseSnapshot(selectedShift.metadata)!.expense_total,lang)}</strong></p>:null}
+                      <p className="flex justify-between gap-3"><span>{text.receiptExpectedCash}</span><strong>{formatMoney(shiftExpectedCashAfterExpenses(selectedShift.metadata,selectedShift.opening_cash + selectedShift.metrics.cash_total), lang)}</strong></p>
                       <p className="flex justify-between gap-3"><span>{text.expected}</span>
                         <strong className={cashVarianceClass}>
                           {cashVariance === null ? "-" : formatSignedMoney(cashVariance, lang)}
@@ -2081,6 +2098,7 @@ export function PosShiftHistoryModule({ lang, rwWindowsLayout = null, windowsThe
                     <p className="is-aux"><span>{text.transfer}</span><strong>{formatMoney(closeReceipt.summary.transfer_total, lang)}</strong></p>
                     <p className="is-due"><span>{text.receiptClosingCash}</span><strong>{closeReceipt.receipt.closing_cash === null ? "-" : formatMoney(closeReceipt.receipt.closing_cash, lang)}</strong></p>
                     <p className="is-aux"><span>{cashFloatLabel}</span><strong>{formatMoney(closeReceipt.receipt.opening_cash, lang)}</strong></p>
+                    {closeReceipt.receipt.expense_total!=null?<p className="is-aux"><span>รายจ่ายเงินสด</span><strong>{formatMoney(closeReceipt.receipt.expense_total,lang)}</strong></p>:null}
                     <p className="is-aux"><span>{text.receiptExpectedCash}</span><strong>{closeReceipt.receipt.expected_cash === null ? "-" : formatMoney(closeReceipt.receipt.expected_cash, lang)}</strong></p>
                     <p className="is-aux"><span>{text.receiptActualCash}</span><strong>{closeReceipt.receipt.actual_cash === null ? "-" : formatMoney(closeReceipt.receipt.actual_cash, lang)}</strong></p>
                   <p className="is-aux border-t border-dashed border-slate-300 pt-1"><span>{text.expected}</span><strong>{closeReceipt.receipt.actual_cash === null || closeReceipt.receipt.expected_cash === null ? "-" : formatSignedMoney(Number((closeReceipt.receipt.actual_cash - closeReceipt.receipt.expected_cash).toFixed(2)), lang)}</strong></p>
