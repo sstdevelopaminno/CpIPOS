@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Owner-local schema-only rehearsal for POS118 #862 + #867. Never applies to Primary."""
+"""Schema-only rehearsal for POS118's installed #862/#867 baseline and P2 correction. Never applies to Primary."""
 import argparse
 from contextlib import contextmanager
 import datetime as dt
@@ -20,11 +20,17 @@ IMAGE = "supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d
 MID_COMMIT = "e5797a85533f27fb5d0eebb5c68128a99f1c4357"
 MID_PATH = "supabase/migrations/20261225035630_pos118_midnight_shift_worker_v1.sql"
 MID_HASH = "aacda18e8bd65d927db1c551c7c05dc0fb66cbf14fc5b71ecbcfdf070d4dae7a"
-EXP_COMMIT = "54adc86731c9f262941a9621b0d2b436f4be5113"
+EXP_COMMIT = "915fcc9186a0d15e97a33869be6998cb30dcc371"
 EXP_PATH = "docs/sql/drafts/20261225_pos118_shift_expenses_receipt_mode.sql"
 EXP_HASH = "522173d7d0d9d5d210dea50c2666e112d3a0f3a0040611a940b004a79482751b"
 RB_PATH = "docs/sql/drafts/pos118_shift_features_pre_activation_rollback.sql"
 RB_HASH = "08733a9d175c752d65b83ef5375560518a3d7463644d342723f688bc66b54722"
+P2_PATH = "docs/sql/drafts/pos118_receipt_tender_reconcile_20261227.sql"
+P2_HASH = "c7f127129136cbe3f968e4ff13f6117375ff42b0c43449bf1bdcff9dd0313b3c"
+CORRECTION_TARGETS = (
+    (b"public.pos118_edit_sales_record_tx_v1", b"public.pos118_edit_sales_record_tx_v1(uuid,uuid,uuid,uuid,text,text,text)"),
+    (b"app.pos118_record_paid_receipt_decision_v1", b"app.pos118_record_paid_receipt_decision_v1()"),
+)
 HELPER_PATH = "scripts/qa/pos118-private-schema-bundle.py"
 HELPER_HASH = "06a64f2ddf2159622b6006be2bc0629810f38f81f45e4e469b87047d9300b50d"
 WIN_EXPORT_PATH = "scripts/ops/prepare-pos118-private-schema-export-windows.py"
@@ -90,6 +96,7 @@ def local_env():
 
 # Fixed categories only: pg_restore/psql stderr can contain private schema names.
 LOCAL_DIAGNOSTIC_STAGES = {
+    "P2_ATOMIC_ROLLBACK_FAILED", "P2_CORRECTION_INSTALL_FAILED", "P2_LOCAL_BASELINE_RESTORE_FAILED", "P2_CORRECTION_REINSTALL_FAILED",
     "LOCAL_ROLE_RESTORE_FAILED", "LOCAL_ROLE_BOOTSTRAP_FAILED",
     "FULL_SCHEMA_RESTORE_FAILED", "SYNTHETIC_FULL_SCHEMA_RESTORE_FAILED", "LOCAL_RESTORE_DIAGNOSTIC_SQL_FAILED", "CREATE_LOCAL_DB_FAILED", "LOCAL_DB_RESET_FAILED",
     "COMBINED_ATOMIC_ROLLBACK_FAILED", "MIDNIGHT_WRITER_FENCE_INSTALL_FAILED",
@@ -205,6 +212,32 @@ def gitfile(commit, path, digest):
         cwd=ROOT/reference
         require(run(["git","rev-parse","HEAD"],"REFERENCE_CHECKOUT_MISSING",cwd=cwd).decode().strip()==commit,"REFERENCE_CHECKOUT_MISMATCH")
     return checked(run(["git","show",commit+":"+path],"PINNED_SOURCE_UNAVAILABLE",cwd=cwd),digest,"PINNED_SOURCE_HASH_MISMATCH")
+
+
+def correction_definition(data, name):
+    # Read only the exact two allowlisted function definitions from pinned SQL.
+    require(name in tuple(t[0] for t in CORRECTION_TARGETS),"P2_FUNCTION_NOT_ALLOWLISTED")
+    pattern=(rb"^create (?:or replace )?function "+re.escape(name)+
+             rb"\(.*?\bas[ \t\r\n]+(?P<tag>\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$)(?P<src>.*?)"
+             rb"(?P=tag);[ \t]*(?:\r?\n|$)")
+    matches=list(re.finditer(pattern,data,re.I|re.M|re.S))
+    require(len(matches)==1,"P2_EXACT_FUNCTION_DEFINITION_MISSING")
+    definition=re.sub(rb"^create (?:or replace )?function",b"CREATE OR REPLACE FUNCTION",matches[0].group(0),count=1,flags=re.I)
+    return definition,matches[0].group("src")
+
+def correction_sources(m,e,p2):
+    body(p2)
+    previous=[correction_definition(source,t[0]) for source,t in zip((m,e),CORRECTION_TARGETS)]
+    current=[correction_definition(p2,t[0]) for t in CORRECTION_TARGETS]
+    require(all(a[1]!=b[1] for a,b in zip(previous,current)),"P2_EXPECTED_SOURCE_CHANGE_MISSING")
+    return previous,current
+
+def verify_correction_sources(sql,expected):
+    for (_,signature),(_,source) in zip(CORRECTION_TARGETS,expected):
+        # Hex avoids psql output escaping and preserves exact prosrc, including whitespace.
+        observed=sql(b"SELECT encode(convert_to(prosrc,'UTF8'),'hex') FROM pg_proc WHERE oid=to_regprocedure('"+
+                     signature+b"');\n","P2_EXACT_FUNCTION_PROBE_FAILED").strip()
+        require(observed==source.hex().encode("ascii"),"P2_RESTORED_FUNCTION_SOURCE_MISMATCH")
 
 def load_helper():
     path = ROOT / HELPER_PATH
@@ -443,6 +476,20 @@ def selftest():
     e=gitfile(EXP_COMMIT,EXP_PATH,EXP_HASH)
     r=gitfile(EXP_COMMIT,RB_PATH,RB_HASH)
     body(m); body(e); body(r)
+    p2=gitfile(EXP_COMMIT,P2_PATH,P2_HASH)
+    if "--pins" in sys.argv:
+        previous,current=correction_sources(m,e,p2)
+        for expected in (previous,current):
+            responses=iter(source.hex().encode("ascii")+b"\n" for _,source in expected)
+            verify_correction_sources(lambda *_:next(responses),expected)
+        try:
+            verify_correction_sources(lambda *_:b"00",previous)
+        except RehearsalError:
+            pass
+        else:
+            raise RehearsalError("P2_SELFTEST_SOURCE_DRIFT_ACCEPTED")
+    else:
+        body(p2)
     for bad in (b"BEGIN;\nSELECT 1;\n",b"BEGIN;\nCOMMIT;\nSELECT 1;\n",b"BEGIN;\nCOMMIT;\nBEGIN;\nCOMMIT;\n"):
         try: body(bad)
         except RehearsalError: pass
@@ -972,7 +1019,8 @@ def main():
         require_protected_cloud_local()
     m=gitfile(MID_COMMIT,MID_PATH,MID_HASH)
     e=gitfile(EXP_COMMIT,EXP_PATH,EXP_HASH)
-    rollback=gitfile(EXP_COMMIT,RB_PATH,RB_HASH)
+    p2=gitfile(EXP_COMMIT,P2_PATH,P2_HASH)
+    previous,current=correction_sources(m,e,p2)
     helper=load_helper()
     require_local_docker()
     if a.capture_local:
@@ -993,13 +1041,9 @@ def main():
             data=docker_exec(name,["-u","postgres","pg_dump","-w","-U","supabase_admin","--schema-only","--no-comments",DB],"SNAPSHOT_FAILED")
             return b"\n".join(x for x in data.splitlines() if not x.startswith((b"\\restrict ",b"\\unrestrict ")))
         restore_local_schema(name,archive,roles,helper)
+        # A fresh live-derived schema must already contain the reviewed baseline.
+        # Never replay either installed migration on this archive, even locally.
         before=snapshot()
-        sql(b"BEGIN;\n"+body(m)+body(e)+b"ROLLBACK;\n","COMBINED_ATOMIC_ROLLBACK_FAILED")
-        require(snapshot()==before,"COMBINED_ATOMIC_ROLLBACK_DRIFT")
-        print("POS118_COMBINED_ATOMIC_ROLLBACK_PASS",flush=True)
-        sql(m,"MIDNIGHT_WRITER_FENCE_INSTALL_FAILED")
-        after_mid=snapshot()
-        sql(e,"EXPENSE_RECEIPT_INSTALL_FAILED")
         def verify():
             result=sql(b"""SELECT
                 to_regclass('public.pos118_shift_expenses') IS NOT NULL AND
@@ -1008,7 +1052,16 @@ def main():
                 EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='trg_shifts_close_guard') AND
                 EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='a0_pos118_midnight_orders_fence') AND
                 EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='a9_pos118_expense_close_snapshot') AND
-                EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='pos118_paid_receipt_tender') AND
+                (SELECT count(*)=3 FROM pg_class WHERE oid IN (
+                    to_regclass('public.pos118_shift_expenses'),to_regclass('public.pos118_receipt_setting'),
+                    to_regclass('public.pos118_receipt_decisions')) AND relrowsecurity) AND
+                (SELECT count(*)=2 FROM pg_trigger WHERE tgname IN ('pos118_paid_receipt_tender','pos118_paid_receipt_order')
+                   AND tgfoid=to_regprocedure('app.pos118_record_paid_receipt_decision_v1()')
+                   AND tgdeferrable AND tginitdeferred AND tgenabled<>'D') AND
+                NOT has_function_privilege('anon','app.pos118_record_paid_receipt_decision_v1()','execute') AND
+                NOT has_function_privilege('authenticated','app.pos118_record_paid_receipt_decision_v1()','execute') AND
+                NOT has_function_privilege('service_role','app.pos118_record_paid_receipt_decision_v1()','execute') AND
+                EXISTS(SELECT 1 FROM pg_proc WHERE oid=to_regprocedure('app.pos118_record_paid_receipt_decision_v1()') AND prosecdef) AND
                 NOT has_function_privilege('anon','public.pos118_shift_expenses_v1(uuid,uuid,text,uuid,text,numeric,numeric,text)','execute') AND
                 NOT has_function_privilege('authenticated','public.pos118_receipt_decision_v1(uuid,uuid,text,numeric,numeric)','execute') AND
                 NOT has_function_privilege('service_role','app.pos118_midnight_shift_candidate_v1()','execute') AND
@@ -1021,11 +1074,27 @@ def main():
             ""","INSTALLED_ACL_CHECK_FAILED").strip()
             require(result==b"t","INSTALLED_ACL_OR_TRIGGER_CHECK_FAILED")
         verify()
-        sql(rollback,"PRE_ACTIVATION_ROLLBACK_FAILED")
-        require(snapshot()==after_mid,"PRE_ACTIVATION_ROLLBACK_DRIFT")
-        print("POS118_EMPTY_INSTALL_ROLLBACK_PRESERVES_PRIOR_SCHEMA_PASS",flush=True)
-        sql(e,"EXPENSE_RECEIPT_REINSTALL_FAILED")
+        verify_correction_sources(sql,previous)
+        print("POS118_P2_INSTALLED_BASELINE_EXACT_PASS",flush=True)
+        sql(b"BEGIN;\n"+body(p2)+b"ROLLBACK;\n","P2_ATOMIC_ROLLBACK_FAILED")
+        require(snapshot()==before,"P2_ATOMIC_ROLLBACK_DRIFT")
+        print("POS118_P2_ATOMIC_ROLLBACK_PASS",flush=True)
+        sql(p2,"P2_CORRECTION_INSTALL_FAILED")
         verify()
+        verify_correction_sources(sql,current)
+        corrected=snapshot()
+        require(corrected!=before,"P2_CORRECTION_SCHEMA_NOT_CHANGED")
+        # Restore ONLY the original two definitions in this disposable database.
+        # Equality of the full schema/owner/ACL dump proves no other object drift.
+        sql(b"BEGIN;\n"+b"\n".join(definition for definition,_ in previous)+b"\nCOMMIT;\n","P2_LOCAL_BASELINE_RESTORE_FAILED")
+        verify()
+        verify_correction_sources(sql,previous)
+        require(snapshot()==before,"P2_UNEXPECTED_SCHEMA_OR_ACL_DRIFT")
+        sql(p2,"P2_CORRECTION_REINSTALL_FAILED")
+        verify()
+        verify_correction_sources(sql,current)
+        require(snapshot()==corrected,"P2_CORRECTION_REINSTALL_DRIFT")
+        print("POS118_P2_ONLY_TWO_FUNCTIONS_CHANGED_PASS",flush=True)
     print("POS118_FULL_SCHEMA_REHEARSAL_PASS",flush=True)
 if __name__=="__main__":
     try:
