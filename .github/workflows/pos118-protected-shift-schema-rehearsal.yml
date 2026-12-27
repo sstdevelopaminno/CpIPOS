@@ -35,6 +35,11 @@ jobs:
           ref: 915fcc9186a0d15e97a33869be6998cb30dcc371
           path: .pos118-reference-867
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3911a4bacdaf97942ebdc154be2498754b9c03eb
+          path: .pos118-reference-expense-edit
+          persist-credentials: false
       - name: Validate exact SQL sources without protected secrets
         run: python3 scripts/ops/rehearse-pos118-shift-schema.py --selftest --pins
   protected-rehearsal:
@@ -57,6 +62,11 @@ jobs:
         with:
           ref: 915fcc9186a0d15e97a33869be6998cb30dcc371
           path: .pos118-reference-867
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3911a4bacdaf97942ebdc154be2498754b9c03eb
+          path: .pos118-reference-expense-edit
           persist-credentials: false
       - name: Pull only the previously pinned isolated Postgres image (no archive secrets)
         run: docker pull supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e
