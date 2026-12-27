@@ -521,6 +521,7 @@ type PosPaymentResponseBody = ApiErrorBody & {
     print_jobs_queued?: number | null;
     print_jobs_deferred?: boolean | null;
     print_warning?: string | null;
+    table_cleanup_ok?: boolean;
   };
 };
 
@@ -2629,6 +2630,10 @@ export function PosSalesModule({
   const monitorPollInFlightRef = useRef(false);
   const cashDrawerReadinessInFlightRef = useRef(false);
   const taxSettingsSyncInFlightRef = useRef<Promise<TaxSettings | null> | null>(null);
+  // Only advanced by a confirmed POS118 dine-in payment; old list/prefetch reads cannot repopulate a paid bill.
+  const pos118PaidCacheEpochRef = useRef(0);
+  const pos118ReturnedReceiptRef = useRef<string | null>(null);
+  const pos118PaidOrderByTableRef = useRef(new Map<string, string>());
   const tableListFetchInFlightRef = useRef<Promise<DiningTableItem[]> | null>(null);
   const tableListCacheRef = useRef<{ at: number; zones: TableZoneItem[]; tables: DiningTableItem[]; objects: FloorPlanObjectItem[] } | null>(null);
   const lastPendingRef = useRef(false);
@@ -3294,6 +3299,7 @@ export function PosSalesModule({
       return tableListFetchInFlightRef.current;
     }
 
+    const paidCacheEpoch = pos118PaidCacheEpochRef.current;
     const loadPromise = (async () => {
       const requestStartedAt = nowMs();
       if (!silent) setTableLoading(true);
@@ -3306,6 +3312,7 @@ export function PosSalesModule({
         timeoutMs,
         retries
       );
+      if (paidCacheEpoch !== pos118PaidCacheEpochRef.current) return [];
       const clientDurationMs = nowMs() - requestStartedAt;
       const serverDurationMs = parseServerDurationMs(response, "x-pos-tables-ms");
       reportEndpointPerf("/api/pos/tables", clientDurationMs, serverDurationMs, "dine_in_tables_load");
@@ -3351,6 +3358,7 @@ export function PosSalesModule({
     try {
       return await loadPromise;
     } catch (error) {
+      if (paidCacheEpoch !== pos118PaidCacheEpochRef.current) return [];
       const nextMessage = error instanceof Error ? error.message : "Failed to load table layout.";
       setTableLoadError(nextMessage);
       throw error;
@@ -3358,7 +3366,7 @@ export function PosSalesModule({
       if (canReuseClientRequest && tableListFetchInFlightRef.current === loadPromise) {
         tableListFetchInFlightRef.current = null;
       }
-      if (!signal?.aborted && !silent) {
+      if (paidCacheEpoch === pos118PaidCacheEpochRef.current && !signal?.aborted && !silent) {
         setTableLoading(false);
       }
     }
@@ -3493,6 +3501,80 @@ export function PosSalesModule({
     }, 450);
   }
 
+  // Payment confirmation, not printer status, is the boundary for ending a dine-in sale.
+  function finishPos118PaidTable(order: { order_id: string; table_id?: string | null }, cleanupConfirmed: boolean, receiptWarning: string | null): boolean {
+    const tableId = order.table_id;
+    if (!pos118ManualKitchen || quickMode !== "dine_in" || orderType !== "dine_in" || !tableId) return false;
+    // Never clear another table if a late confirmation belongs to an older view.
+    const paidTable = selectedTableRef.current;
+    if (paidTable?.id !== tableId) {
+      pos118PaidOrderByTableRef.current.set(tableId, order.order_id);
+      invalidateTableBillCache(tableId);
+      tableListCacheRef.current = null;
+      pos118PaidCacheEpochRef.current += 1;
+      tableListFetchInFlightRef.current = null;
+      void fetchPosTablesRef.current({ timeoutMs: 10000, retries: 0, silent: true }).catch(() => undefined);
+      return true;
+    }
+    pos118ReturnedReceiptRef.current = order.order_id;
+    pos118PaidOrderByTableRef.current.set(tableId, order.order_id);
+    pos118PaidCacheEpochRef.current += 1;
+    invalidateTableUiContext();
+    invalidateTableBillCache(tableId);
+    tableListCacheRef.current = null;
+    tableListFetchInFlightRef.current = null;
+    tableBillReloadPendingRef.current.delete(tableId);
+    tableBillIntentPrefetchedAtRef.current.delete(tableId);
+    rememberDineInDraft(tableId, []);
+    delete committedDineInCartByTableIdRef.current[tableId];
+    delete dineInCashierMutationVersionRef.current[tableId];
+    delete dineInCommittedMutationVersionRef.current[tableId];
+    manualKitchenCommittedRef.current.delete(tableId);
+    selectedTableRef.current = null;
+    cartRef.current = [];
+    clearClosedBillUiState({ clearReceipt: false, tableId, resetDelivery: false, preserveTakeawayDraft: true });
+    setDineInSessionBillNo(null);
+    setSelectedTable(null);
+    setPendingRestoreTableId(null);
+    setCartDrawerOpen(false);
+    setTableLoading(false);
+    setTableViewModeState(tableViewModeRef.current);
+    setTableBrowserOpen(true);
+    // Only an affirmative server cleanup result may mark a table available.
+    if (cleanupConfirmed) setPosTables((current) => current.map((table) => table.id === tableId && (!table.active_order_id || table.active_order_id === order.order_id) && (!table.active_session_id || table.active_session_id === paidTable.active_session_id)
+      ? { ...table, status: "available", active_session_id: null, active_order_id: null } : table));
+    if (receiptAutoCloseTimerRef.current !== null) window.clearTimeout(receiptAutoCloseTimerRef.current);
+    receiptAutoCloseTimerRef.current = null;
+    for (const timer of [dineInDraftPersistTimerRef, activeOrderPersistTimerRef]) {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    // Persist only the paid table removal, not other table/takeaway drafts or pending queues.
+    try {
+      localStorage.removeItem(DINE_IN_SELECTED_TABLE_KEY);
+      localStorage.removeItem(ACTIVE_ORDER_KEY);
+      if (Object.keys(dineInDraftByTableIdRef.current).length) localStorage.setItem(DINE_IN_DRAFT_KEY, JSON.stringify(dineInDraftByTableIdRef.current));
+      else localStorage.removeItem(DINE_IN_DRAFT_KEY);
+    } catch { /* UI state is already cleared; storage failure must not replay payment. */ }
+    // A native automatic receipt already has a separate non-blocking progress card.
+    // Keep manual/unavailable receipt controls or any warning visible until acknowledged.
+    if (pos118CheckoutPrintEnabled && pos118ReceiptModeRef.current === "automatic" && !receiptWarning) {
+      receiptModalClosedRef.current = true;
+      receiptErrorRef.current = null;
+      setReceiptSession(null);
+      setReceiptSaved(false);
+      setReceiptAutoPrinted(false);
+      setReceiptError(null);
+    } else if (receiptWarning) {
+      receiptErrorRef.current = receiptWarning;
+      setReceiptError(receiptWarning);
+    }
+    setReceiptSaving(false);
+    if (!cleanupConfirmed) pushSubmitMessage(localSaleLabel("ชำระเงินสำเร็จ แต่ยังไม่ยืนยันการคืนโต๊ะ กรุณาตรวจสถานะก่อนเปิดบิลใหม่", "Payment saved; table release not confirmed. Check status before opening a new bill."));
+    void fetchPosTablesRef.current({ timeoutMs: 10000, retries: 0, silent: true }).catch(() => undefined);
+    return true;
+  }
+
   function resetDeliveryDraft() {
     setSelectedDeliveryApp(null);
     setDeliveryExternalCode("");
@@ -3506,13 +3588,13 @@ export function PosSalesModule({
     setDeliveryCatalogOpen(false);
   }
 
-  function clearClosedBillUiState(options: { clearReceipt?: boolean; tableId?: string | null; resetDelivery?: boolean } = {}) {
+  function clearClosedBillUiState(options: { clearReceipt?: boolean; tableId?: string | null; resetDelivery?: boolean; preserveTakeawayDraft?: boolean } = {}) {
     const tableId = options.tableId ?? selectedTableRef.current?.id ?? null;
     if (pos118CheckoutPrintEnabled) setCartDrawerOpen(false);
     setActiveOrder(null);
     setLastCommittedCartSignature(null);
     setCart([]);
-    persistTakeawayCartDraft([]);
+    if (!options.preserveTakeawayDraft) persistTakeawayCartDraft([]);
     if (tableId) {
       rememberDineInDraft(tableId, []);
     }
@@ -3551,7 +3633,7 @@ export function PosSalesModule({
     if (options.resetDelivery !== false && (orderType === "delivery_manual" || quickMode === "delivery")) {
       resetDeliveryDraft();
     }
-    if (typeof window !== "undefined") {
+    if (!options.preserveTakeawayDraft && typeof window !== "undefined") {
       window.localStorage.removeItem(CART_KEY);
       window.localStorage.removeItem(DINE_IN_SELECTED_TABLE_KEY);
     }
@@ -3645,6 +3727,26 @@ export function PosSalesModule({
   function applyTableBillPayload(table: DiningTableItem, data: TableBillDataPayload) {
     const session = data.session ?? null;
     const order = data.order ?? null;
+    // A paid bill may still be returned while server table cleanup is incomplete.
+    // Never merge its line items into the next sale, even from a late cache response.
+    if (pos118ManualKitchen && quickMode === "dine_in" && order?.id && (pos118PaidOrderByTableRef.current.get(table.id) === order.id || ["completed", "paid"].includes(String(order.status).toLowerCase()))) {
+      invalidateTableUiContext();
+      invalidateTableBillCache(table.id);
+      rememberDineInDraft(table.id, []);
+      delete committedDineInCartByTableIdRef.current[table.id];
+      selectedTableRef.current = null;
+      cartRef.current = [];
+      setSelectedTable(null);
+      setDineInSessionBillNo(null);
+      setActiveOrder(null);
+      setCart([]);
+      setLastCommittedCartSignature(null);
+      setTableTransferVerifications([]);
+      setBillPaymentMethod(null);
+      setTableBrowserOpen(true);
+      pushSubmitMessage(localSaleLabel("บิลนี้ชำระแล้ว กำลังตรวจสอบสถานะโต๊ะ กรุณาอย่ารับชำระซ้ำ", "This bill is already paid. Check the table status; do not charge again."));
+      return;
+    }
     const items = (data.items ?? []) as TableBillItemPayload[];
     const payments = (data.payments ?? []) as TableBillPaymentPayload[];
     const transferVerifications = (data.transfer_verifications ?? []) as TableBillTransferVerificationPayload[];
@@ -3786,6 +3888,7 @@ export function PosSalesModule({
           return;
         }
         tableBillPrefetchInFlightRef.current.add(table.id);
+        const paidCacheEpoch = pos118PaidCacheEpochRef.current;
         try {
           const { response, body } = await fetchJsonWithTimeout<TableBillResponseBody>(
             buildTableBillContextUrl(table.id, { lite: true }),
@@ -3793,7 +3896,7 @@ export function PosSalesModule({
             7000,
             0
           );
-          if (!response.ok || body.error || !body.data) {
+          if (paidCacheEpoch !== pos118PaidCacheEpochRef.current || !response.ok || body.error || !body.data) {
             return;
           }
           tableBillPrefetchCacheRef.current.set(table.id, body.data);
@@ -3819,12 +3922,14 @@ export function PosSalesModule({
     if (now - lastPrefetchedAt < 6000) return;
     tableBillIntentPrefetchedAtRef.current.set(table.id, now);
     tableBillPrefetchInFlightRef.current.add(table.id);
+    const paidCacheEpoch = pos118PaidCacheEpochRef.current;
     void fetchJsonWithTimeout<TableBillResponseBody>(buildTableBillContextUrl(table.id, { lite: true }), { cache: "no-store" }, 6000, 0)
       .then(({ response, body }) => {
-        if (!response.ok || body.error || !body.data) return;
+        if (paidCacheEpoch !== pos118PaidCacheEpochRef.current || !response.ok || body.error || !body.data) return;
         tableBillPrefetchCacheRef.current.set(table.id, body.data);
         tableBillPrefetchCacheUpdatedAtRef.current.set(table.id, nowMs());
       })
+      .catch(() => undefined)
       .finally(() => {
         tableBillPrefetchInFlightRef.current.delete(table.id);
       });
@@ -4700,7 +4805,8 @@ export function PosSalesModule({
           setBillPaymentMethod("bank_transfer");
           setReceiptError(null);
           pushSubmitMessageRef.current(`${text.receiptSaved}: ${transferReviewOrder.order_no}`);
-          if (orderType === "dine_in" && selectedTable) {
+          const returnedToTables = finishPos118PaidTable(transferReviewOrder, false, null);
+          if (!returnedToTables && orderType === "dine_in" && selectedTable) {
             void loadTableBillContextRef.current(selectedTable).catch(() => undefined);
             void fetchPosTablesRef.current({ timeoutMs: 10000, retries: 0 }).catch(() => undefined);
           }
@@ -7066,7 +7172,9 @@ export function PosSalesModule({
       setTableBrowserOpen(false);
       setSelectedTable(table);
       const cached = tableBillPrefetchCacheRef.current.get(table.id);
-      const canApplyCachedBill = Boolean(cached && !shouldForceQrRefresh);
+      const cachedOrder = cached?.order;
+      const cachedPaid = pos118ManualKitchen && nextTableMode === "dine_in" && cachedOrder?.id && (pos118PaidOrderByTableRef.current.get(table.id) === cachedOrder.id || ["completed", "paid"].includes(String(cachedOrder.status).toLowerCase()));
+      const canApplyCachedBill = Boolean(cached && !shouldForceQrRefresh && !cachedPaid);
       if (canApplyCachedBill && cached) {
         applyTableBillPayload(table, cached);
       } else {
@@ -8433,7 +8541,7 @@ export function PosSalesModule({
     }
   }
 
-  async function submitTransferPayment(pendingPaymentEntry: PendingPaymentQueueItem, applyUiResult: boolean) {
+  async function submitTransferPayment(pendingPaymentEntry: PendingPaymentQueueItem, applyUiResult: boolean, onTableCleanupResult?: (confirmed: boolean) => void) {
     return submitTransferPaymentWithEffects({
       pendingPaymentEntry, applyUiResult, fetchJsonWithTimeout,
       text: { receiptSaved: text.receiptSaved, transferQueued: text.transferQueued },
@@ -8445,6 +8553,7 @@ export function PosSalesModule({
       setTransferSlipVerifiedAgainst, setTransferSlipVerificationId, setTransferOverrideApprovalId, setReceiptSession, setReceiptSaving,
       setReceiptSaved, setBillPaymentMethod, setReceiptError,
       onReceiptMode: updatePos118ReceiptMode,
+      onTableCleanupResult,
       pushSubmitMessage
     });
   }
@@ -8617,6 +8726,8 @@ export function PosSalesModule({
   }
 
   function closeReceiptPopup() {
+    if (pos118ManualKitchen && quickMode === "dine_in" && (pos118CashConfirmInFlight.current || (receiptSaving && !receiptSaved))) return;
+    const alreadyReturned = Boolean(receiptSession && pos118ReturnedReceiptRef.current === receiptSession.order_id);
     updatePos118ReceiptMode(null);
     setRwReceiptAttempt(null);
     if (receiptAutoCloseTimerRef.current !== null) {
@@ -8636,7 +8747,7 @@ export function PosSalesModule({
     if (!activeOrder && cartRef.current.length === 0) {
       setBillPaymentMethod(null);
     }
-    if (shouldReturnToTableBrowser) {
+    if (shouldReturnToTableBrowser && !alreadyReturned) {
       returnToDineInTableBrowserAfterPayment();
     }
   }
@@ -8902,15 +9013,16 @@ export function PosSalesModule({
       receiptErrorRef.current = printWarning;
       setReceiptError(printWarning);
       setBillPaymentMethod("cash");
-      clearClosedBillUiState({ clearReceipt: false, tableId: cashReviewOrder.table_id ?? null, resetDelivery: true });
       pushSubmitMessage(`${text.receiptSaved}: ${cashReviewOrder.order_no}`);
+      const returnedToTables = finishPos118PaidTable(cashReviewOrder, body.data?.table_cleanup_ok === true, printWarning);
+      if (!returnedToTables) clearClosedBillUiState({ clearReceipt: false, tableId: cashReviewOrder.table_id ?? null, resetDelivery: true });
       // Wake the scoped Windows print agent immediately after the server
       // commits a payment and its durable print job. Native XP-80C agents
       // never use the Android queue/driver.
       if (windowsManualReceipt && typeof window !== "undefined") {
         window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
       }
-      runPostPaymentSideEffects(nextReceiptSession, { printQueued: windowsManualReceipt ? false : printQueued });
+      if (!returnedToTables) runPostPaymentSideEffects(nextReceiptSession, { printQueued: windowsManualReceipt ? false : printQueued });
       if (orderType === "dine_in" || Boolean(cashReviewOrder.table_id)) {
         setQuickMode(quickMode === "buffet_table" ? "buffet_table" : "dine_in");
         setOrderType("dine_in");
@@ -9121,16 +9233,18 @@ export function PosSalesModule({
       setRwReceiptAttempt(retailWholesale&&hasLocalWindowsPrintBridge()?{orderNo:paidTransferOrder.order_no,startedAt:receiptModalOpenedAtRef.current}:null);
       receiptErrorRef.current = null;
       updatePos118ReceiptMode(null);
-      await submitTransferPayment(pendingPaymentEntry, true);
+      let tableCleanupConfirmed = false;
+      await submitTransferPayment(pendingPaymentEntry, true, (confirmed) => { tableCleanupConfirmed = confirmed; });
       if (pos118CheckoutPrintEnabled && pos118ReceiptModeRef.current!=="manual" && pos118ReceiptModeRef.current!=="unavailable") pos118ReceiptPrint.begin(paidTransferOrder.order_id, paidTransferOrder.order_no);
-      runPostPaymentSideEffects({
+      const returnedToTables = finishPos118PaidTable(paidTransferOrder, tableCleanupConfirmed, pos118ReceiptModeRef.current === "unavailable" ? localSaleLabel("ชำระเงินสำเร็จ แต่ยังยืนยันสถานะพิมพ์ไม่ได้", "Payment saved; receipt status unconfirmed.") : null);
+      if (!returnedToTables) runPostPaymentSideEffects({
         ...paidTransferOrder,
         payment_method: "bank_transfer",
         cash_received: paidTransferOrder.total_amount,
         change_amount: 0,
         store_profile: storeProfile
       }, { printQueued: true });
-      clearClosedBillUiState({ clearReceipt: false, tableId: paidTransferOrder.table_id ?? null, resetDelivery: true });
+      if (!returnedToTables) clearClosedBillUiState({ clearReceipt: false, tableId: paidTransferOrder.table_id ?? null, resetDelivery: true });
       if (orderType === "dine_in" || Boolean(paidTransferOrder.table_id)) {
         setQuickMode(quickMode === "buffet_table" ? "buffet_table" : "dine_in");
         setOrderType("dine_in");
