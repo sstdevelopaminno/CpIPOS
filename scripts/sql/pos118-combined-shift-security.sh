@@ -25,6 +25,7 @@ db -f "$root/docs/sql/drafts/pos118_shift_features_pre_activation_rollback.sql"
 [[ "$(db -c "SELECT to_regclass('public.pos118_shift_expenses') IS NULL AND to_regclass('public.pos118_receipt_decisions') IS NULL AND to_regprocedure('app.pos118_snapshot_settlement_fence_v1()') IS NULL AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='trg_shifts_close_guard') AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='a0_pos118_midnight_orders_fence')")" == t ]]
 printf 'PASS pre-activation install and rollback preserves prior guards\n'
 db -f "$root/docs/sql/drafts/20261225_pos118_shift_expenses_receipt_mode.sql"
+db -f "$root/docs/sql/drafts/pos118_receipt_tender_reconcile_20261227.sql"
 db -f "$root/scripts/sql/pos118-combined-shift-security.seed.sql"
 tenant=81c69db0-930a-4312-9319-80fcf61b4449
 branch=98845064-c288-42ad-bf7c-80185e40c90b
@@ -174,6 +175,44 @@ check 'closed-shift manual receipt cannot be claimed twice' "$(try_tx duplicate_
 new_case; queued_order
 db -c "BEGIN; $(payment_sql "$before") COMMIT; $(close_sql 300) UPDATE pos_sessions SET shift_id=NULL WHERE shift_id='$shift';" >/dev/null
 check 'automatic receipt resolve survives session clear' "$(db -c "SET ROLE service_role; SELECT public.pos118_receipt_decision_v1('$ss','$order','resolve',200,0)->>'mode';")" automatic
+# 7b: P2 authorized sales correction reconciles only tender presentation.
+# Keep mode, original cashier, created timestamp and already-claimed receipt history.
+new_case; queued_order
+db -c "SET ROLE service_role; SELECT public.pos118_receipt_mode_v1('$os','manual'); RESET ROLE; BEGIN; $(payment_sql "$before") COMMIT; SET ROLE service_role; SELECT public.pos118_receipt_decision_v1('$ss','$order','resolve',250,50); SELECT public.pos118_receipt_mode_v1('$os','automatic');" >/dev/null
+receipt_identity="$(db -c "SELECT md5(ROW(mode,user_id,created_at,shift_id)::text) FROM public.pos118_receipt_decisions WHERE order_id='$order'")"
+check 'cash receipt before correction' "$(db -c "SELECT method||'/'||cash_received||'/'||change_amount FROM public.pos118_receipt_decisions WHERE order_id='$order'")" cash/250/50
+check 'authorized cash-to-transfer edit commits' "$(try_tx edit_cash_transfer "SET LOCAL ROLE service_role; SELECT public.pos118_edit_sales_record_tx_v1('$order','$shift','$owner',null,'paid','bank_transfer','correct tender');")" accepted
+check 'corrected manual claim returns transfer and no stale cash' "$(db -c "SET ROLE service_role; SELECT concat_ws('/',x->>'mode',x->>'method',(x->>'cash_received' IS NULL)::text,(x->>'change_amount' IS NULL)::text) FROM public.pos118_receipt_decision_v1('$os','$order','claim') x;")" manual/bank_transfer/true/true
+check 'decision identity and first mode unchanged' "$(db -c "SELECT md5(ROW(mode,user_id,created_at,shift_id)::text) FROM public.pos118_receipt_decisions WHERE order_id='$order'")" "$receipt_identity"
+claim_identity="$(db -c "SELECT md5(ROW(manual_claimed_at,manual_claimed_by)::text) FROM public.pos118_receipt_decisions WHERE order_id='$order' AND manual_claimed_at IS NOT NULL AND manual_claimed_by='$owner'")"
+[[ -n "$claim_identity" ]] || { echo 'missing claim history'; exit 2; }
+check 'authorized transfer-to-cash edit commits' "$(try_tx edit_transfer_cash "SET LOCAL ROLE service_role; SELECT public.pos118_edit_sales_record_tx_v1('$order','$shift','$owner',null,'paid','cash','correct tender again');")" accepted
+check 'corrected cash presentation is current' "$(db -c "SELECT method||'/'||cash_received||'/'||change_amount FROM public.pos118_receipt_decisions WHERE order_id='$order'")" cash/200/0
+check 'claim timestamp and claimant preserved' "$(db -c "SELECT md5(ROW(manual_claimed_at,manual_claimed_by)::text) FROM public.pos118_receipt_decisions WHERE order_id='$order'")" "$claim_identity"
+check 'correction never enables duplicate manual receipt' "$(try_tx corrected_duplicate_claim "SET ROLE service_role; SELECT public.pos118_receipt_decision_v1('$os','$order','claim');")" rejected
+check 'correction creates no print jobs' "$(db -c "SELECT count(*) FROM public.print_jobs")" 0
+# A failed replacement must roll back the order, tender and decision together.
+old_decision="$(db -c "SELECT md5(row_to_json(d)::text) FROM public.pos118_receipt_decisions d WHERE order_id='$order'")"
+old_order="$(db -c "SELECT md5(row_to_json(o)::text) FROM public.orders o WHERE id='$order'")"
+old_payment="$(db -c "SELECT md5(row_to_json(p)::text) FROM public.payments p WHERE order_id='$order'")"
+db -c "ALTER TABLE public.payments ADD CONSTRAINT p2_test_no_transfer CHECK(method<>'bank_transfer');" >/dev/null
+check 'failed replacement tender rolls back' "$(try_tx p2_failed_transfer "SET LOCAL ROLE service_role; SELECT public.pos118_edit_sales_record_tx_v1('$order','$shift','$owner',null,'paid','bank_transfer','must roll back');")" rejected
+db -c "ALTER TABLE public.payments DROP CONSTRAINT p2_test_no_transfer;" >/dev/null
+check 'failed edit preserves decision byte-for-byte' "$(db -c "SELECT md5(row_to_json(d)::text) FROM public.pos118_receipt_decisions d WHERE order_id='$order'")" "$old_decision"
+check 'failed edit preserves order byte-for-byte' "$(db -c "SELECT md5(row_to_json(o)::text) FROM public.orders o WHERE id='$order'")" "$old_order"
+check 'failed edit preserves tender byte-for-byte' "$(db -c "SELECT md5(row_to_json(p)::text) FROM public.payments p WHERE order_id='$order'")" "$old_payment"
+# Reopen invalidates obsolete cash amounts. Re-settlement with a different tender
+# must reconcile the retained first mode; same-method cash can resolve fresh amounts.
+new_case; queued_order
+db -c "SET ROLE service_role; SELECT public.pos118_receipt_mode_v1('$os','manual'); RESET ROLE; BEGIN; $(payment_sql "$before") COMMIT; SET ROLE service_role; SELECT public.pos118_receipt_decision_v1('$ss','$order','resolve',250,50); SELECT public.pos118_receipt_mode_v1('$os','automatic');" >/dev/null
+check 'reopening removes old cash amounts' "$(try_tx reopen_receipt "SET LOCAL ROLE service_role; SELECT public.pos118_edit_sales_record_tx_v1('$order','$shift','$owner',null,'open','unpaid','reopen');")/$(db -c "SELECT (cash_received IS NULL AND change_amount IS NULL)::text FROM public.pos118_receipt_decisions WHERE order_id='$order'")" accepted/true
+check 'unpaid reopened order cannot claim receipt' "$(try_tx reopened_claim "SET ROLE service_role; SELECT public.pos118_receipt_decision_v1('$os','$order','claim');")" rejected
+db -c "BEGIN; $(payment_sql "$before" | sed "s/'cash'/'bank_transfer'/") COMMIT;" >/dev/null
+check 'new transfer settlement keeps first mode, refreshes method' "$(db -c "SET ROLE service_role; SELECT concat_ws('/',x->>'mode',x->>'method',(x->>'cash_received' IS NULL)::text,(x->>'change_amount' IS NULL)::text) FROM public.pos118_receipt_decision_v1('$ss','$order','read') x;")" manual/bank_transfer/true/true
+check 'reopen again succeeds' "$(try_tx reopen_transfer "SET LOCAL ROLE service_role; SELECT public.pos118_edit_sales_record_tx_v1('$order','$shift','$owner',null,'open','unpaid','reopen transfer');")" accepted
+db -c "BEGIN; $(payment_sql "$before") COMMIT;" >/dev/null
+check 'new cash settlement resolves fresh amounts' "$(db -c "SET ROLE service_role; SELECT concat_ws('/',x->>'mode',x->>'method',x->>'cash_received',x->>'change_amount') FROM public.pos118_receipt_decision_v1('$ss','$order','resolve',300,100) x;")" manual/cash/300/100
+check 'same-method correction sets current cash presentation' "$(try_tx same_cash "SET LOCAL ROLE service_role; SELECT public.pos118_edit_sales_record_tx_v1('$order','$shift','$owner',null,'paid','cash','correct same cash');")/$(db -c "SELECT cash_received||'/'||change_amount FROM public.pos118_receipt_decisions WHERE order_id='$order'")" accepted/200/0
 # Branch-local other device and different tenant with identical terminal label:
 # no new snapshot or immutability restriction for these scopes.
 new_case
