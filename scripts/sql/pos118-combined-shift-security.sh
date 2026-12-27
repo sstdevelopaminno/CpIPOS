@@ -245,6 +245,11 @@ new_case; add_expense
 db -c "ALTER TABLE public.pos118_shift_expenses ADD CONSTRAINT expense_edit_test_no_77 CHECK(amount<>77);" >/dev/null
 check 'failed replacement rolls original void back' "$(try_tx edit_failed "$(edit_sql "$os" "$replacement" 77)")/$(db -c "SELECT count(*)=1 AND bool_and(voided_at IS NULL AND amount=25) FROM public.pos118_shift_expenses WHERE shift_id='$shift'")" rejected/t
 db -c "ALTER TABLE public.pos118_shift_expenses DROP CONSTRAINT expense_edit_test_no_77;" >/dev/null
+# The cap is immutable and the original must remain valid if an edit is rejected.
+new_case; add_expense
+db -c "SET ROLE service_role; INSERT INTO public.pos118_shift_expenses(id,tenant_id,branch_id,shift_id,created_by,detail,quantity,amount) SELECT gen_random_uuid(),'$tenant','$branch','$shift','$staff','cap fixture',1,1 FROM generate_series(1,499);" >/dev/null
+check 'full ledger rejects replacement and leaves original active' "$(try_tx full_edit "$(edit_sql "$os" "$replacement" 40)")/$(db -c "SELECT count(*)=500 AND count(*) FILTER(WHERE voided_at IS NULL)=500 AND sum(amount)=524 FROM public.pos118_shift_expenses WHERE shift_id='$shift'")" rejected/t
+check 'full ledger rejection is explicit' "$(grep -c POS118_EXPENSE_LIMIT "$tmp/full_edit.log")" 1
 new_case; add_expense
 start_tx edit_first "$(edit_sql "$os" "$replacement" 40)" || { cat "$tmp/edit_first.log"; exit 2; }
 res="$(try_tx close_after_edit "$(close_sql 60)")"; finish_tx edit_first

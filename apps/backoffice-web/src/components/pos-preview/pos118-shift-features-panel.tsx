@@ -2,7 +2,7 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import Link from "next/link";
-import {isPos118ExpenseInputRejected,isPos118ExpenseDetailsValid,pos118ExpenseEditReason} from "@/lib/pos/pos118-shift-feature-policy";
+import {isPos118ExpenseInputRejected,isPos118ExpenseDetailsValid,isPos118ExpenseTransactionRejected,pos118ExpenseEditReason} from "@/lib/pos/pos118-shift-feature-policy";
 
 type Row={id:string;detail:string;quantity:number;amount:number;created_at:string;voided_at:string|null;void_reason:string|null};
 type Ledger={shift_id:string|null;status:string|null;rows:Row[];expense_total:number};
@@ -30,6 +30,7 @@ export function Pos118ShiftFeaturesPanel({historicalShiftId=null}:{historicalShi
   const [detail,setDetail]=useState(""),[quantity,setQuantity]=useState("1"),[amount,setAmount]=useState(""),[reason,setReason]=useState("");
   const [pendingVisible,setPendingVisible]=useState(false);
   const pending=useRef<Mutation|null>(null);
+  const pendingWasUncertain=useRef(false);
   const busyRef=useRef(false),loadVersion=useRef(0),loadingRef=useRef(true);
   const dialog=useRef<HTMLDialogElement>(null);
 
@@ -86,6 +87,12 @@ export function Pos118ShiftFeaturesPanel({historicalShiftId=null}:{historicalShi
       if(payload.action!=="void"&&isPos118ExpenseInputRejected(res.status,body.error?.code)){
         setMessage({text:body.error?.message??"กรุณาตรวจสอบข้อมูลรายจ่าย",error:true});return "invalid" as const;
       }
+      if(isPos118ExpenseTransactionRejected(res.status,body.error?.code)){
+        const limit=body.error.code==="POS118_EXPENSE_LIMIT";
+        setMessage({text:limit?"จำนวนรายการในกะถึงขีดจำกัดแล้ว ไม่สามารถเพิ่มหรือแก้ไขได้":(body.error?.message??"ไม่สามารถบันทึกรายการนี้ได้")+(pendingWasUncertain.current?" — ตรวจสอบรายการเดิมก่อนเริ่มใหม่":""),error:true});
+        // The immutable row count cannot decrease. Existing exact IDs replay before this limit.
+        return limit?"limit" as const:"rejected" as const;
+      }
       if(!res.ok||!body.data?.expense)throw new Error(body.error?.message??"บันทึกไม่สำเร็จ");
       setData(old=>old?{...old,expense:body.data.expense}:old);
       setMessage({text:payload.action==="add"?"บันทึกรายจ่ายแล้ว":payload.action==="edit"?"แก้ไขรายจ่ายแล้ว":"ยกเลิกรายจ่ายแล้ว",error:false});
@@ -112,10 +119,12 @@ export function Pos118ShiftFeaturesPanel({historicalShiftId=null}:{historicalShi
       if(modal.kind==="add")next={action:"add",shift_id:modal.shiftId,id:crypto.randomUUID(),detail:detail.trim(),quantity,amount};
       else if(modal.kind==="edit")next={action:"edit",shift_id:modal.shiftId,id:modal.row.id,replacement_id:crypto.randomUUID(),detail:detail.trim(),quantity,amount,reason:reason.trim()};
       else next={action:"void",shift_id:modal.shiftId,id:modal.row.id,reason:reason.trim()};
-      pending.current=next;setPendingVisible(true);
+      pending.current=next;pendingWasUncertain.current=false;setPendingVisible(true);
     }
     const result=await mutate(next);
-    if(result==="saved"||result==="invalid"){pending.current=null;setPendingVisible(false);}
+    if(result==="saved"||result==="invalid"||result==="limit"||(result==="rejected"&&!pendingWasUncertain.current)){
+      pending.current=null;pendingWasUncertain.current=false;setPendingVisible(false);
+    }else if(result==="uncertain")pendingWasUncertain.current=true;
     if(result==="saved"){setModal(null);setDetail("");setQuantity("1");setAmount("");setReason("");}
   }
 
@@ -137,10 +146,11 @@ export function Pos118ShiftFeaturesPanel({historicalShiftId=null}:{historicalShi
         request.action==="void"?Boolean(original?.voided_at&&original.void_reason===request.reason):
         Boolean(original?.voided_at&&original.void_reason===pos118ExpenseEditReason(request.replacement_id,request.reason)&&matches(current.rows.find(row=>row.id===request.replacement_id),request));
       const conflict=request.action==="add"?Boolean(original&&!saved):Boolean(original?.voided_at&&!saved);
-      if(saved||current.status==="closed"||conflict){
-        pending.current=null;setPendingVisible(false);setModal(null);
+      const exhausted=!saved&&request.action!=="void"&&current.rows.length>=500;
+      if(saved||current.status==="closed"||conflict||exhausted){
+        pending.current=null;pendingWasUncertain.current=false;setPendingVisible(false);setModal(null);
         if(ledger?.shift_id===current.shift_id)setData(body.data);
-        setMessage({text:saved?"ตรวจสอบแล้ว พบรายการที่บันทึกไว้":conflict?"รายการเดิมถูกเปลี่ยนแปลงแล้ว กรุณาตรวจสอบตารางก่อนทำรายการใหม่":"กะนี้ปิดแล้ว ไม่พบรายการที่บันทึก กรุณาตรวจสอบกะปัจจุบัน",error:!saved});
+        setMessage({text:saved?"ตรวจสอบแล้ว พบรายการที่บันทึกไว้":conflict?"รายการเดิมถูกเปลี่ยนแปลงแล้ว กรุณาตรวจสอบตารางก่อนทำรายการใหม่":exhausted?"จำนวนรายการในกะถึงขีดจำกัดแล้ว ไม่พบรายการที่บันทึก":"กะนี้ปิดแล้ว ไม่พบรายการที่บันทึก กรุณาตรวจสอบกะปัจจุบัน",error:!saved});
       }else setMessage({text:"ยังไม่พบรายการที่ยืนยันได้ สามารถลองส่งรายการเดิมซ้ำโดยใช้รหัสรายการเดิม",error:true});
     }catch(error){setMessage({text:error instanceof Error?error.message:"ตรวจสอบรายการไม่ได้",error:true});}
     finally{busyRef.current=false;setBusy(false);}
