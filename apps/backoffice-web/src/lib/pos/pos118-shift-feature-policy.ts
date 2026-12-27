@@ -109,3 +109,28 @@ export function pos118AutoSaleReceiptEnabled(mode: "automatic" | "manual" | null
 export function isPos118ExpenseInputRejected(status:number,code:unknown):boolean {
   return status===422&&code==="invalid_expense";
 }
+
+/** Same decimal constraints at the modal and API; the RPC independently validates. */
+export function isPos118ExpenseDetailsValid(detail:unknown,quantity:unknown,amount:unknown):boolean {
+  const decimal=(value:unknown,places:number)=>typeof value==="string"&&new RegExp(`^[0-9]{1,7}(\\.[0-9]{1,${places}})?$`).test(value)&&Number(value)>0&&Number(value)<=1000000;
+  return typeof detail==="string"&&detail.trim().length>0&&detail.trim().length<=160&&decimal(quantity,6)&&decimal(amount,2);
+}
+
+/** The database records the immutable correction link in the original void reason. */
+export function pos118ExpenseEditReason(replacementId:string,reason:string):string {
+  return "edit:"+replacementId.toLowerCase()+": "+reason.trim();
+}
+
+
+/** Only structured errors from the expense RPC/route that prove this attempt
+ * did not commit. A previous lost response still requires reconciliation. */
+export function isPos118ExpenseTransactionRejected(status:number,code:unknown):boolean {
+  if(typeof code!=="string")return false;
+  if(status===401)return ["missing_pos_session","session_not_found","session_not_active","session_expired","session_revoked","session_claim_mismatch","session_user_inactive","invalid_handoff_token"].includes(code);
+  if(status===403)return ["forbidden","invalid_void","pos118_feature_scope_denied","permission_denied","session_branch_role_missing","session_tenant_inactive","subscription_access_locked","accountant_finance_only"].includes(code);
+  if(status!==409)return false;
+  return ["POS118_EXPENSE_LIMIT","POS118_EXPENSE_SHIFT_MISMATCH","POS118_EXPENSE_SHIFT_NOT_OPEN",
+    "POS118_EXPENSE_SHIFT_NOT_FOUND","POS118_EXPENSE_INVALID_INPUT","POS118_EXPENSE_IDEMPOTENCY_CONFLICT",
+    "POS118_EXPENSE_ALREADY_VOIDED","POS118_EXPENSE_VOID_DENIED","POS118_EXPENSE_EDIT_DENIED",
+    "POS118_EXPENSE_NOT_FOUND","POS118_EXPENSE_INVALID_ACTION","POS118_FEATURE_SCOPE_DENIED"].includes(code);
+}

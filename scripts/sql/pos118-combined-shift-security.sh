@@ -26,6 +26,7 @@ db -f "$root/docs/sql/drafts/pos118_shift_features_pre_activation_rollback.sql"
 printf 'PASS pre-activation install and rollback preserves prior guards\n'
 db -f "$root/docs/sql/drafts/20261225_pos118_shift_expenses_receipt_mode.sql"
 db -f "$root/docs/sql/drafts/pos118_receipt_tender_reconcile_20261227.sql"
+db -f "$root/docs/sql/drafts/pos118_expense_edit_20261227.sql"
 db -f "$root/scripts/sql/pos118-combined-shift-security.seed.sql"
 tenant=81c69db0-930a-4312-9319-80fcf61b4449
 branch=98845064-c288-42ad-bf7c-80185e40c90b
@@ -213,6 +214,51 @@ check 'reopen again succeeds' "$(try_tx reopen_transfer "SET LOCAL ROLE service_
 db -c "BEGIN; $(payment_sql "$before") COMMIT;" >/dev/null
 check 'new cash settlement resolves fresh amounts' "$(db -c "SET ROLE service_role; SELECT concat_ws('/',x->>'mode',x->>'method',x->>'cash_received',x->>'change_amount') FROM public.pos118_receipt_decision_v1('$ss','$order','resolve',300,100) x;")" manual/cash/300/100
 check 'same-method correction sets current cash presentation' "$(try_tx same_cash "SET LOCAL ROLE service_role; SELECT public.pos118_edit_sales_record_tx_v1('$order','$shift','$owner',null,'paid','cash','correct same cash');")/$(db -c "SELECT cash_received||'/'||change_amount FROM public.pos118_receipt_decisions WHERE order_id='$order'")" accepted/200/0
+
+# Expense corrections preserve the original row, are atomic, idempotent and share the close lock.
+replacement=44000000-0000-0000-0000-000000000002
+second_replacement=44000000-0000-0000-0000-000000000003
+edit_sig='public.pos118_shift_expense_edit_v1(uuid,uuid,uuid,uuid,text,numeric,numeric,text)'
+check 'expense edit is service-only' "$(db -c "SELECT NOT has_function_privilege('anon','$edit_sig','execute') AND NOT has_function_privilege('authenticated','$edit_sig','execute') AND has_function_privilege('service_role','$edit_sig','execute')")" t
+edit_sql(){ printf "SET LOCAL ROLE service_role; SELECT public.pos118_shift_expense_edit_v1('%s','%s','%s','%s','ice corrected',2,%s,'quantity correction');" "$1" "$shift" "$expense" "$2" "$3"; }
+add_expense(){ db -c "SET ROLE service_role; SELECT public.pos118_shift_expenses_v1('$ss','$shift','add','$expense','ice',1,25);" >/dev/null; }
+new_case; add_expense
+original_identity="$(db -c "SELECT md5(ROW(id,created_by,detail,quantity,amount,created_at)::text) FROM public.pos118_shift_expenses WHERE id='$expense'")"
+check 'staff cannot edit expense' "$(try_tx staff_edit "$(edit_sql "$ss" "$replacement" 40)")" rejected
+db -c "UPDATE public.pos_sessions SET device_code='POS-119' WHERE id='$os';" >/dev/null
+check 'wrong terminal cannot edit expense' "$(try_tx wrong_device_edit "$(edit_sql "$os" "$replacement" 40)")" rejected
+db -c "UPDATE public.pos_sessions SET device_code='POS-118' WHERE id='$os';" >/dev/null
+check 'owner can correct expense' "$(try_tx owner_expense_edit "$(edit_sql "$os" "$replacement" 40)")" accepted
+check 'correction keeps original identity and amount' "$(db -c "SELECT md5(ROW(id,created_by,detail,quantity,amount,created_at)::text) FROM public.pos118_shift_expenses WHERE id='$expense'")" "$original_identity"
+check 'correction records original void and one active replacement' "$(db -c "SELECT count(*)=2 AND count(*) FILTER(WHERE voided_at IS NULL)=1 AND sum(amount) FILTER(WHERE voided_at IS NULL)=40 AND bool_and(created_at IS NOT NULL) FROM public.pos118_shift_expenses WHERE shift_id='$shift'")" t
+check 'duplicate edit request returns without extra rows' "$(try_tx retry_edit "$(edit_sql "$os" "$replacement" 40)")/$(db -c "SELECT count(*) FROM public.pos118_shift_expenses WHERE shift_id='$shift'")" accepted/2
+check 'changed payload or different replacement cannot reuse original' "$(try_tx edit_id_conflict "$(edit_sql "$os" "$replacement" 41)")/$(try_tx edit_second_conflict "$(edit_sql "$os" "$second_replacement" 41)")" rejected/rejected
+check 'close deducts corrected expense only' "$(try_tx close_corrected "$(close_sql 60)")/$(db -c "SELECT (metadata->'pos118_expense_close_v1'->>'expense_total')::numeric=40 AND expected_cash=60 FROM shifts WHERE id='$shift'")" accepted/t
+check 'closed history cannot be corrected' "$(try_tx edit_historical "$(edit_sql "$os" "$replacement" 40)")" rejected
+new_case; add_expense
+db -c "UPDATE public.user_branch_roles SET role='manager' WHERE user_id='$owner'; UPDATE public.pos_sessions SET role='manager' WHERE id='$os';" >/dev/null
+check 'manager can correct expense' "$(try_tx manager_edit "$(edit_sql "$os" "$replacement" 35)")" accepted
+check 'manager can void replacement and remove deduction' "$(try_tx manager_void "SET LOCAL ROLE service_role; SELECT public.pos118_shift_expenses_v1('$os','$shift','void','$replacement',NULL,NULL,NULL,'cancelled');")/$(db -c "SELECT count(*) FROM public.pos118_shift_expenses WHERE shift_id='$shift' AND voided_at IS NULL")" accepted/0
+db -c "UPDATE public.user_branch_roles SET role='owner' WHERE user_id='$owner'; UPDATE public.pos_sessions SET role='owner' WHERE id='$os';" >/dev/null
+new_case; add_expense
+# Force replacement INSERT failure after the original void to verify transactional rollback.
+db -c "ALTER TABLE public.pos118_shift_expenses ADD CONSTRAINT expense_edit_test_no_77 CHECK(amount<>77);" >/dev/null
+check 'failed replacement rolls original void back' "$(try_tx edit_failed "$(edit_sql "$os" "$replacement" 77)")/$(db -c "SELECT count(*)=1 AND bool_and(voided_at IS NULL AND amount=25) FROM public.pos118_shift_expenses WHERE shift_id='$shift'")" rejected/t
+db -c "ALTER TABLE public.pos118_shift_expenses DROP CONSTRAINT expense_edit_test_no_77;" >/dev/null
+# The cap is immutable and the original must remain valid if an edit is rejected.
+new_case; add_expense
+db -c "SET ROLE service_role; INSERT INTO public.pos118_shift_expenses(id,tenant_id,branch_id,shift_id,created_by,detail,quantity,amount) SELECT gen_random_uuid(),'$tenant','$branch','$shift','$staff','cap fixture',1,1 FROM generate_series(1,499);" >/dev/null
+check 'full ledger rejects replacement and leaves original active' "$(try_tx full_edit "$(edit_sql "$os" "$replacement" 40)")/$(db -c "SELECT count(*)=500 AND count(*) FILTER(WHERE voided_at IS NULL)=500 AND sum(amount)=524 FROM public.pos118_shift_expenses WHERE shift_id='$shift'")" rejected/t
+check 'full ledger rejection is explicit' "$(grep -c POS118_EXPENSE_LIMIT "$tmp/full_edit.log")" 1
+new_case; add_expense
+start_tx edit_first "$(edit_sql "$os" "$replacement" 40)" || { cat "$tmp/edit_first.log"; exit 2; }
+res="$(try_tx close_after_edit "$(close_sql 60)")"; finish_tx edit_first
+check 'edit wins lock -> close counts corrected amount once' "$res/$(db -c "SELECT (metadata->'pos118_expense_close_v1'->>'expense_total')::numeric=40 AND expected_cash=60 FROM shifts WHERE id='$shift'")" accepted/t
+new_case; add_expense
+start_tx close_first_edit "$(close_sql 75)" || { cat "$tmp/close_first_edit.log"; exit 2; }
+res="$(try_tx late_edit "$(edit_sql "$os" "$replacement" 40)")"; finish_tx close_first_edit
+check 'close wins lock -> late edit cannot change closed cash' "$res/$(db -c "SELECT count(*) FROM public.pos118_shift_expenses WHERE shift_id='$shift'")/$(db -c "SELECT expected_cash=75 FROM shifts WHERE id='$shift'")" rejected/1/t
+
 # Branch-local other device and different tenant with identical terminal label:
 # no new snapshot or immutability restriction for these scopes.
 new_case

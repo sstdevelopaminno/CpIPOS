@@ -22,12 +22,18 @@ export async function pos118ReceiptSetting(session:PosSessionRow,mode:"automatic
   if(error || (data!=="automatic"&&data!=="manual")) throw new PosGuardError("pos118_setting_unavailable","ไม่สามารถยืนยันการตั้งค่าพิมพ์ใบเสร็จ",503);
   return data as "automatic"|"manual";
 }
-export async function pos118ExpenseOperation(session:PosSessionRow,args:{shiftId?:string|null;action:"read"|"add"|"void";id?:string|null;detail?:string|null;quantity?:string|null;amount?:string|null;reason?:string|null}) {
+export async function pos118ExpenseOperation(session:PosSessionRow,args:{shiftId?:string|null;action:"read"|"add"|"void"|"edit";id?:string|null;replacementId?:string|null;detail?:string|null;quantity?:string|null;amount?:string|null;reason?:string|null}) {
   assertPos118FeatureSession(session);
-  const {data,error}=await getPrimarySupabaseServiceClient().rpc("pos118_shift_expenses_v1",{
-    p_session:session.id,p_shift:args.shiftId??null,p_action:args.action,p_id:args.id??null,p_detail:args.detail??null,
-    p_quantity:args.quantity??null,p_amount:args.amount??null,p_reason:args.reason??null
-  });
+  const client=getPrimarySupabaseServiceClient();
+  const {data,error}=args.action==="edit"
+    ? await client.rpc("pos118_shift_expense_edit_v1",{
+      p_session:session.id,p_shift:args.shiftId??null,p_id:args.id??null,p_replacement_id:args.replacementId??null,
+      p_detail:args.detail??null,p_quantity:args.quantity??null,p_amount:args.amount??null,p_reason:args.reason??null
+    })
+    : await client.rpc("pos118_shift_expenses_v1",{
+      p_session:session.id,p_shift:args.shiftId??null,p_action:args.action,p_id:args.id??null,p_detail:args.detail??null,
+      p_quantity:args.quantity??null,p_amount:args.amount??null,p_reason:args.reason??null
+    });
   if(error){ const code=error.message.match(/POS118_[A-Z_]+/)?.[0]; throw new PosGuardError(code??"pos118_expense_unavailable",
     code?"ไม่สามารถบันทึกหรืออ่านรายจ่ายกะนี้ได้ กรุณาตรวจสอบกะและสิทธิ์":"ระบบรายจ่ายยังไม่พร้อม กรุณาติดต่อผู้จัดการ",code?409:503); }
   return data;
