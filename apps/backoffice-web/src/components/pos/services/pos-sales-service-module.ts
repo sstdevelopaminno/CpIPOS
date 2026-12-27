@@ -364,6 +364,7 @@ export async function submitTransferPaymentWithEffects(args: {
   setBillPaymentMethod: (next: "bank_transfer") => void;
   setReceiptError: (next: string | null) => void;
   onReceiptMode?: (mode: "automatic"|"manual"|"unavailable"|null) => void;
+  onTableCleanupResult?: (confirmed: boolean) => void;
   pushSubmitMessage: (message: string) => void;
 }): Promise<void> {
   const {
@@ -448,6 +449,7 @@ export async function submitTransferPaymentWithEffects(args: {
 
   const mode=(body.data as {receipt_mode?:unknown}|null)?.receipt_mode;
   args.onReceiptMode?.(mode==="automatic"||mode==="manual"||mode==="unavailable"?mode:null);
+  args.onTableCleanupResult?.((body.data as {table_cleanup_ok?: unknown}|null)?.table_cleanup_ok === true);
   setActiveOrder((current) => (current?.id === pendingPaymentEntry.payload.order_id ? null : current));
   setCart([]);
   setTakeawayCreatingPreview(null);
