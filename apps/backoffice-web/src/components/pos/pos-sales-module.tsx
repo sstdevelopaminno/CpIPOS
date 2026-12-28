@@ -6294,7 +6294,7 @@ export function PosSalesModule({
         startupRetailKind !== "general_sale" || quickMode !== "home" || orderType !== "takeaway") return;
     cartRef.current = cart;
     wholesaleScanAddRef.current = (product, quantity) => {
-      if (isBusy || !isOnline || checkoutRequestLockRef.current || activeOrder || pendingWholesale || shift?.status !== "open" ||
+      if (isBusy || !isOnline || checkoutRequestLockRef.current || activeOrder || pendingWholesale || pendingPilotCheckout || readPilotCheckoutRecovery(posScope.tenantId, posScope.branchId) || shift?.status !== "open" ||
           reviewOrder || cashReviewOrder || transferReviewOrder || receiptSession ||
           product.is_active === false || product.is_out_of_stock === true ||
           !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 9999 ||
@@ -7816,8 +7816,73 @@ export function PosSalesModule({
       return;
     }
     checkoutRequestLockRef.current = true;
-    if (committedWholesaleBill() && activeOrder || pendingWholesale && !activeOrder &&
-        isSuphalakCounterScope(posScope.tenantId,posScope.branchId)) {
+    if (unresolvedPilotCheckout) {
+      setSubmitting(true);
+      try {
+        if (!isOnline) throw new Error(localSaleLabel("ต้องออนไลน์เพื่อตรวจสอบออเดอร์เดิม", "Connect to verify the original order."));
+        const result = await fetchJsonWithTimeout<ApiErrorBody & { data?: {
+          order_id: string; order_no: string; status: string; paid_total: number; review: CheckoutReviewOrder | null
+        } }>("/api/pos/sales?resource=pilot-checkout-recovery&request_id=" + encodeURIComponent(unresolvedPilotCheckout.idempotencyKey),
+          { method: "GET", credentials: "include", cache: "no-store" }, 10000, 0);
+        if (localStorage.getItem(POS_SCOPE_KEY) !== posScope.tenantId + ":" + posScope.branchId) {
+          checkoutRequestLockRef.current = false;
+          return;
+        }
+        if (result.response.ok && result.body.data) {
+          const { order_id, order_no, status, paid_total, review } = result.body.data;
+          const original = unresolvedPilotCheckout.payload;
+          // A confirmed order is authoritative. Never send another POST for it.
+          // If the financial snapshot is not finalized or bill is already paid/closed,
+          // leave the retained bill locked for manager verification instead of opening payment.
+          const lines = (items: Array<{ product_id: string; quantity: number; price?: number; unit_price?: number | null; notes?: string | null }>) =>
+            items.map(row => JSON.stringify([row.product_id, row.quantity, row.price ?? row.unit_price, row.notes ?? null])).sort();
+          const taxes = (rows: TaxLineSnapshot[] | undefined) => (rows ?? []).map(row =>
+            JSON.stringify([row.id, row.label, row.rate_pct, row.mode, row.amount])).sort();
+          if (!review || review.order_id !== order_id || status !== "queued" || paid_total !== 0 ||
+              review.total_amount !== original.grand_total || (review.discount_amount ?? 0) !== (original.discount_amount ?? 0) ||
+              (review.tax_total ?? 0) !== (original.tax_total ?? 0) ||
+              (review.member_code ?? null) !== (original.member_code ?? null) ||
+              (review.member_name ?? null) !== (original.member_name ?? null) ||
+              (review.member_phone ?? null) !== (original.member_phone ?? null) ||
+              (review.member_points ?? null) !== (original.member_points ?? null) ||
+              (review.member_stamps ?? null) !== (original.member_stamps ?? null) ||
+              !matchesPilotCheckoutPayload(taxes(review.tax_lines), taxes(original.tax_lines)) ||
+              !matchesPilotCheckoutPayload(lines(review.items), lines(original.items))) {
+            throw new Error(localSaleLabel("พบออเดอร์เดิม " + order_no + " แต่ต้องให้ผู้จัดการตรวจสอบสถานะ/ยอดบิล ห้ามสร้างใหม่",
+              "Original order " + order_no + " found; manager must verify status/totals. Do not create another."));
+          }
+          const saved = unresolvedPilotCheckout.stockAlertPilotBill;
+          dequeuePendingSubmit(unresolvedPilotCheckout.idempotencyKey);
+          setActiveOrder({ id: order_id, order_no, status, order_type: "takeaway", channel: "walk_home",
+            rw_wholesale: review.items.some(item => item.rw_price_mode === "wholesale"), total_amount: review.total_amount,
+            tax_total: review.tax_total, tax_lines: review.tax_lines, created_at: review.created_at });
+          setCart(review.items);
+          setSelectedMember(saved?.member ?? null);
+          setDiscountEditMode("amount");
+          setDiscountAmountInput(review.discount_amount ? String(review.discount_amount) : "");
+          setDiscountPercentInput("");
+          setReviewOrder(review);
+          setTakeawayCreatingPreview(null); setCashReviewOrder(null); setTransferReviewOrder(null);
+          setCashReceivedInput(""); setCashError(null); setReceiptSession(null); setReceiptError(null);
+          setReceiptSaved(false); setReceiptSaving(false);
+          pushSubmitMessage(localSaleLabel("เปิดออเดอร์เดิมจากข้อมูลที่ยืนยันแล้ว", "Recovered the confirmed original order."));
+          checkoutRequestLockRef.current = false;
+          return;
+        }
+        // A missing row is NOT proof of non-commit. Only the original unchanged
+        // new-order request may be retried through existing server idempotency.
+        if (result.response.status !== 404 || result.body.error?.code !== "pilot_checkout_not_found" ||
+            unresolvedPilotCheckout.payload.order_id || shift?.id !== unresolvedPilotCheckout.payload.shift_id || shift?.status !== "open") {
+          throw new Error(localSaleLabel("ยังยืนยันออเดอร์เดิมไม่ได้ กรุณาให้ผู้จัดการตรวจสอบ ห้ามสร้างใหม่", "Original order not confirmed. Manager verification required; do not create another."));
+        }
+      } catch (error) {
+        pushSubmitMessage(localizeApiMessage(error instanceof Error ? error.message : "Unable to verify original order."));
+        checkoutRequestLockRef.current = false;
+        return;
+      } finally { setSubmitting(false); }
+    }
+    if (!unresolvedPilotCheckout && (committedWholesaleBill() && activeOrder || pendingWholesale && !activeOrder &&
+        isSuphalakCounterScope(posScope.tenantId,posScope.branchId))) {
       setSubmitting(true);
       try {
         if (!isOnline || !shift?.id || shift.status!=="open") throw new Error(localSaleLabel("ต้องออนไลน์และมีกะเปิดเพื่อเรียกบิลขายส่งเดิม","An online connection and open shift are required."));
@@ -8029,11 +8094,30 @@ export function PosSalesModule({
             discountAmount: summaryDiscount, activeOrder } };
         const recoveryKey = pilotCheckoutRecoveryKey(posScope.tenantId, posScope.branchId);
         if (!recoveryKey) throw new Error("Scoped checkout recovery unavailable.");
-        localStorage.setItem(recoveryKey, JSON.stringify(payload));
-        // Persist the original key/payload BEFORE sending; the existing queue never auto-replays this marker.
-        // A storage failure must stop the POST rather than risk losing an uncertain request.
+        // Persist the original key/payload BEFORE sending. Roll back only a new
+        // marker if the second write fails; never delete an earlier unresolved request.
         const retainedQueue = enqueuePendingItem(pendingQueue, { ...payload, last_error: null }, new Date().toISOString());
-        localStorage.setItem(PENDING_QUEUE_KEY, JSON.stringify(retainedQueue));
+        let wroteNewRecovery = false;
+        try {
+          const existing = readPilotCheckoutRecovery(posScope.tenantId, posScope.branchId);
+          if (existing && (existing.idempotencyKey !== payload.idempotencyKey || !matchesPilotCheckoutPayload(existing.payload, payload.payload))) {
+            throw new Error("Another checkout is unresolved.");
+          }
+          if (!existing) {
+            localStorage.setItem(recoveryKey, JSON.stringify(payload));
+            wroteNewRecovery = !unresolvedPilotCheckout;
+          }
+          localStorage.setItem(PENDING_QUEUE_KEY, JSON.stringify(retainedQueue));
+        } catch {
+          if (wroteNewRecovery) {
+            try { localStorage.removeItem(recoveryKey); }
+            catch { setPendingQueue(retainedQueue); } // Fail closed if storage cannot roll back.
+          }
+          if (unresolvedPilotCheckout) setPendingQueue(retainedQueue);
+          setTakeawayCreatingPreview(null);
+          pushSubmitMessage(localSaleLabel("พื้นที่จัดเก็บไม่พร้อม ยังไม่ได้ส่งออเดอร์ รายการในบิลยังอยู่", "Storage unavailable; order was not sent. Bill retained."));
+          return;
+        }
         setPendingQueue(retainedQueue);
         pilotRequestSent = true;
       }
@@ -10623,7 +10707,10 @@ export function PosSalesModule({
               onClick={() => { setScanStockBlocked(null); setReloadToken(current => current + 1); }}>{localSaleLabel("อัปเดตข้อมูล", "Refresh stock")}</button>
           </div>
           {pendingPilotCheckout ? <p role="alert" className="mt-1 text-red-800 font-semibold" data-testid="suphalak-checkout-unresolved">
-            {localSaleLabel("ยังไม่ทราบผลออเดอร์เดิม — บิลยังอยู่ กดสร้างออเดอร์เพื่อตรวจคำขอเดิม ห้ามสร้างบิลใหม่", "Original order outcome unknown — bill retained. Checkout retries the same request only.")}
+            {localSaleLabel("ยังไม่ทราบผลออเดอร์เดิม — บิลยังอยู่ ห้ามสร้างบิลใหม่", "Original order outcome unknown — bill retained. Do not create another.")}
+            {" "}<button type="button" className="underline" disabled={isBusy || !isOnline} onClick={() => void handleCheckout()}>
+              {localSaleLabel("ตรวจสอบ/ลองคำขอเดิม", "Verify/retry original request")}
+            </button>
           </p> : null}
           {scanStockBlocked ? <p role="status" className="mt-1 text-red-700">🔴 {localSaleLabel("จำนวนไม่พอสำหรับ", "Insufficient stock for")} {scanStockBlocked} <button type="button" className="underline" onClick={() => setScanStockBlocked(null)}>{text.close}</button></p> : null}
           {cartStockAlerts.length ? <div className="mt-1 flex flex-wrap gap-2" aria-label={localSaleLabel("สต๊อกสินค้าในบิล", "Stock in this bill")}>

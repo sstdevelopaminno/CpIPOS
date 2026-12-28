@@ -926,11 +926,60 @@ async function loadStockConflictDetails(
   });
 }
 
+// Read-only recovery of an already committed counter request, independent of the
+// current shift/tax settings. Never infer non-commit from a missing row.
+async function readPilotCheckoutOrder(scope: PosSessionScope, requestId: string) {
+  if (!await stockAlertPilotForScope(scope)) return fail("pilot_checkout_scope_denied", "Checkout recovery unavailable.", 403);
+  requirePermission(scope, "sale:create");
+  if (!/^pos-sale-(?:rw-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId)) {
+    return fail("invalid_request_id", "Invalid checkout request.", 422);
+  }
+  const { tenant_id, branch_id, user_id } = scope.session;
+  const db = getSupabaseServiceClient();
+  const { data: order, error } = await db.from("orders")
+    .select("id,order_no,status,order_type,channel,total_amount,discount_amount,tax_total,paid_total,created_at,metadata")
+    .eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("created_by", user_id)
+    .eq("order_type", "takeaway").eq("channel", "walk_home").eq("request_id", requestId).maybeSingle();
+  if (error) return fail("pilot_checkout_query_failed", "Unable to verify original order.", 503);
+  if (!order) return fail("pilot_checkout_not_found", "Original order not yet confirmed.", 404);
+  const result = { order_id: order.id, order_no: order.order_no, status: order.status, paid_total: Number(order.paid_total ?? 0) };
+  if (order.status !== "queued" || result.paid_total !== 0) {
+    const response = ok({ ...result, review: null });
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
+  const { data: rows, error: itemError } = await db.from("order_items")
+    .select("id,product_id,name,quantity,unit_price,notes,products(name)")
+    .eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("order_id", order.id).gt("quantity", 0).limit(501);
+  if (itemError || !rows?.length || rows.length > 500) return fail("pilot_checkout_items_failed", "Unable to verify original order items.", 503);
+  const meta = order.metadata && typeof order.metadata === "object" && !Array.isArray(order.metadata) ? order.metadata as Record<string, unknown> : {};
+  const items = rows.map(row => {
+    const product = Array.isArray(row.products) ? row.products[0] : row.products;
+    return { cart_line_id: String(row.id), product_id: String(row.product_id), name: String(row.name ?? product?.name ?? row.product_id),
+      quantity: Number(row.quantity), price: Number(row.unit_price), notes: row.notes ?? null,
+      ...(row.notes === SUPHALAK_WHOLESALE_NOTE ? { rw_price_mode: "wholesale" as const } : {}) };
+  });
+  const review = { order_id: order.id, order_no: order.order_no, order_type: "takeaway", channel: "walk_home",
+    created_at: order.created_at, items, total_amount: Number(order.total_amount), discount_amount: Number(order.discount_amount ?? 0),
+    tax_total: Number(order.tax_total ?? 0), tax_lines: Array.isArray(meta.tax_lines) ? meta.tax_lines : [],
+    member_name: typeof meta.member_name === "string" ? meta.member_name : null,
+    member_phone: typeof meta.member_phone === "string" ? meta.member_phone : null,
+    member_code: typeof meta.member_code === "string" ? meta.member_code : null,
+    member_points: typeof meta.member_points === "number" ? meta.member_points : null,
+    member_stamps: typeof meta.member_stamps === "number" ? meta.member_stamps : null };
+  const response = ok({ ...result, review });
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
+}
+
 export async function GET(request: Request) {
   const startedAt = Date.now();
   try {
     const { auth, devicePolicy, scope } = await requireSalesSessionContext("sales:enter");
     const { searchParams } = new URL(request.url);
+    if (searchParams.get("resource") === "pilot-checkout-recovery") {
+      return await readPilotCheckoutOrder(scope, searchParams.get("request_id") ?? "");
+    }
     if (searchParams.get("resource") === "tax-settings") {
       const taxSettings = await loadTaxSettings(auth);
       const response = ok({

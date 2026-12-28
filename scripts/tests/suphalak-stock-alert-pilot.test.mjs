@@ -136,10 +136,11 @@ const checkoutCode=stripTypeScriptTypes([
   section("function buildCartSignature(", "function cloneCartItems("),
   section("function showPilotCheckoutStockConflict(", "async function retryPendingSubmit()")
 ].join("\n"));
-function checkoutFixture({pilot=true,failStorage=false}={}) {
-  const messages=[],sent=[],reviews=[],forbidden=[],storage=new Map();
+function checkoutFixture({pilot=true,failStorage=false,failQueue=false}={}) {
+  const messages=[],sent=[],reviews=[],forbidden=[],storage=new Map(),lookups=[];
   const noOp=()=>{};
-  let keys=0, failure=new Error("Request timeout.");
+  let keys=0, failure=new Error("Request timeout."), lookupResult={response:{ok:false,status:404},body:{error:{code:"pilot_checkout_not_found"}}};
+  let queueFailure=failQueue;
   const ctx={
     Error,stockAlertPilot:pilot,outOfStockNotice:null,isSuphalakCounterScope:()=>true,allowNegativeStock:false,decodeStockConflict,stockConflictBlocksSale,matchesPilotCheckoutPayload,
     posScope:{tenantId:"fixture-tenant",branchId:"fixture-001"},
@@ -156,7 +157,10 @@ function checkoutFixture({pilot=true,failStorage=false}={}) {
     selectedMember:{id:"member-fixture",name:"Fixture member",phone:"fixture",points:1,stamps:2},
     getCheckoutBlockingReason,shouldSkipDineInSubmit,buildCheckoutSubmitPayload,buildReviewOrder,
     newIdempotencyKey:()=> "fixture-key-"+(++keys),PENDING_QUEUE_KEY:"fixture-pending",pilotCheckoutRecoveryKey:()=>"fixture-recovery",readPilotCheckoutRecovery:()=>JSON.parse(storage.get("fixture-recovery")??"null"),
-    localStorage:{setItem:(k,v)=>{if(failStorage)throw Error("storage unavailable");storage.set(k,v);}},
+    POS_SCOPE_KEY:"fixture-scope",localStorage:{getItem:k=>k==="fixture-scope"?"fixture-tenant:fixture-001":storage.get(k)??null,setItem:(k,v)=>{if(failStorage||queueFailure&&k==="fixture-pending")throw Error("storage unavailable");storage.set(k,v);},removeItem:k=>storage.delete(k)},
+    fetchJsonWithTimeout:async(url,init)=>{lookups.push([url,init]);return lookupResult;},
+    setActiveOrder:v=>{ctx.activeOrder=v;},setSelectedMember:v=>{ctx.selectedMember=v;},setDiscountEditMode:noOp,
+    setDiscountAmountInput:noOp,setDiscountPercentInput:noOp,
     enqueuePendingItem:(queue,item,queued_at)=>[...queue.filter(x=>x.idempotencyKey!==item.idempotencyKey),{...item,queued_at,retry_count:0}],
     setPendingQueue:q=>{ctx.pendingQueue=q;ctx.pendingPilotCheckout=q.find(x=>x.stockAlertPilotScope)??null;},
     dequeuePendingSubmit:k=>{if(JSON.parse(storage.get("fixture-recovery")??"null")?.idempotencyKey===k)storage.delete("fixture-recovery");ctx.setPendingQueue(ctx.pendingQueue.filter(x=>x.idempotencyKey!==k));},
@@ -165,11 +169,11 @@ function checkoutFixture({pilot=true,failStorage=false}={}) {
     setReviewOrder:r=>reviews.push(r),setTakeawayCreatingPreview:noOp,setCashReviewOrder:noOp,setTransferReviewOrder:noOp,
     setCashReceivedInput:noOp,setCashError:noOp,setReceiptSession:noOp,setReceiptSaving:noOp,setReceiptSaved:noOp,setReceiptError:noOp,
     extractApiErrorCode:()=>null,isConflictErrorCode:()=>false,isConnectivityIssueMessage:m=>m.includes("timeout"),
-    setCart:()=>forbidden.push("clear cart"),setCartDrawerOpen:()=>forbidden.push("close cart"),enqueuePendingSubmit:()=>forbidden.push("automatic queue"),
+    setCart:v=>{if(!v.length)forbidden.push("clear cart");else ctx.cart=v;},setCartDrawerOpen:()=>forbidden.push("close cart"),enqueuePendingSubmit:()=>forbidden.push("automatic queue"),
     submitOrder:async payload=>{sent.push(JSON.parse(JSON.stringify(payload)));if(failure)throw failure;ctx.dequeuePendingSubmit(payload.idempotencyKey);return {id:"fixture-order",order_no:"FIXTURE",status:"queued",order_type:"takeaway",total_amount:55};}
   };
   runInNewContext(checkoutCode,ctx,{timeout:1000});
-  return {ctx,sent,reviews,forbidden,storage,messages,keys:()=>keys,setFailure:v=>{failure=v;}};
+  return {ctx,sent,reviews,forbidden,storage,messages,lookups,keys:()=>keys,setFailure:v=>{failure=v;},setLookup:v=>{lookupResult=v;},setQueueFailure:v=>{queueFailure=v;}};
 }
 test("late checkout timeout preserves cart, discount, member; next explicit attempt uses same stored key and payload", async()=>{
   const f=checkoutFixture();const snapshot=JSON.stringify([f.ctx.cart,f.ctx.summaryDiscount,f.ctx.selectedMember]);
@@ -272,4 +276,83 @@ test("durable recovery is readable only for exact scope; authenticated reentry r
   runInNewContext(stripTypeScriptTypes(section("if (pilotCheckoutRestoredScopeRef.current !== nextScope) {","\n        }\n\n        setStockAlertAccess").replaceAll("\\n","\n")),ctx);
   assert.equal(state.queue[0],recovery);assert.equal(state.cart,recovery.stockAlertPilotBill.cart);
   assert.equal(state.member,recovery.stockAlertPilotBill.member);assert.equal(state.discount,"5");
+});
+
+test("committed order recovery uses original request ID and server snapshot even after shift and tax change", async()=>{
+  const f=checkoutFixture();await f.ctx.handleCheckout();
+  f.ctx.shift={id:"new-shift",status:"open"};
+  f.ctx.refreshTaxSettings=async()=>{throw Error("must not refresh tax to recover confirmed order");};
+  const saved=f.sent[0];
+  const review={order_id:"original-order",order_no:"FIXTURE",order_type:"takeaway",channel:"walk_home",created_at:"fixture",
+    total_amount:55,discount_amount:5,tax_total:0,tax_lines:[],member_code:"member-fixture",member_name:"Fixture member",member_phone:"fixture",member_points:1,member_stamps:2,
+    items:[{...saved.stockAlertPilotBill.cart[0],notes:null}]};
+  f.setLookup({response:{ok:true,status:200},body:{data:{order_id:review.order_id,order_no:review.order_no,status:"queued",paid_total:0,review}}});
+  await f.ctx.handleCheckout();
+  assert.equal(f.sent.length,1);assert.equal(f.keys(),1);
+  assert.equal(f.lookups[0][0],"/api/pos/sales?resource=pilot-checkout-recovery&request_id="+saved.idempotencyKey);
+  assert.equal(f.lookups[0][1].method,"GET");assert.equal(f.ctx.activeOrder.id,"original-order");
+  assert.equal(f.reviews[0],review);assert.equal(f.ctx.pendingQueue.length,0);
+  assert.equal(f.storage.has("fixture-recovery"),false);assert.deepEqual(f.forbidden,[]);
+});
+
+test("missing, denied, or already paid recovery does not create a new order across shifts", async()=>{
+  const f=checkoutFixture();await f.ctx.handleCheckout();f.ctx.shift=null;
+  await f.ctx.handleCheckout();assert.equal(f.sent.length,1);assert.equal(f.keys(),1);
+  f.setLookup({response:{ok:false,status:403},body:{error:{code:"pilot_checkout_scope_denied"}}});
+  await f.ctx.handleCheckout();assert.equal(f.sent.length,1);
+  f.setLookup({response:{ok:true,status:200},body:{data:{order_id:"old",order_no:"FIXTURE",status:"paid",paid_total:55,review:null}}});
+  await f.ctx.handleCheckout();assert.equal(f.sent.length,1);assert.equal(f.reviews.length,0);
+  assert.equal(f.ctx.pendingQueue.length,1);assert.deepEqual(f.forbidden,[]);
+});
+
+test("partial pre-send storage write rolls back only new marker; earlier unresolved request survives", async()=>{
+  const f=checkoutFixture({failQueue:true});await f.ctx.handleCheckout();
+  assert.equal(f.sent.length,0);assert.equal(f.storage.has("fixture-recovery"),false);assert.equal(f.ctx.pendingQueue.length,0);
+  f.setQueueFailure(false);f.ctx.cart[0].quantity=3;await f.ctx.handleCheckout();
+  assert.equal(f.sent.length,1);assert.equal(f.sent[0].payload.items[0].quantity,3);
+  const original=f.storage.get("fixture-recovery");
+  f.setQueueFailure(true);await f.ctx.handleCheckout();
+  assert.equal(f.sent.length,1);assert.equal(f.storage.get("fixture-recovery"),original);assert.equal(f.ctx.pendingQueue.length,1);
+});
+
+test("wholesale scanner blocks pending pilot and durable marker before cart mutation", ()=>{
+  const block=section("wholesaleScanAddRef.current = (product, quantity) => {","const stock = product.stock_on_hand_units;");
+  const ctx={wholesaleScanAddRef:{current:null},isBusy:false,isOnline:true,checkoutRequestLockRef:{current:false},
+    activeOrder:null,pendingWholesale:null,pendingPilotCheckout:{idempotencyKey:"fixture"},
+    posScope:{tenantId:"fixture",branchId:"fixture"},readPilotCheckoutRecovery:()=>null,
+    shift:{status:"open"},reviewOrder:null,cashReviewOrder:null,transferReviewOrder:null,receiptSession:null};
+  runInNewContext(block+"return {status:'would-add'}; };",ctx);
+  const product={is_active:true,wholesale_unit_price:10,price:20,wholesale_minimum:1};
+  assert.equal(ctx.wholesaleScanAddRef.current(product,1).status,"unavailable");
+  ctx.pendingPilotCheckout=null;ctx.readPilotCheckoutRecovery=()=>({idempotencyKey:"fixture"});
+  assert.equal(ctx.wholesaleScanAddRef.current(product,1).status,"unavailable");
+  ctx.readPilotCheckoutRecovery=()=>null;
+  assert.equal(ctx.wholesaleScanAddRef.current(product,1).status,"would-add");
+});
+
+test("read-only checkout recovery authorizes exact scope and cashier; no shift or write operation",async()=>{
+  const route=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/sales/route.ts",import.meta.url),"utf8");
+  const body=route.slice(route.indexOf("async function readPilotCheckoutOrder("),route.indexOf("export async function GET(request: Request)"));
+  const filters=[],tables=[];
+  const ctx={stockAlertPilotForScope:async scope=>scope.allowed,requirePermission:(_s,p)=>assert.equal(p,"sale:create"),
+    fail:(code,_msg,status)=>({code,status}),ok:data=>({data,headers:new Headers()}),
+    SUPHALAK_WHOLESALE_NOTE:"wholesale",
+    getSupabaseServiceClient:()=>({from:table=>{
+      tables.push(table);
+      const query={select:()=>query,eq:(key,val)=>{filters.push([key,val]);return query;},
+        maybeSingle:async()=>({data:{id:"order",order_no:"FIXTURE",status:"queued",paid_total:0,total_amount:55,discount_amount:5,tax_total:0,metadata:{}},error:null}),
+        gt:()=>query,limit:async()=>({data:[{id:"line",product_id:"item",name:"Item",quantity:1,unit_price:60}],error:null})};
+      return query;
+    }})};
+  runInNewContext(stripTypeScriptTypes(body),ctx);
+  const id="pos-sale-12345678-1234-1234-1234-123456789abc",session={tenant_id:"tenant",branch_id:"001",user_id:"cashier"};
+  assert.equal((await ctx.readPilotCheckoutOrder({allowed:false,session},id)).status,403);assert.equal(tables.length,0);
+  assert.equal((await ctx.readPilotCheckoutOrder({allowed:true,session},"invalid")).status,422);assert.equal(tables.length,0);
+  const result=await ctx.readPilotCheckoutOrder({allowed:true,session},id);
+  assert.equal(result.data.review.order_id,"order");assert.deepEqual(tables,["orders","order_items"]);
+  for(const pair of [["tenant_id","tenant"],["branch_id","001"],["created_by","cashier"],["request_id",id],["order_type","takeaway"],["channel","walk_home"]])
+    assert.ok(filters.some(filter=>JSON.stringify(filter)===JSON.stringify(pair)));
+  assert.equal(filters.some(x=>x[0]==="shift_id"),false);
+  assert.match(route,/if \(searchParams.get\("resource"\) === "pilot-checkout-recovery"\)/);
+  assert.match(body,/if \(!await stockAlertPilotForScope\(scope\)\)/);
 });
