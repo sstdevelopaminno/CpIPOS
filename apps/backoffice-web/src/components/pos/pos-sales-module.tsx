@@ -7619,8 +7619,11 @@ export function PosSalesModule({
       const latestTaxSettings = hasLocalWindowsPrintBridge() || manual ? job.taxSettings : await refreshTaxSettings();
       const effectiveTaxBreakdown = calculateClientTaxBreakdown(job.taxBaseTotal, latestTaxSettings ?? job.taxSettings);
       dineInMutationNamespaceRef.current ??= crypto.randomUUID();
+      // POS-118 resets table mutation versions after payment, while the running
+      // namespace remains unchanged. Include the opened bill session in manual
+      // keys so a later seating cannot replay a previously paid order.
       const payload = pendingCreate?.payload ?? buildCheckoutSubmitPayload({
-        idempotencyKey: `pos-dine-cashier-${tableId}-${dineInMutationNamespaceRef.current}-${job.cashierMutationVersion}`,
+        idempotencyKey: `pos-dine-cashier-${tableId}-${manual ? `${sessionId}-` : ""}${dineInMutationNamespaceRef.current}-${job.cashierMutationVersion}`,
         activeOrder: job.activeOrder?.status === "queued" ? job.activeOrder : null,
         shiftId: job.shiftId,
         orderType: "dine_in",
