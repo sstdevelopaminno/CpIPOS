@@ -928,21 +928,44 @@ async function loadStockConflictDetails(
 
 // Read-only recovery of an already committed counter request, independent of the
 // current shift/tax settings. Never infer non-commit from a missing row.
-async function readPilotCheckoutOrder(scope: PosSessionScope, requestId: string) {
+async function readPilotCheckoutOrder(scope: PosSessionScope, requestId: string, retainedOrderId?: string) {
   if (!await stockAlertPilotForScope(scope)) return fail("pilot_checkout_scope_denied", "Checkout recovery unavailable.", 403);
   requirePermission(scope, "sale:create");
   if (!/^pos-sale-(?:rw-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId)) {
     return fail("invalid_request_id", "Invalid checkout request.", 422);
   }
+  // Existing-order edits have a fresh request key which the legacy update
+  // path does not persist. Only a regular counter request may supply that
+  // retained order ID; the server still applies every authenticated scope filter.
+  if (retainedOrderId !== undefined && (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(retainedOrderId) ||
+      requestId.startsWith("pos-sale-rw-"))) {
+    return fail("invalid_order_id", "Invalid retained order reference.", 422);
+  }
   const { tenant_id, branch_id, user_id } = scope.session;
   const db = getSupabaseServiceClient();
-  const { data: order, error } = await db.from("orders")
-    .select("id,order_no,status,order_type,channel,total_amount,discount_amount,tax_total,paid_total,created_at,metadata")
+  const findOrder = (column: "request_id" | "id", value: string) => db.from("orders")
+    .select("id,order_no,status,order_type,channel,total_amount,discount_amount,tax_total,paid_total,created_at,metadata,request_id")
     .eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("created_by", user_id)
-    .eq("order_type", "takeaway").eq("channel", "walk_home").eq("request_id", requestId).maybeSingle();
+    .eq("order_type", "takeaway").eq("channel", "walk_home").eq(column, value).maybeSingle();
+  let { data: order, error } = await findOrder("request_id", requestId);
   if (error) return fail("pilot_checkout_query_failed", "Unable to verify original order.", 503);
+  // A successful new-key lookup takes precedence (including a replacement
+  // created by the original POST). Never fall back on a query error.
+  let recoveredByOrderId = false;
+  if (!order && retainedOrderId !== undefined) {
+    ({ data: order, error } = await findOrder("id", retainedOrderId));
+    recoveredByOrderId = true;
+    if (error) return fail("pilot_checkout_query_failed", "Unable to verify original order.", 503);
+  }
   if (!order) return fail("pilot_checkout_not_found", "Original order not yet confirmed.", 404);
+  // Do not silently switch an existing bill to another order. A conflicting
+  // request-ID match needs manager verification, not another write.
   const result = { order_id: order.id, order_no: order.order_no, status: order.status, paid_total: Number(order.paid_total ?? 0) };
+  if (retainedOrderId !== undefined && (order.id !== retainedOrderId || String(order.request_id ?? "").startsWith("pos-sale-rw-"))) {
+    const response = ok({ ...result, review: null });
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
   if (order.status !== "queued" || result.paid_total !== 0) {
     const response = ok({ ...result, review: null });
     response.headers.set("Cache-Control", "private, no-store");
@@ -952,6 +975,9 @@ async function readPilotCheckoutOrder(scope: PosSessionScope, requestId: string)
     .select("id,product_id,name,quantity,unit_price,notes,products(name)")
     .eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("order_id", order.id).gt("quantity", 0).limit(501);
   if (itemError || !rows?.length || rows.length > 500) return fail("pilot_checkout_items_failed", "Unable to verify original order items.", 503);
+  if (retainedOrderId !== undefined && rows.some(row => row.notes === SUPHALAK_WHOLESALE_NOTE)) {
+    return fail("pilot_checkout_scope_denied", "Wholesale bill cannot use regular update recovery.", 403);
+  }
   const meta = order.metadata && typeof order.metadata === "object" && !Array.isArray(order.metadata) ? order.metadata as Record<string, unknown> : {};
   const items = rows.map(row => {
     const product = Array.isArray(row.products) ? row.products[0] : row.products;
@@ -967,7 +993,12 @@ async function readPilotCheckoutOrder(scope: PosSessionScope, requestId: string)
     member_code: typeof meta.member_code === "string" ? meta.member_code : null,
     member_points: typeof meta.member_points === "number" ? meta.member_points : null,
     member_stamps: typeof meta.member_stamps === "number" ? meta.member_stamps : null };
-  const response = ok({ ...result, review });
+  // Legacy regular updates store tax_lines but not member fields. Indicate
+  // absence explicitly; the browser may restore its own retained member display
+  // (as the normal acknowledged checkout does), never invent server membership.
+  const legacyMemberSnapshotMissing = recoveredByOrderId &&
+    !["member_name", "member_phone", "member_code", "member_points", "member_stamps"].some(key => Object.hasOwn(meta, key));
+  const response = ok({ ...result, review, legacy_member_snapshot_missing: legacyMemberSnapshotMissing });
   response.headers.set("Cache-Control", "private, no-store");
   return response;
 }
@@ -978,7 +1009,7 @@ export async function GET(request: Request) {
     const { auth, devicePolicy, scope } = await requireSalesSessionContext("sales:enter");
     const { searchParams } = new URL(request.url);
     if (searchParams.get("resource") === "pilot-checkout-recovery") {
-      return await readPilotCheckoutOrder(scope, searchParams.get("request_id") ?? "");
+      return await readPilotCheckoutOrder(scope, searchParams.get("request_id") ?? "", searchParams.get("order_id") ?? undefined);
     }
     if (searchParams.get("resource") === "tax-settings") {
       const taxSettings = await loadTaxSettings(auth);

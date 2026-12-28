@@ -7820,10 +7820,14 @@ export function PosSalesModule({
       setSubmitting(true);
       try {
         if (!isOnline) throw new Error(localSaleLabel("ต้องออนไลน์เพื่อตรวจสอบออเดอร์เดิม", "Connect to verify the original order."));
+        // Use the persisted submission, never the current active cart/order.
+        // Existing-order updates do not persist the new checkout request key.
+        const retainedOrderId = unresolvedPilotCheckout.payload.order_id;
+        const recoveryQuery = "/api/pos/sales?resource=pilot-checkout-recovery&request_id=" + encodeURIComponent(unresolvedPilotCheckout.idempotencyKey) +
+          (retainedOrderId ? "&order_id=" + encodeURIComponent(retainedOrderId) : "");
         const result = await fetchJsonWithTimeout<ApiErrorBody & { data?: {
-          order_id: string; order_no: string; status: string; paid_total: number; review: CheckoutReviewOrder | null
-        } }>("/api/pos/sales?resource=pilot-checkout-recovery&request_id=" + encodeURIComponent(unresolvedPilotCheckout.idempotencyKey),
-          { method: "GET", credentials: "include", cache: "no-store" }, 10000, 0);
+          order_id: string; order_no: string; status: string; paid_total: number; review: CheckoutReviewOrder | null; legacy_member_snapshot_missing?: boolean
+        } }>(recoveryQuery, { method: "GET", credentials: "include", cache: "no-store" }, 10000, 0);
         if (localStorage.getItem(POS_SCOPE_KEY) !== posScope.tenantId + ":" + posScope.branchId) {
           checkoutRequestLockRef.current = false;
           return;
@@ -7831,27 +7835,41 @@ export function PosSalesModule({
         if (result.response.ok && result.body.data) {
           const { order_id, order_no, status, paid_total, review } = result.body.data;
           const original = unresolvedPilotCheckout.payload;
-          // A confirmed order is authoritative. Never send another POST for it.
+          const saved = unresolvedPilotCheckout.stockAlertPilotBill;
+          const retainedMember = saved?.member;
+          const memberFields = (value: { member_code?: string | null; member_name?: string | null; member_phone?: string | null; member_points?: number | null; member_stamps?: number | null }) =>
+            [value.member_code ?? null, value.member_name ?? null, value.member_phone ?? null, value.member_points ?? null, value.member_stamps ?? null];
+          // Only the legacy regular order-ID fallback can restore a missing
+          // member display from the exact retained bill, just as acknowledged
+          // checkout does. Never override a persisted (even partial) snapshot.
+          const restoreLocalMember = Boolean(retainedOrderId && order_id === retainedOrderId && review &&
+            result.body.data.legacy_member_snapshot_missing === true && memberFields(review).every(value => value === null) &&
+            retainedMember && matchesPilotCheckoutPayload(memberFields(original),
+              memberFields({ member_code: retainedMember.member_token ?? retainedMember.id, member_name: retainedMember.name,
+                member_phone: retainedMember.phone, member_points: retainedMember.points, member_stamps: retainedMember.stamps })));
+          // A matching committed bill snapshot is authoritative for the bill
+          // contents, not proof that the timed-out update request completed.
+          // Never send another POST for it.
           // If the financial snapshot is not finalized or bill is already paid/closed,
           // leave the retained bill locked for manager verification instead of opening payment.
           const lines = (items: Array<{ product_id: string; quantity: number; price?: number; unit_price?: number | null; notes?: string | null }>) =>
             items.map(row => JSON.stringify([row.product_id, row.quantity, row.price ?? row.unit_price, row.notes ?? null])).sort();
           const taxes = (rows: TaxLineSnapshot[] | undefined) => (rows ?? []).map(row =>
             JSON.stringify([row.id, row.label, row.rate_pct, row.mode, row.amount])).sort();
-          if (!review || review.order_id !== order_id || status !== "queued" || paid_total !== 0 ||
+          if (!review || review.order_id !== order_id || (retainedOrderId && order_id !== retainedOrderId) ||
+              status !== "queued" || paid_total !== 0 ||
               review.total_amount !== original.grand_total || (review.discount_amount ?? 0) !== (original.discount_amount ?? 0) ||
               (review.tax_total ?? 0) !== (original.tax_total ?? 0) ||
-              (review.member_code ?? null) !== (original.member_code ?? null) ||
-              (review.member_name ?? null) !== (original.member_name ?? null) ||
-              (review.member_phone ?? null) !== (original.member_phone ?? null) ||
-              (review.member_points ?? null) !== (original.member_points ?? null) ||
-              (review.member_stamps ?? null) !== (original.member_stamps ?? null) ||
+              (!restoreLocalMember && !matchesPilotCheckoutPayload(memberFields(review), memberFields(original))) ||
               !matchesPilotCheckoutPayload(taxes(review.tax_lines), taxes(original.tax_lines)) ||
               !matchesPilotCheckoutPayload(lines(review.items), lines(original.items))) {
             throw new Error(localSaleLabel("พบออเดอร์เดิม " + order_no + " แต่ต้องให้ผู้จัดการตรวจสอบสถานะ/ยอดบิล ห้ามสร้างใหม่",
               "Original order " + order_no + " found; manager must verify status/totals. Do not create another."));
           }
-          const saved = unresolvedPilotCheckout.stockAlertPilotBill;
+          const recoveredReview = restoreLocalMember ? { ...review,
+            member_code: original.member_code ?? null, member_name: original.member_name ?? null,
+            member_phone: original.member_phone ?? null, member_points: original.member_points ?? null,
+            member_stamps: original.member_stamps ?? null } : review;
           dequeuePendingSubmit(unresolvedPilotCheckout.idempotencyKey);
           setActiveOrder({ id: order_id, order_no, status, order_type: "takeaway", channel: "walk_home",
             rw_wholesale: review.items.some(item => item.rw_price_mode === "wholesale"), total_amount: review.total_amount,
@@ -7861,11 +7879,14 @@ export function PosSalesModule({
           setDiscountEditMode("amount");
           setDiscountAmountInput(review.discount_amount ? String(review.discount_amount) : "");
           setDiscountPercentInput("");
-          setReviewOrder(review);
+          setReviewOrder(recoveredReview);
           setTakeawayCreatingPreview(null); setCashReviewOrder(null); setTransferReviewOrder(null);
           setCashReceivedInput(""); setCashError(null); setReceiptSession(null); setReceiptError(null);
           setReceiptSaved(false); setReceiptSaving(false);
-          pushSubmitMessage(localSaleLabel("เปิดออเดอร์เดิมจากข้อมูลที่ยืนยันแล้ว", "Recovered the confirmed original order."));
+          pushSubmitMessage(restoreLocalMember
+            ? localSaleLabel("เปิดบิลเดิมแล้ว ข้อมูลสมาชิกมาจากบิลที่เก็บไว้ ไม่ใช่ข้อมูลล่าสุดจากเซิร์ฟเวอร์",
+                "Original bill restored. Member display is from the retained bill, not a verified current server snapshot.")
+            : localSaleLabel("เปิดออเดอร์เดิมจากข้อมูลที่ยืนยันแล้ว", "Recovered the confirmed original order."));
           checkoutRequestLockRef.current = false;
           return;
         }

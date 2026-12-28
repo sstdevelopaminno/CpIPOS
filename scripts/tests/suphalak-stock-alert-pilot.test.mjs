@@ -356,3 +356,91 @@ test("read-only checkout recovery authorizes exact scope and cashier; no shift o
   assert.match(route,/if \(searchParams.get\("resource"\) === "pilot-checkout-recovery"\)/);
   assert.match(body,/if \(!await stockAlertPilotForScope\(scope\)\)/);
 });
+
+test("timed-out existing order update recovers retained Order ID, not current order or shift; no second POST", async()=>{
+  const f=checkoutFixture();
+  const retained="12345678-1234-1234-1234-123456789abc";
+  f.ctx.activeOrder={id:retained,status:"queued",order_type:"takeaway"};
+  await f.ctx.handleCheckout();
+  assert.equal(f.sent[0].payload.order_id,retained);
+  assert.equal(f.keys(),1);
+  f.ctx.activeOrder={id:"different-current-order",status:"queued"};
+  f.ctx.shift=null;
+  const review={order_id:retained,order_no:"FIXTURE",order_type:"takeaway",channel:"walk_home",created_at:"fixture",
+    total_amount:55,discount_amount:5,tax_total:0,tax_lines:[],member_code:null,member_name:null,member_phone:null,member_points:null,member_stamps:null,
+    items:[{...f.sent[0].stockAlertPilotBill.cart[0],notes:null}]};
+  f.setLookup({response:{ok:true,status:200},body:{data:{order_id:retained,order_no:review.order_no,status:"queued",paid_total:0,review,legacy_member_snapshot_missing:true}}});
+  await f.ctx.handleCheckout();
+  assert.equal(f.lookups[0][0],"/api/pos/sales?resource=pilot-checkout-recovery&request_id="+f.sent[0].idempotencyKey+"&order_id="+retained);
+  assert.equal(f.lookups[0][1].method,"GET");
+  assert.equal(f.sent.length,1);assert.equal(f.keys(),1);assert.equal(f.ctx.activeOrder.id,retained);
+  assert.equal(f.reviews[0].member_code,"member-fixture");assert.equal(f.reviews[0].member_name,"Fixture member");
+  assert.equal(f.reviews[0].member_points,1);assert.ok(f.messages.some(m=>m.includes("not a verified current server snapshot")));
+  assert.equal(f.ctx.pendingQueue.length,0);
+  assert.equal(f.storage.has("fixture-recovery"),false);assert.deepEqual(f.forbidden,[]);
+});
+
+test("unverified existing update remains held for manager; never retry POST even within original open shift",async()=>{
+  const f=checkoutFixture(),retained="12345678-1234-1234-1234-123456789abc";
+  f.ctx.activeOrder={id:retained,status:"queued",order_type:"takeaway"};
+  await f.ctx.handleCheckout();
+  const before=JSON.stringify([f.ctx.cart,f.ctx.selectedMember,f.ctx.summaryDiscount]);
+  const base={order_id:retained,order_no:"FIXTURE",order_type:"takeaway",channel:"walk_home",created_at:"fixture",
+    total_amount:55,discount_amount:5,tax_total:0,tax_lines:[],member_code:"member-fixture",member_name:"Fixture member",member_phone:"fixture",member_points:1,member_stamps:2,
+    items:[{...f.sent[0].stockAlertPilotBill.cart[0],notes:null}]};
+  const result=review=>({response:{ok:true,status:200},body:{data:{order_id:review.order_id,order_no:review.order_no,status:"queued",paid_total:0,review}}});
+  const cases=[
+    {response:{ok:false,status:404},body:{error:{code:"pilot_checkout_not_found"}}},
+    {response:{ok:false,status:403},body:{error:{code:"pilot_checkout_scope_denied"}}},
+    result({...base,order_id:"another-order"}),
+    result({...base,total_amount:56}),
+    result({...base,items:[{...base.items[0],quantity:99}]}),
+    result({...base,member_code:null}),
+    {response:{ok:true,status:200},body:{data:{order_id:retained,order_no:base.order_no,status:"queued",paid_total:0,
+      review:{...base,member_code:null},legacy_member_snapshot_missing:true}}},
+    {response:{ok:true,status:200},body:{data:{order_id:retained,order_no:base.order_no,status:"paid",paid_total:55,review:null}}}
+  ];
+  for(const lookup of cases){f.setLookup(lookup);await f.ctx.handleCheckout();
+    assert.equal(f.sent.length,1);assert.equal(f.keys(),1);assert.equal(f.reviews.length,0);
+    assert.equal(f.ctx.pendingQueue.length,1);assert.equal(f.storage.has("fixture-recovery"),true);
+    assert.equal(JSON.stringify([f.ctx.cart,f.ctx.selectedMember,f.ctx.summaryDiscount]),before);}
+});
+
+test("Order ID fallback uses same tenant/branch/cashier/mode and cannot cross scope, bypass query errors, or switch order",async()=>{
+  const route=readFileSync(new URL("../../apps/backoffice-web/src/app/api/pos/sales/route.ts",import.meta.url),"utf8");
+  const body=route.slice(route.indexOf("async function readPilotCheckoutOrder("),route.indexOf("export async function GET(request: Request)"));
+  const retained="12345678-1234-1234-1234-123456789abc",request="pos-sale-87654321-1234-1234-1234-123456789abc";
+  const queries=[],session={tenant_id:"tenant",branch_id:"001",user_id:"cashier"};
+  let stored={id:retained,request_id:"previous-key",tenant_id:"tenant",branch_id:"001",created_by:"cashier",order_type:"takeaway",channel:"walk_home",
+    order_no:"FIXTURE",status:"queued",paid_total:0,total_amount:55,discount_amount:5,tax_total:0,metadata:{}};
+  let requestError=false;
+  const ctx={stockAlertPilotForScope:async scope=>scope.allowed,requirePermission:(_s,p)=>assert.equal(p,"sale:create"),
+    fail:(code,_msg,status)=>({code,status}),ok:data=>({data,headers:new Headers()}),SUPHALAK_WHOLESALE_NOTE:"wholesale",
+    getSupabaseServiceClient:()=>({from:table=>{
+      const filters={};queries.push({table,filters});
+      const query={select:()=>query,eq:(k,v)=>{filters[k]=v;return query;},gt:()=>query,
+        maybeSingle:async()=>requestError&&filters.request_id?{error:{}}:{data:Object.entries(filters).every(([k,v])=>stored[k]===v)?stored:null,error:null},
+        limit:async()=>({data:[{id:"line",product_id:"item",name:"Item",quantity:1,unit_price:60}],error:null})};return query;
+    }})};
+  runInNewContext(stripTypeScriptTypes(body),ctx);
+  const read=(s=session,id=retained,key=request,allowed=true)=>ctx.readPilotCheckoutOrder({allowed,session:s},key,id);
+  assert.equal((await read(session,retained,request,false)).status,403);
+  assert.equal((await read(session,"bad")).status,422);
+  assert.equal((await read(session,retained,request.replace("pos-sale-","pos-sale-rw-"))).status,422);
+  assert.equal(queries.length,0);
+  const recovered=await read();assert.equal(recovered.data.review.order_id,retained);assert.equal(recovered.data.legacy_member_snapshot_missing,true);
+  assert.equal(queries.length,3);assert.equal(queries[0].filters.request_id,request);assert.equal(queries[1].filters.id,retained);
+  for(const q of queries.slice(0,2))assert.deepEqual([q.filters.tenant_id,q.filters.branch_id,q.filters.created_by,q.filters.order_type,q.filters.channel],["tenant","001","cashier","takeaway","walk_home"]);
+  for(const scope of [{...session,tenant_id:"other"},{...session,branch_id:"002"},{...session,user_id:"another-cashier"}]){
+    queries.length=0;assert.equal((await read(scope)).status,404);assert.equal(queries.length,2);assert.equal(queries.some(q=>q.table!=="orders"),false);
+  }
+  for(const order of [{...stored,order_type:"dine_in"},{...stored,channel:"delivery"}]){
+    const original=stored;stored=order;assert.equal((await read()).status,404);stored=original;
+  }
+  queries.length=0;const original=stored;stored={...stored,request_id:request.replace("pos-sale-","pos-sale-rw-")};
+  assert.equal((await read()).data.review,null);assert.equal(queries.length,2);stored=original;
+  queries.length=0;stored={...stored,metadata:{tax_lines:[],member_code:"verified"}};assert.equal((await read()).data.legacy_member_snapshot_missing,false);stored=original;
+  queries.length=0;requestError=true;assert.equal((await read()).status,503);assert.equal(queries.length,1);requestError=false;
+  queries.length=0;stored={...stored,request_id:request,id:"different-order"};const conflict=await read();
+  assert.equal(conflict.data.review,null);assert.equal(queries.length,1);
+});
