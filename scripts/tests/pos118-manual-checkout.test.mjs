@@ -18,7 +18,7 @@ function fixture({committed=false,busy=false,taxFailure=false}={}){
   const failWrite=(...args)=>{forbidden.push(args);throw Error("synthetic fixture forbids transaction writes");};
   const items=[{product_id:"fixture-food",name:"Fixture food",quantity:1,price:40}];
   const ctx={
-    stockAlertPilot:false,outOfStockNotice:null,
+    stockAlertPilot:false,outOfStockNotice:null,pendingPilotCheckout:null,isSuphalakCounterScope:()=>false,posScope:{tenantId:"fixture",branchId:"fixture"},
     pos118ManualKitchen:true,orderType:"dine_in",selectedTable:{id:"fixture-table",active_session_id:"fixture-session"},
     activeOrder:committed?{id:"fixture-order",order_no:"FIXTURE",status:"queued",order_type:"dine_in",table_id:"fixture-table",total_amount:40,tax_total:0,created_at:"2026-12-24T03:00:00Z"}:null,
     cart:items,lastCommittedCartSignature:null,isBusy:busy,checkoutRequestLockRef:{current:false},manualKitchenLockRef:{current:false},manualKitchenPendingCreateRef:{current:new Map()},

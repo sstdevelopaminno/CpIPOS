@@ -141,7 +141,7 @@ function checkoutFixture({pilot=true,failStorage=false}={}) {
   const noOp=()=>{};
   let keys=0, failure=new Error("Request timeout.");
   const ctx={
-    Error,stockAlertPilot:pilot,outOfStockNotice:null,allowNegativeStock:false,decodeStockConflict,stockConflictBlocksSale,matchesPilotCheckoutPayload,
+    Error,stockAlertPilot:pilot,outOfStockNotice:null,isSuphalakCounterScope:()=>true,allowNegativeStock:false,decodeStockConflict,stockConflictBlocksSale,matchesPilotCheckoutPayload,
     posScope:{tenantId:"fixture-tenant",branchId:"fixture-001"},
     pendingQueue:[],pendingPilotCheckout:null,pendingWholesale:null,
     pos118ManualKitchen:false,orderType:"takeaway",selectedTable:null,activeOrder:null,
@@ -155,11 +155,11 @@ function checkoutFixture({pilot=true,failStorage=false}={}) {
     refreshTaxSettings:async()=>null,taxBreakdown:{grand_total:55,tax_total:0,lines:[]},summaryDiscount:5,subtotal:60,taxBaseTotal:55,
     selectedMember:{id:"member-fixture",name:"Fixture member",phone:"fixture",points:1,stamps:2},
     getCheckoutBlockingReason,shouldSkipDineInSubmit,buildCheckoutSubmitPayload,buildReviewOrder,
-    newIdempotencyKey:()=> "fixture-key-"+(++keys),PENDING_QUEUE_KEY:"fixture-pending",
+    newIdempotencyKey:()=> "fixture-key-"+(++keys),PENDING_QUEUE_KEY:"fixture-pending",pilotCheckoutRecoveryKey:()=>"fixture-recovery",readPilotCheckoutRecovery:()=>JSON.parse(storage.get("fixture-recovery")??"null"),
     localStorage:{setItem:(k,v)=>{if(failStorage)throw Error("storage unavailable");storage.set(k,v);}},
     enqueuePendingItem:(queue,item,queued_at)=>[...queue.filter(x=>x.idempotencyKey!==item.idempotencyKey),{...item,queued_at,retry_count:0}],
     setPendingQueue:q=>{ctx.pendingQueue=q;ctx.pendingPilotCheckout=q.find(x=>x.stockAlertPilotScope)??null;},
-    dequeuePendingSubmit:k=>ctx.setPendingQueue(ctx.pendingQueue.filter(x=>x.idempotencyKey!==k)),
+    dequeuePendingSubmit:k=>{if(JSON.parse(storage.get("fixture-recovery")??"null")?.idempotencyKey===k)storage.delete("fixture-recovery");ctx.setPendingQueue(ctx.pendingQueue.filter(x=>x.idempotencyKey!==k));},
     markPendingSubmitFailed:noOp,markConnectivityFromError:noOp,
     setOutOfStockNotice:v=>{ctx.outOfStockNotice=v;}, setProducts:noOp,
     setReviewOrder:r=>reviews.push(r),setTakeawayCreatingPreview:noOp,setCashReviewOrder:noOp,setTransferReviewOrder:noOp,
@@ -205,7 +205,7 @@ test("pilot storage failure stops POST; out-of-scope checkout keeps existing tim
 });
 test("pilot request marker cannot auto replay or manually replay outside verified scope",()=>{
   assert.match(source,/if \(!nextPending \|\| nextPending.stockAlertPilotScope \|\| nextPending.idempotencyKey.startsWith/);
-  assert.match(source,/const pendingPilotCheckout = stockAlertPilot \? pendingQueue.find/);
+  assert.match(source,/const pendingPilotCheckout = isSuphalakCounterScope\(posScope.tenantId, posScope.branchId\) \? pendingQueue.find/);
   assert.match(source,/if \(pending\?\.stockAlertPilotScope\) \{\s*if \(pendingPilotCheckout\?\.idempotencyKey === pending.idempotencyKey\) await handleCheckout\(\);\s*return;/);
 });
 
@@ -224,4 +224,52 @@ test("delayed HTTP 409 still returns definitive insufficient-stock rejection, no
     text:{orderUpdated:"updated",orderCreated:"created"},setIsOnline:effect,dequeuePendingSubmit:effect,setActiveOrder:effect,setCart:effect,setCartDrawerOpen:effect,refreshTables:effect,pushSubmitMessage:effect
   }),error=>error.insufficientStock===true&&error.orderSubmitHttpStatus===409&&decodeStockConflict(error.stockAlert).length===0);
   assert.deepEqual(requests,[["fixture-late",15000,0]]);assert.deepEqual(effects,[]);
+});
+
+
+test("unresolved checkout remains protected when pilot grant is lost or mode changes",async()=>{
+  const f=checkoutFixture();await f.ctx.handleCheckout();const pending=f.ctx.pendingPilotCheckout;
+  f.ctx.stockAlertPilot=false;
+  await f.ctx.handleCheckout();assert.equal(f.sent.length,1);assert.equal(f.keys(),1);assert.equal(f.ctx.pendingPilotCheckout,pending);
+  assert.deepEqual(f.forbidden,[]);assert.ok(f.messages.some(x=>x.includes("authorization is unavailable")));
+  f.ctx.stockAlertPilot=true;f.setFailure(null);await f.ctx.handleCheckout();
+  assert.equal(f.sent.length,2);assert.equal(f.sent[0].idempotencyKey,f.sent[1].idempotencyKey);
+  assert.match(source,/outOfStockNotice.checkoutLines === undefined \|\| isSuphalakCounterScope\(posScope.tenantId, posScope.branchId\)/);
+});
+
+
+test("durable original request blocks duplicate even if generic pending queue was lost",async()=>{
+  const f=checkoutFixture();await f.ctx.handleCheckout();
+  const retained=JSON.parse(f.storage.get("fixture-recovery"));
+  assert.equal(retained.stockAlertPilotBill.discountAmount,5);
+  assert.equal(retained.stockAlertPilotBill.member.id,"member-fixture");
+  assert.deepEqual(retained.stockAlertPilotBill.cart,f.ctx.cart);
+  f.ctx.setPendingQueue([]);f.ctx.stockAlertPilot=false;await f.ctx.handleCheckout();
+  assert.equal(f.sent.length,1);assert.equal(f.keys(),1);
+  f.ctx.stockAlertPilot=true;f.setFailure(null);await f.ctx.handleCheckout();
+  assert.equal(f.sent.length,2);assert.equal(f.sent[0].idempotencyKey,f.sent[1].idempotencyKey);assert.equal(f.storage.has("fixture-recovery"),false);
+});
+
+test("durable recovery is readable only for exact scope; authenticated reentry restores original bill",()=>{
+  const actualTenant="5abc8248-7218-43fa-8e93-a3c64b74b81e",actualBranch="deb0edfd-28eb-4e4f-ac2b-b31521818f71";
+  const recovery={idempotencyKey:"fixture-key",stockAlertPilotScope:{tenantId:actualTenant,branchId:actualBranch},
+    payload:{order_type:"takeaway",channel:"walk_home"},
+    stockAlertPilotBill:{cart:[{product_id:"fixture",quantity:2,name:"Fixture",price:30}],discountAmount:5,member:{id:"fixture-member"},activeOrder:null}};
+  let readCount=0;
+  const helper=stripTypeScriptTypes([section("function pilotCheckoutRecoveryKey(", "const PENDING_PAYMENT_QUEUE_KEY"),section("function readPilotCheckoutRecovery(", "const apiErrorTelemetrySentAt")].join("\n"));
+  const ctx={isSuphalakCounterScope,readStoredJson:()=>{readCount++;return recovery;}};
+  runInNewContext(helper,ctx);
+  assert.equal(ctx.readPilotCheckoutRecovery(actualTenant,"other-branch"),null);
+  assert.equal(ctx.readPilotCheckoutRecovery("other-tenant",actualBranch),null);
+  assert.equal(readCount,0);
+  assert.equal(ctx.readPilotCheckoutRecovery(actualTenant,actualBranch),recovery);
+  const state={};
+  Object.assign(ctx,{tenantId:actualTenant,branchId:actualBranch,nextScope:actualTenant+":"+actualBranch,
+    pilotCheckoutRestoredScopeRef:{current:"other-scope"},setPendingQueue:fn=>{state.queue=fn([]);},
+    enqueuePendingItem:(queue,entry)=>[...queue,entry],setCart:v=>state.cart=v,setActiveOrder:v=>state.activeOrder=v,
+    setSelectedMember:v=>state.member=v,setDiscountEditMode:v=>state.mode=v,
+    setDiscountAmountInput:v=>state.discount=v,setDiscountPercentInput:()=>{}});
+  runInNewContext(stripTypeScriptTypes(section("if (pilotCheckoutRestoredScopeRef.current !== nextScope) {","\n        }\n\n        setStockAlertAccess").replaceAll("\\n","\n")),ctx);
+  assert.equal(state.queue[0],recovery);assert.equal(state.cart,recovery.stockAlertPilotBill.cart);
+  assert.equal(state.member,recovery.stockAlertPilotBill.member);assert.equal(state.discount,"5");
 });

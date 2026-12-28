@@ -320,6 +320,7 @@ type ReviewItemIngredientOption = {
 type PendingSubmit = {
   idempotencyKey: string;
   stockAlertPilotScope?: { tenantId: string; branchId: string };
+  stockAlertPilotBill?: { cart: CartItem[]; member: PosMemberChoice | null; discountAmount: number; activeOrder: ActiveOrder | null };
   payload: {
     order_id?: string;
     shift_id: string;
@@ -642,6 +643,11 @@ type PosRecipeProductsResponseBody = ApiErrorBody & {
 const CART_KEY = "pos_sales_cart_v012";
 const PENDING_KEY = "pos_pending_submit_v012";
 const PENDING_QUEUE_KEY = "pos_pending_submit_queue_v001";
+// Existing pending queue stays scoped/cleared as before; a single durable recovery
+// copy for the pilot survives scope cleanup and is never replayed automatically.
+function pilotCheckoutRecoveryKey(tenantId: string | null, branchId: string | null): string | null {
+  return isSuphalakCounterScope(tenantId, branchId) ? `pos_pending_submit_pilot_v001:${tenantId}:${branchId}` : null;
+}
 const PENDING_PAYMENT_QUEUE_KEY = "pos_pending_payment_queue_v001";
 const HELD_BILLS_KEY = "pos_held_bills_v001";
 const SALES_SNAPSHOT_KEY = "pos_sales_snapshot_v001";
@@ -1678,6 +1684,15 @@ function readStoredJson<T>(key: string): T | null {
   }
 }
 
+function readPilotCheckoutRecovery(tenantId: string | null, branchId: string | null): PendingSubmit | null {
+  const key = pilotCheckoutRecoveryKey(tenantId, branchId);
+  if (!key) return null;
+  const saved = readStoredJson<PendingSubmit>(key);
+  if (!saved?.stockAlertPilotScope || saved.stockAlertPilotScope.tenantId !== tenantId || saved.stockAlertPilotScope.branchId !== branchId) return null;
+  return typeof saved.idempotencyKey === "string" && Boolean(saved.idempotencyKey) && saved.payload?.order_type === "takeaway" &&
+    saved.payload.channel === "walk_home" && Array.isArray(saved.stockAlertPilotBill?.cart) ? saved : null;
+}
+
 const apiErrorTelemetrySentAt = new Map<string, number>();
 
 function resolveApiRoute(input: RequestInfo | URL): string | null {
@@ -2585,7 +2600,7 @@ export function PosSalesModule({
     shopeefood: false
   });
   const pending = pendingQueue[0] ?? null;
-  const pendingPilotCheckout = stockAlertPilot ? pendingQueue.find(entry =>
+  const pendingPilotCheckout = isSuphalakCounterScope(posScope.tenantId, posScope.branchId) ? pendingQueue.find(entry =>
     entry.stockAlertPilotScope?.tenantId === posScope.tenantId && entry.stockAlertPilotScope?.branchId === posScope.branchId) ?? null : null;
   const pendingWholesale = pendingQueue.find(entry=>!entry.stockAlertPilotScope && entry.idempotencyKey.startsWith("pos-sale-rw-")) ?? null;
   const pendingPayment = pendingPaymentQueue[0] ?? null;
@@ -2604,6 +2619,7 @@ export function PosSalesModule({
   const tableRefreshInFlightRef = useRef(false);
   const activeTableBillRefreshInFlightRef = useRef(false);
   const checkoutRequestLockRef = useRef(false);
+  const pilotCheckoutRestoredScopeRef = useRef<string | null>(null);
   const dineInAutoSendTimersRef = useRef<Map<string, number>>(new Map());
   const dineInAutoSendJobsRef = useRef<Map<string, DineInAutoSendJob>>(new Map());
   const dineInAutoSendInFlightRef = useRef<Set<string>>(new Set());
@@ -4031,6 +4047,10 @@ export function PosSalesModule({
   }
 
   function dequeuePendingSubmit(idempotencyKey: string) {
+    const recoveryKey = pilotCheckoutRecoveryKey(posScope.tenantId, posScope.branchId);
+    if (recoveryKey && readPilotCheckoutRecovery(posScope.tenantId, posScope.branchId)?.idempotencyKey === idempotencyKey) {
+      localStorage.removeItem(recoveryKey);
+    }
     setPendingQueue((current) => dequeuePendingItem(current, idempotencyKey));
   }
 
@@ -4134,6 +4154,9 @@ export function PosSalesModule({
       setSellerName(String(savedSales.operator_name ?? "Unknown Seller"));
       setBranchName(String(savedSales.branch_name ?? "Unknown Branch"));
       setPosScope({ tenantId: savedSales.tenant_id ?? null, branchId: savedSales.branch_id ?? null });
+      // Cached scope only restores the blocking marker; bill details wait for authenticated GET.
+      const recovery = readPilotCheckoutRecovery(savedSales.tenant_id ?? null, savedSales.branch_id ?? null);
+      if (recovery) setPendingQueue(current => enqueuePendingItem(current, recovery, new Date().toISOString()));
       setStoreProfile(savedSales.store_profile ?? null);
       setPaymentAccount(savedSales.payment_account ?? null);
       setPaymentProviders(savedSales.payment_providers ?? {});
@@ -5041,6 +5064,21 @@ export function PosSalesModule({
             setDeliveryFlowState("create");
           }
           localStorage.setItem(POS_SCOPE_KEY, nextScope);
+          if (pilotCheckoutRestoredScopeRef.current !== nextScope) {
+            pilotCheckoutRestoredScopeRef.current = nextScope;
+            // Only the authenticated GET scope may recover the original bill. The durable marker survives branch changes.
+            const recovery = readPilotCheckoutRecovery(tenantId, branchId);
+            if (recovery?.stockAlertPilotBill) {
+              const savedBill = recovery.stockAlertPilotBill;
+              setPendingQueue(current => enqueuePendingItem(current, recovery, new Date().toISOString()));
+              setCart(savedBill.cart);
+              setActiveOrder(savedBill.activeOrder);
+              setSelectedMember(savedBill.member);
+              setDiscountEditMode("amount");
+              setDiscountAmountInput(savedBill.discountAmount > 0 ? String(savedBill.discountAmount) : "");
+              setDiscountPercentInput("");
+            }
+          }
         }
 
         setStockAlertAccess(salesResponse.body.data?.stock_alert_pilot === true && isSuphalakCounterScope(tenantId, branchId)
@@ -7752,7 +7790,20 @@ export function PosSalesModule({
   }
 
   async function handleCheckout() {
-    if ((stockAlertPilot && outOfStockNotice?.checkoutLines !== undefined) || isBusy || checkoutRequestLockRef.current || (pos118ManualKitchen && manualKitchenLockRef.current)) {
+    let unresolvedPilotCheckout: PendingSubmit | null = pendingPilotCheckout;
+    if (!unresolvedPilotCheckout && isSuphalakCounterScope(posScope.tenantId, posScope.branchId)) {
+      try { unresolvedPilotCheckout = readPilotCheckoutRecovery(posScope.tenantId, posScope.branchId); }
+      catch {
+        pushSubmitMessage(localSaleLabel("ไม่สามารถตรวจสอบคำขอเดิมได้ กรุณาตรวจสอบพื้นที่จัดเก็บก่อนสร้างออเดอร์", "Cannot verify the original request. Check browser storage before checkout."));
+        return;
+      }
+    }
+    // A previously authorized unresolved request remains protected even when the live pilot grant is temporarily unavailable.
+    if (unresolvedPilotCheckout && !stockAlertPilot) {
+      pushSubmitMessage(localSaleLabel("ยังยืนยันสิทธิ์สำหรับบิลเดิมไม่ได้ กรุณาอัปเดตข้อมูลและตรวจสอบออเดอร์เดิม ห้ามสร้างบิลใหม่", "Original checkout is unresolved and authorization is unavailable. Refresh and verify the original request."));
+      return;
+    }
+    if ((outOfStockNotice?.checkoutLines !== undefined && isSuphalakCounterScope(posScope.tenantId, posScope.branchId)) || isBusy || checkoutRequestLockRef.current || (pos118ManualKitchen && manualKitchenLockRef.current)) {
       if (pos118ManualKitchen) pushSubmitMessage(localSaleLabel("กำลังดำเนินการ กรุณารอสักครู่", "Another action is in progress. Please wait."));
       return;
     }
@@ -7916,7 +7967,7 @@ export function PosSalesModule({
     }
 
       payload = buildCheckoutSubmitPayload({
-      idempotencyKey: stockAlertPilot && pendingPilotCheckout ? pendingPilotCheckout.idempotencyKey : newIdempotencyKey(cart.some(row => row.rw_price_mode === "wholesale")),
+      idempotencyKey: stockAlertPilot && unresolvedPilotCheckout ? unresolvedPilotCheckout.idempotencyKey : newIdempotencyKey(cart.some(row => row.rw_price_mode === "wholesale")),
       activeOrder: activeOrder?.status === "queued" ? activeOrder : null,
       shiftId: shift!.id,
       orderType,
@@ -7968,12 +8019,17 @@ export function PosSalesModule({
 
       if (!payload) throw new Error("Checkout payload is missing.");
       if (stockAlertPilot) {
-        if (pendingPilotCheckout && !matchesPilotCheckoutPayload(pendingPilotCheckout.payload, payload.payload)) {
+        if (unresolvedPilotCheckout && !matchesPilotCheckoutPayload(unresolvedPilotCheckout.payload, payload.payload)) {
           setTakeawayCreatingPreview(null);
           pushSubmitMessage(localSaleLabel("ข้อมูลบิลไม่ตรงกับคำขอเดิม กรุณาติดต่อผู้จัดการเพื่อตรวจสอบ ห้ามสร้างออเดอร์ใหม่", "Bill differs from the unresolved request. Contact the manager; do not create another order."));
           return;
         }
-        payload = pendingPilotCheckout ?? { ...payload, stockAlertPilotScope: { tenantId: posScope.tenantId!, branchId: posScope.branchId! } };
+        payload = unresolvedPilotCheckout ?? { ...payload, stockAlertPilotScope: { tenantId: posScope.tenantId!, branchId: posScope.branchId! },
+          stockAlertPilotBill: { cart: cartSnapshot, member: selectedMember ? { ...selectedMember, email: undefined } : null,
+            discountAmount: summaryDiscount, activeOrder } };
+        const recoveryKey = pilotCheckoutRecoveryKey(posScope.tenantId, posScope.branchId);
+        if (!recoveryKey) throw new Error("Scoped checkout recovery unavailable.");
+        localStorage.setItem(recoveryKey, JSON.stringify(payload));
         // Persist the original key/payload BEFORE sending; the existing queue never auto-replays this marker.
         // A storage failure must stop the POST rather than risk losing an uncertain request.
         const retainedQueue = enqueuePendingItem(pendingQueue, { ...payload, last_error: null }, new Date().toISOString());
@@ -8031,7 +8087,7 @@ export function PosSalesModule({
       if (stockAlertPilot && pilotRequestSent && payload) {
         // An unknown outcome can already have committed. Never clear the bill or enqueue an automatic replay.
         const status = submitError instanceof Error && "orderSubmitHttpStatus" in submitError ? submitError.orderSubmitHttpStatus : null;
-        if (!pendingPilotCheckout && typeof status === "number" && status >= 400 && status < 500 && status !== 408) {
+        if (!unresolvedPilotCheckout && typeof status === "number" && status >= 400 && status < 500 && status !== 408) {
           dequeuePendingSubmit(payload.idempotencyKey);
           pushSubmitMessage(localizeApiMessage(submitError instanceof Error ? submitError.message : "Checkout rejected."));
           return;
@@ -10552,6 +10608,11 @@ export function PosSalesModule({
         </div>
       ) : null}
 
+      {pendingPilotCheckout && !stockAlertPilot ? (
+        <section role="alert" className="mx-2 my-1 rounded-lg border border-red-300 bg-white px-3 py-2 text-sm font-semibold text-red-800">
+          {localSaleLabel("บิลเดิมยังรอตรวจสอบและยังยืนยันสิทธิ์ไม่ได้ กรุณาเปิดโหมดขายเดิมและอัปเดตข้อมูล ห้ามสร้างบิลใหม่", "Original checkout is unresolved and authorization is unavailable. Return to the original sales mode and refresh.")}
+        </section>
+      ) : null}
       {stockAlertPilot ? (
         <section data-testid="suphalak-stock-alerts" className="mx-2 my-1 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm text-slate-900">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -11077,7 +11138,7 @@ export function PosSalesModule({
 
       {stockAdjustError ? <ErrorState message={stockAdjustError} /> : null}
 
-      {outOfStockNotice && (outOfStockNotice.checkoutLines === undefined || stockAlertPilot) ? (
+      {outOfStockNotice && (outOfStockNotice.checkoutLines === undefined || isSuphalakCounterScope(posScope.tenantId, posScope.branchId)) ? (
         <div className="posui-payment-modal-backdrop" role="alertdialog" aria-modal="true" aria-label={text.productOutOfStock}>
           <section className="posui-payment-modal posui-payment-modal--stock-alert" onClick={(event) => event.stopPropagation()}>
             <div className="posui-stock-alert__mark" aria-hidden="true">!</div>
