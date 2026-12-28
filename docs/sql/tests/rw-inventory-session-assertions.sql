@@ -87,13 +87,13 @@ begin
  return new;
 end $guard$;
 create trigger rw_inventory_fixture_guard before insert on public.stock_movements for each row execute function public.rw_inventory_fixture_guard();
-insert into public.users_profiles(id,pin_hash) values('00000000-0000-0000-0000-000000000033','fixture-hash');
+insert into public.users_profiles(id,pin_hash) values('00000000-0000-0000-0000-000000000033','fixture-hash'),('00000000-0000-0000-0000-000000000034','fixture-hash');
 update public.users_profiles set pin_hash='fixture-hash' where id in ('00000000-0000-0000-0000-000000000031','00000000-0000-0000-0000-000000000032');
-insert into public.user_branch_roles(tenant_id,branch_id,user_id,role) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000033','warehouse_staff');
+insert into public.user_branch_roles(tenant_id,branch_id,user_id,role) values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000033','warehouse_staff'),('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000034','warehouse_staff');
 insert into public.pos_user_profiles values
 ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000031','0001'),
 ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000032','0002'),
-('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000033','0003');
+('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000033','0003'),('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000034','0004');
 insert into public.pos_user_device_scopes select r.tenant_id,r.branch_id,r.user_id,'all_devices',null from public.user_branch_roles r;
 insert into public.tenant_data_lifecycle values('00000000-0000-0000-0000-000000000001','active','primary','primary','idle',false);
 insert into public.tenant_subscription_runtime values('00000000-0000-0000-0000-000000000001','active',false,now()+interval '1 day');
@@ -161,6 +161,49 @@ begin
  if public.rw_inventory_login_admit_v1(b,'0003') is not null then raise exception 'RW_THROTTLE_BYPASS';end if;
 end $test$;
 reset role;
+-- Entitlement regression: model an unexpired trial with stale expired
+-- lifecycle, then a correctly classified trial. Neither grants Warehouse.
+-- The existing active session must also lose access while the gate is closed.
+savepoint lifecycle_entitlement_fixture;
+update public.tenant_subscription_contracts set status='trial',ended_at=clock_timestamp()+interval '7 days'
+ where tenant_id='00000000-0000-0000-0000-000000000001';
+update public.tenant_data_lifecycle set lifecycle_status='expired',access_locked=false
+ where tenant_id='00000000-0000-0000-0000-000000000001';
+update public.tenant_subscription_runtime set lifecycle_status='expired',access_locked=false,expires_at=clock_timestamp()+interval '7 days'
+ where tenant_id='00000000-0000-0000-0000-000000000001';
+set local role service_role;
+do $stale_trial$
+declare b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000033';
+begin
+ if exists(select 1 from public.rw_inventory_actor_v1(b,a))
+ or public.rw_inventory_session_scope_v1(b,repeat('a',64)) is not null
+ or public.rw_inventory_lookup_v1(b,repeat('a',64),'A') is not null
+ or public.rw_inventory_session_issue_v1(b,a,repeat('d',64),encode(sha256(convert_to('fixture-hash','UTF8')),'hex')) is not null
+ then raise exception 'RW_STALE_TRIAL_ENTITLEMENT_BYPASS';end if;
+end $stale_trial$;
+reset role;
+update public.tenant_data_lifecycle set lifecycle_status='trial' where tenant_id='00000000-0000-0000-0000-000000000001';
+update public.tenant_subscription_runtime set lifecycle_status='trial' where tenant_id='00000000-0000-0000-0000-000000000001';
+set local role service_role;
+do $valid_trial$
+declare b uuid:='00000000-0000-0000-0000-000000000011'; a uuid:='00000000-0000-0000-0000-000000000033';
+begin
+ if exists(select 1 from public.rw_inventory_actor_v1(b,a))
+ or public.rw_inventory_session_scope_v1(b,repeat('a',64)) is not null
+ or public.rw_inventory_session_issue_v1(b,a,repeat('d',64),encode(sha256(convert_to('fixture-hash','UTF8')),'hex')) is not null
+ then raise exception 'RW_VALID_TRIAL_UNAPPROVED_ENTITLEMENT';end if;
+end $valid_trial$;
+reset role;
+rollback to savepoint lifecycle_entitlement_fixture;
+release savepoint lifecycle_entitlement_fixture;
+set local role service_role;
+do $restored_fixture$
+begin
+ if public.rw_inventory_session_scope_v1('00000000-0000-0000-0000-000000000011',repeat('a',64)) is null then
+ raise exception 'RW_ACTIVE_ENTITLEMENT_REGRESSION';end if;
+end $restored_fixture$;
+reset role;
+select 'RW_STALE_AND_VALID_TRIAL_ENTITLEMENT_DENIAL_PASS';
 update public.users_profiles set pin_hash='changed-fixture-hash' where id='00000000-0000-0000-0000-000000000033';
 set local role service_role;
 do $revocation$begin
@@ -169,4 +212,16 @@ end $revocation$;
 reset role;
 select 'RW_INVENTORY_ROLE_SESSION_LOOKUP_COUNT_REPLAY_PASS';
 select 'RW_INVENTORY_PRODUCTION_APPROVAL_ROLE_GUARD_PASS';
+\if :{?multi_worker}
+-- Only this disposable CI database commits fixture rows so independent
+-- database connections can contend for the same stock row.
+update public.users_profiles set pin_hash='fixture-hash' where id='00000000-0000-0000-0000-000000000033';
+set local role service_role;
+do $multi$begin
+ if public.rw_inventory_session_issue_v1('00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000034',repeat('c',64),encode(sha256(convert_to('fixture-hash','UTF8')),'hex')) is null then raise exception 'RW_SECOND_WORKER_LOGIN';end if;
+end $multi$;
+reset role;
+commit;
+\else
 rollback;
+\endif

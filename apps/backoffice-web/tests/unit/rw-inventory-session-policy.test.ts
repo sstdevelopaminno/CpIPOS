@@ -1,5 +1,6 @@
 import {describe,expect,it} from "vitest";
 import {readFileSync} from "node:fs";
+import {parseInventoryPieceCount,validInventoryMovement} from "@/lib/retail-wholesale/inventory-count-safety";
 import {inventorySessionEnabled,parseInventoryLogin,parseInventoryScope,RW_INVENTORY_COOKIE} from "@/lib/retail-wholesale/inventory-session-policy";
 const branch="00000000-0000-4000-8000-000000000011",other="00000000-0000-4000-8000-000000000012",tenant="00000000-0000-4000-8000-000000000001",user="00000000-0000-4000-8000-000000000031";
 const env={VERCEL_ENV:"production",NEXT_PUBLIC_SUPABASE_URL:"https://deejlitaivfnsbwqdugy.supabase.co",RW_LIVE_READINESS_ENABLED:"true",RW_INVENTORY_SESSION_ENABLED:"true",RW_CATALOG_ENABLED:"true",RW_LIVE_BRANCH_STOCK_ENABLED:"true"};
@@ -36,6 +37,24 @@ describe("RW dedicated inventory role and login",()=>{
   expect(ui).toContain('const staleEdit=!("delta" in command)&&res.status===409&&body?.error?.code==="RW_CATALOG_CONFLICT"');
   expect(ui).toContain('if(staleEdit||(!pending&&res.status===409&&body?.error?.code!=="RW_STOCK_REQUEST_CONFLICT"))');
   expect(ui).toContain('if(staleEdit){setProduct(null);setSku("");setQty("");setEditName("");setEditCategory("");}');
+ });
+ it("rejects ambiguous quantity input and checks the exact movement arithmetic",()=>{
+  for(const x of ["1.5","-2","1e3","1,000","2kg","0","","1000000000"," 2"])expect(parseInventoryPieceCount(x)).toBeNull();
+  expect(parseInventoryPieceCount("0012")).toBe(12);
+  const command={productId:branch,delta:3},movement={productId:branch,movementId:user,quantityBefore:10,quantityAfter:13,duplicateRequest:false};
+  expect(validInventoryMovement(movement,command)).toBe(true);
+  for(const patch of [{productId:other},{quantityAfter:12},{quantityBefore:-1},{quantityAfter:13.5},{duplicateRequest:undefined}])expect(validInventoryMovement({...movement,...patch},command)).toBe(false);
+ });
+ it("keeps portrait count isolated and explicitly selects direction for every SKU",()=>{
+  const ui=read("components/pos-preview/rw-inventory-mobile-count.tsx");
+  const page=read("app/rw-inventory/count/page.tsx");
+  expect(page).toContain('viewportFit:"cover"');
+  expect(page).not.toContain("PosViewportGuard");
+  expect(ui).toContain("h-[100dvh]");
+  expect(ui).toContain("setQty(\"\");setDirection(null)");
+  expect(ui).toContain("product.sku!==sku.trim()");
+  expect(ui).not.toContain("<details");
+  expect(ui).toContain("validInventoryMovement(data,command)");
  });
  it("gates warehouse role provisioning and disallows account conversion",()=>{
   const api=read("app/api/pos/users/route.ts"),ui=read("components/pos/pos-users-module.tsx");
