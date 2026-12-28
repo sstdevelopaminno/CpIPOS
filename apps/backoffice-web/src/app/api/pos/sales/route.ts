@@ -1,4 +1,6 @@
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
+import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
+import { confirmedStockUnits, knownStockNumber, requestedStockUnits, type StockConflictLine } from "@/lib/retail-wholesale/suphalak-stock-alert";
 import { validateSuphalakCounterLine, SUPHALAK_WHOLESALE_NOTE } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { requireSuphalakWholesaleScope, suphalakWholesaleRollout } from "@/lib/server/suphalak-wholesale-access";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
@@ -182,8 +184,8 @@ type RecipeStockRow = {
   product_id: string;
   quantity_per_item: number | null;
   ingredients:
-    | { quantity_on_hand: number | null }
-    | Array<{ quantity_on_hand: number | null }>
+    | { quantity_on_hand: number | null; reorder_level?: number | null; tenant_id?: string; branch_id?: string }
+    | Array<{ quantity_on_hand: number | null; reorder_level?: number | null; tenant_id?: string; branch_id?: string }>
     | null;
 };
 
@@ -882,6 +884,48 @@ async function updateQueuedPosOrder(args: {
   };
 }
 
+// Only authenticated session scope and the current authorized CUSTOM RW contract may enable the pilot.
+async function stockAlertPilotForScope(scope: PosSessionScope): Promise<boolean> {
+  const { tenant_id, branch_id } = scope.session;
+  if (!isSuphalakCounterScope(tenant_id, branch_id)) return false;
+  try { return await getCustomPosStockUiMode(tenant_id) === "retail_wholesale"; }
+  catch { return false; }
+}
+
+async function loadStockConflictDetails(
+  scope: PosSessionScope, items: PosCreateOrderPayload["items"], ingredientId: string | null
+): Promise<StockConflictLine[]> {
+  if (!ingredientId || !isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id)) return [];
+  const { tenant_id, branch_id } = scope.session;
+  const db = getSupabaseServiceClient();
+  const productIds = [...new Set(items.map(item => item.product_id))];
+  if (!productIds.length || productIds.length > 500) return [];
+  // Query only the failed ingredient and products in the authenticated scope and submitted bill.
+  const recipes = await db.from("recipes").select("product_id,quantity_per_item")
+    .eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("ingredient_id", ingredientId)
+    .in("product_id", productIds);
+  if (recipes.error || !recipes.data?.length) return [];
+  const matchingIds = [...new Set(recipes.data.map(row => String(row.product_id)))];
+  const [products, ingredient, allRecipes] = await Promise.all([
+    db.from("products").select("id,name,sku").eq("tenant_id", tenant_id).eq("branch_id", branch_id).in("id", matchingIds),
+    db.from("ingredients").select("name,quantity_on_hand").eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("id", ingredientId).maybeSingle(),
+    db.from("recipes").select("product_id,ingredient_id").eq("tenant_id", tenant_id).eq("branch_id", branch_id).in("product_id", matchingIds)
+  ]);
+  if (products.error) return [];
+  return (products.data ?? []).map(product => {
+    const id = String(product.id);
+    const rows = recipes.data!.filter(row => row.product_id === id);
+    // Only a unique dedicated unit-stock mapping can report exact sellable units.
+    const dedicated = !ingredient.error && !allRecipes.error && matchingIds.length === 1 &&
+      rows.length === 1 && (allRecipes.data ?? []).filter(row => row.product_id === id).length === 1 &&
+      String(ingredient.data?.name ?? "").startsWith("STOCK:") &&
+      String(ingredient.data?.name ?? "").endsWith(":" + id);
+    return { productId: id, productName: String(product.name ?? ""), barcode: product.sku ?? null,
+      requested: requestedStockUnits(items, id),
+      available: dedicated ? confirmedStockUnits(ingredient.data?.quantity_on_hand, rows[0]?.quantity_per_item) : null };
+  });
+}
+
 export async function GET(request: Request) {
   const startedAt = Date.now();
   try {
@@ -899,6 +943,7 @@ export async function GET(request: Request) {
     }
 
     const supabase = getSupabaseServiceClient();
+    const stockAlertPilot = await stockAlertPilotForScope(scope);
 
     const [
       { data: shiftData, error: shiftError },
@@ -991,7 +1036,7 @@ export async function GET(request: Request) {
         .eq("branch_id", auth.branchId!),
       supabase
         .from("recipes")
-        .select("product_id,quantity_per_item,ingredients(quantity_on_hand)")
+        .select(stockAlertPilot ? "product_id,quantity_per_item,ingredients(quantity_on_hand,reorder_level,tenant_id,branch_id)" : "product_id,quantity_per_item,ingredients(quantity_on_hand)")
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", auth.branchId!),
       supabase
@@ -1039,14 +1084,27 @@ export async function GET(request: Request) {
     );
     const allowNegativeStock = inventorySettingsError ? false : Boolean(inventorySettings?.allow_negative_stock ?? false);
     const sellableStockByProduct = new Map<string, number | null>();
+    const reorderByProduct = new Map<string, number>();
+    const unknownPilotStock = new Set<string>();
     if (!recipeStockRowsError) {
       const capsByProduct = new Map<string, number[]>();
-      for (const row of (recipeStockRows ?? []) as RecipeStockRow[]) {
+      for (const row of (recipeStockRows ?? []) as unknown as RecipeStockRow[]) {
         const requiredQty = Number(row.quantity_per_item ?? 0);
         if (!Number.isFinite(requiredQty) || requiredQty <= 0) continue;
         const ingredientRecord = Array.isArray(row.ingredients) ? row.ingredients[0] : row.ingredients;
         const onHand = Number(ingredientRecord?.quantity_on_hand ?? 0);
         const productId = String(row.product_id);
+        if (stockAlertPilot) {
+          if (!ingredientRecord || ingredientRecord.tenant_id !== auth.tenantId || ingredientRecord.branch_id !== auth.branchId ||
+              confirmedStockUnits(ingredientRecord?.quantity_on_hand, requiredQty) === null) {
+            unknownPilotStock.add(productId);
+            continue;
+          }
+          const reorder = knownStockNumber(ingredientRecord.reorder_level);
+          if (reorder !== null && reorder > 0) {
+            reorderByProduct.set(productId, Math.max(reorderByProduct.get(productId) ?? 0, Math.ceil(reorder / requiredQty)));
+          }
+        }
         const caps = capsByProduct.get(productId) ?? [];
         caps.push(Math.floor(onHand / requiredQty));
         capsByProduct.set(productId, caps);
@@ -1069,9 +1127,11 @@ export async function GET(request: Request) {
         is_active: Boolean(row.is_active),
         stock_deduction_mode: row.stock_deduction_mode === "recipe_deduction" ? "recipe_deduction" : "unit_only",
         has_recipe_deduction: row.stock_deduction_mode === "recipe_deduction" && recipeProductIdSet.has(String(row.id)),
-        stock_on_hand_units: sellableStockByProduct.has(String(row.id)) ? sellableStockByProduct.get(String(row.id)) : null,
+        stock_on_hand_units: (!stockAlertPilot || !unknownPilotStock.has(String(row.id))) && sellableStockByProduct.has(String(row.id)) ? sellableStockByProduct.get(String(row.id)) : null,
+        ...(stockAlertPilot ? { reorder_level: reorderByProduct.get(String(row.id)) ?? 5 } : {}),
         is_out_of_stock:
           !allowNegativeStock &&
+          (!stockAlertPilot || !unknownPilotStock.has(String(row.id))) &&
           sellableStockByProduct.has(String(row.id)) &&
           Number(sellableStockByProduct.get(String(row.id)) ?? 0) <= 0
       };
@@ -1116,6 +1176,7 @@ export async function GET(request: Request) {
       shift: shiftError ? null : shiftData ?? null,
       categories,
       products: normalizedProducts,
+      ...(stockAlertPilot ? { stock_alert_pilot: true, stock_alert_manager: ["owner", "manager"].includes(String(scope.session.role).toLowerCase()) } : {}),
       inventory_settings: {
         allow_negative_stock: allowNegativeStock
       },
@@ -1377,15 +1438,34 @@ export async function POST(req: Request) {
     if (!hasWholesaleSelection && idempotencyKey?.startsWith("pos-sale-rw-")) {
       return fail("rw_wholesale_request_conflict", "Wholesale request cannot be reused for a regular sale.", 409);
     }
+    const captureStockConflict = normalizedBody.order_type === "takeaway" && normalizedBody.channel === "walk_home" &&
+      normalizedBody.native_mobile !== true && isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id);
     const result = await executeCreatePosOrderTransaction({
       auth,
       input: normalizedBody,
       idempotencyKey,
       requireAtomicOrder: hasWholesaleSelection,
-      wholesaleSessionId: hasWholesaleSelection ? scope.session.id : undefined
+      wholesaleSessionId: hasWholesaleSelection ? scope.session.id : undefined,
+      captureStockConflict
     });
 
     if (!result.ok) {
+      if (result.status === 409 && result.code === "insufficient_stock" && captureStockConflict && await stockAlertPilotForScope(scope)) {
+        const storedId = "stockIngredientId" in result && typeof result.stockIngredientId === "string" ? result.stockIngredientId : null;
+        const ingredientId = storedId ?? /INSUFFICIENT_STOCK:([0-9a-f-]{36})/i.exec(result.message)?.[1] ?? null;
+        // Readback failure must not replace the original definitive 409.
+        let lines: StockConflictLine[] = [];
+        let readbackTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          lines = await Promise.race([
+            loadStockConflictDetails(scope, normalizedBody.items, ingredientId),
+            new Promise<StockConflictLine[]>(resolve => { readbackTimer = setTimeout(() => resolve([]), 1500); })
+          ]);
+        } catch { /* unknown */ }
+        finally { if (readbackTimer !== undefined) clearTimeout(readbackTimer); }
+        return Response.json({ data: null, error: { code: result.code, message: "Insufficient stock.", stock_alert: lines } },
+          { status: 409, headers: { "Cache-Control": "private, no-store", "x-pos-sales-post-ms": String(Date.now() - startedAt) } });
+      }
       const response = fail(result.code, result.message, result.status);
       response.headers.set("x-pos-sales-post-ms", String(Date.now() - startedAt));
       return response;

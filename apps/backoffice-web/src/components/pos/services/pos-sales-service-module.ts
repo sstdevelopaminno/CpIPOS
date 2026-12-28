@@ -4,6 +4,7 @@ type ApiErrorBody = {
   error?: {
     code?: string;
     message?: string;
+    stock_alert?: unknown;
   } | null;
   data?: unknown;
 };
@@ -269,7 +270,11 @@ export async function submitOrderWithEffects(args: {
   );
 
   if (!response.ok || body.error) {
-    throw normalizeApiError(response, body, "Failed to create POS bill.");
+    const error = normalizeApiError(response, body, "Failed to create POS bill.");
+    if (response.status === 409 && body.error?.code === "insufficient_stock") {
+      throw Object.assign(error, { insufficientStock: true, stockAlert: body.error.stock_alert });
+    }
+    throw error;
   }
 
   const nextOrder = (body.data ?? {}) as Partial<ActiveOrder>;
