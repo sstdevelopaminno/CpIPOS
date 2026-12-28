@@ -59,7 +59,7 @@ function cashierFixture(overrides = {}) {
   const table = {id:"fixture-table", table_code:"15", active_session_id:"session-1"};
   const items = [{product_id:"fixture-product", quantity:1, price:40, name:"Fixture"}];
   const ref = current => ({current});
-  const calls = [], messages = [], drafts = [];
+  const calls = [], messages = [], drafts = [], kitchenObservations = [];
   let pending;
   let renderedOrder = null, renderedSignature = null, wakes = 0, timers = 0;
   const ctx = {
@@ -89,15 +89,16 @@ function cashierFixture(overrides = {}) {
     setLastCommittedCartSignature:signature=>{renderedSignature=signature;},
     rememberDineInDraft:(_tid,cart)=>drafts.push(cart.map(item=>({...item}))),
     fetchPosTables:async()=>{},wakeNativePrintAgent:()=>{wakes++;},
+    pos118KitchenPrint:{begin:(orderId,orderNo)=>kitchenObservations.push({orderId,orderNo})},
     fetch:()=>{throw new Error("network is not available to this fixture");},
     ...overrides
   };
   runInNewContext(cashierCode,ctx,{timeout:1000});
-  return {ctx,calls,messages,drafts,get wakes(){return wakes;},get timers(){return timers;},
+  return {ctx,calls,messages,drafts,kitchenObservations,get wakes(){return wakes;},get timers(){return timers;},
     settle:order=>pending.resolve(order),reject:(message="fixture timeout")=>pending.reject(new Error(message)),
     render:()=>{ctx.activeOrder=renderedOrder;ctx.lastCommittedCartSignature=renderedSignature;}};
 }
-const queued = {id:"fixture-order",status:"queued",table_id:"fixture-table"};
+const queued = {id:"fixture-order",order_no:"FIX-118",status:"queued",table_id:"fixture-table"};
 test("restored table 15 cart: no automatic send, explicit confirm submits exactly once even before next render",async()=>{
   const f=cashierFixture();
   assert.equal(f.ctx.buildDineInAutoSendJob(),null);
@@ -118,6 +119,7 @@ test("restored table 15 cart: no automatic send, explicit confirm submits exactl
   await f.ctx.confirmPos118Kitchen();
   assert.equal(f.calls.length,1);
   assert.equal(f.wakes,1);
+  assert.deepEqual(f.kitchenObservations,[{orderId:queued.id,orderNo:queued.order_no}]);
 });
 test("edit during manual send stays an unsent draft; next explicit round uses the confirmed order",async()=>{
   const f=cashierFixture();
@@ -145,6 +147,7 @@ test("ambiguous response is not automatically replayed; same-session explicit re
   const first=f.ctx.confirmPos118Kitchen();
   f.reject();await first;
   assert.equal(f.calls.length,1);assert.equal(f.wakes,0);assert.equal(f.timers,0);
+  assert.equal(f.kitchenObservations.length,0);
   assert.ok(f.messages.some(m=>m.includes("Check the bill and kitchen ticket before retrying")));
   const retry=f.ctx.confirmPos118Kitchen();
   assert.equal(f.calls.length,2);
@@ -156,6 +159,7 @@ test("other device keeps the existing policy gate; exact manual action and offli
     suppressCashierAutoSendRef:{current:false},restaurantQrKitchenHardeningActive:false,
     dineInCashierMutationVersionRef:{current:{"fixture-table":1}}});
   await f.ctx.confirmPos118Kitchen();assert.equal(f.calls.length,0);
+  assert.equal(f.kitchenObservations.length,0);
   assert.ok(f.ctx.buildDineInAutoSendJob());
   f.ctx.restaurantQrKitchenHardeningActive=true;
   assert.equal(f.ctx.buildDineInAutoSendJob(),null);
