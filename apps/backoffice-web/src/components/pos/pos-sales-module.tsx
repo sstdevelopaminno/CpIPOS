@@ -7908,8 +7908,8 @@ export function PosSalesModule({
     setSubmitting(true);
     pushSubmitMessage(text.submitting);
     let provisionalPreview: ReturnType<typeof buildPos118ProvisionalCheckoutPreview> = null;
-    let payload: PendingSubmit | null = null;
     let pilotRequestSent = false;
+    let payload: PendingSubmit | null = null;
     try {
       // PR #779 phase-1 UI-only extraction: reuse the already deployed exact
       // POS-118 tenant/branch/device/native-bridge gate. Never change checkout.
