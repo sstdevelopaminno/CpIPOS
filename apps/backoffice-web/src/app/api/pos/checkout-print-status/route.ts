@@ -1,7 +1,7 @@
 import { fail, ok } from "@/lib/http";
 import { requirePosSession } from "@/lib/pos-session-guard";
 import { getSupabaseServiceClient } from "@/lib/supabase-admin";
-import { getPos118DrawerCommandStatus, getPos118ProfilePrintStatus, isPos118PrintScope, POS118_MAX_JOBS, POS118_PRINT_PROFILE_IDS, POS118_DEVICE_ID, POS118_UUID } from "@/lib/printing/pos118-checkout-print-status";
+import { getPos118DrawerCommandStatus, getPos118KitchenPrintStatus, getPos118ProfilePrintStatus, isPos118PrintScope, POS118_MAX_JOBS, POS118_PRINT_PROFILE_IDS, POS118_DEVICE_ID, POS118_UUID } from "@/lib/printing/pos118-checkout-print-status";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +41,37 @@ export async function GET(req: Request) {
     }
     const ids = params.getAll("job_id");
     const includeDrawer = params.get("include_drawer") === "1";
+    // Read-only observation of recorded tickets of this order, not a request
+    // to dispatch, recover or reprint a kitchen round.
+    if (document === "kitchen") {
+      if (!POS118_UUID.test(orderId) || ids.length || params.has("include_drawer") || params.has("event_id") || !session.shift_id) {
+        return fail("checkout_print_status_invalid", "Invalid kitchen-status request.", 422);
+      }
+      const client = getSupabaseServiceClient();
+      const scoped = { tenantId: session.tenant_id, branchId: session.branch_id };
+      const { data: order, error: orderError } = await client.from("orders")
+        .select("id").eq("tenant_id", scoped.tenantId).eq("branch_id", scoped.branchId)
+        .eq("shift_id", session.shift_id).eq("order_type", "dine_in").eq("id", orderId).maybeSingle();
+      if (orderError) return fail("checkout_print_status_unavailable", "Unable to check kitchen order.", 503);
+      if (!order) return fail("checkout_print_status_unavailable", "Kitchen order not found in this shift.", 403);
+      const [tickets, kitchenJobs] = await Promise.all([
+        client.from("kitchen_tickets").select("id")
+          .eq("tenant_id", scoped.tenantId).eq("branch_id", scoped.branchId).eq("order_id", orderId)
+          .limit(POS118_MAX_JOBS + 1),
+        client.from("print_jobs").select("id,status,printer_id,kitchen_ticket_id,copy_count:metadata->>copy_count")
+          .eq("tenant_id", scoped.tenantId).eq("branch_id", scoped.branchId).eq("order_id", orderId)
+          .in("printer_id", [...POS118_PRINT_PROFILE_IDS]).eq("printer_role", "kitchen")
+          .eq("connection_type", "BLUETOOTH_BRIDGE")
+          .eq("metadata->>routing_runtime_device_code", session.device_code!)
+          .eq("metadata->>request_source", "kitchen_ticket_dispatch")
+          .limit(POS118_MAX_JOBS * POS118_MAX_JOBS + 1)
+      ]);
+      if (tickets.error || kitchenJobs.error) return fail("checkout_print_status_unavailable", "Unable to check kitchen queue.", 503);
+      const status = getPos118KitchenPrintStatus((tickets.data ?? []).map(ticket => ticket.id), kitchenJobs.data ?? []);
+      const response = ok({ status });
+      response.headers.set("Cache-Control", "private, no-store");
+      return response;
+    }
     if (!POS118_UUID.test(orderId) || (document !== "receipt" && document !== "notice") ||
       (document === "receipt" && ids.length !== 0) || (includeDrawer && document !== "receipt") ||
       (document === "notice" && (ids.length === 0 || ids.length > POS118_MAX_JOBS || new Set(ids).size !== ids.length || ids.some(id => !POS118_UUID.test(id))))) {

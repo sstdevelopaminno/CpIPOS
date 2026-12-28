@@ -727,7 +727,7 @@ export function PosPaymentModals({
                     {lang === "th" ? "ออกสำเนา A5 / A4" : "A5 / A4 copy"}
                   </button>
                 ) : null}
-              <button type="button" className="posui-btn" onClick={onCloseReceipt} disabled={receiptWaiting||pos118ManualPrintBusy}>
+              <button type="button" className="posui-btn" onClick={onCloseReceipt} disabled={pos118ManualPrintBusy || (receiptWaiting && !(receiptSaved && pos118ReceiptMode !== null))}>
                 {text.receiptClose}
               </button>
               </div>

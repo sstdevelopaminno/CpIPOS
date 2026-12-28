@@ -2475,6 +2475,7 @@ export function PosSalesModule({
   const manualKitchenPendingCreateRef = useRef(new Map<string, { job: DineInAutoSendJob; payload: PendingSubmit }>());
   useLayoutEffect(() => { suppressCashierAutoSendRef.current = suppressCashierAutoSend; }, [suppressCashierAutoSend]);
   const pos118ReceiptPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "receipt");
+  const pos118KitchenPrint = usePos118CheckoutPrint(pos118CheckoutPrintEnabled, "kitchen");
   // Notice status reads are authenticated server-side. Do not hide this indicator
   // merely because the native bridge is not exposed to the WebView yet.
   const pos118NoticeDisplayEnabled = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code });
@@ -2552,16 +2553,25 @@ export function PosSalesModule({
     pos118ReceiptModeRef.current=mode;setPos118ReceiptMode(mode);
   }
   async function printPos118ManualReceipt(){
-    if(!receiptSession||!receiptSaved||pos118ReceiptModeRef.current!=="manual"||pos118ManualPrintLock.current)return;
+    if(!pos118ManualKitchen||!receiptSession||!receiptSaved||pos118ReceiptModeRef.current!=="manual"||pos118ManualPrintLock.current)return;
     pos118ManualPrintLock.current=true;setPos118ManualPrintBusy(true);
     const current=receiptSession;
+    receiptErrorRef.current=null;setReceiptError(null);
     try{
       const res=await fetch("/api/pos/pos118-shift-features/receipt",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({order_id:current.order_id}),signal:AbortSignal.timeout(12000)});
       const body=await res.json();
+      // Only the explicit server pre-claim rejection is safe to retry manually.
+      // Lost responses, conflicts and post-claim errors remain unconfirmed.
+      if(res.status===503 && body.error?.code==="receipt_preflight_failed"){
+        const message=body.error?.message??"ยังไม่พร้อมพิมพ์ กรุณาตรวจสอบเครื่องก่อนกดพิมพ์อีกครั้ง";
+        receiptErrorRef.current=message;setReceiptError(message);
+        return;
+      }
       if(!res.ok||body.data?.queued!==true)throw new Error(body.error?.message??"ไม่สามารถยืนยันคิวพิมพ์");
       updatePos118ReceiptMode("automatic");
       setReceiptAutoPrinted(true);
       pos118ReceiptPrint.begin(current.order_id,current.order_no);
+      wakeNativePrintAgent();
       window.dispatchEvent(new Event("cpi-windows-print-agent-wake"));
     }catch(error){
       updatePos118ReceiptMode("unavailable");
@@ -7645,6 +7655,7 @@ export function PosSalesModule({
             });
           }
           wakeNativePrintAgent();
+          pos118KitchenPrint.begin(syncedOrder.id, syncedOrder.order_no);
           pushSubmitMessage(localSaleLabel("บันทึกรายการแล้ว · ตรวจสอบใบครัวจากเครื่องพิมพ์", "Items saved. Check the kitchen ticket at the printer."));
         }
         committedDineInCartByTableIdRef.current = {
@@ -8988,6 +8999,7 @@ export function PosSalesModule({
   }
 
   function closeReceiptPopup() {
+    if (pos118ManualKitchen && pos118ManualPrintLock.current) return;
     if (pos118ManualKitchen && quickMode === "dine_in" && (pos118CashConfirmInFlight.current || (receiptSaving && !receiptSaved))) return;
     const alreadyReturned = Boolean(receiptSession && pos118ReturnedReceiptRef.current === receiptSession.order_id);
     updatePos118ReceiptMode(null);
@@ -9260,7 +9272,7 @@ export function PosSalesModule({
         throw new Error(body.error?.message ?? "Failed to complete payment.");
       }
 
-      const receiptMode=body.data?.receipt_mode??null;
+      const receiptMode=body.data?.receipt_mode??(pos118ManualKitchen ? "unavailable" : null);
       updatePos118ReceiptMode(receiptMode);
       const printQueued = Number(body.data?.print_jobs_queued ?? 0) > 0 || body.data?.print_jobs_deferred === true;
       const windowsManualReceipt = hasLocalWindowsPrintBridge();
@@ -9497,6 +9509,7 @@ export function PosSalesModule({
       updatePos118ReceiptMode(null);
       let tableCleanupConfirmed = false;
       await submitTransferPayment(pendingPaymentEntry, true, (confirmed) => { tableCleanupConfirmed = confirmed; });
+      if (pos118ManualKitchen && pos118ReceiptModeRef.current === null) updatePos118ReceiptMode("unavailable");
       if (pos118CheckoutPrintEnabled && pos118ReceiptModeRef.current!=="manual" && pos118ReceiptModeRef.current!=="unavailable") pos118ReceiptPrint.begin(paidTransferOrder.order_id, paidTransferOrder.order_no);
       const returnedToTables = finishPos118PaidTable(paidTransferOrder, tableCleanupConfirmed, pos118ReceiptModeRef.current === "unavailable" ? localSaleLabel("ชำระเงินสำเร็จ แต่ยังยืนยันสถานะพิมพ์ไม่ได้", "Payment saved; receipt status unconfirmed.") : null);
       if (!returnedToTables) runPostPaymentSideEffects({
@@ -11534,7 +11547,7 @@ export function PosSalesModule({
           receiptSaved={receiptSaved}
           receiptAutoPrinted={receiptAutoPrinted}
           receiptError={receiptError}
-          pos118ReceiptMode={pos118ReceiptMode}
+          pos118ReceiptMode={pos118ManualKitchen ? pos118ReceiptMode : null}
           pos118ManualPrintBusy={pos118ManualPrintBusy}
           onPos118ManualPrint={printPos118ManualReceipt}
           windowsNativeReceipt={windowsPrintRuntimeDetected}
@@ -11644,6 +11657,12 @@ export function PosSalesModule({
           : pos118NoticePrint.visible
             ? <Pos118CheckoutPrintProgress document="notice" current={pos118NoticePrint.visible} onDismiss={pos118NoticePrint.dismiss} />
             : null)}
+      {/* Kitchen observation is non-blocking even while the cart is open.
+          Payment modal cards retain priority over the historical kitchen snapshot. */}
+      {!reviewOrder && !cashReviewOrder && !transferReviewOrder && !receiptSession &&
+        pos118KitchenPrint.visible && (cartDrawerOpen || (!pos118ReceiptPrint.visible && !pos118NoticePrint.visible)) ? (
+          <Pos118CheckoutPrintProgress document="kitchen" current={pos118KitchenPrint.visible} onDismiss={pos118KitchenPrint.dismiss} />
+        ) : null}
 
       {ingredientAdjustDialog ? (
         <div

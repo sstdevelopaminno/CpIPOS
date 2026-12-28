@@ -50,7 +50,7 @@ test("cash, transfer and notice observe committed requests, no new print or sale
   const sales = read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
   assert.match(sales, /!retailWholesale && isPos118PrintScope\(.*\) && hasPos118NativePrintBridge\(\)/);
   assert.match(sales, /setReceiptSaved\(true\);\s*if \(pos118CheckoutPrintEnabled && receiptMode!=="manual" && receiptMode!=="unavailable"\) pos118ReceiptPrint\.begin\(cashReviewOrder\.order_id/);
-  assert.match(sales, /await submitTransferPayment\(pendingPaymentEntry, true, \(confirmed\) => \{ tableCleanupConfirmed = confirmed; \}\);\s*if \(pos118CheckoutPrintEnabled && pos118ReceiptModeRef.current!=="manual" && pos118ReceiptModeRef.current!=="unavailable"\) pos118ReceiptPrint\.begin\(paidTransferOrder\.order_id/);
+  assert.match(sales, /await submitTransferPayment\(pendingPaymentEntry, true, \(confirmed\) => \{ tableCleanupConfirmed = confirmed; \}\);\s*if \(pos118ManualKitchen && pos118ReceiptModeRef.current === null\) updatePos118ReceiptMode\("unavailable"\);\s*if \(pos118CheckoutPrintEnabled && pos118ReceiptModeRef.current!=="manual" && pos118ReceiptModeRef.current!=="unavailable"\) pos118ReceiptPrint\.begin\(paidTransferOrder\.order_id/);
   assert.match(sales, /pos118NoticePrint\.begin\(transferReviewOrder\.order_id.*body\.data\.job_ids/);
   assert.match(sales, /status === "waiting" \|\| status === "pending" \|\| status === "printing"\) return/);
   const ui = read("apps/backoffice-web/src/components/pos/pos118-checkout-print-progress.tsx");
