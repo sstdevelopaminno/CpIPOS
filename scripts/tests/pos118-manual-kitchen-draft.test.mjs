@@ -226,3 +226,47 @@ test("first explicit validation rejection releases the snapshot; a rejection aft
   assert.equal(f.ctx.manualKitchenPendingCreateRef.current.size,1);
   assert.equal(f.calls[0].payload,f.calls[1].payload);
 });
+
+test("paid table opened again in the same running POS must use a different kitchen create key",async()=>{
+  const f=cashierFixture();
+  const first=f.ctx.confirmPos118Kitchen();
+  const previousKey=f.calls[0].payload.idempotencyKey;
+  f.settle(queued);await first;f.render();
+  assert.equal(f.ctx.hasUnconfirmedPos118KitchenCart(),false);
+  // Mirrors finishPos118PaidTable: table-specific versions and committed cart
+  // are cleared after payment; the running POS mutation namespace is retained.
+  delete f.ctx.committedDineInCartByTableIdRef.current["fixture-table"];
+  delete f.ctx.dineInCashierMutationVersionRef.current["fixture-table"];
+  delete f.ctx.dineInCommittedMutationVersionRef.current["fixture-table"];
+  f.ctx.manualKitchenCommittedRef.current.delete("fixture-table");
+  f.ctx.activeOrder=null;f.ctx.lastCommittedCartSignature=null;
+  const nextTable={...f.ctx.selectedTable,active_session_id:"session-2"};
+  f.ctx.selectedTable=nextTable;f.ctx.selectedTableRef.current=nextTable;
+  const newCart=[{product_id:"fixture-product",quantity:2,price:60,name:"Fixture"}];
+  f.ctx.cart=newCart;f.ctx.cartRef.current=newCart;f.ctx.subtotal=120;f.ctx.taxBaseTotal=120;
+  const second=f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,2);
+  const nextKey=f.calls[1].payload.idempotencyKey;
+  // An idempotent API replays the prior completed bill if this key collides.
+  const different=nextKey!==previousKey;
+  f.settle(different?{...queued,id:"fixture-order-2",order_no:"FIX-119"}:{...queued,status:"completed"});
+  await second;f.render();
+  assert.notEqual(nextKey,previousKey,"new table session must never replay the paid bill");
+  assert.equal(f.ctx.activeOrder.id,"fixture-order-2");
+  assert.equal(f.ctx.hasUnconfirmedPos118KitchenCart(),false);
+  assert.equal(f.ctx.manualKitchenPendingCreateRef.current.size,0);
+});
+
+test("automatic kitchen flow on another device preserves its existing request key",async()=>{
+  const f=cashierFixture({pos118ManualKitchen:false,suppressCashierAutoSend:false,
+    suppressCashierAutoSendRef:{current:false},restaurantQrKitchenHardeningActive:false,
+    dineInCashierMutationVersionRef:{current:{"fixture-table":1}},
+    refreshTaxSettings:async()=>({})});
+  const submit=f.ctx.autoSendDineInKitchenOrder();
+  // The legacy automatic path awaits tax settings before submitting.
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0].payload.idempotencyKey,"pos-dine-cashier-fixture-table-fixture-namespace-1");
+  f.settle(queued);await submit;
+  assert.equal(f.kitchenObservations.length,0);
+});
