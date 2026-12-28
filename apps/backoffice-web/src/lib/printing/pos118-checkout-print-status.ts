@@ -17,7 +17,7 @@ export function isPos118PrintScope(scope: { tenant_id?: string | null; branch_id
 export const POS118_PRINT_PROFILE_IDS = [POS118_PRINT_SCOPE.printer_id] as const;
 export const POS118_DEVICE_ID = "03af6b52-18e3-4a55-a480-8d10ba51d354";
 
-export type Pos118Document = "receipt" | "notice";
+export type Pos118Document = "receipt" | "notice" | "kitchen";
 export type Pos118PrintStatus = "waiting" | "pending" | "printing" | "sent" | "failed" | "unknown";
 export type Pos118JobState = { id: string; status: string; copy_count?: string | number | null };
 
@@ -58,4 +58,22 @@ export function getPos118DrawerCommandStatus(events: Array<{ command_status: str
     case "failed": return "failed";
     default: return "unknown";
   }
+}
+
+/** Order-level snapshot of recorded kitchen tickets, not proof of a new round
+ * or physical paper. Check copy counts independently for every ticket. */
+export function getPos118KitchenPrintStatus(
+  ticketIds: string[],
+  jobs: Array<Pos118JobState & { printer_id?: string | null; kitchen_ticket_id?: string | null }>
+): Pos118PrintStatus {
+  if (ticketIds.length > POS118_MAX_JOBS || new Set(ticketIds).size !== ticketIds.length ||
+      jobs.length > POS118_MAX_JOBS * POS118_MAX_JOBS ||
+      jobs.some(job => !job.kitchen_ticket_id || !ticketIds.includes(job.kitchen_ticket_id))) return "unknown";
+  if (!ticketIds.length) return "waiting";
+  const states = ticketIds.map(id =>
+    getPos118ProfilePrintStatus(jobs.filter(job => job.kitchen_ticket_id === id), null));
+  for (const status of ["failed", "unknown", "printing", "pending", "waiting"] as const) {
+    if (states.includes(status)) return status;
+  }
+  return "sent";
 }

@@ -26,6 +26,7 @@ export function usePos118CheckoutPrint(enabled: boolean, document: Pos118Documen
   const [dismissed, setDismissed] = useState<Attempt | null>(null);
   const begin = (orderId: string, orderNo: string, jobIds?: string[], drawerExpected = false) => {
     if (!enabled || (document === "receipt" && !hasPos118NativePrintBridge())) return;
+    if (document === "kitchen" && (!hasPos118NativePrintBridge() || jobIds?.length)) return;
     const next = { orderId, orderNo, jobIds, drawerExpected: document === "receipt" && drawerExpected, startedAt: Date.now() };
     setProgress({ attempt: next, status: "waiting", drawerStatus: next.drawerExpected ? "waiting" : undefined });
     setAttempt(next);
@@ -155,12 +156,12 @@ export function Pos118CheckoutPrintProgress({ document, current, onDismiss, inli
   const status = preparingOrderNo ? "waiting" : current!.status;
   const orderNo = preparingOrderNo ?? current!.attempt.orderNo;
   const drawerStatus = current?.drawerStatus;
-  const title = document === "receipt" ? "ใบเสร็จรับเงิน" : "ใบแจ้งชำระเงิน";
+  const title = document === "receipt" ? "ใบเสร็จรับเงิน" : document === "kitchen" ? "ใบครัวที่บันทึกในบิล" : "ใบแจ้งชำระเงิน";
   const label = {
     waiting: "กำลังเตรียมคิวพิมพ์",
     pending: "ส่งเข้าคิวแล้ว กำลังรอเครื่องพิมพ์",
     printing: "กำลังส่งข้อมูลไปยังเครื่องพิมพ์",
-    sent: "ส่งข้อมูลแล้ว กรุณาตรวจว่ากระดาษออกครบ",
+    sent: document === "kitchen" ? "เครื่องตอบรับใบครัวที่พบแล้ว กรุณาตรวจใบครัวรอบล่าสุดและกระดาษจริง" : "ส่งข้อมูลแล้ว กรุณาตรวจว่ากระดาษออกครบ",
     failed: "การพิมพ์ไม่สำเร็จ กรุณาตรวจเครื่องก่อนสั่งซ้ำ",
     unknown: "ยังยืนยันผลไม่ได้ กรุณาตรวจเครื่องก่อนสั่งซ้ำ"
   }[status];
