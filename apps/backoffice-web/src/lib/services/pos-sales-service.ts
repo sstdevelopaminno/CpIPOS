@@ -1157,6 +1157,7 @@ export async function executeCreatePosOrderTransaction(args: {
   invokeRpc?: RpcInvoker;
   requireAtomicOrder?: boolean;
   wholesaleSessionId?: string;
+  captureStockConflict?: boolean;
 }) {
   const { auth, input, idempotencyKey, invokeRpc = defaultRpcInvoker } = args;
   if (!auth.tenantId || !auth.branchId) {
@@ -1313,7 +1314,8 @@ export async function executeCreatePosOrderTransaction(args: {
     if (!nativeAtomicRequired && parsed.code === "insufficient_stock" && args.requireAtomicOrder !== true && shouldSoftBypassInsufficientStock(input.order_type)) {
       return executeCreatePosOrderDirectFallback({ auth, input, idempotencyKey, softBypassInsufficientStock: true });
     }
-    return { ok: false as const, ...parsed };
+    return { ok: false as const, ...parsed, ...(args.captureStockConflict && parsed.code === "insufficient_stock"
+      ? { stockIngredientId: /INSUFFICIENT_STOCK:([0-9a-f-]{36})/i.exec(error.message)?.[1] ?? null } : {}) };
   }
 
   const row = firstRow(data);

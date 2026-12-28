@@ -1,4 +1,6 @@
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
+import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
+import { boundedStockConflictReadback, confirmedStockUnits, knownStockNumber, requestedStockUnits, type StockConflictLine } from "@/lib/retail-wholesale/suphalak-stock-alert";
 import { validateSuphalakCounterLine, SUPHALAK_WHOLESALE_NOTE } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { requireSuphalakWholesaleScope, suphalakWholesaleRollout } from "@/lib/server/suphalak-wholesale-access";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
@@ -182,8 +184,8 @@ type RecipeStockRow = {
   product_id: string;
   quantity_per_item: number | null;
   ingredients:
-    | { quantity_on_hand: number | null }
-    | Array<{ quantity_on_hand: number | null }>
+    | { quantity_on_hand: number | null; reorder_level?: number | null; tenant_id?: string; branch_id?: string }
+    | Array<{ quantity_on_hand: number | null; reorder_level?: number | null; tenant_id?: string; branch_id?: string }>
     | null;
 };
 
@@ -882,11 +884,133 @@ async function updateQueuedPosOrder(args: {
   };
 }
 
+// Only authenticated session scope and the current authorized CUSTOM RW contract may enable the pilot.
+async function stockAlertPilotForScope(scope: PosSessionScope): Promise<boolean> {
+  const { tenant_id, branch_id } = scope.session;
+  if (!isSuphalakCounterScope(tenant_id, branch_id)) return false;
+  try { return await getCustomPosStockUiMode(tenant_id) === "retail_wholesale"; }
+  catch { return false; }
+}
+
+async function loadStockConflictDetails(
+  scope: PosSessionScope, items: PosCreateOrderPayload["items"], ingredientId: string | null, signal: AbortSignal
+): Promise<StockConflictLine[]> {
+  if (!ingredientId || !isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id)) return [];
+  const { tenant_id, branch_id } = scope.session;
+  const db = getSupabaseServiceClient();
+  const productIds = [...new Set(items.map(item => item.product_id))];
+  if (!productIds.length || productIds.length > 500) return [];
+  // Query only the failed ingredient and products in the authenticated scope and submitted bill.
+  const recipes = await db.from("recipes").select("product_id,quantity_per_item")
+    .eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("ingredient_id", ingredientId)
+    .in("product_id", productIds).abortSignal(signal);
+  if (recipes.error || !recipes.data?.length) return [];
+  const matchingIds = [...new Set(recipes.data.map(row => String(row.product_id)))];
+  const [products, ingredient, allRecipes] = await Promise.all([
+    db.from("products").select("id,name,sku").eq("tenant_id", tenant_id).eq("branch_id", branch_id).in("id", matchingIds).abortSignal(signal),
+    db.from("ingredients").select("name,quantity_on_hand").eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("id", ingredientId).abortSignal(signal).maybeSingle(),
+    db.from("recipes").select("product_id,ingredient_id").eq("tenant_id", tenant_id).eq("branch_id", branch_id).in("product_id", matchingIds).abortSignal(signal)
+  ]);
+  if (products.error) return [];
+  return (products.data ?? []).map(product => {
+    const id = String(product.id);
+    const rows = recipes.data!.filter(row => row.product_id === id);
+    // Only a unique dedicated unit-stock mapping can report exact sellable units.
+    const dedicated = !ingredient.error && !allRecipes.error && matchingIds.length === 1 &&
+      rows.length === 1 && (allRecipes.data ?? []).filter(row => row.product_id === id).length === 1 &&
+      String(ingredient.data?.name ?? "").startsWith("STOCK:") &&
+      String(ingredient.data?.name ?? "").endsWith(":" + id);
+    return { productId: id, productName: String(product.name ?? ""), barcode: product.sku ?? null,
+      requested: requestedStockUnits(items, id),
+      available: dedicated ? confirmedStockUnits(ingredient.data?.quantity_on_hand, rows[0]?.quantity_per_item) : null };
+  });
+}
+
+// Read-only recovery of an already committed counter request, independent of the
+// current shift/tax settings. Never infer non-commit from a missing row.
+async function readPilotCheckoutOrder(scope: PosSessionScope, requestId: string, retainedOrderId?: string) {
+  if (!await stockAlertPilotForScope(scope)) return fail("pilot_checkout_scope_denied", "Checkout recovery unavailable.", 403);
+  requirePermission(scope, "sale:create");
+  if (!/^pos-sale-(?:rw-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId)) {
+    return fail("invalid_request_id", "Invalid checkout request.", 422);
+  }
+  // Existing-order edits have a fresh request key which the legacy update
+  // path does not persist. Only a regular counter request may supply that
+  // retained order ID; the server still applies every authenticated scope filter.
+  if (retainedOrderId !== undefined && (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(retainedOrderId) ||
+      requestId.startsWith("pos-sale-rw-"))) {
+    return fail("invalid_order_id", "Invalid retained order reference.", 422);
+  }
+  const { tenant_id, branch_id, user_id } = scope.session;
+  const db = getSupabaseServiceClient();
+  const findOrder = (column: "request_id" | "id", value: string) => db.from("orders")
+    .select("id,order_no,status,order_type,channel,total_amount,discount_amount,tax_total,paid_total,created_at,metadata,request_id")
+    .eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("created_by", user_id)
+    .eq("order_type", "takeaway").eq("channel", "walk_home").eq(column, value).maybeSingle();
+  let { data: order, error } = await findOrder("request_id", requestId);
+  if (error) return fail("pilot_checkout_query_failed", "Unable to verify original order.", 503);
+  // A successful new-key lookup takes precedence (including a replacement
+  // created by the original POST). Never fall back on a query error.
+  let recoveredByOrderId = false;
+  if (!order && retainedOrderId !== undefined) {
+    ({ data: order, error } = await findOrder("id", retainedOrderId));
+    recoveredByOrderId = true;
+    if (error) return fail("pilot_checkout_query_failed", "Unable to verify original order.", 503);
+  }
+  if (!order) return fail("pilot_checkout_not_found", "Original order not yet confirmed.", 404);
+  // Do not silently switch an existing bill to another order. A conflicting
+  // request-ID match needs manager verification, not another write.
+  const result = { order_id: order.id, order_no: order.order_no, status: order.status, paid_total: Number(order.paid_total ?? 0) };
+  if (retainedOrderId !== undefined && (order.id !== retainedOrderId || String(order.request_id ?? "").startsWith("pos-sale-rw-"))) {
+    const response = ok({ ...result, review: null });
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
+  if (order.status !== "queued" || result.paid_total !== 0) {
+    const response = ok({ ...result, review: null });
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
+  const { data: rows, error: itemError } = await db.from("order_items")
+    .select("id,product_id,name,quantity,unit_price,notes,products(name)")
+    .eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("order_id", order.id).gt("quantity", 0).limit(501);
+  if (itemError || !rows?.length || rows.length > 500) return fail("pilot_checkout_items_failed", "Unable to verify original order items.", 503);
+  if (retainedOrderId !== undefined && rows.some(row => row.notes === SUPHALAK_WHOLESALE_NOTE)) {
+    return fail("pilot_checkout_scope_denied", "Wholesale bill cannot use regular update recovery.", 403);
+  }
+  const meta = order.metadata && typeof order.metadata === "object" && !Array.isArray(order.metadata) ? order.metadata as Record<string, unknown> : {};
+  const items = rows.map(row => {
+    const product = Array.isArray(row.products) ? row.products[0] : row.products;
+    return { cart_line_id: String(row.id), product_id: String(row.product_id), name: String(row.name ?? product?.name ?? row.product_id),
+      quantity: Number(row.quantity), price: Number(row.unit_price), notes: row.notes ?? null,
+      ...(row.notes === SUPHALAK_WHOLESALE_NOTE ? { rw_price_mode: "wholesale" as const } : {}) };
+  });
+  const review = { order_id: order.id, order_no: order.order_no, order_type: "takeaway", channel: "walk_home",
+    created_at: order.created_at, items, total_amount: Number(order.total_amount), discount_amount: Number(order.discount_amount ?? 0),
+    tax_total: Number(order.tax_total ?? 0), tax_lines: Array.isArray(meta.tax_lines) ? meta.tax_lines : [],
+    member_name: typeof meta.member_name === "string" ? meta.member_name : null,
+    member_phone: typeof meta.member_phone === "string" ? meta.member_phone : null,
+    member_code: typeof meta.member_code === "string" ? meta.member_code : null,
+    member_points: typeof meta.member_points === "number" ? meta.member_points : null,
+    member_stamps: typeof meta.member_stamps === "number" ? meta.member_stamps : null };
+  // Legacy regular updates store tax_lines but not member fields. Indicate
+  // absence explicitly; the browser may restore its own retained member display
+  // (as the normal acknowledged checkout does), never invent server membership.
+  const legacyMemberSnapshotMissing = recoveredByOrderId &&
+    !["member_name", "member_phone", "member_code", "member_points", "member_stamps"].some(key => Object.hasOwn(meta, key));
+  const response = ok({ ...result, review, legacy_member_snapshot_missing: legacyMemberSnapshotMissing });
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
+}
+
 export async function GET(request: Request) {
   const startedAt = Date.now();
   try {
     const { auth, devicePolicy, scope } = await requireSalesSessionContext("sales:enter");
     const { searchParams } = new URL(request.url);
+    if (searchParams.get("resource") === "pilot-checkout-recovery") {
+      return await readPilotCheckoutOrder(scope, searchParams.get("request_id") ?? "", searchParams.get("order_id") ?? undefined);
+    }
     if (searchParams.get("resource") === "tax-settings") {
       const taxSettings = await loadTaxSettings(auth);
       const response = ok({
@@ -899,6 +1023,7 @@ export async function GET(request: Request) {
     }
 
     const supabase = getSupabaseServiceClient();
+    const stockAlertPilot = await stockAlertPilotForScope(scope);
 
     const [
       { data: shiftData, error: shiftError },
@@ -991,7 +1116,7 @@ export async function GET(request: Request) {
         .eq("branch_id", auth.branchId!),
       supabase
         .from("recipes")
-        .select("product_id,quantity_per_item,ingredients(quantity_on_hand)")
+        .select(stockAlertPilot ? "product_id,quantity_per_item,ingredients(quantity_on_hand,reorder_level,tenant_id,branch_id)" : "product_id,quantity_per_item,ingredients(quantity_on_hand)")
         .eq("tenant_id", auth.tenantId!)
         .eq("branch_id", auth.branchId!),
       supabase
@@ -1039,14 +1164,27 @@ export async function GET(request: Request) {
     );
     const allowNegativeStock = inventorySettingsError ? false : Boolean(inventorySettings?.allow_negative_stock ?? false);
     const sellableStockByProduct = new Map<string, number | null>();
+    const reorderByProduct = new Map<string, number>();
+    const unknownPilotStock = new Set<string>();
     if (!recipeStockRowsError) {
       const capsByProduct = new Map<string, number[]>();
-      for (const row of (recipeStockRows ?? []) as RecipeStockRow[]) {
+      for (const row of (recipeStockRows ?? []) as unknown as RecipeStockRow[]) {
         const requiredQty = Number(row.quantity_per_item ?? 0);
         if (!Number.isFinite(requiredQty) || requiredQty <= 0) continue;
         const ingredientRecord = Array.isArray(row.ingredients) ? row.ingredients[0] : row.ingredients;
         const onHand = Number(ingredientRecord?.quantity_on_hand ?? 0);
         const productId = String(row.product_id);
+        if (stockAlertPilot) {
+          if (!ingredientRecord || ingredientRecord.tenant_id !== auth.tenantId || ingredientRecord.branch_id !== auth.branchId ||
+              confirmedStockUnits(ingredientRecord?.quantity_on_hand, requiredQty) === null) {
+            unknownPilotStock.add(productId);
+            continue;
+          }
+          const reorder = knownStockNumber(ingredientRecord.reorder_level);
+          if (reorder !== null && reorder > 0) {
+            reorderByProduct.set(productId, Math.max(reorderByProduct.get(productId) ?? 0, Math.ceil(reorder / requiredQty)));
+          }
+        }
         const caps = capsByProduct.get(productId) ?? [];
         caps.push(Math.floor(onHand / requiredQty));
         capsByProduct.set(productId, caps);
@@ -1069,9 +1207,11 @@ export async function GET(request: Request) {
         is_active: Boolean(row.is_active),
         stock_deduction_mode: row.stock_deduction_mode === "recipe_deduction" ? "recipe_deduction" : "unit_only",
         has_recipe_deduction: row.stock_deduction_mode === "recipe_deduction" && recipeProductIdSet.has(String(row.id)),
-        stock_on_hand_units: sellableStockByProduct.has(String(row.id)) ? sellableStockByProduct.get(String(row.id)) : null,
+        stock_on_hand_units: (!stockAlertPilot || !unknownPilotStock.has(String(row.id))) && sellableStockByProduct.has(String(row.id)) ? sellableStockByProduct.get(String(row.id)) : null,
+        ...(stockAlertPilot ? { reorder_level: reorderByProduct.get(String(row.id)) ?? 5 } : {}),
         is_out_of_stock:
           !allowNegativeStock &&
+          (!stockAlertPilot || !unknownPilotStock.has(String(row.id))) &&
           sellableStockByProduct.has(String(row.id)) &&
           Number(sellableStockByProduct.get(String(row.id)) ?? 0) <= 0
       };
@@ -1116,6 +1256,7 @@ export async function GET(request: Request) {
       shift: shiftError ? null : shiftData ?? null,
       categories,
       products: normalizedProducts,
+      ...(stockAlertPilot ? { stock_alert_pilot: true, stock_alert_manager: ["owner", "manager"].includes(String(scope.session.role).toLowerCase()) } : {}),
       inventory_settings: {
         allow_negative_stock: allowNegativeStock
       },
@@ -1377,15 +1518,31 @@ export async function POST(req: Request) {
     if (!hasWholesaleSelection && idempotencyKey?.startsWith("pos-sale-rw-")) {
       return fail("rw_wholesale_request_conflict", "Wholesale request cannot be reused for a regular sale.", 409);
     }
+    const captureStockConflict = normalizedBody.order_type === "takeaway" && normalizedBody.channel === "walk_home" &&
+      normalizedBody.native_mobile !== true && isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id);
     const result = await executeCreatePosOrderTransaction({
       auth,
       input: normalizedBody,
       idempotencyKey,
       requireAtomicOrder: hasWholesaleSelection,
-      wholesaleSessionId: hasWholesaleSelection ? scope.session.id : undefined
+      wholesaleSessionId: hasWholesaleSelection ? scope.session.id : undefined,
+      captureStockConflict
     });
 
     if (!result.ok) {
+      if (result.status === 409 && result.code === "insufficient_stock" && captureStockConflict) {
+        const storedId = "stockIngredientId" in result && typeof result.stockIngredientId === "string" ? result.stockIngredientId : null;
+        const ingredientId = storedId ?? /INSUFFICIENT_STOCK:([0-9a-f-]{36})/i.exec(result.message)?.[1] ?? null;
+        // Authenticated mode authorization and optional readback share the remaining client budget.
+        // If mode is not verified, return the unchanged generic 409 (no scoped detail).
+        const lines = await boundedStockConflictReadback({
+          requestStartedAt: startedAt,
+          authorize: () => stockAlertPilotForScope(scope),
+          readback: signal => loadStockConflictDetails(scope, normalizedBody.items, ingredientId, signal)
+        });
+        if (lines !== null) return Response.json({ data: null, error: { code: result.code, message: "Insufficient stock.", stock_alert: lines } },
+          { status: 409, headers: { "Cache-Control": "private, no-store", "x-pos-sales-post-ms": String(Date.now() - startedAt) } });
+      }
       const response = fail(result.code, result.message, result.status);
       response.headers.set("x-pos-sales-post-ms", String(Date.now() - startedAt));
       return response;
