@@ -183,7 +183,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "62c0d35cb7bce09fddbb46e0947a4596e282c1c8"
+      "blob": "aba335897f5443d923335ef573b31f008d4d6894"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-shift-cycle-guard-core.tsx",

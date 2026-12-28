@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { stockAlertLevel, confirmedStockUnits, requestedStockUnits, decodeStockConflict } from "../../apps/backoffice-web/src/lib/retail-wholesale/suphalak-stock-alert.ts";
+import { stripTypeScriptTypes } from "node:module";
+import { runInNewContext } from "node:vm";
+import { getCheckoutBlockingReason, shouldSkipDineInSubmit, buildCheckoutSubmitPayload, buildReviewOrder } from "../../apps/backoffice-web/src/components/pos/features/checkout-flow.ts";
+import { stockAlertLevel, confirmedStockUnits, requestedStockUnits, decodeStockConflict, boundedStockConflictReadback, stockConflictBlocksSale, matchesPilotCheckoutPayload } from "../../apps/backoffice-web/src/lib/retail-wholesale/suphalak-stock-alert.ts";
 import { isSuphalakCounterScope } from "../../apps/backoffice-web/src/lib/retail-wholesale/suphalak-counter-scope.ts";
 import { submitOrderWithEffects } from "../../apps/backoffice-web/src/components/pos/services/pos-sales-service-module.ts";
 
@@ -67,7 +70,7 @@ test("pilot UI gate, persistent dialog and backend authenticated scope are prese
   const sales=read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
   const route=read("apps/backoffice-web/src/app/api/pos/sales/route.ts");
   assert.match(sales,/stockAlertPilot = retailWholesale && !opticalRetailActive && startupRetailKind === "general_sale"/);
-  assert.match(sales,/if \(showPilotCheckoutStockConflict\(submitError\)\) return;/);
+  assert.match(sales,/if \(showPilotCheckoutStockConflict\(submitError\)\) \{/);
   assert.match(sales,/data-testid="suphalak-checkout-stock-conflict"/);
   assert.match(sales,/checkoutLines !== undefined \? localSaleLabel\("กลับแก้รายการ"/);
   assert.match(route,/scope\.session;\s*if \(!isSuphalakCounterScope\(tenant_id, branch_id\)\) return false;/);
@@ -80,11 +83,11 @@ test("actual cashier conflict handler keeps bill and shows persistent notice eve
   const start=source.indexOf("  function showPilotCheckoutStockConflict(");
   const end=source.indexOf("  async function handleCheckout()", start);
   const body=source.slice(start,end).replace("error: unknown): boolean", "error)").replaceAll("known.get(product.id)!", "known.get(product.id)");
-  const construct=new Function("stockAlertPilot","decodeStockConflict","setOutOfStockNotice","localSaleLabel","setTakeawayCreatingPreview","setProducts",body+"; return showPilotCheckoutStockConflict;");
+  const construct=new Function("stockAlertPilot","allowNegativeStock","stockConflictBlocksSale","decodeStockConflict","setOutOfStockNotice","localSaleLabel","setTakeawayCreatingPreview","setProducts",body+"; return showPilotCheckoutStockConflict;");
   const notices=[], previews=[], products=[{id:"fixture",stock_on_hand_units:6}];
   const bill=[{product_id:"fixture",quantity:2},{product_id:"other",quantity:1}];
   const snapshot=JSON.stringify(bill);
-  const fn=construct(true,decodeStockConflict,notice=>notices.push(notice),th=>th,preview=>previews.push(preview),update=>products.splice(0,products.length,...update(products)));
+  const fn=construct(true,false,stockConflictBlocksSale,decodeStockConflict,notice=>notices.push(notice),th=>th,preview=>previews.push(preview),update=>products.splice(0,products.length,...update(products)));
   assert.equal(fn(Object.assign(new Error("409"),{insufficientStock:true,stockAlert:[{productId:"fixture",productName:"Fixture",barcode:"fixture",requested:2,available:1}]})),true);
   assert.equal(products[0].stock_on_hand_units,1);
   assert.equal(notices[0].checkoutLines[0].requested,2);
@@ -92,6 +95,133 @@ test("actual cashier conflict handler keeps bill and shows persistent notice eve
   assert.deepEqual(notices[1].checkoutLines,[]);
   assert.equal(JSON.stringify(bill),snapshot);
   assert.deepEqual(previews,[null,null]);
-  const excluded=construct(false,decodeStockConflict,()=>{throw new Error("cross-scope");},th=>th,()=>{},()=>{});
+  const excluded=construct(false,false,stockConflictBlocksSale,decodeStockConflict,()=>{throw new Error("cross-scope");},th=>th,()=>{},()=>{});
   assert.equal(excluded(Object.assign(new Error("409"),{insufficientStock:true,stockAlert:[]})),false);
+});
+
+
+test("optional authorization timeout returns original generic 409 and does not start readback", async () => {
+  let called = 0;
+  const result = await boundedStockConflictReadback({requestStartedAt:Date.now(), maxExtraMs:15,
+    authorize:()=>new Promise(()=>{}), readback:async()=>{called++;return [];}});
+  assert.equal(result,null); assert.equal(called,0);
+  assert.equal(await boundedStockConflictReadback({requestStartedAt:Date.now(),authorize:async()=>false,readback:async()=>{called++;return [];}}),null);
+  assert.equal(await boundedStockConflictReadback({requestStartedAt:Date.now()-15000,authorize:async()=>{called++;return true;},readback:async()=>[]}),null);
+  assert.equal(called,0);
+});
+
+test("readback timeout shares the auth budget, aborts optional stock reads and returns unknown", async () => {
+  let signal;
+  const result = await boundedStockConflictReadback({requestStartedAt:Date.now(),maxExtraMs:30,
+    authorize:async()=>true,readback:s=>{signal=s;return new Promise(()=>{});}});
+  assert.deepEqual(result,[]); assert.equal(signal.aborted,true);
+  assert.deepEqual(await boundedStockConflictReadback({requestStartedAt:Date.now(),authorize:async()=>true,readback:async()=>{throw Error("read error");}}),[]);
+  const expected=[{productId:"fixture",productName:"Fixture",barcode:null,requested:2,available:1}];
+  assert.deepEqual(await boundedStockConflictReadback({requestStartedAt:Date.now(),authorize:async()=>true,readback:async()=>expected}),expected);
+});
+
+test("confirmed out-of-stock display respects existing negative-stock policy, not a bypass", () => {
+  assert.equal(stockConflictBlocksSale(0,false),true);
+  assert.equal(stockConflictBlocksSale(0,true),false);
+  assert.equal(stockConflictBlocksSale(1,false),false);
+  assert.equal(stockAlertLevel(0,5),"out");
+  const s=readFileSync(new URL("../../apps/backoffice-web/src/components/pos/pos-sales-module.tsx", import.meta.url),"utf8");
+  assert.match(s,/is_out_of_stock: stockConflictBlocksSale\(known.get\(product.id\)!, allowNegativeStock\)/);
+  assert.match(s,/!allowNegativeStock && stockUnits !== null/);
+});
+
+const source=readFileSync(new URL("../../apps/backoffice-web/src/components/pos/pos-sales-module.tsx",import.meta.url),"utf8");
+const section=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)+a.length));
+const checkoutCode=stripTypeScriptTypes([
+  section("function buildCartSignature(", "function cloneCartItems("),
+  section("function showPilotCheckoutStockConflict(", "async function retryPendingSubmit()")
+].join("\n"));
+function checkoutFixture({pilot=true,failStorage=false}={}) {
+  const messages=[],sent=[],reviews=[],forbidden=[],storage=new Map();
+  const noOp=()=>{};
+  let keys=0, failure=new Error("Request timeout.");
+  const ctx={
+    Error,stockAlertPilot:pilot,outOfStockNotice:null,allowNegativeStock:false,decodeStockConflict,stockConflictBlocksSale,matchesPilotCheckoutPayload,
+    posScope:{tenantId:"fixture-tenant",branchId:"fixture-001"},
+    pendingQueue:[],pendingPilotCheckout:null,pendingWholesale:null,
+    pos118ManualKitchen:false,orderType:"takeaway",selectedTable:null,activeOrder:null,
+    cart:[{product_id:"fixture",name:"Fixture sugar",quantity:2,price:30}],lastCommittedCartSignature:null,isBusy:false,
+    checkoutRequestLockRef:{current:false},manualKitchenLockRef:{current:false},
+    opticalRetailActive:false,posCurrencyResolved:true,committedWholesaleBill:()=>false,
+    isEmptyOpenDineInBill:false,shift:{id:"fixture-shift",status:"open"},selectedDeliveryApp:null,deliveryExternalCode:"",
+    pushSubmitMessage:m=>messages.push(m),localSaleLabel:(_th,en)=>en,localizeApiMessage:x=>x,
+    setSubmitting:noOp,text:{submitting:"Submitting",submitFailed:"Failed",retrySafe:"retry",offlineStaged:"offline"},buildPos118ProvisionalCheckoutPreview:()=>null,
+    pos118CheckoutPrintEnabled:false,deviceSalesBlocked:false,startupRetailKind:"general_sale",isOnline:true,quickMode:"home",hasBlockingPaymentOverlay:false,
+    refreshTaxSettings:async()=>null,taxBreakdown:{grand_total:55,tax_total:0,lines:[]},summaryDiscount:5,subtotal:60,taxBaseTotal:55,
+    selectedMember:{id:"member-fixture",name:"Fixture member",phone:"fixture",points:1,stamps:2},
+    getCheckoutBlockingReason,shouldSkipDineInSubmit,buildCheckoutSubmitPayload,buildReviewOrder,
+    newIdempotencyKey:()=> "fixture-key-"+(++keys),PENDING_QUEUE_KEY:"fixture-pending",
+    localStorage:{setItem:(k,v)=>{if(failStorage)throw Error("storage unavailable");storage.set(k,v);}},
+    enqueuePendingItem:(queue,item,queued_at)=>[...queue.filter(x=>x.idempotencyKey!==item.idempotencyKey),{...item,queued_at,retry_count:0}],
+    setPendingQueue:q=>{ctx.pendingQueue=q;ctx.pendingPilotCheckout=q.find(x=>x.stockAlertPilotScope)??null;},
+    dequeuePendingSubmit:k=>ctx.setPendingQueue(ctx.pendingQueue.filter(x=>x.idempotencyKey!==k)),
+    markPendingSubmitFailed:noOp,markConnectivityFromError:noOp,
+    setOutOfStockNotice:v=>{ctx.outOfStockNotice=v;}, setProducts:noOp,
+    setReviewOrder:r=>reviews.push(r),setTakeawayCreatingPreview:noOp,setCashReviewOrder:noOp,setTransferReviewOrder:noOp,
+    setCashReceivedInput:noOp,setCashError:noOp,setReceiptSession:noOp,setReceiptSaving:noOp,setReceiptSaved:noOp,setReceiptError:noOp,
+    extractApiErrorCode:()=>null,isConflictErrorCode:()=>false,isConnectivityIssueMessage:m=>m.includes("timeout"),
+    setCart:()=>forbidden.push("clear cart"),setCartDrawerOpen:()=>forbidden.push("close cart"),enqueuePendingSubmit:()=>forbidden.push("automatic queue"),
+    submitOrder:async payload=>{sent.push(JSON.parse(JSON.stringify(payload)));if(failure)throw failure;ctx.dequeuePendingSubmit(payload.idempotencyKey);return {id:"fixture-order",order_no:"FIXTURE",status:"queued",order_type:"takeaway",total_amount:55};}
+  };
+  runInNewContext(checkoutCode,ctx,{timeout:1000});
+  return {ctx,sent,reviews,forbidden,storage,messages,keys:()=>keys,setFailure:v=>{failure=v;}};
+}
+test("late checkout timeout preserves cart, discount, member; next explicit attempt uses same stored key and payload", async()=>{
+  const f=checkoutFixture();const snapshot=JSON.stringify([f.ctx.cart,f.ctx.summaryDiscount,f.ctx.selectedMember]);
+  await f.ctx.handleCheckout();
+  assert.equal(f.sent.length,1);assert.equal(f.ctx.pendingQueue.length,1);
+  assert.equal(JSON.parse(f.storage.get("fixture-pending"))[0].idempotencyKey,f.sent[0].idempotencyKey);
+  assert.equal(JSON.stringify([f.ctx.cart,f.ctx.summaryDiscount,f.ctx.selectedMember]),snapshot);
+  assert.deepEqual(f.forbidden,[]);
+  f.setFailure(null);await f.ctx.handleCheckout();
+  assert.equal(f.sent.length,2);assert.equal(f.keys(),1);
+  assert.deepEqual(f.sent[0].payload,f.sent[1].payload);assert.equal(f.sent[0].idempotencyKey,f.sent[1].idempotencyKey);
+  assert.equal(f.reviews.length,1);assert.equal(f.ctx.pendingQueue.length,0);assert.deepEqual(f.forbidden,[]);
+});
+test("changed bill after unknown timeout cannot send a new order or reuse the old key with changed data",async()=>{
+  const f=checkoutFixture();await f.ctx.handleCheckout();f.ctx.cart[0].quantity=3;
+  await f.ctx.handleCheckout();assert.equal(f.sent.length,1);assert.equal(f.keys(),1);assert.equal(f.ctx.pendingQueue.length,1);
+  assert.ok(f.messages.some(x=>x.includes("Bill differs")));
+});
+test("definitive 409 with missing/late readback releases only the pending request and holds popup until dismissal",async()=>{
+  const f=checkoutFixture();f.setFailure(Object.assign(new Error("409"),{insufficientStock:true,orderSubmitHttpStatus:409}));
+  const before=JSON.stringify([f.ctx.cart,f.ctx.summaryDiscount,f.ctx.selectedMember]);
+  await f.ctx.handleCheckout();assert.equal(f.ctx.pendingQueue.length,0);
+  assert.equal(f.ctx.outOfStockNotice.checkoutLines.length,0);assert.equal(f.sent.length,1);
+  await f.ctx.handleCheckout();assert.equal(f.sent.length,1);
+  assert.equal(JSON.stringify([f.ctx.cart,f.ctx.summaryDiscount,f.ctx.selectedMember]),before);assert.deepEqual(f.forbidden,[]);
+  f.ctx.outOfStockNotice=null;await f.ctx.handleCheckout();assert.equal(f.sent.length,2);
+});
+test("pilot storage failure stops POST; out-of-scope checkout keeps existing timeout behavior",async()=>{
+  const f=checkoutFixture({failStorage:true});await f.ctx.handleCheckout();assert.equal(f.sent.length,0);
+  const other=checkoutFixture({pilot:false});await other.ctx.handleCheckout();assert.equal(other.sent.length,1);
+  assert.deepEqual(other.forbidden,["automatic queue","clear cart","close cart"]);
+  assert.equal(other.storage.size,0);assert.equal(other.ctx.outOfStockNotice,null);
+});
+test("pilot request marker cannot auto replay or manually replay outside verified scope",()=>{
+  assert.match(source,/if \(!nextPending \|\| nextPending.stockAlertPilotScope \|\| nextPending.idempotencyKey.startsWith/);
+  assert.match(source,/const pendingPilotCheckout = stockAlertPilot \? pendingQueue.find/);
+  assert.match(source,/if \(pending\?\.stockAlertPilotScope\) \{\s*if \(pendingPilotCheckout\?\.idempotencyKey === pending.idempotencyKey\) await handleCheckout\(\);\s*return;/);
+});
+
+
+test("delayed HTTP 409 still returns definitive insufficient-stock rejection, no submit effects", async () => {
+  const effects=[];
+  const effect=()=>effects.push("unexpected");
+  const requests=[];
+  const payload={idempotencyKey:"fixture-late",payload:{shift_id:"fixture",order_type:"takeaway",channel:"walk_home",app_total_amount:20,items:[{product_id:"fixture",quantity:2,unit_price:10}]}};
+  await assert.rejects(submitOrderWithEffects({payload,applyUiResult:true,
+    fetchJsonWithTimeout:async(_url,init,timeout,retries)=>{
+      requests.push([init.headers["x-idempotency-key"],timeout,retries]);
+      await new Promise(resolve=>setTimeout(resolve,10));
+      return {response:new Response(null,{status:409}),body:{error:{code:"insufficient_stock",message:"Insufficient stock."}}};
+    },
+    text:{orderUpdated:"updated",orderCreated:"created"},setIsOnline:effect,dequeuePendingSubmit:effect,setActiveOrder:effect,setCart:effect,setCartDrawerOpen:effect,refreshTables:effect,pushSubmitMessage:effect
+  }),error=>error.insufficientStock===true&&error.orderSubmitHttpStatus===409&&decodeStockConflict(error.stockAlert).length===0);
+  assert.deepEqual(requests,[["fixture-late",15000,0]]);assert.deepEqual(effects,[]);
 });

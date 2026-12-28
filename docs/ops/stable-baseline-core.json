@@ -5,7 +5,7 @@
   "files": [
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "62c0d35cb7bce09fddbb46e0947a4596e282c1c8"
+      "blob": "aba335897f5443d923335ef573b31f008d4d6894"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
@@ -57,7 +57,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/services/pos-sales-service-module.ts",
-      "blob": "13789ee2acbb9d3082bed01be20e40c388cd9f25"
+      "blob": "912d9fa51aedd9a7a6973b30758e45cf4d47a526"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-product-catalog.tsx",

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from "react-dom";
 import { SUPHALAK_WHOLESALE_EVENT, SUPHALAK_WHOLESALE_OPEN_EVENT, SUPHALAK_WHOLESALE_NOTE, type SuphalakWholesaleScanResult } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
-import { decodeStockConflict, stockAlertLevel, type StockConflictLine } from "@/lib/retail-wholesale/suphalak-stock-alert";
+import { decodeStockConflict, matchesPilotCheckoutPayload, stockConflictBlocksSale, stockAlertLevel, type StockConflictLine } from "@/lib/retail-wholesale/suphalak-stock-alert";
 import { RW_WINDOWS_SCAN_EVENT } from "@/lib/retail-wholesale/windows-scan-bridge";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT, buildCoreDisplaySaleState } from "@/lib/customer-display-v2";
 import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration, getCoreWindowsReceiptProfile, primeCoreSaleReceiptLogo } from "@/lib/printing/windows-local-printer-test";
@@ -319,6 +319,7 @@ type ReviewItemIngredientOption = {
 
 type PendingSubmit = {
   idempotencyKey: string;
+  stockAlertPilotScope?: { tenantId: string; branchId: string };
   payload: {
     order_id?: string;
     shift_id: string;
@@ -2584,7 +2585,9 @@ export function PosSalesModule({
     shopeefood: false
   });
   const pending = pendingQueue[0] ?? null;
-  const pendingWholesale = pendingQueue.find(entry=>entry.idempotencyKey.startsWith("pos-sale-rw-")) ?? null;
+  const pendingPilotCheckout = stockAlertPilot ? pendingQueue.find(entry =>
+    entry.stockAlertPilotScope?.tenantId === posScope.tenantId && entry.stockAlertPilotScope?.branchId === posScope.branchId) ?? null : null;
+  const pendingWholesale = pendingQueue.find(entry=>!entry.stockAlertPilotScope && entry.idempotencyKey.startsWith("pos-sale-rw-")) ?? null;
   const pendingPayment = pendingPaymentQueue[0] ?? null;
   const deviceSalesBlocked = devicePolicy?.block_sales === true;
   const hasRenderableDataRef = useRef(false);
@@ -4873,7 +4876,7 @@ export function PosSalesModule({
     const nextPending = pendingQueue[0];
     // A wholesale order may already have committed; retain its request until
     // the cashier explicitly reopens the authoritative bill for payment.
-    if (!nextPending || nextPending.idempotencyKey.startsWith("pos-sale-rw-")) return;
+    if (!nextPending || nextPending.stockAlertPilotScope || nextPending.idempotencyKey.startsWith("pos-sale-rw-")) return;
     const queuedAtMs = new Date(nextPending.queued_at).getTime();
     const retryDelayMs = Math.min(30000, Math.max(1000, 1000 * 2 ** Math.min(6, nextPending.retry_count)));
     if (nextPending.retry_count > 0 && Number.isFinite(queuedAtMs) && nowMs() - queuedAtMs < retryDelayMs) {
@@ -6135,6 +6138,10 @@ export function PosSalesModule({
       activeOrder?.status==="queued" && (activeOrder.rw_wholesale===true || cartRef.current.some(item=>item.rw_price_mode==="wholesale"));
   }
   function rejectCommittedWholesaleEdit() {
+    if (pendingPilotCheckout) {
+      pushSubmitMessage(localSaleLabel("ยังไม่ทราบผลออเดอร์เดิม กรุณาตรวจสอบบิลเดิมก่อนแก้รายการ", "Original checkout is unresolved. Verify it before editing."));
+      return true;
+    }
     if (!committedWholesaleBill() && !(isSuphalakCounterScope(posScope.tenantId,posScope.branchId) && pendingWholesale)) return false;
     pushSubmitMessage(localSaleLabel("บิลขายส่งบันทึกแล้ว กรุณาชำระบิลเดิมหรือยกเลิกบิลก่อนแก้รายการ","Wholesale bill is committed. Pay or cancel the existing bill before editing."));
     return true;
@@ -6485,6 +6492,7 @@ export function PosSalesModule({
   }
 
   function openMemberPicker() {
+    if (pendingPilotCheckout) { pushSubmitMessage(localSaleLabel("กรุณาตรวจสอบออเดอร์เดิมก่อนเปลี่ยนสมาชิก", "Resolve the original checkout before changing member.")); return; }
     setMemberPickerOpen(true);
     setMemberSearch("");
     setMemberSearchError("");
@@ -6495,12 +6503,14 @@ export function PosSalesModule({
   }
 
   function chooseMember(member: PosMemberChoice) {
+    if (pendingPilotCheckout) { pushSubmitMessage(localSaleLabel("กรุณาตรวจสอบออเดอร์เดิมก่อนเปลี่ยนบิล", "Resolve the original checkout before changing the bill.")); return; }
     setSelectedMember(member);
     setMemberPointsInput(String(member.points ?? 0));
     setMemberStampsInput(String(member.stamps ?? 0));
   }
 
   function saveMemberSelection() {
+    if (pendingPilotCheckout) { pushSubmitMessage(localSaleLabel("กรุณาตรวจสอบออเดอร์เดิมก่อนเปลี่ยนบิล", "Resolve the original checkout before changing the bill.")); return; }
     if (!selectedMember) return;
     const nextMember = {
       ...selectedMember,
@@ -6666,6 +6676,10 @@ export function PosSalesModule({
   }
 
   function holdBill() {
+    if (pendingPilotCheckout) {
+      pushSubmitMessage(localSaleLabel("กรุณาตรวจสอบออเดอร์เดิมก่อนพักบิล", "Resolve the original checkout before holding the bill."));
+      return;
+    }
     if (pendingWholesale && isSuphalakCounterScope(posScope.tenantId,posScope.branchId)) {
       pushSubmitMessage(localSaleLabel("กรุณาเรียกบิลขายส่งที่รอตรวจสอบก่อนพักบิล","Resolve the pending wholesale bill before holding it."));return;
     }
@@ -6716,6 +6730,7 @@ export function PosSalesModule({
   }
 
   function restoreHeldBill(heldBill: HeldBill) {
+    if (pendingPilotCheckout) { pushSubmitMessage(localSaleLabel("กรุณาตรวจสอบออเดอร์เดิมก่อนเปลี่ยนบิล", "Resolve the original checkout before changing the bill.")); return; }
     if (isBusy) return;
     const restoredItems = heldBill.items.map((item) => ({ ...item }));
     const restoredSubtotal = Number(heldBill.subtotal ?? restoredItems.reduce((sum, item) => sum + item.quantity * item.price, 0));
@@ -6863,6 +6878,7 @@ export function PosSalesModule({
   }
 
   function applyQuickMode(mode: QuickMode, fromOptical = false) {
+    if (pendingPilotCheckout) { pushSubmitMessage(localSaleLabel("กรุณาตรวจสอบออเดอร์เดิมก่อนเปลี่ยนบิล", "Resolve the original checkout before changing the bill.")); return; }
     setOpticalRetailActive(fromOptical);
     setStartupRetailKind(fromOptical ? "optical_retail" : null);
     setModeSelectorOpen(false);
@@ -7048,6 +7064,7 @@ export function PosSalesModule({
   }
 
   function selectQuickMode(mode: QuickMode) {
+    if (pendingPilotCheckout) { pushSubmitMessage(localSaleLabel("กรุณาตรวจสอบออเดอร์เดิมก่อนเปลี่ยนบิล", "Resolve the original checkout before changing the bill.")); return; }
     if (isQuickModeLocked(mode)) {
       setModeSelectorOpen(false);
       setPackageLockOpen(true);
@@ -7109,6 +7126,7 @@ export function PosSalesModule({
   }
 
   function requestCancelBill() {
+    if (pendingPilotCheckout) { pushSubmitMessage(localSaleLabel("กรุณาตรวจสอบออเดอร์เดิมก่อนเปลี่ยนบิล", "Resolve the original checkout before changing the bill.")); return; }
     if (orderType === "dine_in") {
       if (activeOrder?.status === "queued") {
         setCancelBillTargetOrder(activeOrder);
@@ -7729,7 +7747,7 @@ export function PosSalesModule({
     // Keep cart, active order, discounts and membership untouched. Only update verified readback quantities.
     const known = new Map(lines.filter(line => line.available !== null).map(line => [line.productId, line.available]));
     if (known.size) setProducts(current => current.map(product => known.has(product.id)
-      ? { ...product, stock_on_hand_units: known.get(product.id)!, is_out_of_stock: known.get(product.id)! <= 0 } : product));
+      ? { ...product, stock_on_hand_units: known.get(product.id)!, is_out_of_stock: stockConflictBlocksSale(known.get(product.id)!, allowNegativeStock) } : product));
     return true;
   }
 
@@ -7840,6 +7858,7 @@ export function PosSalesModule({
     pushSubmitMessage(text.submitting);
     let provisionalPreview: ReturnType<typeof buildPos118ProvisionalCheckoutPreview> = null;
     let payload: PendingSubmit | null = null;
+    let pilotRequestSent = false;
     try {
       // PR #779 phase-1 UI-only extraction: reuse the already deployed exact
       // POS-118 tenant/branch/device/native-bridge gate. Never change checkout.
@@ -7897,7 +7916,7 @@ export function PosSalesModule({
     }
 
       payload = buildCheckoutSubmitPayload({
-      idempotencyKey: newIdempotencyKey(cart.some(row => row.rw_price_mode === "wholesale")),
+      idempotencyKey: stockAlertPilot && pendingPilotCheckout ? pendingPilotCheckout.idempotencyKey : newIdempotencyKey(cart.some(row => row.rw_price_mode === "wholesale")),
       activeOrder: activeOrder?.status === "queued" ? activeOrder : null,
       shiftId: shift!.id,
       orderType,
@@ -7926,6 +7945,11 @@ export function PosSalesModule({
         });
       }
 
+      if (stockAlertPilot && !isOnline) {
+        setTakeawayCreatingPreview(null);
+        pushSubmitMessage(localSaleLabel("ต้องออนไลน์เพื่อตรวจสอบออเดอร์เดิม รายการในบิลยังอยู่", "Connect to verify checkout. Your bill is retained."));
+        return;
+      }
       if (!isOnline && cartSnapshot.some(item => item.rw_price_mode === "wholesale")) {
         setTakeawayCreatingPreview(null);
         pushSubmitMessage(localSaleLabel("รายการขายส่งต้องเชื่อมต่ออินเทอร์เน็ต กรุณาลองใหม่", "Wholesale sales require an online connection."));
@@ -7943,6 +7967,20 @@ export function PosSalesModule({
       }
 
       if (!payload) throw new Error("Checkout payload is missing.");
+      if (stockAlertPilot) {
+        if (pendingPilotCheckout && !matchesPilotCheckoutPayload(pendingPilotCheckout.payload, payload.payload)) {
+          setTakeawayCreatingPreview(null);
+          pushSubmitMessage(localSaleLabel("ข้อมูลบิลไม่ตรงกับคำขอเดิม กรุณาติดต่อผู้จัดการเพื่อตรวจสอบ ห้ามสร้างออเดอร์ใหม่", "Bill differs from the unresolved request. Contact the manager; do not create another order."));
+          return;
+        }
+        payload = pendingPilotCheckout ?? { ...payload, stockAlertPilotScope: { tenantId: posScope.tenantId!, branchId: posScope.branchId! } };
+        // Persist the original key/payload BEFORE sending; the existing queue never auto-replays this marker.
+        // A storage failure must stop the POST rather than risk losing an uncertain request.
+        const retainedQueue = enqueuePendingItem(pendingQueue, { ...payload, last_error: null }, new Date().toISOString());
+        localStorage.setItem(PENDING_QUEUE_KEY, JSON.stringify(retainedQueue));
+        setPendingQueue(retainedQueue);
+        pilotRequestSent = true;
+      }
       const createdOrder = await submitOrder(payload);
       if (orderType === "takeaway" || orderType === "dine_in") {
         if (!createdOrder) {
@@ -7986,7 +8024,24 @@ export function PosSalesModule({
       }
     } catch (submitError) {
       setTakeawayCreatingPreview(null);
-      if (showPilotCheckoutStockConflict(submitError)) return;
+      if (showPilotCheckoutStockConflict(submitError)) {
+        if (pilotRequestSent && payload) dequeuePendingSubmit(payload.idempotencyKey);
+        return;
+      }
+      if (stockAlertPilot && pilotRequestSent && payload) {
+        // An unknown outcome can already have committed. Never clear the bill or enqueue an automatic replay.
+        const status = submitError instanceof Error && "orderSubmitHttpStatus" in submitError ? submitError.orderSubmitHttpStatus : null;
+        if (!pendingPilotCheckout && typeof status === "number" && status >= 400 && status < 500 && status !== 408) {
+          dequeuePendingSubmit(payload.idempotencyKey);
+          pushSubmitMessage(localizeApiMessage(submitError instanceof Error ? submitError.message : "Checkout rejected."));
+          return;
+        } else {
+          markPendingSubmitFailed(payload.idempotencyKey, submitError instanceof Error ? submitError.message : "Unknown checkout outcome");
+          markConnectivityFromError(submitError);
+          pushSubmitMessage(localSaleLabel("ยังยืนยันผลออเดอร์เดิมไม่ได้ บิลยังอยู่ กดสร้างออเดอร์เพื่อตรวจคำขอเดิมเท่านั้น", "Order outcome unknown. Bill retained. Checkout retries only the original request."));
+          return;
+        }
+      }
       const rawMessage = submitError instanceof Error ? submitError.message : "Unknown error";
       const message = localizeApiMessage(rawMessage);
       const errorCode = extractApiErrorCode(rawMessage);
@@ -8040,6 +8095,10 @@ export function PosSalesModule({
   }
 
   async function retryPendingSubmit() {
+    if (pending?.stockAlertPilotScope) {
+      if (pendingPilotCheckout?.idempotencyKey === pending.idempotencyKey) await handleCheckout();
+      return;
+    }
     if (pending?.idempotencyKey.startsWith("pos-sale-rw-")) {await handleCheckout();return;}
     await runPendingSubmitRetry({
       hasPending: Boolean(pending),
@@ -10502,6 +10561,9 @@ export function PosSalesModule({
             <button type="button" className="underline" disabled={isBusy || loading || hasBlockingPaymentOverlay || Boolean(outOfStockNotice)}
               onClick={() => { setScanStockBlocked(null); setReloadToken(current => current + 1); }}>{localSaleLabel("อัปเดตข้อมูล", "Refresh stock")}</button>
           </div>
+          {pendingPilotCheckout ? <p role="alert" className="mt-1 text-red-800 font-semibold" data-testid="suphalak-checkout-unresolved">
+            {localSaleLabel("ยังไม่ทราบผลออเดอร์เดิม — บิลยังอยู่ กดสร้างออเดอร์เพื่อตรวจคำขอเดิม ห้ามสร้างบิลใหม่", "Original order outcome unknown — bill retained. Checkout retries the same request only.")}
+          </p> : null}
           {scanStockBlocked ? <p role="status" className="mt-1 text-red-700">🔴 {localSaleLabel("จำนวนไม่พอสำหรับ", "Insufficient stock for")} {scanStockBlocked} <button type="button" className="underline" onClick={() => setScanStockBlocked(null)}>{text.close}</button></p> : null}
           {cartStockAlerts.length ? <div className="mt-1 flex flex-wrap gap-2" aria-label={localSaleLabel("สต๊อกสินค้าในบิล", "Stock in this bill")}>
             {cartStockAlerts.slice(0, 20).map(({ product, level }) => <span key={product.id} className={level === "out" ? "text-red-700" : "text-amber-800"}>

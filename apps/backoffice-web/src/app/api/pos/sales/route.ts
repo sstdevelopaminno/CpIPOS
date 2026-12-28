@@ -1,6 +1,6 @@
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { getCustomPosStockUiMode } from "@/lib/server/custom-stock-ui-policy";
-import { confirmedStockUnits, knownStockNumber, requestedStockUnits, type StockConflictLine } from "@/lib/retail-wholesale/suphalak-stock-alert";
+import { boundedStockConflictReadback, confirmedStockUnits, knownStockNumber, requestedStockUnits, type StockConflictLine } from "@/lib/retail-wholesale/suphalak-stock-alert";
 import { validateSuphalakCounterLine, SUPHALAK_WHOLESALE_NOTE } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { requireSuphalakWholesaleScope, suphalakWholesaleRollout } from "@/lib/server/suphalak-wholesale-access";
 import {checkRwLegacyWriteFence} from "@/lib/server/rw-legacy-write-fence";
@@ -893,7 +893,7 @@ async function stockAlertPilotForScope(scope: PosSessionScope): Promise<boolean>
 }
 
 async function loadStockConflictDetails(
-  scope: PosSessionScope, items: PosCreateOrderPayload["items"], ingredientId: string | null
+  scope: PosSessionScope, items: PosCreateOrderPayload["items"], ingredientId: string | null, signal: AbortSignal
 ): Promise<StockConflictLine[]> {
   if (!ingredientId || !isSuphalakCounterScope(scope.session.tenant_id, scope.session.branch_id)) return [];
   const { tenant_id, branch_id } = scope.session;
@@ -903,13 +903,13 @@ async function loadStockConflictDetails(
   // Query only the failed ingredient and products in the authenticated scope and submitted bill.
   const recipes = await db.from("recipes").select("product_id,quantity_per_item")
     .eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("ingredient_id", ingredientId)
-    .in("product_id", productIds);
+    .in("product_id", productIds).abortSignal(signal);
   if (recipes.error || !recipes.data?.length) return [];
   const matchingIds = [...new Set(recipes.data.map(row => String(row.product_id)))];
   const [products, ingredient, allRecipes] = await Promise.all([
-    db.from("products").select("id,name,sku").eq("tenant_id", tenant_id).eq("branch_id", branch_id).in("id", matchingIds),
-    db.from("ingredients").select("name,quantity_on_hand").eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("id", ingredientId).maybeSingle(),
-    db.from("recipes").select("product_id,ingredient_id").eq("tenant_id", tenant_id).eq("branch_id", branch_id).in("product_id", matchingIds)
+    db.from("products").select("id,name,sku").eq("tenant_id", tenant_id).eq("branch_id", branch_id).in("id", matchingIds).abortSignal(signal),
+    db.from("ingredients").select("name,quantity_on_hand").eq("tenant_id", tenant_id).eq("branch_id", branch_id).eq("id", ingredientId).abortSignal(signal).maybeSingle(),
+    db.from("recipes").select("product_id,ingredient_id").eq("tenant_id", tenant_id).eq("branch_id", branch_id).in("product_id", matchingIds).abortSignal(signal)
   ]);
   if (products.error) return [];
   return (products.data ?? []).map(product => {
@@ -1450,20 +1450,17 @@ export async function POST(req: Request) {
     });
 
     if (!result.ok) {
-      if (result.status === 409 && result.code === "insufficient_stock" && captureStockConflict && await stockAlertPilotForScope(scope)) {
+      if (result.status === 409 && result.code === "insufficient_stock" && captureStockConflict) {
         const storedId = "stockIngredientId" in result && typeof result.stockIngredientId === "string" ? result.stockIngredientId : null;
         const ingredientId = storedId ?? /INSUFFICIENT_STOCK:([0-9a-f-]{36})/i.exec(result.message)?.[1] ?? null;
-        // Readback failure must not replace the original definitive 409.
-        let lines: StockConflictLine[] = [];
-        let readbackTimer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          lines = await Promise.race([
-            loadStockConflictDetails(scope, normalizedBody.items, ingredientId),
-            new Promise<StockConflictLine[]>(resolve => { readbackTimer = setTimeout(() => resolve([]), 1500); })
-          ]);
-        } catch { /* unknown */ }
-        finally { if (readbackTimer !== undefined) clearTimeout(readbackTimer); }
-        return Response.json({ data: null, error: { code: result.code, message: "Insufficient stock.", stock_alert: lines } },
+        // Authenticated mode authorization and optional readback share the remaining client budget.
+        // If mode is not verified, return the unchanged generic 409 (no scoped detail).
+        const lines = await boundedStockConflictReadback({
+          requestStartedAt: startedAt,
+          authorize: () => stockAlertPilotForScope(scope),
+          readback: signal => loadStockConflictDetails(scope, normalizedBody.items, ingredientId, signal)
+        });
+        if (lines !== null) return Response.json({ data: null, error: { code: result.code, message: "Insufficient stock.", stock_alert: lines } },
           { status: 409, headers: { "Cache-Control": "private, no-store", "x-pos-sales-post-ms": String(Date.now() - startedAt) } });
       }
       const response = fail(result.code, result.message, result.status);

@@ -50,3 +50,42 @@ export function decodeStockConflict(value: unknown): StockConflictLine[] {
     }];
   });
 }
+
+// Share a single optional-read budget across authorization and readback, reserving
+// response serialization/network time within the existing 15s checkout timeout.
+export const STOCK_CONFLICT_CLIENT_TIMEOUT_MS = 15_000;
+export async function boundedStockConflictReadback(args: {
+  requestStartedAt: number;
+  authorize: () => Promise<boolean>;
+  readback: (signal: AbortSignal) => Promise<StockConflictLine[]>;
+  maxExtraMs?: number;
+}): Promise<StockConflictLine[] | null> {
+  const deadline = Math.min(args.requestStartedAt + STOCK_CONFLICT_CLIENT_TIMEOUT_MS - 1000,
+    Date.now() + (args.maxExtraMs ?? 1500));
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  async function within<T>(fn: () => Promise<T>): Promise<T | null> {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    try {
+      return await Promise.race([
+        fn(),
+        new Promise<null>(resolve => { timer = setTimeout(() => { controller.abort(); resolve(null); }, remaining); })
+      ]);
+    } catch { return null; }
+    finally { if (timer !== undefined) clearTimeout(timer); }
+  }
+  // Do not start readback if mode authorization was denied, failed or timed out.
+  if (await within(args.authorize) !== true) return null;
+  return await within(() => args.readback(controller.signal)) ?? [];
+}
+
+export function stockConflictBlocksSale(available: number, allowNegativeStock: boolean): boolean {
+  return !allowNegativeStock && available <= 0;
+}
+
+// An unresolved submission must never acquire a new request ID or payload.
+// Compare the complete normalized input, including discount, member, shift, and lines.
+export function matchesPilotCheckoutPayload(previous: unknown, current: unknown): boolean {
+  return JSON.stringify(previous) === JSON.stringify(current);
+}

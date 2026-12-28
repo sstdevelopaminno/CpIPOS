@@ -270,7 +270,7 @@ export async function submitOrderWithEffects(args: {
   );
 
   if (!response.ok || body.error) {
-    const error = normalizeApiError(response, body, "Failed to create POS bill.");
+    const error = Object.assign(normalizeApiError(response, body, "Failed to create POS bill."), { orderSubmitHttpStatus: response.status });
     if (response.status === 409 && body.error?.code === "insufficient_stock") {
       throw Object.assign(error, { insufficientStock: true, stockAlert: body.error.stock_alert });
     }
