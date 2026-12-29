@@ -6,8 +6,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from "react-dom";
 import { SUPHALAK_WHOLESALE_EVENT, SUPHALAK_WHOLESALE_OPEN_EVENT, SUPHALAK_WHOLESALE_NOTE, type SuphalakWholesaleScanResult } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
-import { decodeStockConflict, matchesPilotCheckoutPayload, stockConflictBlocksSale, stockAlertLevel, type StockConflictLine } from "@/lib/retail-wholesale/suphalak-stock-alert";
+import { decodeStockConflict, matchesPilotCheckoutPayload, stockConflictBlocksSale, SUPHALAK_SCAN_STOCK_NOTICE_EVENT, type StockConflictLine } from "@/lib/retail-wholesale/suphalak-stock-alert";
 import { RW_WINDOWS_SCAN_EVENT } from "@/lib/retail-wholesale/windows-scan-bridge";
+import { focusRetailScanner } from "@/lib/retail-wholesale/scanner-focus";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT, buildCoreDisplaySaleState } from "@/lib/customer-display-v2";
 import { hasLocalWindowsPrintBridge, hasCoreWindowsPrintAcceleration, getCoreWindowsReceiptProfile, primeCoreSaleReceiptLogo } from "@/lib/printing/windows-local-printer-test";
 import Image from "next/image";
@@ -2368,9 +2369,8 @@ export function PosSalesModule({
   const [stockApprovalId, setStockApprovalId] = useState<string | null>(null);
   const [stockAdjusting, setStockAdjusting] = useState(false);
   const [stockAdjustError, setStockAdjustError] = useState<string | null>(null);
-  const [outOfStockNotice, setOutOfStockNotice] = useState<{ productName: string; checkoutLines?: StockConflictLine[] } | null>(null);
+  const [outOfStockNotice, setOutOfStockNotice] = useState<{ productName: string; checkoutLines?: StockConflictLine[]; pilotScan?: true } | null>(null);
   const [stockAlertAccess, setStockAlertAccess] = useState<{ tenantId: string; branchId: string; manager: boolean } | null>(null);
-  const [scanStockBlocked, setScanStockBlocked] = useState<string | null>(null);
   const [reviewItemDeductingKey, setReviewItemDeductingKey] = useState<string | null>(null);
   const [reviewItemDeductingMode, setReviewItemDeductingMode] = useState<"deduct" | "restore" | null>(null);
   const [reviewRecipeProductIds, setReviewRecipeProductIds] = useState<Set<string>>(new Set());
@@ -2791,14 +2791,6 @@ export function PosSalesModule({
   }, []);
   const [lastCommittedCartSignature, setLastCommittedCartSignature] = useState<string | null>(null);
   const productById = useMemo(() => new Map(products.map((product) => [product.id, product])), [products]);
-  const stockAlerts = useMemo(() => stockAlertPilot ? products.flatMap(product => {
-    const level = stockAlertLevel(product.stock_on_hand_units, product.reorder_level);
-    return product.is_active && level ? [{ product, level }] : [];
-  }).sort((a, b) => Number(b.level === "out") - Number(a.level === "out") || a.product.name.localeCompare(b.product.name)) : [], [products, stockAlertPilot]);
-  const cartStockAlerts = useMemo(() => {
-    const ids = new Set(cart.map(item => item.product_id));
-    return stockAlerts.filter(entry => ids.has(entry.product.id));
-  }, [cart, stockAlerts]);
   const normalizedDeliveryPricesByProduct = useMemo(() => {
     const nextMap = new Map<string, Map<string, number>>();
     for (const [productId, channelPrices] of Object.entries(deliveryPricesByProduct)) {
@@ -5094,8 +5086,7 @@ export function PosSalesModule({
         setStockAlertAccess(salesResponse.body.data?.stock_alert_pilot === true && isSuphalakCounterScope(tenantId, branchId)
           ? { tenantId, branchId, manager: salesResponse.body.data.stock_alert_manager === true } : null);
         if (!isSuphalakCounterScope(tenantId, branchId)) {
-          setScanStockBlocked(null);
-          setOutOfStockNotice(current => current?.checkoutLines !== undefined ? null : current);
+          setOutOfStockNotice(current => current?.checkoutLines !== undefined || current?.pilotScan ? null : current);
         }
         setProducts(nextProducts);
         setCategories(nextCategories);
@@ -6172,14 +6163,31 @@ export function PosSalesModule({
   function sendPendingDeliveryBill(heldBill: HeldBill) { queueDeliveryPendingAction(heldBill, "send", async (entry) => { await sendPendingDeliveryBillNow(entry); }); }
 
   function showOutOfStockNotice(productName: string) {
-    // Pilot scan/quantity rejection uses persistent inline feedback, not a popup for each scan.
+    // Scoped presentation only: never replace an already-open checkout conflict.
     if (stockAlertPilot) {
-      setScanStockBlocked(productName);
+      setOutOfStockNotice(current => current ?? { productName, pilotScan: true });
       return;
     }
     pushSubmitMessage(`${text.productOutOfStock}: ${productName}`);
     setOutOfStockNotice({ productName });
   }
+
+  useLayoutEffect(() => {
+    if (!stockAlertPilot) {
+      setOutOfStockNotice(current => current?.pilotScan ? null : current);
+      return;
+    }
+    // Lookup already rejected the item. This event only presents the same rejection;
+    // it cannot add an item, change stock, or bypass checkout authority.
+    const receive = (event: Event) => {
+      const productName = (event as CustomEvent<{ productName?: string }>).detail?.productName;
+      if (isBusy || hasBlockingPaymentOverlay || typeof productName !== "string" || !productName.trim()) return;
+      event.preventDefault();
+      setOutOfStockNotice(current => current ?? { productName, pilotScan: true });
+    };
+    window.addEventListener(SUPHALAK_SCAN_STOCK_NOTICE_EVENT, receive);
+    return () => window.removeEventListener(SUPHALAK_SCAN_STOCK_NOTICE_EVENT, receive);
+  }, [stockAlertPilot, isBusy, hasBlockingPaymentOverlay]);
 
   function committedWholesaleBill() {
     return isSuphalakCounterScope(posScope.tenantId,posScope.branchId) &&
@@ -10734,37 +10742,12 @@ export function PosSalesModule({
           {localSaleLabel("บิลเดิมยังรอตรวจสอบและยังยืนยันสิทธิ์ไม่ได้ กรุณาเปิดโหมดขายเดิมและอัปเดตข้อมูล ห้ามสร้างบิลใหม่", "Original checkout is unresolved and authorization is unavailable. Return to the original sales mode and refresh.")}
         </section>
       ) : null}
-      {stockAlertPilot ? (
-        <section data-testid="suphalak-stock-alerts" className="mx-2 my-1 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm text-slate-900">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <strong>{localSaleLabel("แจ้งเตือนสต๊อก", "Stock alerts")}</strong>
-            <span className="font-semibold text-amber-800">🟡 {localSaleLabel("ใกล้หมด", "Low")} {stockAlerts.filter(entry => entry.level === "low").length}</span>
-            <span className="font-semibold text-red-700">🔴 {localSaleLabel("หมด", "Out")} {stockAlerts.filter(entry => entry.level === "out").length}</span>
-            <button type="button" className="underline" disabled={isBusy || loading || hasBlockingPaymentOverlay || Boolean(outOfStockNotice)}
-              onClick={() => { setScanStockBlocked(null); setReloadToken(current => current + 1); }}>{localSaleLabel("อัปเดตข้อมูล", "Refresh stock")}</button>
-          </div>
-          {pendingPilotCheckout ? <p role="alert" className="mt-1 text-red-800 font-semibold" data-testid="suphalak-checkout-unresolved">
-            {localSaleLabel("ยังไม่ทราบผลออเดอร์เดิม — บิลยังอยู่ ห้ามสร้างบิลใหม่", "Original order outcome unknown — bill retained. Do not create another.")}
-            {" "}<button type="button" className="underline" disabled={isBusy || !isOnline} onClick={() => void handleCheckout()}>
-              {localSaleLabel("ตรวจสอบ/ลองคำขอเดิม", "Verify/retry original request")}
-            </button>
-          </p> : null}
-          {scanStockBlocked ? <p role="status" className="mt-1 text-red-700">🔴 {localSaleLabel("จำนวนไม่พอสำหรับ", "Insufficient stock for")} {scanStockBlocked} <button type="button" className="underline" onClick={() => setScanStockBlocked(null)}>{text.close}</button></p> : null}
-          {cartStockAlerts.length ? <div className="mt-1 flex flex-wrap gap-2" aria-label={localSaleLabel("สต๊อกสินค้าในบิล", "Stock in this bill")}>
-            {cartStockAlerts.slice(0, 20).map(({ product, level }) => <span key={product.id} className={level === "out" ? "text-red-700" : "text-amber-800"}>
-              {level === "out" ? "🔴" : "🟡"} {product.name}: {product.stock_on_hand_units}
-            </span>)}
-            {cartStockAlerts.length > 20 ? <span>+{cartStockAlerts.length - 20}</span> : null}
-          </div> : null}
-          <details className="mt-1" data-testid={stockAlertAccess?.manager ? "suphalak-manager-stock-alert-list" : "suphalak-cashier-stock-alert-list"}>
-            <summary className="cursor-pointer font-semibold">{stockAlertAccess?.manager ? localSaleLabel("รายการแจ้งเตือนผู้จัดการ (จากข้อมูลล่าสุดที่โหลด)", "Manager stock alerts (latest loaded snapshot)") : localSaleLabel("รายการสินค้าใกล้หมด / หมด", "Low / out-of-stock items")}</summary>
-            <ul className="max-h-48 overflow-auto">
-              {stockAlerts.slice(0, 100).map(({ product, level }) => <li key={product.id} className="border-t border-slate-100 py-1">
-                {level === "out" ? "🔴" : "🟡"} {product.name} · {product.sku || "—"} · {localSaleLabel("คงเหลือ", "Available")} {product.stock_on_hand_units}
-              </li>)}
-            </ul>
-            {stockAlerts.length > 100 ? <p>{localSaleLabel("แสดง 100 รายการแรก จาก", "Showing first 100 of")} {stockAlerts.length}</p> : null}
-          </details>
+      {stockAlertPilot && pendingPilotCheckout ? (
+        <section role="alert" className="mx-2 my-1 rounded-lg border border-red-300 bg-white px-3 py-2 text-sm font-semibold text-red-800" data-testid="suphalak-checkout-unresolved">
+          {localSaleLabel("ยังไม่ทราบผลออเดอร์เดิม — บิลยังอยู่ ห้ามสร้างบิลใหม่", "Original order outcome unknown — bill retained. Do not create another.")}
+          {" "}<button type="button" className="underline" disabled={isBusy || !isOnline} onClick={() => void handleCheckout()}>
+            {localSaleLabel("ตรวจสอบ/ลองคำขอเดิม", "Verify/retry original request")}
+          </button>
         </section>
       ) : null}
 
@@ -11262,7 +11245,8 @@ export function PosSalesModule({
 
       {stockAdjustError ? <ErrorState message={stockAdjustError} /> : null}
 
-      {outOfStockNotice && (outOfStockNotice.checkoutLines === undefined || isSuphalakCounterScope(posScope.tenantId, posScope.branchId)) ? (
+      {outOfStockNotice && (outOfStockNotice.checkoutLines === undefined || isSuphalakCounterScope(posScope.tenantId, posScope.branchId)) &&
+        (!outOfStockNotice.pilotScan || stockAlertPilot) ? (
         <div className="posui-payment-modal-backdrop" role="alertdialog" aria-modal="true" aria-label={text.productOutOfStock}>
           <section className="posui-payment-modal posui-payment-modal--stock-alert" onClick={(event) => event.stopPropagation()}>
             <div className="posui-stock-alert__mark" aria-hidden="true">!</div>
@@ -11285,7 +11269,10 @@ export function PosSalesModule({
               ) : null}
             </div>
             <div className="posui-payment-modal__actions posui-stock-alert__actions">
-              <button type="button" className="posui-btn posui-btn--primary" onClick={() => setOutOfStockNotice(null)} autoFocus>
+              <button type="button" className="posui-btn posui-btn--primary" onClick={() => {
+                setOutOfStockNotice(null);
+                if (outOfStockNotice.pilotScan) window.requestAnimationFrame(() => focusRetailScanner(document));
+              }} autoFocus>
                 {outOfStockNotice.checkoutLines !== undefined ? localSaleLabel("กลับแก้รายการ", "Return to bill") : text.productOutOfStockOk}
               </button>
             </div>

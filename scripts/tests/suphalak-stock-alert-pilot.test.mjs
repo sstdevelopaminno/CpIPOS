@@ -444,3 +444,63 @@ test("Order ID fallback uses same tenant/branch/cashier/mode and cannot cross sc
   queries.length=0;stored={...stored,request_id:request,id:"different-order"};const conflict=await read();
   assert.equal(conflict.data.review,null);assert.equal(queries.length,1);
 });
+
+
+test("Suphalak sales removes the permanent stock summary without removing pending-order recovery", () => {
+  assert.doesNotMatch(source, /data-testid="suphalak-stock-alerts"|scanStockBlocked|cartStockAlerts/);
+  assert.match(source, /stockAlertPilot && pendingPilotCheckout \? \(/);
+  assert.match(source, /data-testid="suphalak-checkout-unresolved"/);
+  assert.match(source, /ตรวจสอบ\/ลองคำขอเดิม/);
+  assert.match(source, /!outOfStockNotice\.pilotScan \|\| stockAlertPilot/);
+  assert.match(source, /if \(outOfStockNotice\.pilotScan\) window\.requestAnimationFrame\(\(\) => focusRetailScanner\(document\)\)/);
+});
+
+test("stock rejection popup retains earlier conflict and preserves behavior outside the pilot", () => {
+  const code=stripTypeScriptTypes(section("function showOutOfStockNotice(", "  useLayoutEffect(() => {\n    if (!stockAlertPilot)"));
+  const messages=[];
+  const context={stockAlertPilot:true,notice:null,text:{productOutOfStock:"Out"},pushSubmitMessage:m=>messages.push(m)};
+  context.setOutOfStockNotice=next=>{context.notice=typeof next==="function"?next(context.notice):next;};
+  runInNewContext(code,context);
+  context.showOutOfStockNotice("Fixture A");
+  assert.equal(context.notice.productName,"Fixture A");
+  assert.equal(context.notice.pilotScan,true);
+  context.showOutOfStockNotice("Fixture B");
+  assert.equal(context.notice.productName,"Fixture A");
+  const checkout={productName:"Existing bill conflict",checkoutLines:[]};
+  context.notice=checkout;
+  context.showOutOfStockNotice("Fixture B");
+  assert.equal(context.notice,checkout);
+  assert.deepEqual(messages,[]);
+  context.stockAlertPilot=false;context.notice=null;
+  context.showOutOfStockNotice("Other tenant");
+  assert.equal(context.notice.pilotScan,undefined);
+  assert.deepEqual(messages,["Out: Other tenant"]);
+});
+
+test("lookup rejection requests only the authenticated pilot popup and keeps the unavailable fallback", () => {
+  const controller=readFileSync(new URL("../../apps/backoffice-web/src/components/pos/pos-general-sale-table-controller.tsx",import.meta.url),"utf8");
+  const start=controller.indexOf("        if (product.is_active === false || product.is_out_of_stock === true) {");
+  const end=controller.indexOf("        if (rwScan &&",start);
+  assert.ok(start>=0&&end>start);
+  const block=controller.slice(start,end);
+  const run=({scoped=true,granted=true,optical=false,active=true,handled=true,product={is_active:true,is_out_of_stock:true,name:"Fixture"},general=true}={})=>{
+    const status={textContent:"",dataset:{tone:"pending"}};
+    const events=[];
+    const fn=new Function("suphalakCounter","rwKeyboardGrantCurrent","generalSaleActive","opticalActive","product","status","scanCode","lang","window","CustomEvent","SUPHALAK_SCAN_STOCK_NOTICE_EVENT",block);
+    class FixtureEvent {constructor(type,init){this.type=type;Object.assign(this,init);}}
+    fn(scoped,granted,general,optical,{...product,is_active:active},status,"fixture","th",{dispatchEvent:event=>{events.push(event);return !handled;}},FixtureEvent,"fixture-event");
+    return {status,events};
+  };
+  const allowed=run();
+  assert.equal(allowed.events.length,1);
+  assert.equal(allowed.events[0].cancelable,true);
+  assert.equal(allowed.events[0].detail.productName,"Fixture");
+  assert.equal(allowed.status.textContent,"");
+  assert.equal(allowed.status.dataset.tone,undefined);
+  for(const options of [{scoped:false},{granted:false},{optical:true},{active:false},{general:false}]){
+    const result=run(options);
+    assert.equal(result.events.length,0);
+    assert.equal(result.status.dataset.tone,"error");
+  }
+  assert.equal(run({handled:false}).status.dataset.tone,"error");
+});

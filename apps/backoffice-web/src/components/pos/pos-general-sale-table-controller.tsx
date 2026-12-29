@@ -6,6 +6,7 @@ import { SUPHALAK_WHOLESALE_OPEN_EVENT, isSuphalakWholesaleShortcut } from "@/li
 import { openSuphalakWholesaleScanDialog } from "@/components/pos/suphalak-wholesale-scan-dialog";
 import { containsThaiProductText, isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { focusRetailScanner } from "@/lib/retail-wholesale/scanner-focus";
+import { SUPHALAK_SCAN_STOCK_NOTICE_EVENT } from "@/lib/retail-wholesale/suphalak-stock-alert";
 import { rwKeyboardAction, rwWindowsKeyboardEnabled, type RwKeyboardStage } from "@/lib/retail-wholesale/windows-checkout-keyboard";
 import { formatSalesMoney, normalizeSalesCurrency } from "@/lib/pos-money";
 import { generalSaleUi, type GeneralSaleLanguage } from "@/lib/pos-general-sale-i18n";
@@ -1005,6 +1006,15 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         }
         lookupProductsById.set(product.id, product);
         if (product.is_active === false || product.is_out_of_stock === true) {
+          if (suphalakCounter && rwKeyboardGrantCurrent && generalSaleActive && !opticalActive &&
+              product.is_active !== false && product.is_out_of_stock === true &&
+              !window.dispatchEvent(new CustomEvent(SUPHALAK_SCAN_STOCK_NOTICE_EVENT, {
+                cancelable: true, detail: { productName: product.name || scanCode }
+              }))) {
+            status.textContent = "";
+            delete status.dataset.tone;
+            return;
+          }
           status.textContent = lang === "lo" ? `ສິນຄ້າ ${product.name || scanCode} ບໍ່ພ້ອມຂາຍ/ໝົດສະຕັອກ` : lang === "th" ? `สินค้า ${product.name || scanCode} ไม่พร้อมขาย/หมดสต๊อก` : `${product.name || scanCode} is unavailable or out of stock.`;
           status.dataset.tone = "error";
           return;
