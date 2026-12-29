@@ -100,6 +100,7 @@ export function openSuphalakWholesaleScanDialog(input: {
     if (!input.authorized()) {waiting.length=0;status.textContent=t("สิทธิ์ขายส่งหมดอายุ กรุณาเปิดใหม่","Wholesale access expired. Reopen the scanner.");updateQueue();return;}
     busy=true;updateQueue();
     let accepted=false;
+    status.classList.remove("text-red-700");
     status.textContent=t("กำลังตรวจราคาจากระบบ…","Checking catalog price…");
     controller=new AbortController();const timeout=window.setTimeout(()=>controller?.abort(),5200);
     try {
@@ -131,6 +132,11 @@ export function openSuphalakWholesaleScanDialog(input: {
         updatePending();
         status.textContent=t("ยิงสินค้าเดิมเพิ่มให้ถึงขั้นต่ำ","Scan this product again to meet its minimum.");
         accepted=true;
+        return;
+      }
+      if(result?.status==="unavailable" && result.stockRejected===true){
+        status.classList.add("text-red-700");
+        status.textContent=t("สต๊อกไม่เพียงพอ: "+product.name+" · ยังไม่ได้เพิ่มลงบิล","Insufficient stock: "+product.name+" · not added to bill");
         return;
       }
       if(result?.status!=="added"){status.textContent=t("เพิ่มไม่สำเร็จ ตรวจสอบสต๊อก ราคา หรือบิลปัจจุบัน","Could not add. Check stock, price or current bill.");return;}

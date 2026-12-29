@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from "react-dom";
 import { SUPHALAK_WHOLESALE_EVENT, SUPHALAK_WHOLESALE_OPEN_EVENT, SUPHALAK_WHOLESALE_NOTE, type SuphalakWholesaleScanResult } from "@/lib/retail-wholesale/suphalak-wholesale";
 import { isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
-import { decodeStockConflict, matchesPilotCheckoutPayload, stockConflictBlocksSale, SUPHALAK_SCAN_STOCK_NOTICE_EVENT, type StockConflictLine } from "@/lib/retail-wholesale/suphalak-stock-alert";
+import { decodeStockConflict, matchesPilotCheckoutPayload, stockConflictBlocksSale, SUPHALAK_SCAN_STOCK_NOTICE_EVENT, SUPHALAK_SCAN_STOCK_QUEUE_EVENT, type StockConflictLine } from "@/lib/retail-wholesale/suphalak-stock-alert";
 import { RW_WINDOWS_SCAN_EVENT } from "@/lib/retail-wholesale/windows-scan-bridge";
 import { focusRetailScanner } from "@/lib/retail-wholesale/scanner-focus";
 import { CUSTOMER_DISPLAY_V2_SALE_STATE_EVENT, buildCoreDisplaySaleState } from "@/lib/customer-display-v2";
@@ -6165,7 +6165,10 @@ export function PosSalesModule({
   function showOutOfStockNotice(productName: string) {
     // Scoped presentation only: never replace an already-open checkout conflict.
     if (stockAlertPilot) {
-      setOutOfStockNotice(current => current ?? { productName, pilotScan: true });
+      if (!outOfStockNotice || outOfStockNotice.pilotScan) {
+        window.dispatchEvent(new CustomEvent(SUPHALAK_SCAN_STOCK_QUEUE_EVENT, { detail: { state: "pause" } }));
+        setOutOfStockNotice(current => current ?? { productName, pilotScan: true });
+      }
       return;
     }
     pushSubmitMessage(`${text.productOutOfStock}: ${productName}`);
@@ -6177,17 +6180,30 @@ export function PosSalesModule({
       setOutOfStockNotice(current => current?.pilotScan ? null : current);
       return;
     }
+    return () => {
+      window.dispatchEvent(new CustomEvent(SUPHALAK_SCAN_STOCK_QUEUE_EVENT, { detail: { state: "cancel" } }));
+    };
+  }, [stockAlertPilot]);
+
+  useLayoutEffect(() => {
+    if (!stockAlertPilot) return;
+    if (outOfStockNotice?.checkoutLines !== undefined) {
+      window.dispatchEvent(new CustomEvent(SUPHALAK_SCAN_STOCK_QUEUE_EVENT, { detail: { state: "cancel" } }));
+      return;
+    }
     // Lookup already rejected the item. This event only presents the same rejection;
     // it cannot add an item, change stock, or bypass checkout authority.
     const receive = (event: Event) => {
       const productName = (event as CustomEvent<{ productName?: string }>).detail?.productName;
-      if (isBusy || hasBlockingPaymentOverlay || typeof productName !== "string" || !productName.trim()) return;
+      if (isBusy || hasBlockingPaymentOverlay || (outOfStockNotice && !outOfStockNotice.pilotScan) ||
+          typeof productName !== "string" || !productName.trim()) return;
       event.preventDefault();
+      window.dispatchEvent(new CustomEvent(SUPHALAK_SCAN_STOCK_QUEUE_EVENT, { detail: { state: "pause" } }));
       setOutOfStockNotice(current => current ?? { productName, pilotScan: true });
     };
     window.addEventListener(SUPHALAK_SCAN_STOCK_NOTICE_EVENT, receive);
     return () => window.removeEventListener(SUPHALAK_SCAN_STOCK_NOTICE_EVENT, receive);
-  }, [stockAlertPilot, isBusy, hasBlockingPaymentOverlay]);
+  }, [stockAlertPilot, isBusy, hasBlockingPaymentOverlay, outOfStockNotice]);
 
   function committedWholesaleBill() {
     return isSuphalakCounterScope(posScope.tenantId,posScope.branchId) &&
@@ -6314,17 +6330,19 @@ export function PosSalesModule({
     wholesaleScanAddRef.current = (product, quantity) => {
       if (isBusy || !isOnline || checkoutRequestLockRef.current || activeOrder || pendingWholesale || pendingPilotCheckout || readPilotCheckoutRecovery(posScope.tenantId, posScope.branchId) || shift?.status !== "open" ||
           reviewOrder || cashReviewOrder || transferReviewOrder || receiptSession ||
-          product.is_active === false || product.is_out_of_stock === true ||
+          product.is_active === false ||
           !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 9999 ||
           typeof product.wholesale_unit_price !== "number" || !Number.isFinite(product.wholesale_unit_price) ||
           product.wholesale_unit_price <= 0 || product.wholesale_unit_price > product.price ||
           !Number.isSafeInteger(product.wholesale_minimum) || Number(product.wholesale_minimum) < 1 ||
           Number(product.wholesale_minimum) > 9999) return {status:"unavailable"};
+      // This scanner is already a native modal. Report stock failure through
+      // its request-scoped acknowledgement, never a React modal behind it.
+      if (product.is_out_of_stock === true) return {status:"unavailable",stockRejected:true};
       const stock = product.stock_on_hand_units;
       const existingQty = cartRef.current.filter(row => row.product_id === product.id).reduce((sum,row) => sum + row.quantity,0);
       if (!allowNegativeStock && stock != null && existingQty + quantity > stock) {
-        showOutOfStockNotice(product.name);
-        return {status:"unavailable"};
+        return {status:"unavailable",stockRejected:true};
       }
       const lineId = product.id + ":rw-wholesale";
       const oldLine = cartRef.current.find(row => row.cart_line_id === lineId);
@@ -11271,7 +11289,10 @@ export function PosSalesModule({
             <div className="posui-payment-modal__actions posui-stock-alert__actions">
               <button type="button" className="posui-btn posui-btn--primary" onClick={() => {
                 setOutOfStockNotice(null);
-                if (outOfStockNotice.pilotScan) window.requestAnimationFrame(() => focusRetailScanner(document));
+                if (outOfStockNotice.pilotScan) window.requestAnimationFrame(() => {
+                  window.dispatchEvent(new CustomEvent(SUPHALAK_SCAN_STOCK_QUEUE_EVENT, { detail: { state: "resume" } }));
+                  focusRetailScanner(document);
+                });
               }} autoFocus>
                 {outOfStockNotice.checkoutLines !== undefined ? localSaleLabel("กลับแก้รายการ", "Return to bill") : text.productOutOfStockOk}
               </button>

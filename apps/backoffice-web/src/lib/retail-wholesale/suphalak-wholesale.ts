@@ -48,6 +48,7 @@ export type SuphalakWholesaleScanResult = {
   requestId: string;
   status: "added" | "minimum" | "invalid" | "unavailable";
   lineQuantity?: number;
+  stockRejected?: true;
 };
 
 // Do not consume Thai text or modified shortcuts on tablets; Windows HID

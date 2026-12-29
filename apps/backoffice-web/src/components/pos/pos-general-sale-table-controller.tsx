@@ -6,7 +6,7 @@ import { SUPHALAK_WHOLESALE_OPEN_EVENT, isSuphalakWholesaleShortcut } from "@/li
 import { openSuphalakWholesaleScanDialog } from "@/components/pos/suphalak-wholesale-scan-dialog";
 import { containsThaiProductText, isSuphalakCounterScope } from "@/lib/retail-wholesale/suphalak-counter-scope";
 import { focusRetailScanner } from "@/lib/retail-wholesale/scanner-focus";
-import { SUPHALAK_SCAN_STOCK_NOTICE_EVENT } from "@/lib/retail-wholesale/suphalak-stock-alert";
+import { SUPHALAK_SCAN_STOCK_NOTICE_EVENT, SUPHALAK_SCAN_STOCK_QUEUE_EVENT } from "@/lib/retail-wholesale/suphalak-stock-alert";
 import { rwKeyboardAction, rwWindowsKeyboardEnabled, type RwKeyboardStage } from "@/lib/retail-wholesale/windows-checkout-keyboard";
 import { formatSalesMoney, normalizeSalesCurrency } from "@/lib/pos-money";
 import { generalSaleUi, type GeneralSaleLanguage } from "@/lib/pos-general-sale-i18n";
@@ -458,6 +458,8 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     };
     let quantityRevision = 0;
     const scanQueue: Array<{ code: string; quantity: number; quantityRevision: number }> = [];
+    let stockScanPaused = false;
+    let stockScanResumeRequested = false;
     const lookupProductsById = new Map<string, GeneralSaleLookupProduct>();
     const copy = generalSaleUi[lang];
 
@@ -691,7 +693,20 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       document.querySelectorAll<HTMLElement>(`[${GENERAL_SALE_TABLE_ATTRIBUTE}="1"]`).forEach((node) => node.remove());
     };
 
+    const cancelPausedStockScans = () => {
+      if (!stockScanPaused) return;
+      stockScanPaused = false;
+      stockScanResumeRequested = false;
+      const count = scanQueue.length;
+      scanQueue.length = 0;
+      if (count && scannerStatus) {
+        scannerStatus.textContent = lang === "th" ? `ยังไม่ได้เพิ่มสินค้า ${count} รายการที่รอสแกน กรุณาสแกนใหม่` : `${count} queued scans were not added. Scan them again.`;
+        scannerStatus.dataset.tone = "error";
+      }
+    };
+
     const removeScanner = () => {
+      cancelPausedStockScans();
       openWholesaleDialog = null;
       closeWholesaleDialog?.();
       closeWholesaleDialog = null;
@@ -962,7 +977,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       }
       opticalPastedCode = false;
       if (!opticalActive) focusRetailScanner(document, input);
-      if (scanBusy) {
+      if (scanBusy || stockScanPaused) {
         if (scanQueue.length >= (rwWindowsScannerMode() ? RW_MAX_WAITING_SCANS : MAX_QUEUED_SCANS)) {
           status.textContent = copy.queueFull;
           status.dataset.tone = "error";
@@ -1063,13 +1078,45 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         } else if (!destroyed && generalSaleActive && generalSaleAllowed) {
           focusRetailScanner(document, scannerInput);
         }
-        const nextCode = scanQueue.shift();
-        if (nextCode && !destroyed && generalSaleActive) {
-          if (opticalActive) window.setTimeout(() => void submitScan(nextCode.code, status, input, submit, nextCode.quantity), 0);
-          else if (generalSaleAllowed && scannerInput && scannerStatus && scannerSubmit) {
-            void submitScan(nextCode.code, scannerStatus, scannerInput, scannerSubmit, nextCode.quantity, nextCode.quantityRevision);
+        if (stockScanPaused) {
+          resumePausedStockScans();
+        } else {
+          const nextCode = scanQueue.shift();
+          if (nextCode && !destroyed && generalSaleActive) {
+            if (opticalActive) window.setTimeout(() => void submitScan(nextCode.code, status, input, submit, nextCode.quantity), 0);
+            else if (generalSaleAllowed && scannerInput && scannerStatus && scannerSubmit) {
+              void submitScan(nextCode.code, scannerStatus, scannerInput, scannerSubmit, nextCode.quantity, nextCode.quantityRevision);
+            }
           }
         }
+      }
+    };
+
+    // The modal is a presentation-only pause. Continue only scans already queued
+    // for the same verified counter, after the cashier explicitly dismisses it.
+    const resumePausedStockScans = () => {
+      if (!stockScanPaused || !stockScanResumeRequested || scanBusy) return;
+      if (destroyed || !suphalakCounter || !rwKeyboardGrantCurrent || !generalSaleAllowed ||
+          !generalSaleActive || opticalActive || document.visibilityState !== "visible" ||
+          visibleRwDialogs().length || !scannerInput?.isConnected || !scannerStatus || !scannerSubmit) {
+        cancelPausedStockScans();
+        return;
+      }
+      stockScanPaused = false;
+      stockScanResumeRequested = false;
+      const next = scanQueue.shift();
+      if (next) void submitScan(next.code, scannerStatus, scannerInput, scannerSubmit, next.quantity, next.quantityRevision);
+    };
+    const onStockScanQueue = (event: Event) => {
+      const state = (event as CustomEvent<{ state?: string }>).detail?.state;
+      if (state === "cancel") { cancelPausedStockScans(); return; }
+      if (destroyed || !suphalakCounter || !generalSaleActive || opticalActive) return;
+      if (state === "pause") {
+        stockScanPaused = true;
+        stockScanResumeRequested = false;
+      } else if (state === "resume" && stockScanPaused) {
+        stockScanResumeRequested = true;
+        resumePausedStockScans();
       }
     };
 
@@ -1850,6 +1897,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
         rwKeyboardGrantCurrent = retailWholesale;
         const nextSuphalakCounter = retailWholesale && isSuphalakCounterScope(body.data.tenant_id, body.data.branch_id);
         const nextWholesaleUi = nextSuphalakCounter && body.data.features?.suphalak_wholesale_checkout === true;
+        if (!nextSuphalakCounter) cancelPausedStockScans();
         if (suphalakCounter !== nextSuphalakCounter || wholesaleUiEnabled !== nextWholesaleUi) {
           suphalakCounter = nextSuphalakCounter;
           wholesaleUiEnabled = nextWholesaleUi;
@@ -1917,6 +1965,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
     document.addEventListener("keyup", onRwCheckoutKeyUp, true);
     window.addEventListener("blur", resetRwShift);
     window.addEventListener(SUPHALAK_WHOLESALE_OPEN_EVENT, onWholesaleOpen);
+    window.addEventListener(SUPHALAK_SCAN_STOCK_QUEUE_EVENT, onStockScanQueue);
     window.addEventListener(POS_STARTUP_MODE_REQUEST_EVENT, onStartupMode as EventListener);
     window.addEventListener("cpipos:optical-handler-ready", scheduleReconcile);
     window.addEventListener(CART_MUTATED_EVENT, onCartMutated);
@@ -1946,6 +1995,7 @@ export function PosGeneralSaleTableController({ lang = "th" }: { lang?: Lang }) 
       document.removeEventListener("keyup", onRwCheckoutKeyUp, true);
       window.removeEventListener("blur", resetRwShift);
       window.removeEventListener(SUPHALAK_WHOLESALE_OPEN_EVENT, onWholesaleOpen);
+      window.removeEventListener(SUPHALAK_SCAN_STOCK_QUEUE_EVENT, onStockScanQueue);
       resetRwShift();
       window.removeEventListener(POS_STARTUP_MODE_REQUEST_EVENT, onStartupMode as EventListener);
       window.removeEventListener("cpipos:optical-handler-ready", scheduleReconcile);
