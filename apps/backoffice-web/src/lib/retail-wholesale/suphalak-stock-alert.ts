@@ -1,4 +1,7 @@
 // Presentation/readback helpers only; the existing stock transaction remains authoritative.
+export const SUPHALAK_SCAN_STOCK_NOTICE_EVENT = "cpipos:suphalak-scan-stock-notice";
+export const SUPHALAK_SCAN_STOCK_QUEUE_EVENT = "cpipos:suphalak-scan-stock-queue";
+
 export type StockConflictLine = {
   productId: string;
   productName: string;
