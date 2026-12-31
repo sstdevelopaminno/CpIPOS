@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import Link from "next/link";
 import { type Language } from "@/lib/i18n";
 import {
   POS_MENU_LOCK_BODY_EN,
@@ -13,6 +14,7 @@ type Props = {
   lang: Language;
   open: boolean;
   onClose: () => void;
+  showPaymentRecovery?: boolean;
 };
 
 function ShieldIcon() {
@@ -24,7 +26,7 @@ function ShieldIcon() {
   );
 }
 
-export function PackageLockDialog({ lang, open, onClose }: Props) {
+export function PackageLockDialog({ lang, open, onClose, showPaymentRecovery = false }: Props) {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -70,7 +72,11 @@ export function PackageLockDialog({ lang, open, onClose }: Props) {
             <p className="mt-2 font-semibold text-slate-900">{note}</p>
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
+            {showPaymentRecovery ? <Link href="/preview/pos/payments/package?mode=payment-notice" onClick={onClose}
+              className="inline-flex h-11 items-center justify-center rounded-xl border border-blue-200 bg-blue-50 px-4 text-sm font-bold text-blue-800">
+              {lang === "th" ? "ไปชำระแพ็กเกจ" : lang === "lo" ? "ຊຳລະແພັກເກດ" : "Package payment"}
+            </Link> : null}
             <button
               type="button"
               onClick={onClose}

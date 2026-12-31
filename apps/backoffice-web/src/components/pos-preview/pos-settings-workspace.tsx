@@ -3858,7 +3858,8 @@ export function PosSettingsWorkspace({ lang, initialData, canManageReceiptLayout
         />
       ) : null}
       <PosSupportPushSettingsModal open={pushSettingsOpen && menuVisible("settings.push_notifications")} onClose={() => setPushSettingsOpen(false)} lang={lang === "en" ? "en" : "th"} />
-      <PackageLockDialog lang={lang} open={packageLockOpen} onClose={() => setPackageLockOpen(false)} />
+      <PackageLockDialog lang={lang} open={packageLockOpen} onClose={() => setPackageLockOpen(false)}
+        showPaymentRecovery={policyReady && isCustom && canManage && menuVisible("main.package_payment")} />
       <ItMenuLockDialog lang={lang} open={itLockedMenu !== null} menuLabel={itLockedMenu ?? undefined} onClose={() => setItLockedMenu(null)} />
     </main>
   );

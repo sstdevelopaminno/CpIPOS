@@ -171,7 +171,8 @@ export function PosMoreWorkspace({ lang, role }: { lang: Language; role: PosRole
           })}
         </div>
       </section>
-      <PackageLockDialog lang={lang} open={packageLockOpen} onClose={() => setPackageLockOpen(false)}/>
+      <PackageLockDialog lang={lang} open={packageLockOpen} onClose={() => setPackageLockOpen(false)}
+        showPaymentRecovery={policyReady && isCustom && role === "owner" && menuPolicy["main.package_payment"] === true} />
       <ItMenuLockDialog lang={lang} open={itLockedMenu !== null} menuLabel={itLockedMenu ?? undefined} onClose={() => setItLockedMenu(null)} />
     </main>
   );
