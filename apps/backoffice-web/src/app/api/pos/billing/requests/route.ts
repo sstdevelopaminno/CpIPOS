@@ -1,6 +1,7 @@
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
 import { PosGuardError, requirePosSessionForNonSaleRecovery } from "@/lib/pos-session-guard";
+import { getPreparedCustomPaymentAmount } from "@/lib/prepared-custom-payment";
 import { loadPosSubscriptionCenter, SUBSCRIPTION_SLIP_BUCKET } from "@/lib/services/pos-subscription-center-service";
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { dispatchSupportPush } from "@/lib/services/support-chat/support-push";
@@ -112,6 +113,15 @@ export async function POST(request: Request) {
     }
     if (!isAiAddon && isCustomTarget && kind === "payment_notice" && !completingItPreparedPayment) {
       return fail("custom_requires_it_agreement","Wait for IT to approve the CUSTOM terms before sending payment evidence.",409);
+    }
+    // An IT-prepared current CUSTOM invoice must agree with canonical billing.
+    // This never opens a new self-service payment or changes the sales gate.
+    if (completingItPreparedPayment && isCustomTarget && target.id === snapshot.contract.package_id) {
+      const prepared = snapshot.requests.find(row => row.id === requestKey);
+      if (!completingCanonicalOpenRequest ||
+          getPreparedCustomPaymentAmount(prepared, canonicalDue, snapshot.contract.package_id) === null) {
+        return fail("custom_payment_amount_unverified","ยังตรวจสอบยอดชำระของรายการนี้ไม่ได้ กรุณาติดต่อฝ่าย IT ก่อนโอนเงิน",409);
+      }
     }
     if (!isAiAddon && kind !== "custom_quote_request" && billingInterval === "yearly" && !target.yearly_price &&
       !(target.id === snapshot.contract.package_id && snapshot.contract.billing_interval === "yearly" && snapshot.contract.amount_per_cycle)) {

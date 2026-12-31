@@ -7,6 +7,7 @@ import {loUi} from "@/lib/lao-pos-ui";
 import { PosSupportChat } from "@/components/pos-preview/pos-support-chat";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PosSubscriptionCenterData } from "@/lib/services/pos-subscription-center-service";
+import { getPreparedCustomPaymentAmount } from "@/lib/prepared-custom-payment";
 
 type Tab = "overview" | "packages" | "renew" | "notice" | "ai" | "history" | "documents";
 type Envelope<T> = { data?: T; error?: { code?: string; message?: string } };
@@ -172,8 +173,14 @@ export function PosSubscriptionCenter({ initial, isOwner, showContactActions = t
   const supportRequired = Boolean(billingDue?.support_required || billingDue?.status === "support_required");
   const selfServiceAllowed = billingDue?.self_service_payment_allowed !== false && !supportRequired;
   const hasBank = Boolean(snapshot.issuer.account_number || snapshot.issuer.promptpay_id);
+  const isCurrentCustomPreparedPayment = Boolean(pending && pending.package_code === "custom" &&
+    pending.kind === "payment_notice" && pending.created_by_it &&
+    snapshot.contract.package_code === "custom" && pending.package_id === snapshot.contract.package_id);
+  const preparedCustomPaymentAmount = isCurrentCustomPreparedPayment
+    ? getPreparedCustomPaymentAmount(pending, billingDue, snapshot.contract.package_id) : null;
   const pendingCanAcceptPayment = Boolean(pending && !pending.has_evidence &&
-    (pending.kind === "renewal_intent" || (pending.kind === "payment_notice" && pending.created_by_it)));
+    (pending.kind === "renewal_intent" || (pending.kind === "payment_notice" && pending.created_by_it)) &&
+    (!isCurrentCustomPreparedPayment || preparedCustomPaymentAmount !== null));
   // A pre-existing renewal awaiting its slip is already part of the current
   // billing cycle. The open request disables NEW self-service payments, but must
   // not disable its own evidence-upload form. The API enforces the exact request ID.
@@ -193,12 +200,14 @@ export function PosSubscriptionCenter({ initial, isOwner, showContactActions = t
   const isCustomSelection = Boolean(packageRow?.contact_sales || packageRow?.quota_mode === "custom" || packageRow?.code === "custom");
   const isPendingCustomQuote = pending?.kind === "custom_quote_request";
   const cycleLabel = ui(snapshot.contract.billing_interval === "yearly" ? "รายปี" : "รายเดือน");
-  const due = packageRow?.id === snapshot.contract.package_id && interval === snapshot.contract.billing_interval
+  const due = tab === "notice" && isCurrentCustomPreparedPayment ? preparedCustomPaymentAmount :
+    packageRow?.id === snapshot.contract.package_id && interval === snapshot.contract.billing_interval
     ? snapshot.contract.amount_per_cycle
     : interval === "yearly" ? packageRow?.yearly_price ?? null : packageRow?.monthly_price ?? null;
+  const displayCyclePrice = snapshot.contract.amount_per_cycle ?? preparedCustomPaymentAmount;
   const priceLabel = demo ? ui("ยกเว้นการเรียกเก็บ") :
-    snapshot.contract.package_code === "custom" && snapshot.contract.amount_per_cycle === null
-      ? ui("ตามสัญญา") : formatMoney(snapshot.contract.amount_per_cycle, snapshot.contract.currency);
+    snapshot.contract.package_code === "custom" && displayCyclePrice === null
+      ? ui("ตามสัญญา") : formatMoney(displayCyclePrice, snapshot.contract.currency);
   const expiryLabel = demo ? ui("ไม่กำหนดวันหมดอายุ") : formatDate(snapshot.contract.expires_at,lang);
   const dayCount = demo ? ui("บัญชีภายใน") : snapshot.contract.days_remaining === null ? ui("ยังไม่กำหนด") :
     snapshot.contract.days_remaining < 0 ? "เกิน " + Math.abs(snapshot.contract.days_remaining) + " วัน" :
@@ -269,6 +278,10 @@ export function PosSubscriptionCenter({ initial, isOwner, showContactActions = t
   function selectTab(next: Tab) { setTab(next); setError(""); }
   function openTab(next: Tab) {
     if (next === "ai") setAiCheckoutOpen(false);
+    if (next === "notice" && pendingCanAcceptPayment && pending) {
+      setSelectedPackage(pending.package_id || "");
+      setInterval(pending.billing_interval === "yearly" ? "yearly" : "monthly");
+    }
     selectTab(next);
     setPopupOpen(true);
     setInfoPopup(null);
@@ -343,11 +356,18 @@ export function PosSubscriptionCenter({ initial, isOwner, showContactActions = t
         deepLinkHandledRef.current = true;
         setTab("ai");
         setPopupOpen(true);
+      } else if (params.get("mode") === "payment-notice" && isOwner && !demo &&
+          pendingCanAcceptPayment && !supportRequired && pending) {
+        deepLinkHandledRef.current = true;
+        setSelectedPackage(pending.package_id || "");
+        setInterval(pending.billing_interval === "yearly" ? "yearly" : "monthly");
+        setTab("notice");
+        setPopupOpen(true);
       }
     } catch {
       // Optional deep-link only.
     }
-  }, [aiAddonDue]);
+  }, [aiAddonDue, isOwner, demo, pendingCanAcceptPayment, supportRequired, pending]);
 
   useEffect(() => {
     const onRuntimeChanged = () => { void reload(); };
@@ -665,7 +685,14 @@ export function PosSubscriptionCenter({ initial, isOwner, showContactActions = t
               ? pending.created_by_it
                 ? "ฝ่าย IT เตรียมยอดชำระแล้ว เปิดเมนู “แจ้งชำระเงิน” เพื่อแนบสลิปในรายการเดิมได้"
                 : "สามารถแจ้งชำระโดยแนบสลิปในคำขอเดิมได้"
-              : "ส่งคำขอใหม่ได้หลังตรวจสอบรายการเดิมเสร็จ"}</p>
+              : isCurrentCustomPreparedPayment && !pending.has_evidence
+                 ? "ยังตรวจสอบยอดชำระของรายการนี้ไม่ได้ กรุณารีเฟรชหรือติดต่อฝ่าย IT ก่อนโอนเงิน"
+                 : "ส่งคำขอใหม่ได้หลังตรวจสอบรายการเดิมเสร็จ"}</p>
+           {isOwner && !demo && !supportRequired && pendingCanAcceptPayment && isCurrentCustomPreparedPayment ?
+             <button type="button" onClick={() => openTab("notice")}
+               className="mt-3 rounded-lg bg-blue-700 px-4 py-2 text-sm font-bold text-white">
+               {ui("ชำระรายการเดิม")} · {formatMoney(preparedCustomPaymentAmount)}
+             </button> : null}
         </div>
       </div> : null}
 
@@ -816,13 +843,17 @@ export function PosSubscriptionCenter({ initial, isOwner, showContactActions = t
               เฉพาะเจ้าของร้านเท่านั้นที่ส่งคำขอแพ็กเกจได้</p> : null}
             {demo ? <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">
               บัญชีทดสอบภายในไม่ต้องต่ออายุหรือแจ้งชำระแพ็กเกจ</p> : null}
-            {tab === "notice" && pending?.created_by_it && !pending.has_evidence ? <div
+            {tab === "notice" && isCurrentCustomPreparedPayment && !pendingCanAcceptPayment && !pending?.has_evidence ?
+               <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                 {ui("ยังตรวจสอบยอดชำระไม่ได้ กรุณารีเฟรชหรือติดต่อฝ่าย IT ก่อนโอนเงิน")}
+               </p> : null}
+             {tab === "notice" && pending?.created_by_it && !pending.has_evidence ? <div
               className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
               <strong>{ui("รายการชำระถูกเตรียมจากฝ่าย IT แล้ว")}</strong>
               <p className="mt-1 text-xs leading-5">
                 ฝ่าย IT สร้างรายการชำระไว้แล้ว · แพ็กเกจ {pending.package_name || "—"} · {pending.billing_interval === "yearly" ? "รายปี" : "รายเดือน"} ·
-                ยอดตามแพ็กเกจ {formatMoney(pending.expected_amount)}
-                กรุณาแนบสลิปการโอนเงิน ระบบจะบันทึกหลักฐานลงในคำขอเดิมโดยไม่สร้างรายการซ้ำ
+                ยอดตามแพ็กเกจ {formatMoney(isCurrentCustomPreparedPayment ? preparedCustomPaymentAmount : pending.expected_amount)}
+                {pendingCanAcceptPayment && !supportRequired ? "กรุณาแนบสลิปการโอนเงิน ระบบจะบันทึกหลักฐานลงในคำขอเดิมโดยไม่สร้างรายการซ้ำ" : "ยังไม่สามารถส่งหลักฐานในรายการนี้ได้"}
               </p>
             </div> : null}
             {tab === "ai" ? <div className="space-y-3">
@@ -936,7 +967,7 @@ export function PosSubscriptionCenter({ initial, isOwner, showContactActions = t
             </div>}
 
             {(tab === "notice" || aiCheckoutActive) ? <>
-              <div className="overflow-hidden rounded-2xl border border-blue-200 bg-[linear-gradient(135deg,#eef6ff_0%,#ffffff_55%,#f5f3ff_100%)] shadow-[0_10px_28px_rgba(37,99,235,0.08)]">
+              {(tab !== "notice" || !isCurrentCustomPreparedPayment || (pendingCanAcceptPayment && !supportRequired)) ? <div className="overflow-hidden rounded-2xl border border-blue-200 bg-[linear-gradient(135deg,#eef6ff_0%,#ffffff_55%,#f5f3ff_100%)] shadow-[0_10px_28px_rgba(37,99,235,0.08)]">
                 <div className="grid gap-4 p-4 sm:p-5 lg:grid-cols-[1fr_auto] lg:items-center">
                   <div className="flex min-w-0 items-start gap-3">
                     <ToneIcon icon="bank" tone="blue" />
@@ -954,7 +985,7 @@ export function PosSubscriptionCenter({ initial, isOwner, showContactActions = t
                     <span className="mt-1 block text-[11px] font-semibold text-emerald-700">{ui("ยอดที่ต้องชำระตามรายการนี้")}</span>
                   </div>
                 </div>
-              </div>
+              </div> : null}
 
               <div className="grid gap-3 lg:grid-cols-[1.35fr_.65fr]">
                 <label className="group min-w-0 rounded-2xl border border-[#dbe7f8] bg-white p-4 shadow-sm transition hover:border-blue-300 hover:shadow-md">
