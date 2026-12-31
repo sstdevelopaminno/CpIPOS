@@ -1,0 +1,94 @@
+/* The greeting is a pass-through decoration, never a modal or a focus trap. */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  overflow: hidden;
+  background: transparent;
+}
+.card {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  max-width: 90vw;
+  pointer-events: none;
+}
+.image {
+  display: block;
+  width: min(540px, 88vw, 73vh);
+  height: auto;
+  object-fit: contain;
+  user-select: none;
+}
+.close {
+  pointer-events: auto;
+  border: 1px solid rgba(255,255,255,.65);
+  border-radius: 999px;
+  background: #0d2857;
+  color: white;
+  min-width: 100px;
+  min-height: 44px;
+  padding: 8px 24px;
+  font-size: 16px;
+  font-weight: 700;
+  box-shadow: 0 3px 15px rgba(0,0,0,.3);
+}
+.close:focus-visible {
+  outline: 3px solid #eac669;
+  outline-offset: 3px;
+}
+.fallback {
+  display: grid;
+  gap: 8px;
+  text-align: center;
+  padding: 20px;
+  border-radius: 18px;
+  background: rgba(13,40,87,.9);
+  color: white;
+  font-size: 16px;
+}
+.fallback strong { font-size: 28px; color: #ffe39a; }
+.fireworks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.burst {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.spoke {
+  position: absolute;
+  width: 0;
+  height: 0;
+  transform: rotate(var(--angle));
+}
+.spoke::before {
+  content: "";
+  position: absolute;
+  display: block;
+  top: 0;
+  left: -2px;
+  width: 4px;
+  height: 22px;
+  border-radius: 100%;
+  background: linear-gradient(#fff9d5, #e9b64e, transparent);
+  opacity: 0;
+  animation: cpiposNewYearBurst 850ms ease-out var(--burst-delay) 1 both;
+}
+@keyframes cpiposNewYearBurst {
+  0% { transform: translateY(0) scale(.25); opacity: 0; }
+  18% { opacity: .8; }
+  100% { transform: translateY(-74px) scale(.7); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fireworks { display: none; }
+}
+@media print {
+  .overlay { display: none !important; }
+}
