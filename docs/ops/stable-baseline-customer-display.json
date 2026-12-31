@@ -18,7 +18,7 @@
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/customer-display/v2/native-state/route.ts",
-      "blob": "a038ba9979ca8b2cbbdfba6877d63a1502c33ee9"
+      "blob": "d79325b2ab2f3bc849d418cdfd7e57e044e48fe4"
     },
     {
       "path": "apps/backoffice-web/src/app/api/pos/customer-display/v2/publish/route.ts",
@@ -30,7 +30,7 @@
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-native.tsx",
-      "blob": "ae518de8600aac10b70fa74e3282715ef4d25423"
+      "blob": "835c6835a9a3b5bb762ce8cb20bd82acdb9f1d05"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-customer-display-v2-payment-observer.tsx",
