@@ -59,11 +59,11 @@ function cashierFixture(overrides = {}) {
   const table = {id:"fixture-table", table_code:"15", active_session_id:"session-1"};
   const items = [{product_id:"fixture-product", quantity:1, price:40, name:"Fixture"}];
   const ref = current => ({current});
-  const calls = [], messages = [], drafts = [], kitchenObservations = [];
+  const calls = [], messages = [], drafts = [], kitchenObservations = [], sendingNotices = [];
   let pending;
   let renderedOrder = null, renderedSignature = null, wakes = 0, timers = 0;
   const ctx = {
-    Error, pos118ManualKitchen:true, suppressCashierAutoSend:true, restaurantQrKitchenHardeningActive:false,
+    Error, pos118ManualKitchen:true, pos118DirectFoodPrint:false, suppressCashierAutoSend:true, restaurantQrKitchenHardeningActive:false,
     orderType:"dine_in", selectedTable:table, selectedTableRef:ref(table), activeOrder:null,
     cart:items, cartRef:ref(items), shift:{id:"fixture-shift",status:"open"}, isOnline:true,
     deviceSalesBlocked:false, isBusy:false, hasBlockingPaymentOverlay:false, showTableBrowser:false,
@@ -74,7 +74,7 @@ function cashierFixture(overrides = {}) {
     suppressCashierAutoSendRef:ref(true),manualKitchenLockRef:ref(false),checkoutRequestLockRef:ref(false),
     dineInAutoSendJobsRef:ref(new Map()),dineInAutoSendInFlightRef:ref(new Set()),dineInAutoSendTimersRef:ref(new Map()),
     dineInMutationNamespaceRef:ref(null),crypto:{randomUUID:()=> "fixture-namespace"},
-    setManualKitchenSubmitting:()=>{},showDineInKitchenSendingNotice:()=>{},
+    setManualKitchenSubmitting:()=>{},showDineInKitchenSendingNotice:job=>sendingNotices.push(job),
     pushSubmitMessage:m=>messages.push(m),localSaleLabel:(_th,en)=>en,localizeApiMessage:s=>s,
     hasCoreWindowsPrintAcceleration:()=>false,hasLocalWindowsPrintBridge:()=>false,
     DINE_IN_KITCHEN_AUTO_SEND_DELAY_MS:400,window:{setTimeout:()=>++timers,clearTimeout:()=>{}},
@@ -94,11 +94,32 @@ function cashierFixture(overrides = {}) {
     ...overrides
   };
   runInNewContext(cashierCode,ctx,{timeout:1000});
-  return {ctx,calls,messages,drafts,kitchenObservations,get wakes(){return wakes;},get timers(){return timers;},
+  return {ctx,calls,messages,drafts,kitchenObservations,sendingNotices,get wakes(){return wakes;},get timers(){return timers;},
     settle:order=>pending.resolve(order),reject:(message="fixture timeout")=>pending.reject(new Error(message)),
     render:()=>{ctx.activeOrder=renderedOrder;ctx.lastCommittedCartSignature=renderedSignature;}};
 }
 const queued = {id:"fixture-order",order_no:"FIX-118",status:"queued",table_id:"fixture-table"};
+test("direct food printing keeps single commits, native wake and print observation without kitchen popup",async()=>{
+  const f=cashierFixture({pos118DirectFoodPrint:true});
+  assert.equal(f.ctx.buildDineInAutoSendJob(),null);
+  const first=f.ctx.confirmPos118Kitchen();
+  await f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls.length,1); assert.equal(f.sendingNotices.length,0);
+  f.settle(queued); await first; f.render();
+  assert.equal(f.ctx.hasUnconfirmedPos118KitchenCart(),false);
+  assert.equal(f.wakes,1);
+  assert.deepEqual(f.kitchenObservations,[{orderId:queued.id,orderNo:queued.order_no}]);
+  assert.ok(f.messages.some(m=>m.includes("Items saved. Check the food slip")));
+  await f.ctx.confirmPos118Kitchen(); assert.equal(f.calls.length,1);
+  const next=[...f.ctx.cart,{product_id:"next-food",quantity:1,price:20,name:"New item"}];
+  f.ctx.cart=next; f.ctx.cartRef.current=next; f.ctx.dineInCashierMutationVersionRef.current["fixture-table"]=2;
+  const second=f.ctx.confirmPos118Kitchen();
+  assert.equal(f.calls[1].payload.payload.order_id,queued.id);
+  assert.notEqual(f.calls[0].payload.idempotencyKey,f.calls[1].payload.idempotencyKey);
+  f.settle(queued); await second; f.render();
+  assert.equal(f.sendingNotices.length,0); assert.equal(f.wakes,2);
+  assert.equal(f.ctx.hasUnconfirmedPos118KitchenCart(),false);
+});
 test("restored table 15 cart: no automatic send, explicit confirm submits exactly once even before next render",async()=>{
   const f=cashierFixture();
   assert.equal(f.ctx.buildDineInAutoSendJob(),null);

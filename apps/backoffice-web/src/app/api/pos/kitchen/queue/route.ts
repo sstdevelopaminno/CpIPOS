@@ -3,6 +3,7 @@ import { fail, ok } from "@/lib/http";
 import { getKitchenApiAuthContext } from "@/lib/pos-api-auth";
 import { readKitchenZoneSession } from "@/lib/server/kitchen-zone-session";
 import { loadKitchenAlertSettingsForScope } from "@/lib/services/table-qr-automation-policy-service";
+import { isPos118FoodPrintZone } from "@/lib/pos/pos118-existing-choice";
 import {
   KitchenQueueError,
   loadKitchenQueue,
@@ -35,6 +36,14 @@ export async function GET(req: Request) {
       loadKitchenQueue({ tenantId: auth.tenantId!, branchId: auth.branchId!, statuses, zoneId, limit }),
       loadKitchenAlertSettingsForScope({ tenantId: auth.tenantId!, branchId: auth.branchId! })
     ]);
+    // A POS-118 KDS tab unlocked before the mode switch must not continue
+    // showing new food tickets. Only hide its verified disabled zone; do not
+    // delete/transition tickets or change the existing print queue.
+    if (isPos118FoodPrintZone(auth.tenantId, auth.branchId, zoneId) &&
+        result.tickets.some(ticket => ticket.zone?.kds_enabled === false)) {
+      return ok({ tickets: [], summary: { queued: 0, acknowledged: 0, preparing: 0, ready: 0, cancelled: 0 },
+        kitchen_alert_settings: { ...kitchenAlert, popup_enabled: false, sound_enabled: false } });
+    }
     return ok({ ...result, kitchen_alert_settings: kitchenAlert });
   } catch (error) {
     if (error instanceof KitchenQueueError) {
