@@ -20,7 +20,7 @@ test("confirmed payment closes scoped cart and table browser cannot mount a stal
   const sales = read("apps/backoffice-web/src/components/pos/pos-sales-module.tsx");
   assert.match(sales, /function returnToDineInTableBrowserAfterPayment\(\) \{\s*if \(pos118CheckoutPrintEnabled\) setCartDrawerOpen\(false\)/);
   assert.match(sales, /function clearClosedBillUiState[\s\S]*?if \(pos118CheckoutPrintEnabled\) setCartDrawerOpen\(false\)/);
-  assert.match(sales, /open=\{cartDrawerOpen && !\(pos118CheckoutPrintEnabled && showTableBrowser\)\}/);
+  assert.match(sales, /open=\{cartDrawerOpen && !\(pos118CloseCartOnTableBrowser && showTableBrowser\)\}/);
   assert.match(sales, /!cartDrawerOpen && !reviewOrder && !cashReviewOrder/);
   assert.match(sales, /pos118CheckoutPrintEnabled && modifierIngredientsLoadedFor === modifierDraft.product.id/);
   assert.match(sales, /orderedIngredients\.map\(\(ingredient\)/);

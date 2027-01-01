@@ -47,6 +47,8 @@ type Props = {
   onPromotion?: () => void;
   onOpenCashDrawer?: () => void;
   cashDrawerIcon?: ReactNode;
+  /** Optional caller-scoped presentation notices inside the existing bill summary. */
+  billSummaryFeedback?: ReactNode;
   /** Scoped caller-provided kitchen action, between drawer and payment. */
   manualKitchenConfirmation?: ReactNode;
   serverCashDrawerOnly?: boolean;
@@ -286,6 +288,7 @@ export function PosPaymentPanel({
   onPromotion,
   onOpenCashDrawer,
   cashDrawerIcon,
+  billSummaryFeedback,
   manualKitchenConfirmation,
   serverCashDrawerOnly = false,
   onOpenWholesaleScan,
@@ -538,6 +541,7 @@ export function PosPaymentPanel({
             <strong>{billNo}</strong>
           </p>
         ) : null}
+        {billSummaryFeedback}
         {showPaymentMethod && text.paymentMethod ? (
           <p>
             <span>{text.paymentMethod}</span>
