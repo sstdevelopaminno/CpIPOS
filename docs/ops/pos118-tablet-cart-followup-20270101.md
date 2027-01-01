@@ -20,18 +20,31 @@ new work or bypass the release gates.
   Explicitly close on confirmed successful empty or approved active table bill
   cancellation; failures retain the cart/feedback. The existing cancellation
   endpoint, approval, table reset, refresh, and other table state remain intact.
+- Additional owner screenshot follow-up: move the existing gray table/bill
+  status feedback just below the bill number within the same summary frame.
+  Preserve the print failed/unknown warning in that frame, accessible live
+  status, original text/state, and no duplicate placement. A single optional
+  presentation-only slot in the shared payment panel is populated exclusively
+  by the exact POS-118 station; other and specialized workflows keep their
+  prior placement and no extra elements. No payment, order or print handlers
+  changed.
+
 - Web and existing WebView UI only. No native contract or binary changes,
   database/migrations, polling changes, customer settings, or printer actions.
 
 Owner-approved protected-source scope: the sales module blob changes
 `33fcfea5d8abe56fb6dc7bde442f9bc59334dfb0` to
 `c43696fe606deab15f8a2f0775c1114bccc415ef`. Only the corresponding Core
-and print-critical manifest entries change. Existing baseline provenance
+and print-critical manifest entries change. The additional screenshot
+follow-up updates the same sales blob from
+`c43696fe606deab15f8a2f0775c1114bccc415ef` to
+`d31659d7ea3f55fcdcd4342c18909e73f69293b4` (the optional
+summary slot is in the unpinned payment panel). Existing baseline provenance
 and gate stay intact. No other protected source changed.
 
-Local source-verified targeted tests: 42 pass (cart/quantity, checkout,
+Local source-verified targeted tests: 43 pass (cart/quantity, checkout,
 payment return, manual confirmation, print-only/ingredient scope, new
-cancel-success/failure and cross-scope fixture tests). Git diff check.
+cancel-success/failure, scoped summary placement and cross-scope fixture tests). Git diff check.
 Full project CI/typecheck/lint/build and real tablet visual/UAT remain
 release gates. Verify portrait and landscape, both print modes, cancel empty
 and approved active bills, rejected cancel, reopening a table, payment and

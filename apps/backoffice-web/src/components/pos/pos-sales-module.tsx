@@ -10502,6 +10502,25 @@ export function PosSalesModule({
 
   function renderCartContent() {
     const groceryRetail = !opticalRetailActive && startupRetailKind === "general_sale" && quickMode === "home";
+    // The exact POS-118 station groups existing feedback with the bill number.
+    // Keep the original location for other scopes and specialized checkout layouts.
+    const feedbackInsideBillSummary = pos118ExactFoodScope && !opticalRetailActive && !groceryRetail;
+    const checkoutFeedback = pos118ManualKitchen && submitMessage ? (
+      <div role="status" aria-live="polite" data-testid="pos118-checkout-feedback"
+        className={feedbackInsideBillSummary
+          ? "min-w-0 break-words py-1 text-sm text-slate-900"
+          : "mx-3 my-1 shrink-0 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900"}>
+        {submitMessage}
+      </div>
+    ) : null;
+    const foodPrintFeedback = pos118DirectFoodPrint && (pos118KitchenPrint.current?.status === "failed" || pos118KitchenPrint.current?.status === "unknown") ? (
+      <div className={feedbackInsideBillSummary
+        ? "min-w-0 break-words py-1 text-sm font-medium text-amber-800"
+        : "mx-3 my-1 text-sm font-medium text-amber-800"} role="status">
+        {localSaleLabel("ยังยืนยันผลพิมพ์ใบอาหารไม่ได้ กรุณาตรวจเครื่องพิมพ์ก่อนพิมพ์ซ้ำ (บิลที่บันทึกแล้วไม่ถูกยกเลิก)", "Food slip print not confirmed. Check the printer before reprinting; the saved bill is retained.")}
+      </div>
+    ) : null;
+    const feedback = <>{checkoutFeedback}{foodPrintFeedback}</>;
     return (
       <>
         {groceryRetail ? (
@@ -10512,18 +10531,9 @@ export function PosSalesModule({
             <PosGroceryLastScannedPreview product={cart.length > 0 ? lastGroceryScannedProduct : null} language={lang} />
           </div>
         ) : renderCartList()}
-        {pos118ManualKitchen && submitMessage ? (
-          <div role="status" aria-live="polite" data-testid="pos118-checkout-feedback"
-            className="mx-3 my-1 shrink-0 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900">
-            {submitMessage}
-          </div>
-        ) : null}
-        {pos118DirectFoodPrint && (pos118KitchenPrint.current?.status === "failed" || pos118KitchenPrint.current?.status === "unknown") && (
-          <p className="mx-3 my-1 text-sm font-medium text-amber-800" role="status">
-            {localSaleLabel("ยังยืนยันผลพิมพ์ใบอาหารไม่ได้ กรุณาตรวจเครื่องพิมพ์ก่อนพิมพ์ซ้ำ (บิลที่บันทึกแล้วไม่ถูกยกเลิก)", "Food slip print not confirmed. Check the printer before reprinting; the saved bill is retained.")}
-          </p>
-        )}
+        {!feedbackInsideBillSummary ? feedback : null}
         <PosPaymentPanel
+          billSummaryFeedback={feedbackInsideBillSummary ? feedback : undefined}
           subtotal={summaryDiscount}
           total={total}
           taxAmount={taxBreakdown.tax_total}

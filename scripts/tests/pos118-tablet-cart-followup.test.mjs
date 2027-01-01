@@ -101,3 +101,28 @@ test("larger hit targets are limited to the existing server-scoped POS-118 cart 
   assert.match(css,/\.pos-app-root\[data-hua-pos118-ui="true"\] \.posui-cart-drawer \.posui-cart-item__sum \.posui-cart-action \{\s*width: 44px;\s*min-width: 44px;\s*min-height: 44px;/);
   assert.match(css,/\.pos-app-root\[data-hua-pos118-ui="true"\] \.posui-cart-drawer \.posui-cart-item__sum \{\s*gap: 7px;/);
 });
+
+test("existing checkout and print feedback move inside the same bill summary only for the exact station",()=>{
+  const panel = read("apps/backoffice-web/src/components/pos-ui/pos-payment-panel.tsx");
+  const cart = section("function renderCartContent()", "billSummaryFeedback={feedbackInsideBillSummary ? feedback : undefined}");
+  const placement = cart.match(/const feedbackInsideBillSummary = ([^;]+);/)[1];
+  for(const [scope,optical,grocery,expected] of [
+    [POS118_CHOICE_SCOPE,false,false,true],
+    [POS118_CHOICE_SCOPE,true,false,false],
+    [POS118_CHOICE_SCOPE,false,true,false],
+    [{...POS118_CHOICE_SCOPE,tenant_id:"other"},false,false,false],
+    [{...POS118_CHOICE_SCOPE,branch_id:"other"},false,false,false],
+    [{...POS118_CHOICE_SCOPE,device_id:"other"},false,false,false],
+    [{...POS118_CHOICE_SCOPE,device_code:"other"},false,false,false],
+    [{},false,false,false],
+  ]) assert.equal(runInNewContext(placement,{pos118ExactFoodScope:isPos118ChoiceScope(scope),opticalRetailActive:optical,groceryRetail:grocery}),expected);
+  assert.match(cart,/const checkoutFeedback = pos118ManualKitchen && submitMessage \? \([^]*?role="status" aria-live="polite"[^]*?\{submitMessage\}/);
+  assert.match(cart,/const foodPrintFeedback = pos118DirectFoodPrint && \(pos118KitchenPrint.current\?\.status === "failed" \|\| pos118KitchenPrint.current\?\.status === "unknown"\)/);
+  assert.match(cart,/const feedback = <>\{checkoutFeedback\}\{foodPrintFeedback\}<\/>;/);
+  assert.match(cart,/\{!feedbackInsideBillSummary \? feedback : null\}\s*<PosPaymentPanel/);
+  assert.match(sales,/billSummaryFeedback=\{feedbackInsideBillSummary \? feedback : undefined\}/);
+  assert.match(panel,/billSummaryFeedback\?: ReactNode;/);
+  assert.match(panel,/<div className="posui-bill-summary-card">\s*\{showBillNo[^]*?<strong>\{billNo\}<\/strong>[^]*?\{billSummaryFeedback\}\s*\{showPaymentMethod/);
+  assert.equal((panel.match(/\{billSummaryFeedback\}/g)||[]).length,1);
+  assert.match(cart,/feedbackInsideBillSummary\s*\? "min-w-0 break-words py-1 text-sm text-slate-900"/);
+});
