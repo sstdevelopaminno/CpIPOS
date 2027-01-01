@@ -12,14 +12,14 @@ const js=stripTypeScriptTypes([
   section("function showPilotCheckoutStockConflict(", "async function handleCheckout()"),
   section("async function handleCheckout()", "async function retryPendingSubmit()")
 ].join('\n'));
-function fixture({committed=false,busy=false,taxFailure=false,direct=false}={}){
+function fixture({committed=false,busy=false,taxFailure=false,direct=false,exact=direct}={}){
   const msg=[],review=[],submitting=[],forbidden=[];
   const noOp=()=>{};
   const failWrite=(...args)=>{forbidden.push(args);throw Error("synthetic fixture forbids transaction writes");};
   const items=[{product_id:"fixture-food",name:"Fixture food",quantity:1,price:40}];
   const ctx={
     stockAlertPilot:false,outOfStockNotice:null,pendingPilotCheckout:null,isSuphalakCounterScope:()=>false,posScope:{tenantId:"fixture",branchId:"fixture"},
-    pos118ManualKitchen:true,pos118DirectFoodPrint:direct,orderType:"dine_in",selectedTable:{id:"fixture-table",active_session_id:"fixture-session"},
+    pos118ManualKitchen:true,pos118ExactFoodScope:exact,pos118DirectFoodPrint:direct,orderType:"dine_in",selectedTable:{id:"fixture-table",active_session_id:"fixture-session"},
     activeOrder:committed?{id:"fixture-order",order_no:"FIXTURE",status:"queued",order_type:"dine_in",table_id:"fixture-table",total_amount:40,tax_total:0,created_at:"2026-12-24T03:00:00Z"}:null,
     cart:items,lastCommittedCartSignature:null,isBusy:busy,checkoutRequestLockRef:{current:false},manualKitchenLockRef:{current:false},manualKitchenPendingCreateRef:{current:new Map()},
     pushSubmitMessage:m=>msg.push(m),localSaleLabel:(_th,en)=>en,localizeApiMessage:x=>x,
@@ -46,6 +46,11 @@ test("uncommitted table: checkout yields visible instruction, no transaction",as
  assert.ok(f.msg.some(s=>s.includes("Confirm the kitchen order before payment")));
  assert.equal(f.review.length,0);assert.equal(f.forbidden.length,0);assert.equal(f.ctx.checkoutRequestLockRef.current,false);
 });
+test("exact POS-118 kitchen mode uses the same order-confirmation label before payment",async()=>{
+ const f=fixture({exact:true});await f.ctx.handleCheckout();
+ assert.ok(f.msg.some(s=>s.includes("Confirm the food order before payment")));
+ assert.equal(f.review.length,0);assert.equal(f.forbidden.length,0);
+});
 test("confirmed table: existing order opens payment review without submitting sale again",async()=>{
  const f=fixture({committed:true});await f.ctx.handleCheckout();
  assert.equal(f.review.length,1);assert.equal(f.review[0].order_id,"fixture-order");assert.equal(f.review[0].total_amount,40);
@@ -53,7 +58,7 @@ test("confirmed table: existing order opens payment review without submitting sa
 });
 test("direct-print mode keeps the same commit-before-payment and existing-order payment review",async()=>{
  const unconfirmed=fixture({direct:true});await unconfirmed.ctx.handleCheckout();
- assert.ok(unconfirmed.msg.some(s=>s.includes("Confirm food items before payment")));
+ assert.ok(unconfirmed.msg.some(s=>s.includes("Confirm the food order before payment")));
  assert.equal(unconfirmed.review.length,0);assert.equal(unconfirmed.forbidden.length,0);
  const confirmed=fixture({direct:true,committed:true});await confirmed.ctx.handleCheckout();
  assert.equal(confirmed.review[0].order_id,"fixture-order");assert.equal(confirmed.review[0].total_amount,40);

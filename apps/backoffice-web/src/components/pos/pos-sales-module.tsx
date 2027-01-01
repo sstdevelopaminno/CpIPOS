@@ -2459,6 +2459,8 @@ export function PosSalesModule({
   const pos118ExactFoodScope = pos118ManualKitchen && isPos118ChoiceScope({
     tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code, device_id: devicePolicy?.id
   });
+  // Cart visibility is independent of whether this registered station has a native printer bridge.
+  const pos118CloseCartOnTableBrowser = pos118CheckoutPrintEnabled || pos118ExactFoodScope;
   const [pos118FoodPrintMode, setPos118FoodPrintMode] = useState<"kitchen" | "direct_print">("kitchen");
   const pos118DirectFoodPrint = pos118ExactFoodScope && pos118FoodPrintMode === "direct_print";
   useEffect(() => {
@@ -5659,8 +5661,8 @@ export function PosSalesModule({
   const receiptLogoPath = receiptStoreLogoPath ?? receiptFallbackLogoPath;
   const showTableBrowser = isTableSalesMode(quickMode) && tableBrowserOpen;
   useEffect(() => {
-    if (pos118CheckoutPrintEnabled && showTableBrowser) setCartDrawerOpen(false);
-  }, [pos118CheckoutPrintEnabled, showTableBrowser]);
+    if (pos118CloseCartOnTableBrowser && showTableBrowser) setCartDrawerOpen(false);
+  }, [pos118CloseCartOnTableBrowser, showTableBrowser]);
   const showDeliverySetup = quickMode === "delivery" && !deliveryCatalogOpen;
   const isDeliveryMode = quickMode === "delivery" || orderType === "delivery_manual";
   const deliveryDraftTouched =
@@ -7201,6 +7203,7 @@ export function PosSalesModule({
         1
       );
       if (!response.ok || body.error) throw new Error(body.error?.message ?? "Failed to cancel empty bill.");
+      if (pos118ExactFoodScope) setCartDrawerOpen(false);
       clearClosedBillUiState({ clearReceipt: true, tableId: table.id });
       setDineInSessionBillNo(null);
       setSelectedTable(null);
@@ -7393,6 +7396,7 @@ export function PosSalesModule({
         setDeliveryFlowState("cancelled");
       }
       if (shouldReturnToTableBrowser) {
+        if (pos118ExactFoodScope) setCartDrawerOpen(false);
         invalidateTableUiContext();
         setQuickMode(returnTableMode);
         setOrderType("dine_in");
@@ -7758,7 +7762,7 @@ export function PosSalesModule({
         manualKitchenPendingCreateRef.current.delete(sessionId);
       }
       if (manual && !pendingCreate && definiteFirstRejection && rawMessage.includes("UNTRUSTED_UNIT_PRICE:")) {
-        pushSubmitMessage(localSaleLabel("ราคาสินค้าไม่ตรงกับราคาที่ระบบอนุญาต กรุณาแก้ไขราคาในตะกร้าแล้วกดยืนยันเข้าครัวอีกครั้ง (รายการที่ส่งครั้งนี้ยังไม่ถูกบันทึก)", "Price does not match an authorized catalog price. Edit the cart and confirm again (this submission was not saved)."));
+        pushSubmitMessage(localSaleLabel(pos118ExactFoodScope ? "ราคาสินค้าไม่ตรงกับราคาที่ระบบอนุญาต กรุณาแก้ไขราคาในตะกร้าแล้วกดยืนยันการสั่งอาหารอีกครั้ง (รายการที่ส่งครั้งนี้ยังไม่ถูกบันทึก)" : "ราคาสินค้าไม่ตรงกับราคาที่ระบบอนุญาต กรุณาแก้ไขราคาในตะกร้าแล้วกดยืนยันเข้าครัวอีกครั้ง (รายการที่ส่งครั้งนี้ยังไม่ถูกบันทึก)", "Price does not match an authorized catalog price. Edit the cart and confirm again (this submission was not saved)."));
       } else {
         pushSubmitMessage(manual
           ? localSaleLabel("ยังยืนยันผลไม่ได้ ตรวจบิลและใบครัวก่อนส่งซ้ำ", "Unable to confirm result. Check the bill and kitchen ticket before retrying.") + " · " + localizeApiMessage(rawMessage)
@@ -7880,8 +7884,8 @@ export function PosSalesModule({
       return;
     }
     if (pos118ManualKitchen && orderType === "dine_in" && hasUnconfirmedPos118KitchenCart()) {
-      pushSubmitMessage(cart.length === 0 ? localSaleLabel("ไม่มีรายการอาหาร กรุณายกเลิกบิลหากไม่ต้องการขาย", "No items. Cancel the bill if no sale is needed.") : pos118DirectFoodPrint
-        ? localSaleLabel("กรุณากดยืนยันรายการอาหารก่อนชำระเงิน", "Confirm food items before payment.")
+      pushSubmitMessage(cart.length === 0 ? localSaleLabel("ไม่มีรายการอาหาร กรุณายกเลิกบิลหากไม่ต้องการขาย", "No items. Cancel the bill if no sale is needed.") : pos118ExactFoodScope
+        ? localSaleLabel("กรุณากดยืนยันการสั่งอาหารก่อนชำระเงิน", "Confirm the food order before payment.")
         : localSaleLabel("กรุณากดยืนยันเข้าครัวก่อนชำระเงิน", "Confirm the kitchen order before payment."));
       return;
     }
@@ -10565,11 +10569,11 @@ export function PosSalesModule({
                   (cart.length === 0 && !manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id)) ||
                   !hasUnconfirmedPos118KitchenCart()}
                 onClick={() => void confirmPos118Kitchen()}>
-                {manualKitchenSubmitting ? (pos118DirectFoodPrint ? localSaleLabel("กำลังบันทึกอาหาร…", "Saving food items…") : localSaleLabel("กำลังส่งเข้าครัว…", "Sending to kitchen…")) :
+                {manualKitchenSubmitting ? (pos118ExactFoodScope ? localSaleLabel("กำลังยืนยันการสั่งอาหาร…", "Confirming food order…") : localSaleLabel("กำลังส่งเข้าครัว…", "Sending to kitchen…")) :
                   manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id) ?
                     localSaleLabel("ตรวจสอบคำขอเดิม", "Recover previous request") :
-                  hasUnconfirmedPos118KitchenCart() ? (pos118DirectFoodPrint ? localSaleLabel("ยืนยันรายการอาหาร", "Confirm food items") : localSaleLabel("ยืนยันเข้าครัว", "Confirm kitchen order")) :
-                  pos118DirectFoodPrint ? localSaleLabel("บันทึกรายการอาหารแล้ว", "Food items saved") : localSaleLabel("ไม่มีรายการใหม่ส่งครัว", "No new kitchen items")}
+                  hasUnconfirmedPos118KitchenCart() ? (pos118ExactFoodScope ? localSaleLabel("ยืนยันการสั่งอาหาร", "Confirm food order") : localSaleLabel("ยืนยันเข้าครัว", "Confirm kitchen order")) :
+                  pos118ExactFoodScope ? localSaleLabel("ไม่มีรายการอาหารใหม่ให้ยืนยัน", "No new food items to confirm") : localSaleLabel("ไม่มีรายการใหม่ส่งครัว", "No new kitchen items")}
               </button>
               <p className="mt-1 text-xs text-slate-600">{pos118DirectFoodPrint
                 ? localSaleLabel("ยืนยันเพื่อบันทึกลงบิลและพิมพ์เฉพาะรายการที่เปลี่ยนแปลง", "Confirm to save the bill and print changes.")
@@ -10969,7 +10973,7 @@ export function PosSalesModule({
           </button>
         }
         cartDrawer={
-          <PosCartDrawer open={cartDrawerOpen && !(pos118CheckoutPrintEnabled && showTableBrowser)} title={text.cartDrawerTitle} closeLabel={text.close} onClose={() => setCartDrawerOpen(false)}>
+          <PosCartDrawer open={cartDrawerOpen && !(pos118CloseCartOnTableBrowser && showTableBrowser)} title={text.cartDrawerTitle} closeLabel={text.close} onClose={() => setCartDrawerOpen(false)}>
             <PosCartPanel title={text.cart} itemCount={cart.length} onClear={clearCart} clearLabel={text.clear} itemsLabel={text.items}>
               {renderCartContent()}
             </PosCartPanel>
