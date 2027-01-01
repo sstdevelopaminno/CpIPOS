@@ -12,14 +12,14 @@ const js=stripTypeScriptTypes([
   section("function showPilotCheckoutStockConflict(", "async function handleCheckout()"),
   section("async function handleCheckout()", "async function retryPendingSubmit()")
 ].join('\n'));
-function fixture({committed=false,busy=false,taxFailure=false}={}){
+function fixture({committed=false,busy=false,taxFailure=false,direct=false}={}){
   const msg=[],review=[],submitting=[],forbidden=[];
   const noOp=()=>{};
   const failWrite=(...args)=>{forbidden.push(args);throw Error("synthetic fixture forbids transaction writes");};
   const items=[{product_id:"fixture-food",name:"Fixture food",quantity:1,price:40}];
   const ctx={
     stockAlertPilot:false,outOfStockNotice:null,pendingPilotCheckout:null,isSuphalakCounterScope:()=>false,posScope:{tenantId:"fixture",branchId:"fixture"},
-    pos118ManualKitchen:true,orderType:"dine_in",selectedTable:{id:"fixture-table",active_session_id:"fixture-session"},
+    pos118ManualKitchen:true,pos118DirectFoodPrint:direct,orderType:"dine_in",selectedTable:{id:"fixture-table",active_session_id:"fixture-session"},
     activeOrder:committed?{id:"fixture-order",order_no:"FIXTURE",status:"queued",order_type:"dine_in",table_id:"fixture-table",total_amount:40,tax_total:0,created_at:"2026-12-24T03:00:00Z"}:null,
     cart:items,lastCommittedCartSignature:null,isBusy:busy,checkoutRequestLockRef:{current:false},manualKitchenLockRef:{current:false},manualKitchenPendingCreateRef:{current:new Map()},
     pushSubmitMessage:m=>msg.push(m),localSaleLabel:(_th,en)=>en,localizeApiMessage:x=>x,
@@ -50,6 +50,14 @@ test("confirmed table: existing order opens payment review without submitting sa
  const f=fixture({committed:true});await f.ctx.handleCheckout();
  assert.equal(f.review.length,1);assert.equal(f.review[0].order_id,"fixture-order");assert.equal(f.review[0].total_amount,40);
  assert.equal(f.forbidden.length,0);assert.equal(f.ctx.checkoutRequestLockRef.current,false);assert.equal(f.submitting.at(-1),false);
+});
+test("direct-print mode keeps the same commit-before-payment and existing-order payment review",async()=>{
+ const unconfirmed=fixture({direct:true});await unconfirmed.ctx.handleCheckout();
+ assert.ok(unconfirmed.msg.some(s=>s.includes("Confirm food items before payment")));
+ assert.equal(unconfirmed.review.length,0);assert.equal(unconfirmed.forbidden.length,0);
+ const confirmed=fixture({direct:true,committed:true});await confirmed.ctx.handleCheckout();
+ assert.equal(confirmed.review[0].order_id,"fixture-order");assert.equal(confirmed.review[0].total_amount,40);
+ assert.equal(confirmed.forbidden.length,0);
 });
 test("busy/tax read error: feedback and checkout lock released, no mutation",async()=>{
  const b=fixture({busy:true});await b.ctx.handleCheckout();assert.ok(b.msg.some(s=>s.includes("Another action is in progress")));assert.equal(b.forbidden.length,0);

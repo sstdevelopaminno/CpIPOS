@@ -22,7 +22,7 @@ import { PosMemberMaintenanceModal } from "@/components/pos/pos-member-maintenan
 import { PosOpticalCustomerModal } from "@/components/pos/pos-optical-customer-modal";
 import { loUi } from "@/lib/lao-pos-ui";
 import { composePosItemNotes, formatPosItemNotesForDisplay, parsePosItemNotes } from "@/lib/pos-item-notes";
-import { configuredPos118ChoiceExtra, isPos118ChoiceProduct, FIRST_GROUP, EXTRA_GROUP } from "@/lib/pos/pos118-existing-choice";
+import { configuredPos118ChoiceExtra, isPos118ChoiceProduct, isPos118ChoiceScope, adjustPos118NoodlePortion, pos118NoodlePortions, FIRST_GROUP, EXTRA_GROUP } from "@/lib/pos/pos118-existing-choice";
 import { shouldOpenPosItemDetailPopup } from "@/lib/pos-item-detail-popup-policy";
 import { PosPaymentModals } from "@/components/pos/pos-payment-modals";
 import { PosProductCatalog } from "@/components/pos/pos-product-catalog";
@@ -2456,6 +2456,25 @@ export function PosSalesModule({
   const drawerIllustrationEnabled = pos118CheckoutPrintEnabled || suphalakDrawerVisualEnabled;
   // Explicit cashier confirmation is a pilot-only behavior, not a customer QR policy.
   const pos118ManualKitchen = !retailWholesale && isPos118PrintScope({ tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code });
+  const pos118ExactFoodScope = pos118ManualKitchen && isPos118ChoiceScope({
+    tenant_id: posScope.tenantId, branch_id: posScope.branchId, device_code: devicePolicy?.code, device_id: devicePolicy?.id
+  });
+  const [pos118FoodPrintMode, setPos118FoodPrintMode] = useState<"kitchen" | "direct_print">("kitchen");
+  const pos118DirectFoodPrint = pos118ExactFoodScope && pos118FoodPrintMode === "direct_print";
+  useEffect(() => {
+    setPos118FoodPrintMode("kitchen");
+    if (!pos118ExactFoodScope) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4000);
+    void fetch("/api/pos/pos118-food-print-mode", { cache: "no-store", signal: controller.signal })
+      .then(async response => response.ok ? response.json() : null)
+      .then(body => {
+        if (!controller.signal.aborted && body?.data?.mode === "direct_print") setPos118FoodPrintMode("direct_print");
+      })
+      .catch(() => { /* Preserve the original confirmation and print feedback on unavailable settings. */ })
+      .finally(() => window.clearTimeout(timer));
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [pos118ExactFoodScope]);
   const pos118KitchenScopeLoading = posScope.tenantId === POS118_PRINT_SCOPE.tenant_id &&
     posScope.branchId === POS118_PRINT_SCOPE.branch_id && !devicePolicy?.code;
   const pos118MenuProtected = pos118ManualKitchen || (!retailWholesale && pos118KitchenScopeLoading);
@@ -6547,6 +6566,13 @@ export function PosSalesModule({
     });
   }
 
+  function adjustPos118SelectedNoodle(name: string, delta: -1 | 1) {
+    if (!pos118IndependentNoodles) return;
+    setModifierDraft(current => current ? {
+      ...current, notes: adjustPos118NoodlePortion(current.notes, modifierIngredients, name, delta)
+    } : current);
+  }
+
   async function searchMembers(nextQuery = memberSearch) {
     const queryText = nextQuery.trim();
     setMemberSearchLoading(true);
@@ -7562,7 +7588,9 @@ export function PosSalesModule({
         !hasUnconfirmedPos118KitchenCart()) return;
     const job = buildDineInAutoSendJob(true);
     if (!job || dineInAutoSendInFlightRef.current.size > 0) {
-      pushSubmitMessage(localSaleLabel("ยังส่งครัวไม่ได้ กรุณาตรวจบิลและรายการอาหาร", "Cannot send to kitchen yet. Check bill and items."));
+      pushSubmitMessage(pos118DirectFoodPrint
+        ? localSaleLabel("ยังยืนยันรายการอาหารไม่ได้ กรุณาตรวจบิลและรายการอาหาร", "Cannot confirm food items yet. Check bill and items.")
+        : localSaleLabel("ยังส่งครัวไม่ได้ กรุณาตรวจบิลและรายการอาหาร", "Cannot send to kitchen yet. Check bill and items."));
       return;
     }
     manualKitchenLockRef.current = true;
@@ -7608,8 +7636,10 @@ export function PosSalesModule({
     }
 
     dineInAutoSendInFlightRef.current.add(tableId);
-    showDineInKitchenSendingNotice(job);
-    pushSubmitMessage(`กำลังส่งรายการเข้าครัว: ${job.table.table_code}`);
+    if (!manual || !pos118DirectFoodPrint) showDineInKitchenSendingNotice(job);
+    pushSubmitMessage(manual && pos118DirectFoodPrint
+      ? localSaleLabel("กำลังบันทึกรายการอาหาร", "Saving food items") + `: ${job.table.table_code}`
+      : `กำลังส่งรายการเข้าครัว: ${job.table.table_code}`);
     try {
       if (job.cart.length === 0 && job.activeOrder?.status === "queued") {
         const clearResponse = await fetch("/api/pos/sales/clear-dine-in", {
@@ -7685,7 +7715,9 @@ export function PosSalesModule({
           }
           wakeNativePrintAgent();
           pos118KitchenPrint.begin(syncedOrder.id, syncedOrder.order_no);
-          pushSubmitMessage(localSaleLabel("บันทึกรายการแล้ว · ตรวจสอบใบครัวจากเครื่องพิมพ์", "Items saved. Check the kitchen ticket at the printer."));
+          pushSubmitMessage(pos118DirectFoodPrint
+            ? localSaleLabel("บันทึกรายการแล้ว · ตรวจสอบใบอาหารที่เครื่องพิมพ์", "Items saved. Check the food slip at the printer.")
+            : localSaleLabel("บันทึกรายการแล้ว · ตรวจสอบใบครัวจากเครื่องพิมพ์", "Items saved. Check the kitchen ticket at the printer."));
         }
         committedDineInCartByTableIdRef.current = {
           ...committedDineInCartByTableIdRef.current,
@@ -7848,7 +7880,9 @@ export function PosSalesModule({
       return;
     }
     if (pos118ManualKitchen && orderType === "dine_in" && hasUnconfirmedPos118KitchenCart()) {
-      pushSubmitMessage(cart.length === 0 ? localSaleLabel("ไม่มีรายการอาหาร กรุณายกเลิกบิลหากไม่ต้องการขาย", "No items. Cancel the bill if no sale is needed.") : localSaleLabel("กรุณากดยืนยันเข้าครัวก่อนชำระเงิน", "Confirm the kitchen order before payment."));
+      pushSubmitMessage(cart.length === 0 ? localSaleLabel("ไม่มีรายการอาหาร กรุณายกเลิกบิลหากไม่ต้องการขาย", "No items. Cancel the bill if no sale is needed.") : pos118DirectFoodPrint
+        ? localSaleLabel("กรุณากดยืนยันรายการอาหารก่อนชำระเงิน", "Confirm food items before payment.")
+        : localSaleLabel("กรุณากดยืนยันเข้าครัวก่อนชำระเงิน", "Confirm the kitchen order before payment."));
       return;
     }
     if (opticalRetailActive && !posCurrencyResolved) {
@@ -10480,6 +10514,11 @@ export function PosSalesModule({
             {submitMessage}
           </div>
         ) : null}
+        {pos118DirectFoodPrint && (pos118KitchenPrint.current?.status === "failed" || pos118KitchenPrint.current?.status === "unknown") && (
+          <p className="mx-3 my-1 text-sm font-medium text-amber-800" role="status">
+            {localSaleLabel("ยังยืนยันผลพิมพ์ใบอาหารไม่ได้ กรุณาตรวจเครื่องพิมพ์ก่อนพิมพ์ซ้ำ (บิลที่บันทึกแล้วไม่ถูกยกเลิก)", "Food slip print not confirmed. Check the printer before reprinting; the saved bill is retained.")}
+          </p>
+        )}
         <PosPaymentPanel
           subtotal={summaryDiscount}
           total={total}
@@ -10526,13 +10565,15 @@ export function PosSalesModule({
                   (cart.length === 0 && !manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id)) ||
                   !hasUnconfirmedPos118KitchenCart()}
                 onClick={() => void confirmPos118Kitchen()}>
-                {manualKitchenSubmitting ? localSaleLabel("กำลังส่งเข้าครัว…", "Sending to kitchen…") :
+                {manualKitchenSubmitting ? (pos118DirectFoodPrint ? localSaleLabel("กำลังบันทึกอาหาร…", "Saving food items…") : localSaleLabel("กำลังส่งเข้าครัว…", "Sending to kitchen…")) :
                   manualKitchenPendingCreateRef.current.has(selectedTable.active_session_id) ?
                     localSaleLabel("ตรวจสอบคำขอเดิม", "Recover previous request") :
-                  hasUnconfirmedPos118KitchenCart() ? localSaleLabel("ยืนยันเข้าครัว", "Confirm kitchen order") :
-                  localSaleLabel("ไม่มีรายการใหม่ส่งครัว", "No new kitchen items")}
+                  hasUnconfirmedPos118KitchenCart() ? (pos118DirectFoodPrint ? localSaleLabel("ยืนยันรายการอาหาร", "Confirm food items") : localSaleLabel("ยืนยันเข้าครัว", "Confirm kitchen order")) :
+                  pos118DirectFoodPrint ? localSaleLabel("บันทึกรายการอาหารแล้ว", "Food items saved") : localSaleLabel("ไม่มีรายการใหม่ส่งครัว", "No new kitchen items")}
               </button>
-              <p className="mt-1 text-xs text-slate-600">{localSaleLabel("เพิ่มอาหารได้ก่อน แล้วกดยืนยันเพื่อส่งเฉพาะรายการที่เปลี่ยนแปลง", "Add items first, then confirm changes to the kitchen.")}</p>
+              <p className="mt-1 text-xs text-slate-600">{pos118DirectFoodPrint
+                ? localSaleLabel("ยืนยันเพื่อบันทึกลงบิลและพิมพ์เฉพาะรายการที่เปลี่ยนแปลง", "Confirm to save the bill and print changes.")
+                : localSaleLabel("เพิ่มอาหารได้ก่อน แล้วกดยืนยันเพื่อส่งเฉพาะรายการที่เปลี่ยนแปลง", "Add items first, then confirm changes to the kitchen.")}</p>
             </div>
           ) : null}
           onOpenWholesaleScan={groceryRetail && retailWholesale && orderType === "takeaway" &&
@@ -10629,6 +10670,9 @@ export function PosSalesModule({
     modifierChoiceGroups.some(g=>g.name===FIRST_GROUP) && modifierChoiceGroups.some(g=>g.name===EXTRA_GROUP));
   const pos118ChoiceExtra = pos118ConfiguredChoice && modifierDraft
     ? configuredPos118ChoiceExtra(modifierDraft.notes,modifierIngredients,modifierChoiceGroups) : null;
+  const pos118IndependentNoodles = pos118ExactFoodScope && pos118ConfiguredChoice;
+  const pos118NoodleState = pos118IndependentNoodles && modifierDraft
+    ? pos118NoodlePortions(modifierDraft.notes, modifierIngredients) : null;
   const modifierHasSelectedIngredient = modifierDraft ? hasSelectedIngredientInNotes(modifierDraft.notes, modifierIngredients) : false;
   const modifierSpecialPrice = modifierDraft ? getSelectableSpecialPrice(modifierDraft.product) : null;
   const modifierBasePrice = modifierDraft ? getProductBasePrice(modifierDraft.product, modifierDraft.useSpecialPrice) : 0;
@@ -11670,7 +11714,7 @@ export function PosSalesModule({
             : null)}
       {/* Kitchen observation is non-blocking even while the cart is open.
           Payment modal cards retain priority over the historical kitchen snapshot. */}
-      {!reviewOrder && !cashReviewOrder && !transferReviewOrder && !receiptSession &&
+      {!pos118DirectFoodPrint && !reviewOrder && !cashReviewOrder && !transferReviewOrder && !receiptSession &&
         pos118KitchenPrint.visible && (cartDrawerOpen || (!pos118ReceiptPrint.visible && !pos118NoticePrint.visible)) ? (
           <Pos118CheckoutPrintProgress document="kitchen" current={pos118KitchenPrint.visible} onDismiss={pos118KitchenPrint.dismiss} />
         ) : null}
@@ -12107,11 +12151,28 @@ export function PosSalesModule({
                 {modifierIngredientsLoading ? <small>{localSaleLabel("กำลังโหลดวัตถุดิบ...", "Loading ingredients...")}</small> : null}
                 {modifierIngredientsError ? <small className="text-red-600">{modifierIngredientsError}</small> : null}
                 <Pos118IngredientOrder key={modifierDraft.product.id} enabled={pos118CheckoutPrintEnabled && modifierIngredientsLoadedFor === modifierDraft.product.id && !modifierIngredientsLoading && !modifierIngredientsError} ingredients={pos118CheckoutPrintEnabled && modifierIngredientsLoadedFor !== modifierDraft.product.id ? [] : modifierIngredients} lang={lang}>
-                  {(orderedIngredients) => <div className="mt-2 flex flex-wrap gap-2">
+                  {(orderedIngredients) => <div className={pos118IndependentNoodles ? "mt-2 grid gap-2" : "mt-2 flex flex-wrap gap-2"}>
                   {orderedIngredients.length === 0 && !modifierIngredientsLoading ? (
                     <small>{localSaleLabel("ยังไม่มีรายการวัตถุดิบให้เลือก", "No linked ingredients available.")}</small>
                   ) : null}
                   {orderedIngredients.map((ingredient) => {
+                    if (pos118IndependentNoodles) {
+                      const count = pos118NoodleState?.quantities.get(ingredient.name.trim()) ?? 0;
+                      return (
+                        <div key={ingredient.ingredient_id} data-testid="pos118-noodle-portion-row" className={`flex min-h-[52px] items-center justify-between gap-3 rounded-xl border p-2 ${count ? "border-orange-500 bg-orange-50" : "border-slate-200 bg-white"}`}>
+                          <span className="min-w-0 font-bold text-slate-900">{ingredient.name}</span>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <button type="button" aria-label={localSaleLabel("ลด", "Decrease") + " " + ingredient.name}
+                              className="posui-btn min-h-[44px] min-w-[44px]" disabled={!pos118NoodleState || count === 0}
+                              onClick={() => adjustPos118SelectedNoodle(ingredient.name, -1)}>−</button>
+                            <strong className="w-7 text-center text-lg tabular-nums text-slate-900">{count}</strong>
+                            <button type="button" aria-label={localSaleLabel("เพิ่ม", "Increase") + " " + ingredient.name}
+                              className="posui-btn min-h-[44px] min-w-[44px] border-orange-400" disabled={!pos118NoodleState || pos118NoodleState.total >= 24}
+                              onClick={() => adjustPos118SelectedNoodle(ingredient.name, 1)}>+</button>
+                          </div>
+                        </div>
+                      );
+                    }
                     const selected = isIngredientSelectedInNotes(modifierDraft.notes, ingredient.name);
                     return (
                       <button
@@ -12144,9 +12205,17 @@ export function PosSalesModule({
                   })}
                 </div>}
                 </Pos118IngredientOrder>
+                {pos118IndependentNoodles && !pos118NoodleState && (
+                  <div className="mt-2 text-sm text-amber-800" role="status">
+                    {localSaleLabel("ตัวเลือกเดิมไม่ตรงกับเมนู กรุณาเลือกเส้นใหม่", "Previous noodle choices are not valid. Select noodles again.")}
+                    <button type="button" className="posui-btn ml-2" onClick={() => setModifierDraft(current => current ? {...current, notes:""} : current)}>
+                      {localSaleLabel("ล้างตัวเลือกเส้น", "Clear noodle choices")}
+                    </button>
+                  </div>
+                )}
               </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className={pos118IndependentNoodles ? "grid gap-3" : "grid gap-3 sm:grid-cols-2"}>
+                {!pos118IndependentNoodles && <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <span className="text-xs font-bold text-slate-600">{localSaleLabel("จำนวนวัตถุดิบที่เลือก", "Linked Ingredient Qty")}</span>
                   <div className="mt-2 flex items-center justify-between gap-2">
                     <button type="button" className="posui-btn" disabled={!modifierHasSelectedIngredient} onClick={() => adjustLinkedIngredientQuantity(-1)}>
@@ -12157,9 +12226,9 @@ export function PosSalesModule({
                       +
                     </button>
                   </div>
-                </div>
+                </div>}
                 {pos118ConfiguredChoice ? <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                  <span className="text-xs font-bold text-slate-600">ราคาเพิ่มตาม Choice</span>
+                  <span className="text-xs font-bold text-slate-600">{pos118IndependentNoodles ? localSaleLabel("ราคาเพิ่มเส้นต่อชาม", "Extra noodles per bowl") : "ราคาเพิ่มตาม Choice"}</span>
                   <strong className="mt-2 block text-xl">{pos118ChoiceExtra===null?"—":formatMoney(pos118ChoiceExtra)}</strong>
                   <small>{pos118ChoiceExtra===null?"เลือกเส้นที่ตั้งราคาเพิ่มไว้ หรือเลือกเพียงชุดแรก":"ชุดแรกอยู่ในราคาขาย"}</small>
                 </div> : <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">

@@ -9,6 +9,45 @@ export const isPos118ChoiceProduct=(id:string)=>POS118_CHOICE_PRODUCTS.some(valu
 export function isPos118ChoiceScope(scope:Partial<Record<keyof typeof POS118_CHOICE_SCOPE,unknown>>){
  return Object.entries(POS118_CHOICE_SCOPE).every(([key,value])=>scope[key as keyof typeof POS118_CHOICE_SCOPE]===value);
 }
+// The POS-118 pilot has one verified active print-capable zone. The display
+// may be disabled independently of its existing routing/print ticket ledger.
+export const POS118_FOOD_PRINT_ZONE_ID="4b39532e-d984-49e0-b569-0e86f90d4152";
+export function isPos118FoodPrintZone(tenantId:unknown,branchId:unknown,zoneId:unknown){
+ return tenantId===POS118_CHOICE_SCOPE.tenant_id&&branchId===POS118_CHOICE_SCOPE.branch_id&&zoneId===POS118_FOOD_PRINT_ZONE_ID;
+}
+
+type NoodlePortion={name:string;quantity:number};
+function readNoodlePortions(notes:string,ingredients:readonly {name:string}[]):NoodlePortion[]|null{
+ const portions:NoodlePortion[]=[];
+ for(const part of notes.split(",").map(value=>value.trim()).filter(Boolean)){
+  const match=/^(.*?)\s*(?:[xX×]\s*(\d+))?$/u.exec(part);
+  const name=ingredients.find(i=>i.name.trim()===match?.[1]?.trim())?.name.trim();
+  const quantity=Number(match?.[2]??1);
+  if(!name||!Number.isSafeInteger(quantity)||quantity<1||quantity>24||portions.some(p=>p.name===name))return null;
+  portions.push({name,quantity});
+ }
+ return portions.reduce((sum,p)=>sum+p.quantity,0)<=24?portions:null;
+}
+export function pos118NoodlePortions(notes:string,ingredients:readonly {name:string}[]){
+ const rows=readNoodlePortions(notes,ingredients);
+ return rows===null?null:{total:rows.reduce((sum,p)=>sum+p.quantity,0),quantities:new Map(rows.map(p=>[p.name,p.quantity]))};
+}
+// Keep selection order: the first portion is included in the menu price.
+// Each +/- affects only its own noodle, never the quantity of the dish.
+export function adjustPos118NoodlePortion(notes:string,ingredients:readonly {name:string}[],name:string,delta:-1|1):string{
+ const rows=readNoodlePortions(notes,ingredients);
+ const canonical=ingredients.find(i=>i.name.trim()===name.trim())?.name.trim();
+ if(!rows||!canonical||(delta!==1&&delta!==-1))return notes;
+ const index=rows.findIndex(p=>p.name===canonical);
+ if(delta===1&&rows.reduce((sum,p)=>sum+p.quantity,0)>=24)return notes;
+ if(index<0){if(delta===1)rows.push({name:canonical,quantity:1});}
+ else{
+  const quantity=rows[index].quantity+delta;
+  if(quantity===0)rows.splice(index,1);
+  else rows[index]={name:canonical,quantity};
+ }
+ return rows.map(p=>p.quantity===1?p.name:`${p.name} x${p.quantity}`).join(", ");
+}
 export type ChoiceIngredient={id:string;name:string;quantity:number};
 export type ChoiceOption={id:string;group_id:string;name:string;price_delta:number;ingredients:{ingredient_id:string;quantity_delta_per_item:number}[]};
 export type ChoiceGroup={id:string;name:string;selection_type:"single"|"multiple";is_required:boolean;min_select:number;max_select:number;product_id:string};

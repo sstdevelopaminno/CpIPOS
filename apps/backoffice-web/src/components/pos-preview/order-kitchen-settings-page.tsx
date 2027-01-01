@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import type { Language } from "@/lib/i18n";
+import { Pos118FoodPrintModePanel } from "./pos118-food-print-mode-panel";
 
 type OverrideMode = "inherit" | "force_on" | "force_off";
 type Policy = {
@@ -65,7 +66,7 @@ function SwitchRow({ title, description, checked, disabled = false, forcedLabel,
   );
 }
 
-export function OrderKitchenSettingsPage({ lang }: { lang: Language }) {
+export function OrderKitchenSettingsPage({ lang, showPos118FoodMode = false }: { lang: Language; showPos118FoodMode?: boolean }) {
   const th = lang === "th";
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [draft, setDraft] = useState<Policy["store"] | null>(null);
@@ -164,6 +165,7 @@ export function OrderKitchenSettingsPage({ lang }: { lang: Language }) {
         </div>
       </div>
 
+      {showPos118FoodMode && <Pos118FoodPrintModePanel th={th} />}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         {loading ? <div className="p-8 text-center text-sm font-semibold text-slate-500">{th ? "กำลังโหลดการตั้งค่า..." : "Loading settings..."}</div> : null}
         {!loading && policy && draft && kitchenAlertDraft && cashierReviewDraft !== null ? <>

@@ -5,7 +5,7 @@
   "files": [
     {
       "path": "apps/backoffice-web/src/components/pos/pos-sales-module.tsx",
-      "blob": "024c9aa7ba616563d09e0e9b42c6403c0705c3bc"
+      "blob": "33fcfea5d8abe56fb6dc7bde442f9bc59334dfb0"
     },
     {
       "path": "apps/backoffice-web/src/components/pos/pos-payment-modals.tsx",
