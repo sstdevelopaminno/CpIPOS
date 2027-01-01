@@ -152,3 +152,31 @@
 .posui-table-browser.is-pos118-status-contrast .pos118-table-status-legend > span {
   padding: 4px 8px;
 }
+
+/* POS-118 floor view only: keep the table surface neutral and show lifecycle
+   status by its outline. The list palette and shared status map stay unchanged. */
+.posui-table-browser.is-pos118-status-contrast.is-hua-floor .status-available {
+  --pos118-floor-border: #4d9968;
+  --table-status-accent: #166534;
+}
+.posui-table-browser.is-pos118-status-contrast.is-hua-floor .status-occupied,
+.posui-table-browser.is-pos118-status-contrast.is-hua-floor .status-ordering {
+  --pos118-floor-border: #ea580c;
+  --table-status-accent: #c2410c;
+}
+.posui-table-browser.is-pos118-status-contrast.is-hua-floor .status-pending_payment {
+  --pos118-floor-border: #9a3412;
+  --table-status-accent: #9a3412;
+}
+.posui-table-browser.is-pos118-status-contrast.is-hua-floor .floor-node {
+  background: #fff;
+  border-color: var(--pos118-floor-border, var(--table-status-accent, #475569));
+}
+.posui-table-browser.is-pos118-status-contrast.is-hua-floor .floor-node > .table-status-badge {
+  background: transparent;
+  color: var(--table-status-accent, #475569) !important;
+}
+/* The table itself carries its status; remove the redundant top legend in floor view only. */
+.posui-table-browser.is-pos118-status-contrast.is-hua-floor .pos118-table-status-legend {
+  display: none;
+}
