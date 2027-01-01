@@ -12,8 +12,10 @@ the override to floor view. Missing/mixed branch rows fail closed.
 | pending_payment | dark orange `#9a3412` | dark orange |
 | reserved / disabled | existing purple / slate | existing text color |
 
-White neutral table surfaces; unfilled status labels. Floor legend uses the
-same outline palette. List view and all other branches retain their original
+White neutral table surfaces; unfilled status labels on each table. At the
+customer's request, hide the redundant top status-color legend only in POS-118
+sales floor view; retain individual table status text and all zone/view controls.
+List view (including its legend) and all other branches retain their original
 styles. The authoritative status, including return to available after
 settlement/cleanup, is not changed or inferred from the frontend. Selection
 outline, QR indicator, geometry, and click handlers are unchanged.

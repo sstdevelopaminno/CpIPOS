@@ -172,10 +172,11 @@
   background: #fff;
   border-color: var(--pos118-floor-border, var(--table-status-accent, #475569));
 }
-.posui-table-browser.is-pos118-status-contrast.is-hua-floor :is(.floor-node > .table-status-badge, .pos118-table-status-legend > span) {
+.posui-table-browser.is-pos118-status-contrast.is-hua-floor .floor-node > .table-status-badge {
   background: transparent;
   color: var(--table-status-accent, #475569) !important;
 }
-.posui-table-browser.is-pos118-status-contrast.is-hua-floor .pos118-table-status-legend > span {
-  border: 1px solid var(--pos118-floor-border, var(--table-status-accent, #475569)) !important;
+/* The table itself carries its status; remove the redundant top legend in floor view only. */
+.posui-table-browser.is-pos118-status-contrast.is-hua-floor .pos118-table-status-legend {
+  display: none;
 }

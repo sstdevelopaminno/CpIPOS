@@ -87,12 +87,25 @@ test("POS118 floor outline palette uses accessible green, orange and dark orange
   }
   assert.notEqual(palette.occupied[0], palette.pending_payment[0]);
   assert.match(rules, /\.is-hua-floor \.floor-node \{\s*background: #fff;\s*border-color: var\(--pos118-floor-border, var\(--table-status-accent, #475569\)\);/);
-  assert.match(rules, /\.table-status-badge, \.pos118-table-status-legend > span\) \{\s*background: transparent;\s*color: var\(--table-status-accent, #475569\) !important;/);
-  assert.match(rules, /\.pos118-table-status-legend > span \{\s*border: 1px solid var\(--pos118-floor-border, var\(--table-status-accent, #475569\)\) !important;/);
-  assert.doesNotMatch(rules, /\.status-(reserved|disabled)\s*\{|\.posui-table-chip|pointer-events|outline:|display:|width:|height:/);
+  assert.match(rules, /\.is-hua-floor \.floor-node > \.table-status-badge \{\s*background: transparent;\s*color: var\(--table-status-accent, #475569\) !important;/);
+  assert.doesNotMatch(rules, /\.status-(reserved|disabled)\s*\{|\.posui-table-chip|pointer-events|outline:|width:|height:/);
   for (const [, selector] of rules.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{[^{}]+\}/g)) {
     // Every rule must require both the exact POS-118 branch condition and the existing floor-mode class.
     assert.ok(selector.trim().startsWith(scope + " "), selector);
   }
   assert.match(browser, /huaSales && tableViewMode === "floor" \? " is-hua-floor" : ""/);
+});
+
+test("POS118 sales floor hides only the redundant top status legend; list legend remains visible", () => {
+  const baseLegend = /\.posui-table-browser\.is-pos118-status-contrast \.pos118-table-status-legend \{\s*display: flex;/;
+  assert.match(css, baseLegend);
+  const rules = css.slice(css.indexOf("/* POS-118 floor view only:"));
+  const blocks = [...rules.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+  const displayBlocks = blocks.filter(([, , declarations]) => /\bdisplay\s*:/.test(declarations));
+  assert.equal(displayBlocks.length, 1);
+  assert.equal(displayBlocks[0][1].trim(), ".posui-table-browser.is-pos118-status-contrast.is-hua-floor .pos118-table-status-legend");
+  assert.equal(displayBlocks[0][2].trim(), "display: none;");
+  assert.match(rules, /\.is-hua-floor \.floor-node > \.table-status-badge \{\s*background: transparent;\s*color:/);
+  // No change to the table/zone controls or the labels on individual table nodes.
+  assert.doesNotMatch(rules, /\.table-zone-tabs|\.posui-table-browser__controls|\.floor-toolbar/);
 });
