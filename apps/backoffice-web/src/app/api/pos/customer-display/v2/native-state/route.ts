@@ -4,7 +4,8 @@ import {customerDisplayBrandingCookie,parseCustomerDisplayBranding} from "@/lib/
 import {loadDisplayTenantProfile} from "@/lib/server/customer-display-tenant-brand";
 import {verifiedDisplayPayload} from "@/lib/customer-display-tenant-brand";
 import { customerDisplayOrientationCookie,parseCustomerDisplayOrientation } from "@/lib/customer-display-orientation";
-import { fail, ok } from "@/lib/http";
+import { fail } from "@/lib/http";
+import { nativeCustomerDisplayResponse } from "@/lib/server/customer-display-native-response";
 import { featureGateFail, requirePosApiFeature } from "@/lib/pos-api-feature-guard";
 import { PosGuardError, requirePermission, requirePosSession } from "@/lib/pos-session-guard";
 import { readThroughRuntimeCache } from "@/lib/route-runtime-cache";
@@ -86,12 +87,17 @@ export async function GET(req?: Request) {
     const brandingKey=customerDisplayBrandingCookie({tenantId:scope.session.tenant_id,branchId:scope.session.branch_id,id:deviceId,code:deviceCode});
     const branding=brandingKey?parseCustomerDisplayBranding((await cookies()).get(brandingKey)?.value):"store";
     const displayData=data?.payload.version===2?{...data,payload:verifiedDisplayPayload(data.payload,await loadDisplayTenantProfile(scope.session.tenant_id),branding)}:data;
-    const response = ok({
-      orientation,
-      channel,
-      device_id: deviceId,
-      device_code: deviceCode,
-      data:displayData
+    const response = nativeCustomerDisplayResponse({
+      request: req,
+      scope: [scope.session.tenant_id, scope.session.branch_id, scope.session.id, channel],
+      stale: source === "stale",
+      data: {
+        orientation,
+        channel,
+        device_id: deviceId,
+        device_code: deviceCode,
+        data:displayData
+      }
     });
     response.headers.set("Cache-Control","private, no-store");
     response.headers.set("x-pos-customer-display-cache", source);

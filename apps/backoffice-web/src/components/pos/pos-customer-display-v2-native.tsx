@@ -7,6 +7,7 @@ import { CustomerDisplayOrientationFrame } from "@/components/pos/customer-displ
 import { parseCustomerDisplayOrientation,type CustomerDisplayOrientation } from "@/lib/customer-display-orientation";
 import type { Language } from "@/lib/i18n";
 import {acceptCustomerDisplaySnapshot} from "@/lib/customer-display-sync";
+import { createNativeDisplayResponseReader } from "@/lib/customer-display-native-revalidation";
 import { shouldDisableNativeCustomerDisplayForDiagnostics, type NativeDisplayDiagnostics } from "@/lib/android-pos/native-device-policy";
 
 type NativeStateResponse = {
@@ -113,7 +114,9 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
     let activeController: AbortController | null = null;
     let lastConfirmedAt = 0;
     let clearTimer: number | null = null;
+    const responseReader = createNativeDisplayResponseReader<NativeStateResponse>();
     const clearOnFailure = () => {
+      responseReader.reset();
       if (disposed) return;
       const remaining = Math.max(0, 5_000 - (Date.now() - lastConfirmedAt));
       setPayload(previous => previous?.phase === 'cart' && remaining > 0 ? previous : null);
@@ -144,21 +147,24 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
       activeController = controller;
       const timeoutId = window.setTimeout(() => controller.abort(), NATIVE_STATE_CLIENT_TIMEOUT_MS);
       const forceRefresh=refreshRequested;refreshRequested=false;
+      const conditionalRequest = responseReader.request(forceRefresh);
       try {
         const response = await fetch("/api/pos/customer-display/v2/native-state", {
           cache: "no-store",
           credentials: "same-origin",
-          headers: forceRefresh?{"x-customer-display-refresh":"1"}:undefined,
+          headers: conditionalRequest.headers,
           signal: controller.signal
         });
 
         if (response.status === 401 || response.status === 403) {
+          responseReader.reset();
           if (!disposed) setPayload(null);
           transientBackoffMs = HEALTHY_POLL_MS;
           nextDelayMs = AUTH_BACKOFF_MS;
           return;
         }
         if (response.status === 409) {
+          responseReader.reset();
           if (!disposed) setPayload(null);
           transientBackoffMs = HEALTHY_POLL_MS;
           nextDelayMs = DEVICE_STATE_BACKOFF_MS;
@@ -171,10 +177,10 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
           return;
         }
 
-        const body = (await response.json()) as NativeStateResponse;
-        if (disposed) return;
-        channel = body.data?.channel;
         if (response.headers.get('x-pos-customer-display-cache') === 'stale') { clearOnFailure(); return; }
+        const body = await responseReader.read(response, conditionalRequest.sentTag);
+        if (disposed) { responseReader.reset(); return; }
+        channel = body.data?.channel;
         clearFailureTimer();
         lastConfirmedAt = Date.now();
         if(!disposed)setOrientation(parseCustomerDisplayOrientation(body.data?.orientation));
@@ -217,6 +223,7 @@ export function PosCustomerDisplayV2Native({ lang }: { lang: Language }) {
     return () => {
       disposed = true;
       unsubscribe();
+      responseReader.reset();
       clearFailureTimer();
       activeController?.abort();
       if (timerId !== null) window.clearTimeout(timerId);
